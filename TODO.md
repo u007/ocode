@@ -1,5 +1,9 @@
 # TODO
 
+## Open: the collapsed status bar sits under the floating SpeechToolbar on a phone (2026-10-31)
+
+The slim row now keeps the cowork/sidebar toggle beside the expand chevron, which fixes "no way to open the sidebar once collapsed" on desktop/web. On a phone that row is the default, and the floating `SpeechToolbar` (`fixed bottom-2 inset-x-2 z-40`, visible by default) still overlays the bottom strip and intercepts clicks for the whole bar — the pre-existing expand chevron included. A separate uncommitted change in the main checkout publishes the bar's measured height as `--speech-toolbar-height` and adds it to `.app-viewport`'s bottom padding; re-verify the toggle at 390×844 once that lands (it is what makes the row tappable).
+
 ## Open: DB connector project tab (2026-10-30)
 
 The Postgres DB panel is now a project tab beside Assets, and an environment-backed connection (`${DATABASE_URL}`) loads from the project `.env` with no master password (`docs/concepts/db-connector.md`, `docs/concepts/db-environment-templates.md`; commits on branch `db-project-tab`). A review of that change set hardened it (see CHANGES.md [Unreleased]): the `#` bypass in `ParseURL`/`TemplateHasLiteralSecret` is closed, the client maps `from_env`, surfaces carry a per-document tag and are evicted after 30 min idle, a template that stops resolving loses its grant, and only a saved template makes unlock resolve the project. Deferred:
