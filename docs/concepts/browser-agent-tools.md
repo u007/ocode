@@ -15,7 +15,7 @@ tags:
   - desktop
   - htr
   - htrcli
-timestamp: 2026-11-30T12:00:00+08:00
+timestamp: 2026-11-30T13:30:00+08:00
 ---
 # Browser agent tool
 
@@ -187,7 +187,7 @@ Status, known limits and the open network-policy decision are in
   the project and surfaces with its parent.
 - **Read-only agent types.** `explore` and `context` may only run the read actions
   (`tabs`, `snapshot`, `find`, `find_all`, `text`, `console`, `network`, `controls`, `screenshot`,
-  `wait`, `scroll`, `attr`, `html`, `page`, `value`). Every other action is refused for them by
+  `wait`, `scroll`, `scroll_to`, `attr`, `html`, `page`, `value`). Every other action is refused for them by
   `browserTool.Refusal`
   (`browserReadOnlyAgents`, `browserReadOnlyActions`). `scout`, `general`, `debug`,
   `docs` and the main agent keep full control. The refusal is checked in
@@ -324,7 +324,7 @@ ask is what gates that network access, as it does for bash.
 | `network` | `max` | newest request records since the tab was attached (no headers, cookies or bodies) | allow on an agent-opened tab; ask on a user tab |
 | `controls` | none | the page's interactive elements as one JSON object, each with its `@eN` ref, operations, `box` and `in_viewport`, plus the viewport size and scroll offset, read after the page settles (see the `browser_run` section) | allow on an agent-opened tab; ask on a user tab |
 | `scroll` | `direction` | one viewport up or down (`window.scrollBy`) | allow (on any tab, by design: it only moves the viewport) |
-| `scroll_to` | `target`, `frame` (optional) | scroll the named element into view through the shared `browserTyper` bridge: local CDP surface uses `DOM.scrollIntoViewIfNeeded`; HTR surface forwards `scroll_to` with an identity-backed ref | ask |
+| `scroll_to` | `target`, `frame` (optional) | scroll the named element into view through the shared `browserTyper` bridge: local CDP surface uses `DOM.scrollIntoViewIfNeeded`; HTR surface forwards `scroll_to` with an identity-backed ref | allow (on any tab, by design: scrolls one named element into view — same observe-class treatment as `scroll`; like `scroll`, an auto-allowed call can trigger lazy-load/infinite-scroll requests, adding no risk beyond `scroll`) |
 | `click` | `target` (and `frame`), or `x` and `y`; optional `frames` or `then_text` | the element (scrolled into view; the click lands at its content-box centre, and is refused if another element covers that point), or a point of the last screenshot; then the timed frames, or the text wait and a normal screenshot | ask |
 | `dblclick` | `target`, `frame` (optional) | trusted double-click on the named element: resolve, wait actionable, hit-test, then real `Input.dispatchMouseEvent` pressed+released with clickCount 2 (local CDP surface: `Target.PointerElement`; HTR surface: the daemon's own `dblclick` action with an identity-backed ref). No raw-capability fallback; both surfaces implement `browserPointer` | ask |
 | `hover` | `target`, `frame` (optional) | trusted hover on the named element: resolve, wait actionable, hit-test, then real `Input.dispatchMouseEvent` mouseMoved (local CDP surface: `Target.PointerElement`; HTR surface: the daemon's own `hover` action with an identity-backed ref). No raw-capability fallback; both surfaces implement `browserPointer` | ask |
@@ -373,15 +373,15 @@ Wrong-surface use returns an explicit error, never a transport fallback: `cdp` o
 The same human-only rule also covers `block`, `collect`, `context`, `dialog`, `extract`, `mock`, `recordings`, `trace` and `unmock`: they join `browserEscapeHatchActions` and are never auto-allowed, host-listed or judged. Their "always allow this rule"/"always allow this tool" choices are disabled (`AlwaysRuleChoiceAvailable` and `AlwaysToolChoiceAvailable` return false for `IsBrowserEscapeHatchRequest`), `applyPermissionResponse` does not install a rule for them, and Pulse's `permission_resolve` refuses to approve them. Tests pin each of those paths.
 
 The observe set (`browserObserveActions`) is `tabs`, `screenshot`, `text`,
-`scroll`, `snapshot`, `find`, `find_all`, `wait`, `console`, `controls`, `network`, `attr`,
+`scroll`, `scroll_to`, `snapshot`, `find`, `find_all`, `wait`, `console`, `controls`, `network`, `attr`,
 `html`, `page` and `value`. `Decide` allows them
 by name, but it cannot see which page is targeted. So the read actions other than
-`scroll` and `tabs` (`text`, `snapshot`, `find`, `controls`, `console`, `network`, `screenshot`,
+`scroll`, `scroll_to` and `tabs` (`text`, `snapshot`, `find`, `controls`, `console`, `network`, `screenshot`,
 `wait`, listed as `browserUserTabReadActions`) are checked again at consult time,
 in `Agent.browserUserTabReadDecision`. A read of a tab the agent did not open
 (`opened_by_agent` false, or an unresolvable tab) asks, through the same
 consult/ask path as a mutating action: auto mode lets the judge decide, and the
-judge receives `browser_page`. A read of an agent-opened tab, `tabs` and `scroll`
+judge receives `browser_page`. A read of an agent-opened tab, `tabs`, `scroll` and `scroll_to`
 run unasked. The gate applies only while the tool sits on its default rule. Under
 YOLO nothing asks, and an explicit allow rule (including an "always allow" answer
 to the browser ask) lifts it. An explicit deny still blocks everything. Every other

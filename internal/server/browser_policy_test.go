@@ -11,12 +11,12 @@ import (
 // or read a local file. The read-only agent types are refused every one of them.
 var browserMutatingActions = []string{
 	"back", "block", "cdp", "check", "click", "clear", "close", "collect", "command", "context", "dblclick", "dialog", "drag", "drag_refs", "eval", "extract", "fill", "fill_form", "forward", "hover", "key",
-	"keydown", "keyup", "mock", "mousedown", "mouseup", "mousemove", "navigate", "open", "pick", "recordings", "reload", "scroll_to", "select", "trace", "type", "uncheck", "unmock", "upload",
+	"keydown", "keyup", "mock", "mousedown", "mouseup", "mousemove", "navigate", "open", "pick", "recordings", "reload", "select", "trace", "type", "uncheck", "unmock", "upload",
 }
 
 // browserReadActionNames are the actions the read-only agent types keep.
 var browserReadActionNames = []string{
-	"attr", "console", "controls", "find", "find_all", "html", "network", "page", "screenshot", "scroll", "snapshot", "tabs", "text", "value", "wait",
+	"attr", "console", "controls", "find", "find_all", "html", "network", "page", "screenshot", "scroll", "scroll_to", "snapshot", "tabs", "text", "value", "wait",
 }
 
 // readOnlyAgentTypes are the subagent types the browser tool refuses mutations for.
@@ -83,6 +83,7 @@ func TestBrowserRefusal_ReadOnlyAgentsKeepEveryReadAction(t *testing.T) {
 		"page":       `{"action":"page"}`,
 		"screenshot": `{"action":"screenshot"}`,
 		"scroll":     `{"action":"scroll","direction":"down"}`,
+		"scroll_to":  `{"action":"scroll_to","target":"#q"}`,
 		"snapshot":   `{"action":"snapshot"}`,
 		"tabs":       `{"action":"tabs"}`,
 		"text":       `{"action":"text"}`,

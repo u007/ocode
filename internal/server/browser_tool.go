@@ -327,7 +327,7 @@ var browserReadOnlyAgents = map[string]bool{"explore": true, "context": true}
 var browserReadOnlyActions = map[string]bool{
 	"attr": true, "console": true, "controls": true, "find": true, "find_all": true,
 	"html": true, "network": true, "page": true, "screenshot": true, "scroll": true,
-	"snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
+	"scroll_to": true, "snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
 }
 
 // Refusal refuses an action this instance's agent type may not run. It is empty

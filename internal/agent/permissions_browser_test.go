@@ -23,7 +23,7 @@ func TestPermissions_BrowserDefaultAsk(t *testing.T) {
 // read of a tab the agent did not open is asked about later, at consult time (see
 // browserDecision and browser_read_gate_test.go).
 func TestPermissions_BrowserObserveActionsAllowed(t *testing.T) {
-	for _, action := range []string{"tabs", "screenshot", "text", "scroll", "snapshot", "find", "wait", "console", "controls", "network"} {
+	for _, action := range []string{"tabs", "screenshot", "text", "scroll", "scroll_to", "snapshot", "find", "wait", "console", "controls", "network"} {
 		t.Run(action, func(t *testing.T) {
 			pm := NewPermissionManager()
 			dec := pm.Decide("browser", json.RawMessage(`{"action":"`+action+`"}`))
@@ -31,6 +31,21 @@ func TestPermissions_BrowserObserveActionsAllowed(t *testing.T) {
 				t.Fatalf("action=%s: expected Allow, got %s", action, dec.Level)
 			}
 		})
+	}
+}
+
+// TestPermissions_BrowserScrollToIsObserveLikeScroll pins that scrolling an
+// element into view needs no prompt under the default ask rule, just like plain
+// scroll, and still respects an explicit deny. It moves only the viewport.
+func TestPermissions_BrowserScrollToIsObserveLikeScroll(t *testing.T) {
+	args := json.RawMessage(`{"action":"scroll_to","target":"@e3"}`)
+	pm := NewPermissionManager()
+	if got := pm.Decide("browser", args).Level; got != PermissionAllow {
+		t.Fatalf("scroll_to under the default ask rule = %s, want Allow", got)
+	}
+	pm.SetRule("browser", PermissionDeny)
+	if got := pm.Decide("browser", args).Level; got != PermissionDeny {
+		t.Fatalf("scroll_to under deny = %s, want Deny", got)
 	}
 }
 

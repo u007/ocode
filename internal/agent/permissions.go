@@ -7502,7 +7502,7 @@ func bashCommand(args json.RawMessage) string {
 var browserObserveActions = map[string]bool{
 	"attr": true, "controls": true, "console": true, "find": true, "find_all": true,
 	"html": true, "network": true, "page": true, "screenshot": true, "scroll": true,
-	"snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
+	"scroll_to": true, "snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
 }
 
 // browserEscapeHatchActions are the browser tool actions that can run arbitrary

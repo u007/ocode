@@ -2,6 +2,7 @@
 
 ## 2026-11-30
 
+* **Update**: scroll_to reclassified from ask to observe/read: added to browserObserveActions and browserReadOnlyActions; auto-allowed on any tab like scroll; lazy-load consequence noted ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))
 * **Update**: Add blank line before permission_resolve human-only asks subsection. ([concepts/pulse-assistant.md](/concepts/pulse-assistant.md))
 * **Update**: Document permission_resolve fail-closed on allow unless the requested request_id is visible in h.livePendingAsks(session_id); deny still passes through. ([concepts/pulse-assistant.md](/concepts/pulse-assistant.md))
 * **Update**: Clarified needs_input applies to select_option too. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
