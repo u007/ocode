@@ -267,6 +267,25 @@ func ServersDir() (string, error) {
 	return ensureDir(filepath.Join(base, "servers"))
 }
 
+// PeersDir returns the directory holding one control socket per live ocode
+// process (internal/peerctl). It is 0700: the socket's only access control is
+// the same-uid check the directory mode gives.
+func PeersDir() (string, error) {
+	base, err := GlobalDataDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create directory %s: %w", dir, err)
+	}
+	// MkdirAll leaves an existing directory's mode alone.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("chmod %s: %w", dir, err)
+	}
+	return dir, nil
+}
+
 // UsageDir returns the usage data directory under the global data dir.
 func UsageDir() (string, error) {
 	base, err := GlobalDataDir()
