@@ -14,7 +14,6 @@ import (
 
 	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/projects"
-	"github.com/u007/ocode/internal/session"
 	"github.com/u007/ocode/internal/tabs"
 )
 
@@ -621,13 +620,11 @@ func (h *Handler) pulseSessionNewTool(raw json.RawMessage) (string, error) {
 	if !allowed {
 		return "", fmt.Errorf("project %q is not a registered project root", projectRoot)
 	}
-	sid := session.NewSessionID()
 	// async: true → HandleChat persists the first message and returns 202
 	// without running the child's turn inline. Without it the sync path runs
 	// the whole turn inside this tool call (and a mid-turn pause would be
 	// reported as a success with no reply), blocking the Pulse assistant.
 	out, err := pulseCall("POST", "/api/chat", map[string]any{
-		"session_id":   sid,
 		"project_path": projectRoot,
 		"content":      args.Content,
 		"async":        true,

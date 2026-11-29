@@ -7409,11 +7409,11 @@ Decided: ocode never calls `session/load`. The capture shows the agent replays t
 - **Not wired:** provider alias normalization in `internal/config/ocodeconfig.go` (`case "claude-code", ...`) has no `antigravity` alias. The model dialog (`web/src/components/Layout/ModelDialog.tsx`, `modelSelection.ts`) and `docs/` were not touched.
 - **Harness registry:** no `harness.go` entry. The registry holds outbound HTTP fingerprint presets, and this transport makes no HTTP request.
 
-## Open: pulse session_new sends the wrong session-id JSON key (2026-11-29)
+## Resolved: pulse session_new sent the wrong session-id JSON key (2026-11-29)
 
 - `internal/server/pulse_tools_write.go` (`pulseSessionNewTool`, around `:634`) POSTs `"session_id": sid`, but `ChatRequest` reads `sessionId` (`internal/server/server.go:3648`). HandleChat ignores the tool's generated id and creates its own; `pulseCreatedSessionID` reads the server-bound id, so the tool still works and the generated id is wasted.
 - Fix: rename the key to `sessionId` (or drop the generated id), then update `TestPulseSessionNewRegistersChatTabAndPublishesTabsChanged` in `internal/server/pulse_tools_session_create_test.go`. Check Pulse session ownership and `/reset-id` before changing which id the session gets.
-- Pre-existing in this working tree, found during the 2026-11-29 review. Left unfixed: outside the approved review scope.
+- Resolved 2026-11-29 by dropping the generated id: `pulseSessionNewTool` no longer POSTs any session id, so HandleChat takes its creation branch (model metadata, `session_started`, pinned MCP validation) and `pulseCreatedSessionID` is the only source of the id. Sending `"sessionId": sid` was rejected: a preset id makes HandleChat treat the session as existing and skips all creation steps. `TestPulseSessionNewRegistersChatTabAndPublishesTabsChanged` now asserts the pinned model metadata, which fails on the preset-id variant.
 
 ## Open: unconfirmed `saveBlob.test.ts` failure in the full web suite (2026-11-29)
 
@@ -7466,3 +7466,7 @@ Goal: every htrcli browser capability reachable from ocode's `browser` / `browse
 - Full `go test ./internal/browse/cdp -count=1` failed once on `TestReadinessFailsLoudlyWhenDaemonDiesDuringExec` (`htr_shared_readiness_test.go:329`) with `Running:true` after the daemon died during exec. `internal/agent` and `internal/server` passed in the same full run.
 - Baseline worktree at `37f67fa4`: full cdp run 1 failed on a different test, `TestNetworkRowMarksProxyBlockedResponses` (`manager_test.go:1231`); run 2 passed. The named readiness test passes 3/3 in isolation in both trees. Classified as pre-existing suite flakiness, not a regression from this work; the exact failure was not reproduced at baseline.
 - Next: stabilize the readiness and proxy-row tests under parallel full-package load.
+
+## Open: browser_run drag_refs v1 limit (2026-11-29)
+
+- `drag_refs` in `browser_run` can only drop onto a control that appears in the page's controls listing. Plain `<div>` drop zones are not controls, so they cannot be chosen by Jev. Upgrade when the controls action can expose arbitrary drop targets with refs without flooding the decision state.

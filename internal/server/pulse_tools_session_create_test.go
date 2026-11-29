@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/session"
 	"github.com/u007/ocode/internal/tabs"
 )
 
@@ -44,10 +45,9 @@ func TestPulseSessionNewRegistersChatTabAndPublishesTabsChanged(t *testing.T) {
 	h := pulseTestHandler(t)
 	projectRoot := t.TempDir()
 	h.workDir = projectRoot // the one registered local project root
-	// Known bug, tracked in TODO.md: session_new sends "session_id" but
-	// ChatRequest reads "sessionId", so HandleChat binds its own id. This test
-	// pins the outcome (the tab uses the id the tool reads back), not the bug;
-	// update it when the key is fixed. A model is needed only to pass the
+	// session_new sends no session id, so HandleChat runs its creation path:
+	// pinned model metadata and session_started are written before the 202. The
+	// tool reads the server-bound id back. A model is needed only to pass the
 	// creation guard: the LLM client is built by the background job AFTER the
 	// 202, so no credentials/network are needed and that build failing is harmless.
 	h.cfg = &config.Config{Model: "fake-model"}
@@ -85,6 +85,13 @@ func TestPulseSessionNewRegistersChatTabAndPublishesTabsChanged(t *testing.T) {
 	}
 	if created.ProjectPath != projectRoot {
 		t.Fatalf("project_path = %q, want %q", created.ProjectPath, projectRoot)
+	}
+	meta, err := session.ReadMetadataForDir(projectRoot, created.SessionID)
+	if err != nil {
+		t.Fatalf("read created session metadata: %v", err)
+	}
+	if model, _ := meta["model"].(string); model == "" {
+		t.Fatalf("created session has no pinned model metadata: %v", meta)
 	}
 
 	pt, ok := store.All()[projectRoot]
