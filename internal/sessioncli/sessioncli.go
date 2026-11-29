@@ -23,7 +23,23 @@ const usageText = `usage:
   ocode session send   [flags] --yes <session_id> <content...>
   ocode session queue  [flags] --yes <session_id> <content...>
 
-flags:
+live sessions on this machine (TUI, serve, desktop), over local sockets:
+  ocode session ls     [--all] [--json] [--dir <path>]
+  ocode session info   <session_id>
+  ocode session wait   [--timeout <s>] <session_id>
+  ocode session ask    --as <name> [--timeout <s>] <session_id> <question...>
+  ocode session tell   --as <name> --yes <session_id> <message...>
+  ocode session stop   --as <name> --yes <session_id>
+  ocode session pause  --as <name> --yes <session_id>
+  ocode session resume --as <name> --yes <session_id>
+
+  ls lists the current project's sessions; a checkout and its linked worktrees
+  are one project. <session_id> takes a unique prefix. ask is read-only and
+  never enters the transcript; tell queues a user turn marked
+  [external-agent:<name>]. Pause holds queued messages, auto-continue and goal
+  resumes after the current turn; a human message resumes.
+
+flags for status, send, queue:
   --url <url>      server base URL (default http://localhost:<port>)
   --port <n>       server port on localhost (default 4096)
   -u <name>        basic auth username (default OPENCODE_SERVER_USERNAME, or "opencode" when a password is set)
@@ -44,6 +60,8 @@ func Run(args []string) error {
 		return postCmd("send", args[1:], false)
 	case "queue":
 		return postCmd("queue", args[1:], true)
+	case "ls", "info", "wait", "ask", "tell", "stop", "pause", "resume":
+		return peerCmd(args[0], args[1:], os.Stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q\n%s", args[0], usageText)
 	}
