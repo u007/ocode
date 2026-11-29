@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/u007/ocode/internal/agent"
+	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/peerctl"
 	"github.com/u007/ocode/internal/tool"
 )
@@ -54,7 +55,9 @@ func startPeerHost(p *tea.Program) func() {
 
 func (h tuiPeerHost) call(req peerRequestMsg) (peerReply, error) {
 	req.reply = make(chan peerReply, 1)
-	h.p.Send(req)
+	// Send blocks while Update is busy, so it runs aside; the timeout below
+	// then bounds the whole call.
+	crashguard.Go(func() { h.p.Send(req) })
 	select {
 	case r := <-req.reply:
 		return r, r.err

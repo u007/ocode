@@ -7231,6 +7231,9 @@ func (m model) handleChatKeys(msg tea.KeyPressMsg, tiCmd, vpCmd tea.Cmd) (tea.Mo
 			return m, m.startShellExecution(cmdText)
 		}
 
+		// A message the human types resumes a peer pause, even mid-turn: the
+		// queued copy must not stay held behind a pause the human overrode.
+		m.peerPausedBy = ""
 		if m.modelSwitchPending || m.sessionResetPending || m.replacementQueuePending {
 			m.input.Reset()
 			m.queueReplacementWork(queueItemInput, text)

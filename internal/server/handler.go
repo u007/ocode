@@ -1995,6 +1995,10 @@ func (h *Handler) HandleSendMessage(w http.ResponseWriter, r *http.Request, id s
 	// A turn already running on this session slots the message into the live
 	// Step loop at the next tool-call boundary instead of waiting for the
 	// whole turn to finish and queuing a brand new one behind it.
+	if !pulse {
+		// A mid-turn send never reaches dispatchTurn, so resume a peer pause here.
+		h.humanSendResumes(id, req.Content)
+	}
 	if !pulse && h.tryEnqueueInjection(id, req.Content) {
 		writeJSON(w, http.StatusAccepted, ChatResponse{SessionID: id, Model: as.model})
 		return

@@ -12,11 +12,19 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/u007/ocode/internal/crashguard"
 )
 
-const dialTimeout = time.Second
+const (
+	dialTimeout = time.Second
+	// listTimeout bounds one peer's answer during Discover. A hook runs
+	// Discover at every session start, so one wedged peer must not stall it.
+	listTimeout = 2 * time.Second
+)
 
 // Peer is one live ocode process and the sessions it hosts.
 type Peer struct {
@@ -24,9 +32,10 @@ type Peer struct {
 	Sessions []SessionInfo
 }
 
-// Discover lists every live peer, sorted by socket path. A socket that refuses
-// connections belongs to a dead process and is removed. A peer that fails for
-// any other reason is skipped and logged, never removed: it may only be slow.
+// Discover lists every live peer, sorted by socket path. Peers are probed in
+// parallel, each bounded by listTimeout. A socket that refuses connections
+// belongs to a dead process and is removed. A peer that fails for any other
+// reason is skipped and logged, never removed: it may only be slow.
 func Discover(ctx context.Context) ([]Peer, error) {
 	dir, err := Dir()
 	if err != nil {
@@ -37,20 +46,34 @@ func Discover(ctx context.Context) ([]Peer, error) {
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
 	sort.Strings(socks)
-	var out []Peer
-	for _, sock := range socks {
-		resp, err := Call(ctx, sock, Request{Op: OpList})
-		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				if rerr := os.Remove(sock); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-					log.Printf("peerctl: remove dead socket %s: %v", sock, rerr)
+	found := make([]*Peer, len(socks))
+	var wg sync.WaitGroup
+	for i, sock := range socks {
+		wg.Add(1)
+		crashguard.Go(func() {
+			defer wg.Done()
+			lctx, cancel := context.WithTimeout(ctx, listTimeout)
+			defer cancel()
+			resp, err := Call(lctx, sock, Request{Op: OpList})
+			if err != nil {
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					if rerr := os.Remove(sock); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+						log.Printf("peerctl: remove dead socket %s: %v", sock, rerr)
+					}
+					return
 				}
-				continue
+				log.Printf("peerctl: skip %s: %v", sock, err)
+				return
 			}
-			log.Printf("peerctl: skip %s: %v", sock, err)
-			continue
+			found[i] = &Peer{Socket: sock, Sessions: resp.Sessions}
+		})
+	}
+	wg.Wait()
+	var out []Peer
+	for _, p := range found {
+		if p != nil {
+			out = append(out, *p)
 		}
-		out = append(out, Peer{Socket: sock, Sessions: resp.Sessions})
 	}
 	return out, nil
 }

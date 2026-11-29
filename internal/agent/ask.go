@@ -312,8 +312,9 @@ func (a *Agent) newSideQueryAgent(opts AskLoopOptions) (*Agent, error) {
 
 // PeerAskToolNames are the only tools a peer's side question may use: read
 // and search, no shell and no writes. A peer is another agent, so its question
-// must never change the session's files, whatever the permission mode.
-var PeerAskToolNames = []string{"read", "glob", "grep", "rgrep", "list", "lsp"}
+// must never change the session's files or state, whatever the permission mode.
+// lsp is left out: its restart operation would disrupt the session's servers.
+var PeerAskToolNames = []string{"read", "glob", "grep", "rgrep", "list"}
 
 // AskPeer answers a peer's side question synchronously: an AskLoopAsync side
 // query restricted to PeerAskToolNames. messages is the transcript snapshot

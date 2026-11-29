@@ -6,6 +6,8 @@ From `PLAN-peer-control/` (branch `feat/peer-control`). Parts 01-05 are done; th
 - **No live LLM end-to-end run yet.** `ask` and `tell` are covered by unit tests on each host and a socket smoke test against a real `ocode serve` (no turns). Run one ask/tell/pause/resume round trip against a TUI and a serve session with a real model.
 - **SIGTERM leaves the socket file.** `ocode serve` exits on SIGTERM without running deferred cleanup, so `peers/<pid>.sock` stays (like `servers/serve-<pid>.json`). Harmless: `peerctl.Discover` removes a socket that refuses connections. On Windows the refused-dial error may not match `syscall.ECONNREFUSED`, so stale sockets are skipped there, not removed.
 - **Own session in `ls`.** An ocode agent running `ocode session ls` sees its own session; nothing marks it. Export the session id to the agent's shell env (for example `OCODE_SESSION_ID`) and have `ls` mark or drop it.
+- **Queued inputs coalesce.** `drainQueuedItems` joins neighbouring queued inputs with `---`, so a peer `tell` and a human message queued together become one turn whose first line is the peer's `[external-agent:]` marker. Keep peer items as their own turn, or mark each part.
+- **Pre-existing: `/rc` message during a turn.** The `rcRequestMsg` handler calls `askAgent` with no `m.streaming` check (see `pendingRCAutoContinue`). Peer ops do not use that path, but an `/rc` web message mid-turn still looks able to start a concurrent turn.
 - **Serve `tell` waits for the turn end.** A busy serve session takes a queued peer message only after the turn (the existing queue drainer); the TUI injects it at the next tool step. Decide whether serve should inject mid-turn too (`tryEnqueueInjection`).
 
 ## Open: DB env-file / tunnel review findings (2026-11-27)

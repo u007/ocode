@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,9 +128,13 @@ func listen() (stop func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen %s: %w", sock, err)
 	}
-	if err := os.Chmod(sock, 0o600); err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("chmod %s: %w", sock, err)
+	// Windows has no Unix modes (Chmod only flips read-only) and the data dir
+	// is already under the user's profile, so the mode applies elsewhere only.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(sock, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("chmod %s: %w", sock, err)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	crashguard.Go(func() {

@@ -1610,8 +1610,12 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		// an unresolved permission/question ask never auto-continues — the
 		// turn is over until the dialog is answered.
 		// A peer pause ends the turn here: no auto-continue, no goal resume.
+		// The notice is skipped when the turn ended on an open ask: a row after
+		// the ask breaks the pending-ask scan and the dialog would be lost.
 		if by := h.peerPausedBy(sessionID); by != "" {
-			h.appendTranscriptNotice(as, headless, "paused by "+by+": auto-continue held until resume")
+			if !h.sessionHasOutstandingAsk(as) {
+				h.appendTranscriptNotice(as, headless, "paused by "+by+": auto-continue held until resume")
+			}
 			break
 		}
 		fire, triageDetail := h.autoContinueShouldResume(sessionID, as, autoContinueCount, autoContinueActions)
