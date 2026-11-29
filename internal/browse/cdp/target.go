@@ -203,6 +203,10 @@ type Target struct {
 	// pending requests for correlation: requestID → in-flight details
 	pendingReqs map[string]*pendingReq
 	pendingMu   sync.Mutex
+	// networkJoinWait is copied from networkResponseJoinWait when handlers
+	// start. A background handler must not read the package var a later test
+	// may change.
+	networkJoinWait time.Duration
 
 	// completed requests for on-demand body lookup: requestID → completed metadata
 	completedReqs map[string]*completedReq
@@ -475,8 +479,9 @@ func (t *Target) startHandlers() error {
 	t.mu.Lock()
 	t.titleStop = stop
 	t.mu.Unlock()
-	go t.watchTitle(stop)
+	go t.watchTitle(stop, titlePollInterval)
 	t.reqStart = make(map[string]time.Time)
+	t.networkJoinWait = networkResponseJoinWait
 	t.pendingReqs = make(map[string]*pendingReq)
 	t.completedReqs = make(map[string]*completedReq)
 	t.perfMetrics = make(map[string]float64)
@@ -842,7 +847,7 @@ func (t *Target) handleLoadingFinished(ch <-chan json.RawMessage) {
 			t.emitNetworkRow(ev.RequestID, pr, ev.EncodedDataLength, finishAt)
 			continue
 		}
-		time.AfterFunc(networkResponseJoinWait, func() {
+		time.AfterFunc(t.networkJoinWait, func() {
 			t.emitPendingWithoutResponse(ev.RequestID, pr)
 		})
 	}
@@ -1634,11 +1639,11 @@ func (t *Target) stopHandlers() {
 // watchTitle forwards the target's page title to the tab strip: one probe now
 // (a restored tab navigates immediately after Attach) and then one per
 // titlePollInterval. See titlePollInterval for why this is a poll.
-func (t *Target) watchTitle(stop chan struct{}) {
+func (t *Target) watchTitle(stop chan struct{}, interval time.Duration) {
 	if t.conn == nil || t.targetID == "" {
 		return
 	}
-	ticker := time.NewTicker(titlePollInterval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		// Only a target with a live panel sink feeds a tab-strip title; agent

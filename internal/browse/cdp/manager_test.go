@@ -1255,9 +1255,9 @@ func TestNetworkRowMarksBlockedResponseInNormalOrder(t *testing.T) {
 	go tgt.handleLoadingFinished(chFinished)
 
 	chReq <- json.RawMessage(`{"requestId":"R2","request":{"url":"http://10.0.0.1/","method":"GET"}}`)
-	time.Sleep(50 * time.Millisecond)
+	waitPendingReq(t, tgt, "R2", func(pr *pendingReq) bool { return pr.URL != "" })
 	chResp <- json.RawMessage(`{"requestId":"R2","type":"Fetch","response":{"url":"http://10.0.0.1/","status":403,"headers":{"X-Ocode-Blocked":"private address"}}}`)
-	time.Sleep(50 * time.Millisecond)
+	waitPendingReq(t, tgt, "R2", func(pr *pendingReq) bool { return pr.ResponseStatus == 403 })
 	chFinished <- json.RawMessage(`{"requestId":"R2","encodedDataLength":0}`)
 
 	deadline := time.Now().Add(500 * time.Millisecond)
@@ -1284,6 +1284,26 @@ func TestNetworkRowMarksBlockedResponseInNormalOrder(t *testing.T) {
 	}
 }
 
+// waitPendingReq waits for a handler to reach a visible state instead of
+// sleeping a fixed time, which is too short under -race.
+func waitPendingReq(t *testing.T, tgt *Target, id string, check func(*pendingReq) bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		tgt.pendingMu.Lock()
+		pr := tgt.pendingReqs[id]
+		ok := pr != nil && check(pr)
+		tgt.pendingMu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending request %s did not reach the expected state", id)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // TestNetworkRowEmittedOnceWhenResponseEventIsLost pins the bounded fallback:
 // a finished request whose response event was dropped still emits one row.
 func TestNetworkRowEmittedOnceWhenResponseEventIsLost(t *testing.T) {
@@ -1307,7 +1327,7 @@ func TestNetworkRowEmittedOnceWhenResponseEventIsLost(t *testing.T) {
 	go tgt.handleLoadingFinished(chFinished)
 
 	chReq <- json.RawMessage(`{"requestId":"R3","request":{"url":"http://10.0.0.1/","method":"GET"}}`)
-	time.Sleep(50 * time.Millisecond)
+	waitPendingReq(t, tgt, "R3", func(pr *pendingReq) bool { return pr.URL != "" })
 	chFinished <- json.RawMessage(`{"requestId":"R3","encodedDataLength":0}`)
 
 	deadline := time.Now().Add(500 * time.Millisecond)
@@ -1355,9 +1375,9 @@ func TestNetworkRowMarksBlockedResponseWhenLoadingFinishesFirst(t *testing.T) {
 	go tgt.handleLoadingFinished(chFinished)
 
 	chReq <- json.RawMessage(`{"requestId":"R1","request":{"url":"http://10.0.0.1/","method":"GET"}}`)
-	time.Sleep(50 * time.Millisecond)
+	waitPendingReq(t, tgt, "R1", func(pr *pendingReq) bool { return pr.URL != "" })
 	chFinished <- json.RawMessage(`{"requestId":"R1","encodedDataLength":0}`)
-	time.Sleep(50 * time.Millisecond)
+	waitPendingReq(t, tgt, "R1", func(pr *pendingReq) bool { return pr.Finished })
 	chResp <- json.RawMessage(`{"requestId":"R1","type":"Fetch","response":{"url":"http://10.0.0.1/","status":403,"headers":{"X-Ocode-Blocked":"private address"}}}`)
 
 	deadline := time.Now().Add(500 * time.Millisecond)
