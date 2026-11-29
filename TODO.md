@@ -7414,3 +7414,43 @@ Decided: ocode never calls `session/load`. The capture shows the agent replays t
 - `internal/server/pulse_tools_write.go` (`pulseSessionNewTool`, around `:634`) POSTs `"session_id": sid`, but `ChatRequest` reads `sessionId` (`internal/server/server.go:3648`). HandleChat ignores the tool's generated id and creates its own; `pulseCreatedSessionID` reads the server-bound id, so the tool still works and the generated id is wasted.
 - Fix: rename the key to `sessionId` (or drop the generated id), then update `TestPulseSessionNewRegistersChatTabAndPublishesTabsChanged` in `internal/server/pulse_tools_session_create_test.go`. Check Pulse session ownership and `/reset-id` before changing which id the session gets.
 - Pre-existing in this working tree, found during the 2026-11-29 review. Left unfixed: outside the approved review scope.
+
+## Open: unconfirmed `saveBlob.test.ts` failure in the full web suite (2026-11-29)
+
+- A subagent reported that `pnpm test` over the full web suite (607 files) exits 1 on `web/src/lib/saveBlob.test.ts`, unrelated to the 2026-11-29 review fixes. Targeted `TerminalPanel.mobileKeys` and `TerminalKeyboardPad` tests pass (29 tests), and `pnpm typecheck` is clean.
+- Not independently reproduced at baseline `99fcc615`: `git show` is blocked by the local permission policy, so the parent commit was not checked. Treat the "pre-existing" label as unconfirmed until someone runs that single test at the parent.
+- Next: run `COREPACK_ENABLE_STRICT=0 pnpm exec vitest run src/lib/saveBlob.test.ts` at `99fcc615` (worktree or checkout), then fix or close this entry.
+
+
+## Open: htrcli feature parity for ocode browser tools (2026-11-29)
+
+Goal: every htrcli browser capability reachable from ocode's `browser` / `browser_run` tools. User chose "everything, literally", no new permission gate beyond existing ones, and `browser_run` widened. Advisor ruling: "no extra gate" means no NEW gate — escape hatches must go through the existing ask, netguard and content guard, not around them.
+
+### Gap matrix (htrcli feature -> ocode action -> surface -> permission -> guard -> phase)
+
+| htrcli feature | ocode today | surface | permission | guard | phase |
+|---|---|---|---|---|---|
+| health, config, install, serve, publish, bench, browser start/stop/status/hide/show | none — CLI setup; ocode owns daemon lifecycle in `internal/server/htr.go` | shell only | n/a | n/a | out of scope (setup, not browser action) |
+| tabs list/get/new/close | tabs / open / close | both | observe / mutating | tabs guarded | done |
+| open, back, forward, reload | navigate / back / forward / reload | both | mutating + netguard | host check | done; P2: N-step |
+| click, fill, type, select, check, uncheck, press, scroll, `xy=` click | click / fill / type / select / check / uncheck / key / scroll | both | mutating | content | done |
+| snapshot, find, text, page info | snapshot / find / text | both | observe | guarded | done; P2: page |
+| console read/watch, network read/watch/wait | console / network | both | observe | guarded | done; P2: wait |
+| screenshot viewport | screenshot | both | observe | — | done; P2: full-page / annotate |
+| upload, fill-form, pick | upload / fill_form / pick | both | mutating | guarded | done |
+| dblclick, hover, keydown/keyup, mousedown/up/move, drag, clear | none | both | mutating | content | P2a |
+| findAll, collect, extract, value, attr, html | none (find partial) | both | observe | guarded | P2b |
+| eval | none | HTR daemon action; local `Target.EvaluateValue` | mutating | content | P1 |
+| command (raw htrcli JSON) | none | HTR only | mutating | content + netguard | P1 |
+| cdp (raw DevTools method) | none (`Target.RawCDP` primitive added, unwired) | local only | mutating | content + netguard | P1 |
+| fetch, printpdf | none | both | mutating | netguard + content | P2b |
+| network mock/block/unmock, dialog handle/list | none | both | mutating | content | P2d |
+| record / recordings, context list, trace export | none | HTR only | mutating | content | P2e |
+| frames, then_text, backend/retain, screenshot frames | built in | both | varies | — | done |
+
+### Phases
+1. **P1 — escape hatches.** `command` (HTR surface), `cdp` (local surface), `eval`. Wrong surface returns an explicit error, no fallback. **Decision (advisor-caught): `eval`, `cdp` and `command` always ask a human with no auto-judge relaxation** — script bodies can navigate, fetch or open sockets, so an argument-level host check cannot cover them. Implement via a `BrowserEscapeHatchRule` ask category added to the human-only skip list beside `BrowserBoxStartRule` (a tightening of the existing ask, not a new gate). Add to `browserGuardedOutputs`. `cdp` uses a METHOD ALLOWLIST (unclassified methods reject), `command` maps its JSON action name to the same classification (unmapped actions reject). Netguard-check navigate-class `cdp` calls and `command` actions.
+2. **P2 — typed parity, one group at a time.** (a) input primitives; (b) extraction; (c) console/dialogs; (d) network mocking; (e) recordings/contexts/trace. Each group reuses the P1 tables.
+3. **P3 — `browser_run`.** Add hover, double-click, select-option, scroll-to-ref, drag ref→ref only. Never eval/cdp/command/navigate/network-mock/upload. Each new op needs a floor and a no-retry test; re-run gated live Jev tests.
+4. Tests per phase: schema sorted/byte-stable, every action classified, guard coverage or explicit exempt list, netguard for navigating raw calls.
+5. `okf:context-writer` after each durable phase. Keep action enums sorted; `target_agent.go` has pre-existing uncommitted work — commit this task's diff by path only.
