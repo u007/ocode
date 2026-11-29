@@ -61,7 +61,7 @@ func TestPermissions_BrowserMutatingActionsAsk(t *testing.T) {
 		{"back", `{"action":"back"}`, "back"},
 		{"forward", `{"action":"forward"}`, "forward"},
 		{"reload", `{"action":"reload"}`, "reload"},
-		{"unknown", `{"action":"eval"}`, "eval"},
+		{"unknown", `{"action":"bogus"}`, "bogus"},
 		{"missing", `{}`, "browser"},
 		{"run_step click", `{"action":"click","target":"@e4","run_step":{"goal":"buy a ticket","n":2,"of":5,"label":"Buy tickets"}}`, `browser_run step 2/5 (buy a ticket): click "@e4" "Buy tickets"`},
 		{"run_step with tab", `{"action":"click","target":"@e4","tab":"b1","run_step":{"goal":"g","n":1,"of":2,"label":"Go"}}`, `browser_run step 1/2 (g): click "@e4" (tab b1) "Go"`},

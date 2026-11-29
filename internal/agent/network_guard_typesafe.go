@@ -248,6 +248,30 @@ func urlEgressTarget(toolName, raw string) egressTarget {
 	}
 }
 
+// browserEgressTarget is the single egress target a browser URL produces. The
+// ordinary navigate/open path and the raw escape hatches share it, so a URL
+// hidden in a cdp param or a command JSON is judged exactly like a visible one.
+func browserEgressTarget(toolName, raw string) egressTarget {
+	return urlEgressTarget(toolName, raw)
+}
+
+// browserCDPNavigateMethods are the allowlisted raw DevTools methods that carry
+// a URL the model chose. Every other method is rejected by the browser tool
+// unless it is on its own allowlist; only these need a network-guard target.
+var browserCDPNavigateMethods = map[string]bool{
+	"Page.navigate": true,
+}
+
+// browserCommandNavigateActions are the htrcli extension actions that navigate
+// to a URL in their options. The browser tool maps command actions to the same
+// set, so the guard and the tool cannot disagree about what navigates.
+var browserCommandNavigateActions = map[string]bool{
+	"fetch":    true,
+	"navigate": true,
+	"open":     true,
+	"openTab":  true,
+}
+
 // extractEgressTargets reports what a tool call would send off-host, or nil when
 // the call cannot egress at all. It is pure, so the scope rules are unit-testable
 // independently of the judge.
@@ -295,29 +319,54 @@ func extractEgressTargets(toolName string, args json.RawMessage) []egressTarget 
 		// Only navigate and open send a request to a URL the model chose. Other
 		// browser actions act on a page that is already loaded.
 		var p struct {
-			Action string `json:"action"`
-			URL    string `json:"url"`
+			Action  string          `json:"action"`
+			URL     string          `json:"url"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+			Command json.RawMessage `json:"command"`
 		}
 		if err := json.Unmarshal(args, &p); err != nil {
 			// intentionally not logged: the browser tool rejects arguments it cannot
 			// parse before any navigation, so there is no egress to guard here.
 			return nil
 		}
-		if p.Action != "navigate" && p.Action != "open" {
-			return nil
+		if p.Action == "navigate" || p.Action == "open" {
+			raw := strings.TrimSpace(p.URL)
+			if raw == "" {
+				return nil
+			}
+			return []egressTarget{browserEgressTarget(toolName, raw)}
 		}
-		raw := strings.TrimSpace(p.URL)
-		if raw == "" {
-			return nil
+		// The raw escape hatches can navigate too. cdp carries the URL in its
+		// method params; command carries an htrcli action JSON with the URL in
+		// options. Both are judged like an ordinary navigate.
+		if p.Action == "cdp" {
+			if !browserCDPNavigateMethods[p.Method] {
+				return nil
+			}
+			var params struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(p.Params, &params) != nil {
+				return nil
+			}
+			if raw := strings.TrimSpace(params.URL); raw != "" {
+				return []egressTarget{browserEgressTarget(toolName, raw)}
+			}
 		}
-		host := extractDomainFromURL(raw)
-		return []egressTarget{{
-			Tool:     toolName,
-			Kind:     egressKindURL,
-			Value:    raw,
-			Host:     host,
-			Loopback: host != "" && (isLocalhostDomain(host) || (isPrivateLANHost(host) && lanTargetIsPlain(raw))),
-		}}
+		if p.Action == "command" {
+			var cmd struct {
+				Action  string         `json:"action"`
+				Options map[string]any `json:"options"`
+			}
+			if json.Unmarshal(p.Command, &cmd) != nil || !browserCommandNavigateActions[cmd.Action] {
+				return nil
+			}
+			if raw, _ := cmd.Options["url"].(string); strings.TrimSpace(raw) != "" {
+				return []egressTarget{browserEgressTarget(toolName, strings.TrimSpace(raw))}
+			}
+		}
+		return nil
 	case "websearch":
 		var p struct {
 			Query string `json:"query"`

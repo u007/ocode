@@ -4542,7 +4542,7 @@ func (a *Agent) runToolCallWithContext(ctx context.Context, name string, args js
 				return "", errors.New(headlessElevationErrorText)
 			}
 			// Elevation asks, browser box starts and login-state asks are human-only: no judge may satisfy them.
-			if autoEnabled && !guardEscalated && !IsElevationRequest(req) && !IsBrowserBoxStartRequest(req) && !IsLoginStateRequest(req) {
+			if autoEnabled && !guardEscalated && !IsElevationRequest(req) && !IsBrowserBoxStartRequest(req) && !IsLoginStateRequest(req) && !IsBrowserEscapeHatchRequest(req) {
 				if IsHarmfulRequest(req) && !a.autoPermissionAllowsDestructive() {
 					a.emitDebug("PERMISSION", fmt.Sprintf("tier=auto_fallback_harmful tool=%s command=%s", name, req.Command))
 					// Fall through to human ask unless destructive auto-permission is enabled.
@@ -7450,6 +7450,11 @@ func (a *Agent) applyPermissionResponse(req PermissionRequest, resp PermissionRe
 	// answers allow-always anyway, such as the ACP bridge, gets a one-time allow: the
 	// tool-level allow it would install would cover every other browser action.
 	if IsBrowserBoxStartRequest(req) {
+		return
+	}
+	// A raw browser escape hatch is human-only for this call; an allow-always
+	// answer from a host must not install a blanket browser allow.
+	if IsBrowserEscapeHatchRequest(req) {
 		return
 	}
 	// A login-state ask has no rule to persist either (see AlwaysRuleChoiceAvailable).

@@ -94,7 +94,7 @@ func controlsOn(t *testing.T, nodes []any, refs *RefTable) ControlsPage {
 // spec names, and a non-interactive role (heading) is not a control at all.
 func TestControlsOperationsPerRole(t *testing.T) {
 	want := map[string][]string{
-		"button": {"click"}, "link": {"click"}, "tab": {"click"}, "menuitem": {"click"},
+		"button": {"click", "dblclick", "hover"}, "link": {"click", "dblclick", "hover"}, "tab": {"click"}, "menuitem": {"click"},
 		"menuitemcheckbox": {"click"}, "menuitemradio": {"click"}, "option": {"click"}, "treeitem": {"click"},
 		"textbox": {"click", "fill"}, "searchbox": {"click", "fill"}, "combobox": {"click", "fill"}, "spinbutton": {"click", "fill"},
 		"checkbox": {"check", "uncheck"}, "radio": {"check", "uncheck"}, "switch": {"check", "uncheck"},
@@ -365,7 +365,7 @@ func TestControlsPageMetadataAndSettledFlag(t *testing.T) {
 	if page.Settled {
 		t.Errorf("Settled = true, want false from the settle reply")
 	}
-	if len(page.Controls) != 1 || !slices.Equal(page.Controls[0].Operations, []string{"click"}) {
+	if len(page.Controls) != 1 || !slices.Equal(page.Controls[0].Operations, []string{"click", "dblclick", "hover"}) {
 		t.Errorf("controls = %+v", page.Controls)
 	}
 }

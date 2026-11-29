@@ -1721,8 +1721,122 @@ func (s htrSurface) UploadFiles(ctx context.Context, frame, target string, paths
 	return fmt.Sprintf("uploaded %d file(s) to %s: %s", len(files), target, strings.Join(names, ", ")), nil
 }
 
-// htrSurface must meet the tool's interface.
-var _ browserSurface = htrSurface{}
+// RawCDP is local-only; there is no fallback to the daemon.
+func (s htrSurface) RawCDP(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, errors.New("browser: action=cdp requires the local transport; use action=command here")
+}
+
+// RawCommand forwards an allowlisted htrcli action to the daemon unchanged. The
+// browser tool checks the action name before the JSON reaches this method.
+func (s htrSurface) RawCommand(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+	var cmd htrCommand
+	if err := json.Unmarshal(raw, &cmd); err != nil {
+		return nil, fmt.Errorf("invalid command JSON: %w", err)
+	}
+	res, err := s.command(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	return res.Data, nil
+}
+
+// Eval sends the expression through the daemon's eval action, which runs in the
+// page's main world.
+func (s htrSurface) Eval(ctx context.Context, expression string) (json.RawMessage, error) {
+	cmd := htrCommand{
+		Action:  "eval",
+		Value:   expression,
+		Options: map[string]any{"expression": expression},
+	}
+	res, err := s.command(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	return res.Data, nil
+}
+
+// TypedAction forwards one typed input primitive to the daemon. Targets carry
+// either an identity-backed ref or viewport coordinates; a drag's destination
+// travels in options, matching the browser tool's checked request.
+func (s htrSurface) TypedAction(ctx context.Context, req browserTypedRequest, refs *cdp.RefTable) (string, error) {
+	// The daemon names findAll in camelCase; every other typed action uses the
+	// same name the tool advertises.
+	action := req.Action
+	if action == "find_all" {
+		action = "findAll"
+	}
+	cmd := htrCommand{Action: action, Options: htrWithFrame(map[string]any{}, req.Frame)}
+	if req.X != nil && req.Y != nil {
+		x, y := float64(*req.X), float64(*req.Y)
+		cmd.Target = &htrTarget{X: &x, Y: &y}
+	} else if req.Target != "" {
+		ref, err := s.elementRef(ctx, req.Frame, refs, req.Target)
+		if err != nil {
+			return "", err
+		}
+		cmd.Target = &htrTarget{Ref: ref}
+	}
+	switch req.Action {
+	case "keydown", "keyup":
+		cmd.Options["key"] = req.Key
+	case "drag":
+		if req.DestX == nil || req.DestY == nil {
+			return "", errDragDestination
+		}
+		cmd.Options["x2"] = *req.DestX
+		cmd.Options["y2"] = *req.DestY
+	case "attr":
+		cmd.Options["attr"] = req.Attr
+	case "extract", "find_all", "collect":
+		cmd.Options["max"] = req.Max
+		if len(req.Options) > 0 {
+			var extra map[string]any
+			if err := json.Unmarshal(req.Options, &extra); err != nil {
+				return "", fmt.Errorf("browser: %s options: %w", req.Action, err)
+			}
+			for k, v := range extra {
+				cmd.Options[k] = v
+			}
+		}
+	case "dialog":
+		cmd.Options["accept"] = true
+		if len(req.Options) > 0 {
+			var extra map[string]any
+			if err := json.Unmarshal(req.Options, &extra); err != nil {
+				return "", fmt.Errorf("browser: dialog options: %w", err)
+			}
+			for k, v := range extra {
+				cmd.Options[k] = v
+			}
+		}
+	}
+	res, err := s.command(ctx, cmd)
+	if err != nil {
+		return "", err
+	}
+	return string(res.Data), nil
+}
+
+// htrSurface must meet the tool's interfaces.
+// PointerElement sends the daemon's own hover or dblclick action with an
+// identity-backed ref, so the element is re-verified before the gesture runs.
+func (s htrSurface) PointerElement(ctx context.Context, frame, target, kind string, refs *cdp.RefTable) (string, error) {
+	ref, err := s.elementRef(ctx, frame, refs, target)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.command(ctx, htrCommand{Action: kind, Target: &htrTarget{Ref: ref}, Options: htrWithFrame(nil, frame)}); err != nil {
+		return "", err
+	}
+	return kind + " " + target, nil
+}
+
+var (
+	_ browserSurface       = htrSurface{}
+	_ browserEscapeHatcher = htrSurface{}
+	_ browserPointer       = htrSurface{}
+	_ browserTyper         = htrSurface{}
+)
 
 // wireRemoteHTRSurfaces points the browser tool at the client's htrcli daemon on a
 // remote host. The decision is made once, at boot, so the tools array stays stable;

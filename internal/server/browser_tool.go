@@ -60,18 +60,59 @@ const (
 // browserActions is the static action enum. Sorted, so the schema is
 // deterministic (the tools array is part of the prompt cache).
 var browserActions = []string{
-	"back", "check", "click", "close", "console", "controls", "fill", "fill_form", "find", "forward",
-	"key", "navigate", "network", "open", "pick", "reload", "screenshot", "scroll",
-	"select", "snapshot", "tabs", "text", "type", "uncheck", "upload", "wait",
+	"attr", "back", "block", "cdp", "check", "clear", "click", "close", "collect", "command", "console", "context", "controls",
+	"dblclick", "dialog", "drag", "eval", "extract", "fill", "fill_form", "find", "find_all", "forward", "hover", "html",
+	"key", "keydown", "keyup", "mock", "mousedown", "mousemove", "mouseup", "navigate", "network", "open", "page", "pick",
+	"recordings", "reload", "screenshot", "scroll", "select", "snapshot", "tabs", "text", "trace", "type", "uncheck", "unmock",
+	"upload", "value", "wait",
+}
+
+// browserCDPAllowedMethods is the closed allowlist for action=cdp. A method
+// outside it is rejected with an explicit error: raw DevTools can navigate,
+// intercept traffic and reach other origins, so an unclassified method never
+// runs. Navigate methods additionally pass the ordinary URL netguard check.
+var browserCDPAllowedMethods = map[string]bool{
+	"DOM.getDocument": true, "DOM.querySelector": true, "DOM.querySelectorAll": true,
+	"Emulation.setDeviceMetricsOverride": true, "Emulation.setEmulatedMedia": true,
+	"Input.dispatchKeyEvent": true, "Input.dispatchMouseEvent": true, "Input.insertText": true,
+	"Page.captureScreenshot": true, "Page.getLayoutMetrics": true, "Page.navigate": true,
+	"Page.printToPDF": true, "Page.reload": true,
+	// Runtime.evaluate and Runtime.callFunctionOn can navigate via location=
+	// or fetch() from a script. Their URL cannot be read from the params, so
+	// the human-only ask is their only gate; never add them to the URL allowlist.
+	"Runtime.callFunctionOn": true, "Runtime.evaluate": true,
+}
+
+// browserCDPNavigateMethods are the allowlisted raw DevTools methods that carry
+// a URL. Only these get the URL refusal before the call runs.
+var browserCDPNavigateMethods = map[string]bool{
+	"Page.navigate": true,
+}
+
+// browserCommandActions is the closed set of htrcli action names action=command
+// accepts. Unmapped actions are refused before the JSON reaches the daemon.
+var browserCommandActions = map[string]bool{
+	"attr": true, "back": true, "block": true, "check": true, "clear": true,
+	"click": true, "closeTab": true, "collect": true, "console": true,
+	"context": true, "dblclick": true, "dialog": true, "drag": true,
+	"eval": true, "extract": true, "fetch": true, "fill": true, "find": true,
+	"findAll": true, "forward": true, "html": true, "hover": true,
+	"keydown": true, "keyup": true, "mousedown": true, "mousemove": true,
+	"mouseup": true, "navigate": true, "network": true, "networkCapture": true, "open": true,
+	"openTab": true, "page": true, "press": true, "printpdf": true,
+	"record": true, "recordings": true, "reload": true, "screenshot": true,
+	"scroll": true, "select": true, "snapshot": true, "text": true,
+	"trace": true, "type": true, "unblock": true, "uncheck": true,
+	"unmock": true, "value": true, "wait": true,
 }
 
 // browserTargetActions take target: an @eN ref or a selector. browserTargetRequired
 // is the subset that cannot run without one. browserFrameActions take frame, a
 // same-origin iframe selector (empty means the top document).
 var (
-	browserTargetActions  = []string{"check", "click", "fill", "find", "pick", "select", "type", "uncheck", "upload", "wait"}
-	browserTargetRequired = []string{"check", "fill", "find", "pick", "select", "uncheck", "upload"}
-	browserFrameActions   = []string{"check", "click", "fill", "fill_form", "find", "pick", "select", "snapshot", "type", "uncheck", "upload", "wait"}
+	browserTargetActions  = []string{"attr", "check", "click", "clear", "collect", "dblclick", "extract", "fill", "find", "find_all", "hover", "html", "pick", "select", "type", "uncheck", "upload", "value", "wait"}
+	browserTargetRequired = []string{"attr", "check", "clear", "collect", "dblclick", "extract", "fill", "find", "find_all", "hover", "html", "pick", "select", "uncheck", "upload", "value"}
+	browserFrameActions   = []string{"attr", "check", "click", "clear", "collect", "dblclick", "extract", "fill", "fill_form", "find", "find_all", "hover", "html", "pick", "select", "snapshot", "type", "uncheck", "upload", "value", "wait"}
 )
 
 // browserSurface is the slice of cdp.Target the tool drives. *cdp.Target
@@ -142,6 +183,24 @@ type browserNetworkNoter interface {
 	NetworkNote() string
 }
 
+// browserEscapeHatcher is the optional raw-power capability of a surface. It is
+// implemented by both real surfaces, each declaring what it cannot do: cdp is
+// local-only, command is HTR-only. A missing capability is an explicit error,
+// never a fallback to the other transport. Every call through this interface is
+// human-only at the permission layer and guarded on the way back to the model.
+type browserEscapeHatcher interface {
+	RawCDP(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error)
+	RawCommand(ctx context.Context, cmd json.RawMessage) (json.RawMessage, error)
+	Eval(ctx context.Context, expression string) (json.RawMessage, error)
+}
+
+// browserPointer is the optional capability for a trusted double-click or hover
+// on a named element. Both real surfaces implement it; a fake that does not gets
+// an explicit error rather than a silent no-op.
+type browserPointer interface {
+	PointerElement(ctx context.Context, frame, target, kind string, refs *cdp.RefTable) (string, error)
+}
+
 // browserStrip is the slice of the browser tab store the tool uses: it reads a
 // project's state, and writes one project back. *browsertabs.Store satisfies
 // it; stripPublisher adds the strip-changed event to each write.
@@ -194,6 +253,17 @@ type browserArgs struct {
 	Backend string `json:"backend"`
 	// Retain asks action=start for a retained box (see browserRetainRule). Other actions refuse it.
 	Retain bool `json:"retain"`
+	// Command is the raw htrcli action JSON for action=command.
+	Command json.RawMessage `json:"command"`
+	// Method and Params are the raw DevTools call for action=cdp.
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	// Expression is the JavaScript run by action=eval.
+	Expression string `json:"expression"`
+	// Options carries action-specific JSON for the typed htrcli-parity actions.
+	Options json.RawMessage `json:"options"`
+	// Attr names the attribute read by action=attr.
+	Attr string `json:"attr"`
 }
 
 // browserTool is one agent's browser tool, bound to a project. Each agent owns
@@ -255,8 +325,9 @@ func (b *browserTool) ForAgent(agentName string) tool.Tool {
 var browserReadOnlyAgents = map[string]bool{"explore": true, "context": true}
 
 var browserReadOnlyActions = map[string]bool{
-	"tabs": true, "snapshot": true, "find": true, "text": true, "console": true,
-	"controls": true, "network": true, "screenshot": true, "wait": true, "scroll": true,
+	"attr": true, "console": true, "controls": true, "find": true, "find_all": true,
+	"html": true, "network": true, "page": true, "screenshot": true, "scroll": true,
+	"snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
 }
 
 // Refusal refuses an action this instance's agent type may not run. It is empty
@@ -436,6 +507,26 @@ func browserBaseDefinition() map[string]interface{} {
 					"type":        "string",
 					"description": "http or https URL (action=navigate, or optional for action=open).",
 				},
+				"command": map[string]interface{}{
+					"type":        "object",
+					"description": "Raw htrcli action JSON for action=command, e.g. {\"action\":\"click\",\"target\":{\"selector\":\"#btn\"}}. Only an allowlisted action runs; the extension transport only.",
+				},
+				"method": map[string]interface{}{
+					"type":        "string",
+					"description": "Allowlisted DevTools method for action=cdp, e.g. Page.getLayoutMetrics. The local transport only.",
+				},
+				"params": map[string]interface{}{
+					"type":        "object",
+					"description": "Raw params object for action=cdp.",
+				},
+				"expression": map[string]interface{}{
+					"type":        "string",
+					"description": "JavaScript expression to run in the page main world (action=eval). Its result is untrusted web content.",
+				},
+				"options": map[string]interface{}{
+					"type":        "object",
+					"description": "Action-specific JSON. drag: {\"x2\":300,\"y2\":400} for the destination, with x and y as the source. mouse actions may put x and y here instead of at the top level.",
+				},
 			},
 			"required": []string{"action"},
 		},
@@ -476,6 +567,39 @@ func (b *browserTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (str
 	backend, err := b.backendFor(p.Backend)
 	if err != nil {
 		return "", err
+	}
+	// Raw escape hatches can navigate too, so their URL passes the same refusal
+	// as a visible navigate before any tab is attached.
+	if p.Action == "cdp" && browserCDPNavigateMethods[p.Method] {
+		var params struct {
+			URL string `json:"url"`
+		}
+		if len(p.Params) > 0 {
+			if err := json.Unmarshal(p.Params, &params); err != nil {
+				return "", fmt.Errorf("browser: cdp params: %w", err)
+			}
+		}
+		if params.URL != "" {
+			if err := checkURLFor(backend, params.URL); err != nil {
+				return "", err
+			}
+		}
+	}
+	if p.Action == "command" && browserCommandNavigateActionsMap[rawCommandAction(p.Command)] {
+		var cmd struct {
+			Options map[string]any `json:"options"`
+		}
+		if err := json.Unmarshal(p.Command, &cmd); err != nil {
+			return "", fmt.Errorf("browser: command JSON: %w", err)
+		}
+		raw, _ := cmd.Options["url"].(string)
+		if strings.TrimSpace(raw) == "" {
+			// A navigation we cannot see is a navigation we cannot guard.
+			return "", fmt.Errorf("browser: command action %s needs options.url so the address can be checked", rawCommandAction(p.Command))
+		}
+		if err := checkURLFor(backend, raw); err != nil {
+			return "", err
+		}
 	}
 	if p.Retain && backend != browserBackendUpstash {
 		return "", fmt.Errorf("%s, not with backend=%s", browserRetainRule, backend)
@@ -603,6 +727,12 @@ func (b *browserTool) perform(actCtx context.Context, tabID string, surf browser
 			return b.clickElement(actCtx, tabID, surf, p)
 		}
 		return b.click(actCtx, tabID, surf, p)
+	case "dblclick", "hover":
+		return b.pointerElement(actCtx, tabID, surf, p)
+	case "clear", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "drag",
+		"attr", "html", "value", "page", "find_all", "collect", "extract",
+		"dialog", "mock", "block", "unmock", "recordings", "context", "trace":
+		return b.typedAction(actCtx, tabID, surf, p)
 	case "type":
 		if p.Target != "" {
 			return b.typeIntoElement(actCtx, tabID, surf, p)
@@ -636,6 +766,12 @@ func (b *browserTool) perform(actCtx context.Context, tabID string, surf browser
 		return b.loadAction(actCtx, surf, fmt.Sprintf("%s on tab %s", p.Action, tabID), "", p.Action == "reload", wrap, func() error {
 			return b.historyAction(actCtx, surf, p.Action)
 		})
+	case "cdp":
+		return b.rawCDP(actCtx, tabID, surf, p)
+	case "command":
+		return b.rawCommand(actCtx, tabID, surf, p)
+	case "eval":
+		return b.eval(actCtx, tabID, surf, p)
 	}
 	// Unreachable: the action was checked against browserActions above.
 	return "", fmt.Errorf("browser: unhandled action %q", p.Action)
@@ -714,6 +850,85 @@ func (b *browserTool) awaitThenText(ctx context.Context, tabID string, surf brow
 	return action + "\n" + line + "\n" + shot, nil
 }
 
+// browserCommandNavigateActionsMap is the subset of command actions that
+// carry a URL in options and must pass the URL refusal and netguard.
+var browserCommandNavigateActionsMap = map[string]bool{
+	"fetch": true, "navigate": true, "open": true, "openTab": true,
+}
+
+func rawCommandAction(raw json.RawMessage) string {
+	var cmd struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(raw, &cmd) != nil {
+		return ""
+	}
+	return cmd.Action
+}
+
+// escapeSurface resolves the raw-power capability. A surface that lacks it is
+// an explicit error, not a fallback to another transport.
+func (b *browserTool) escapeSurface(surf browserSurface) (browserEscapeHatcher, error) {
+	h, ok := surf.(browserEscapeHatcher)
+	if !ok {
+		return nil, errors.New("browser: raw actions are not supported by this surface")
+	}
+	return h, nil
+}
+
+func (b *browserTool) pointerElement(ctx context.Context, tabID string, surf browserSurface, p browserArgs) (string, error) {
+	pointer, ok := surf.(browserPointer)
+	if !ok {
+		return "", fmt.Errorf("browser: action=%s is not supported by this surface", p.Action)
+	}
+	b.dropShot()
+	refs := b.refsFor(p.Backend, tabID)
+	out, err := pointer.PointerElement(ctx, p.Frame, p.Target, p.Action, refs)
+	if err != nil {
+		return "", fmt.Errorf("browser: %s on tab %s: %w", p.Action, tabID, err)
+	}
+	return fmt.Sprintf("%s on tab %s: %s", p.Action, tabID, out), nil
+}
+
+func (b *browserTool) rawCDP(ctx context.Context, tabID string, surf browserSurface, p browserArgs) (string, error) {
+	h, err := b.escapeSurface(surf)
+	if err != nil {
+		return "", err
+	}
+	b.dropShot()
+	out, err := h.RawCDP(ctx, p.Method, p.Params)
+	if err != nil {
+		return "", fmt.Errorf("browser: cdp %s on tab %s: %w", p.Method, tabID, err)
+	}
+	return fmt.Sprintf("cdp %s on tab %s: %s", p.Method, tabID, out), nil
+}
+
+func (b *browserTool) rawCommand(ctx context.Context, tabID string, surf browserSurface, p browserArgs) (string, error) {
+	h, err := b.escapeSurface(surf)
+	if err != nil {
+		return "", err
+	}
+	b.dropShot()
+	out, err := h.RawCommand(ctx, p.Command)
+	if err != nil {
+		return "", fmt.Errorf("browser: command on tab %s: %w", tabID, err)
+	}
+	return fmt.Sprintf("command on tab %s: %s", tabID, out), nil
+}
+
+func (b *browserTool) eval(ctx context.Context, tabID string, surf browserSurface, p browserArgs) (string, error) {
+	h, err := b.escapeSurface(surf)
+	if err != nil {
+		return "", err
+	}
+	b.dropShot()
+	out, err := h.Eval(ctx, p.Expression)
+	if err != nil {
+		return "", fmt.Errorf("browser: eval on tab %s: %w", tabID, err)
+	}
+	return fmt.Sprintf("eval %q on tab %s: %s", p.Expression, tabID, out), nil
+}
+
 // checkShape refuses argument combinations the action cannot use, before any
 // state is read or any Chrome call is made. Coordinate and text arguments that
 // predate the element actions keep their old lenient handling.
@@ -775,6 +990,57 @@ func (p browserArgs) checkShape() error {
 		}
 		if p.Timeout != nil && (*p.Timeout < 1 || *p.Timeout > browserWaitMaxSeconds) {
 			return fmt.Errorf("browser: wait timeout must be 1 to %d seconds, got %d", browserWaitMaxSeconds, *p.Timeout)
+		}
+	case "cdp":
+		if !browserCDPAllowedMethods[p.Method] {
+			return fmt.Errorf("browser: cdp method %q is not allowlisted", p.Method)
+		}
+		if len(p.Params) > 0 && !json.Valid(p.Params) {
+			return errors.New("browser: cdp params is not valid JSON")
+		}
+	case "command":
+		var cmd struct {
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(p.Command, &cmd); err != nil || cmd.Action == "" {
+			return errors.New("browser: command needs a JSON object with an action")
+		}
+		if !browserCommandActions[cmd.Action] {
+			return fmt.Errorf("browser: command action %q is not allowlisted", cmd.Action)
+		}
+	case "eval":
+		if strings.TrimSpace(p.Expression) == "" {
+			return errors.New("browser: eval needs expression: the JavaScript to run")
+		}
+	case "keydown", "keyup":
+		if p.Key == "" {
+			return fmt.Errorf("browser: %s needs key: a named key from the key list", p.Action)
+		}
+	case "mousedown", "mouseup", "mousemove":
+		if !p.hasMouseCoords() {
+			return fmt.Errorf("browser: %s needs x and y in viewport pixels, at the top level or in options", p.Action)
+		}
+	case "attr":
+		if p.Attr == "" {
+			return errors.New("browser: attr needs attr: the attribute name to read")
+		}
+	case "extract":
+		var opts struct {
+			Fields []string `json:"fields"`
+		}
+		if len(p.Options) == 0 || json.Unmarshal(p.Options, &opts) != nil || len(opts.Fields) == 0 {
+			return errors.New("browser: extract needs options.fields: the selectors to read from each match")
+		}
+	case "drag":
+		if !p.hasMouseCoords() {
+			return errors.New("browser: drag needs x and y: the source coordinates")
+		}
+		var dest struct {
+			X *int `json:"x2"`
+			Y *int `json:"y2"`
+		}
+		if json.Unmarshal(p.Options, &dest) != nil || dest.X == nil || dest.Y == nil {
+			return errDragDestination
 		}
 	}
 	return nil

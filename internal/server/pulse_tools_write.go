@@ -511,6 +511,11 @@ func (h *Handler) pulsePermissionResolveTool(raw json.RawMessage) (string, error
 			if perm.RequestID == args.RequestID && args.Decision != PermDecisionDeny && agent.IsBrowserBoxStartRequest(agent.PermissionRequest{ToolName: perm.Tool, Rule: perm.Rule}) {
 				return "", fmt.Errorf("box start ask %s must be approved by the user in that session; the Pulse assistant cannot approve it", args.RequestID)
 			}
+			// eval, cdp and command are human-only raw escapes; Pulse may deny but
+			// never approve one on the user's behalf.
+			if perm.RequestID == args.RequestID && args.Decision != PermDecisionDeny && agent.IsBrowserEscapeHatchRequest(agent.PermissionRequest{ToolName: perm.Tool, Rule: perm.Rule}) {
+				return "", fmt.Errorf("browser escape hatch ask %s must be approved by the user in that session; the Pulse assistant cannot approve it", args.RequestID)
+			}
 			// A login-state access hands a saved browser identity to a box. Like a box
 			// start it is human-only: the Pulse assistant may deny it, never approve it.
 			if perm.RequestID == args.RequestID && args.Decision != PermDecisionDeny && agent.IsLoginStateRequest(agent.PermissionRequest{ToolName: perm.Tool, Rule: perm.Rule}) {

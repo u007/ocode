@@ -2,6 +2,9 @@
 
 ## 2026-11-29
 
+* **Update**: Updated guarded action count 13->20 to include attr, collect, extract, find_all, html, page, value ([concepts/inbound-content-guardrail.md](/concepts/inbound-content-guardrail.md))
+* **Update**: Completed htrcli parity: added attr/find_all/html/page/value (observe), collect/extract/dialog/mock/block/unmock/recordings/context/trace (escape hatches); updated permission/guard/egress/hardening notes; fixed stale not-implemented list ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))
+* **Update**: URL recheck ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
 * **Update**: Corrected browser_run.go line anchor from :467 to :466 for the follow-up readControls call ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
 * **Update**: Re-derived browser_run.go line anchors against current source: browserRunTool 255->259, bindBrowserRun 388->392, browserRunFieldDescription 899->927, browserRunRedactedControls 911->939, per-call asker 536->544, content guard 559->567, browserRunNavURL 680->638, execute 420->419, unexpectedNavigation 688->646. Constants and readControls (467) verified unchanged. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
 * **Update**: Added 'Unexpected navigation during a step' section: page URL comparison (fragment stripped) stops a run as error on navigation outside a link click; hover, dblclick and form-submit buttons are included; accepted known limit. Anchors verified against browser_run.go. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))

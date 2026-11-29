@@ -2133,3 +2133,10 @@ func TestBrowserTool_LocationReadFailureKeepsHistoryAction(t *testing.T) {
 		t.Fatalf("back did not reach the surface: %v", got)
 	}
 }
+
+// TypedAction lets the fake surface serve the typed actions the same way the
+// real surfaces do, so read-only policy tests exercise the full dispatch path.
+func (f *fakeSurface) TypedAction(ctx context.Context, req browserTypedRequest, refs *cdp.RefTable) (string, error) {
+	f.record(req.Action)
+	return req.Action + " ok", nil
+}

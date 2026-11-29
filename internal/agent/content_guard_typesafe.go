@@ -282,15 +282,25 @@ func (a *Agent) contentGuardApplies(toolName, toolArgs string) bool {
 // Tab management (open, close, activate, navigate) is not guarded: those results
 // are host status with no page text.
 var browserGuardedOutputs = map[string]string{
+	"attr":      "browser attribute result",
+	"cdp":       "browser cdp result",
+	"command":   "browser command result",
+	"eval":      "browser eval result",
+	"collect":   "browser collect results",
 	"console":   "browser console",
 	"controls":  "browser controls index",
+	"extract":   "browser extract results",
 	"fill_form": "browser fill_form report",
 	"find":      "browser find results",
+	"find_all":  "browser findAll results",
+	"html":      "browser html result",
 	"network":   "browser network log",
+	"page":      "browser page info",
 	"pick":      "browser pick result",
 	"select":    "browser select result",
 	"snapshot":  "browser snapshot",
 	"tabs":      "browser tabs list",
+	"value":     "browser value result",
 	"text":      "browser page text",
 }
 

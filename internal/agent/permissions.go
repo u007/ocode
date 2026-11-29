@@ -1944,6 +1944,11 @@ func AlwaysRuleChoiceAvailable(req PermissionRequest) bool {
 	if IsBrowserBoxStartRequest(req) {
 		return false
 	}
+	// A raw browser escape hatch runs page code or raw DevTools methods. One
+	// approval must never persist as a tool-level allow for every browser action.
+	if IsBrowserEscapeHatchRequest(req) {
+		return false
+	}
 	// A login-state ask is one approval of one path: a persisted rule would reopen
 	// the directory's other files for every later call.
 	if IsLoginStateRequest(req) {
@@ -2016,6 +2021,9 @@ func AlwaysToolChoiceAvailable(req PermissionRequest) bool {
 		return false
 	}
 	if IsBrowserBoxStartRequest(req) {
+		return false
+	}
+	if IsBrowserEscapeHatchRequest(req) {
 		return false
 	}
 	if IsLoginStateRequest(req) {
@@ -2636,6 +2644,17 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		// browserURLRefusal already ran at the top of Decide, so a refused
 		// scheme or metadata address never reaches this allow. An explicit
 		// tools.browser deny still wins over the host list.
+		// eval, cdp and command run arbitrary page code or raw DevTools methods.
+		// No host list, allow rule or auto-judge may satisfy them: they always
+		// reach a human, and a tools.browser deny is a hard deny.
+		if browserEscapeHatchActions[params.Action] {
+			if level == PermissionDeny {
+				return PermissionDecision{Level: PermissionDeny, HardDeny: true, DenyReason: "permissions.tools.browser = deny"}
+			}
+			return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
+				ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: BrowserEscapeHatchRule, Command: browserAction(pm, args),
+			}}
+		}
 		if (params.Action == "navigate" || params.Action == "open") && level != PermissionDeny {
 			if host := extractDomainFromURL(params.URL); host != "" && pm.URLAllowed(params.URL) {
 				pm.emitDebug("perm", fmt.Sprintf("Decide ALLOW (browser allowed url): action=%s host=%s", params.Action, host))
@@ -7481,9 +7500,18 @@ func bashCommand(args json.RawMessage) string {
 // Scroll is included on purpose: it only moves the viewport and changes no page
 // state or request. Typed text is never echoed into the permission dialog.
 var browserObserveActions = map[string]bool{
-	"tabs": true, "screenshot": true, "text": true, "scroll": true,
-	"snapshot": true, "find": true, "wait": true, "console": true, "network": true,
-	"controls": true,
+	"attr": true, "controls": true, "console": true, "find": true, "find_all": true,
+	"html": true, "network": true, "page": true, "screenshot": true, "scroll": true,
+	"snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
+}
+
+// browserEscapeHatchActions are the browser tool actions that can run arbitrary
+// page code or raw DevTools methods. They are always human-only: no allow rule,
+// host list or auto-permission judge may satisfy them.
+var browserEscapeHatchActions = map[string]bool{
+	"block": true, "cdp": true, "collect": true, "command": true, "context": true,
+	"dialog": true, "eval": true, "extract": true, "mock": true, "recordings": true,
+	"trace": true, "unmock": true,
 }
 
 // browserURLRefusal denies a browser navigate or open whose URL is refused
@@ -8378,6 +8406,16 @@ func (pm *PermissionManager) browserBoxLoginStateName() string {
 // IsBrowserBoxStartRequest reports whether req is the box start ask.
 func IsBrowserBoxStartRequest(req PermissionRequest) bool {
 	return req.ToolName == "browser" && req.Rule == BrowserBoxStartRule
+}
+
+// BrowserEscapeHatchRule is the human-only ask category for the browser tool's
+// eval, cdp and command actions. They can run arbitrary page code or raw DevTools
+// methods, so no allow rule, host list or auto-permission judge may satisfy them.
+const BrowserEscapeHatchRule = "browser.escape_hatch"
+
+// IsBrowserEscapeHatchRequest reports whether req is a raw browser escape hatch.
+func IsBrowserEscapeHatchRequest(req PermissionRequest) bool {
+	return req.ToolName == "browser" && req.Rule == BrowserEscapeHatchRule
 }
 
 // IsLoginStateRequest reports whether req is an ask for a browser login-state

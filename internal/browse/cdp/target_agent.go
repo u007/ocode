@@ -177,3 +177,24 @@ func (t *Target) ReadyState(ctx context.Context) (string, error) {
 	}
 	return res.Result.Value, nil
 }
+
+// RawCDP sends one DevTools Protocol method with the caller's raw params. It is
+// the escape hatch behind the browser tool's action=cdp; each call is stateless,
+// so session-scoped state set by one method lasts only as long as Chrome keeps
+// it (the same rule htrcli's `cdp` command documents).
+func (t *Target) RawCDP(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	if method == "" {
+		return nil, errors.New("cdp: method is required")
+	}
+	if len(params) == 0 {
+		params = json.RawMessage("{}")
+	}
+	if !json.Valid(params) {
+		return nil, errors.New("cdp: params is not valid JSON")
+	}
+	var result json.RawMessage
+	if err := t.conn.Call(ctx, t.sessionID, method, params, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

@@ -62,10 +62,10 @@ var navigatedAwayMessages = []string{
 // controlOperations maps an accessibility role to the operations a control with
 // that role offers. Each list is sorted, and a disabled control offers none.
 var controlOperations = map[string][]string{
-	"button":           {"click"},
+	"button":           {"click", "dblclick", "hover"},
 	"checkbox":         {"check", "uncheck"},
 	"combobox":         {"click", "fill"},
-	"link":             {"click"},
+	"link":             {"click", "dblclick", "hover"},
 	"menuitem":         {"click"},
 	"menuitemcheckbox": {"click"},
 	"menuitemradio":    {"click"},

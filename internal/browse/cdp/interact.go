@@ -605,3 +605,56 @@ func elementKind(p elementProbe) (string, error) {
 		return "", fmt.Errorf("unsupported element <%s> (expected input, textarea, select or a combobox)", p.Tag)
 	}
 }
+
+// PointerElement hovers or double-clicks the element target names. It shares
+// ClickElement's resolution, actionable wait and hit test, then uses real CDP
+// mouse events so page handlers see a trusted pointer gesture rather than a
+// synthetic DOM event. kind is "hover" or "dblclick".
+func (t *Target) PointerElement(ctx context.Context, frame, target, kind string, refs *RefTable) (string, error) {
+	el, err := t.resolveInteract(ctx, frame, target, refs)
+	if err != nil {
+		return "", err
+	}
+	if err := t.awaitActionable(ctx, el); err != nil {
+		return "", fmt.Errorf("%s %w", kind, err)
+	}
+	x, y, err := t.refCenter(ctx, el.backendID)
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", kind, clipText(target, interactTextMax), err)
+	}
+	hx, hy := x, y
+	if frame != "" {
+		ox, oy, err := t.frameOrigin(ctx, frame)
+		if err != nil {
+			return "", fmt.Errorf("%s %s: %w", kind, clipText(target, interactTextMax), err)
+		}
+		hx, hy = x-ox, y-oy
+	}
+	raw, err := t.runScopedIn(ctx, el.contextID, hitAtFn, el.path, hx, hy)
+	if err != nil {
+		return "", err
+	}
+	var hit bool
+	if err := json.Unmarshal(raw, &hit); err != nil {
+		return "", fmt.Errorf("decoding hit test: %w", err)
+	}
+	if !hit {
+		return "", fmt.Errorf("%s %s: another element covers the point; refusing to act on the wrong element", kind, clipText(target, interactTextMax))
+	}
+	switch kind {
+	case "hover":
+		if err := t.Mouse(ctx, MouseEvent{Kind: "move", X: x, Y: y, Button: "none"}); err != nil {
+			return "", fmt.Errorf("hover %s: %w", clipText(target, interactTextMax), err)
+		}
+		return "hovered " + clipText(target, interactTextMax), nil
+	case "dblclick":
+		if err := t.Mouse(ctx, MouseEvent{Kind: "down", X: x, Y: y, Button: "left", Buttons: 1, ClickCount: 2}); err != nil {
+			return "", fmt.Errorf("dblclick %s: %w", clipText(target, interactTextMax), err)
+		}
+		if err := t.Mouse(ctx, MouseEvent{Kind: "up", X: x, Y: y, Button: "left", ClickCount: 2}); err != nil {
+			return "", fmt.Errorf("dblclick %s: %w", clipText(target, interactTextMax), err)
+		}
+		return "double-clicked " + clipText(target, interactTextMax), nil
+	}
+	return "", fmt.Errorf("unknown pointer kind %q", kind)
+}

@@ -10,13 +10,13 @@ import (
 // browserMutatingActions are the actions that can change a page, send a request
 // or read a local file. The read-only agent types are refused every one of them.
 var browserMutatingActions = []string{
-	"back", "check", "click", "close", "fill", "fill_form", "forward", "key",
-	"navigate", "open", "pick", "reload", "select", "type", "uncheck", "upload",
+	"back", "block", "cdp", "check", "click", "clear", "close", "collect", "command", "context", "dblclick", "dialog", "drag", "eval", "extract", "fill", "fill_form", "forward", "hover", "key",
+	"keydown", "keyup", "mock", "mousedown", "mouseup", "mousemove", "navigate", "open", "pick", "recordings", "reload", "select", "trace", "type", "uncheck", "unmock", "upload",
 }
 
 // browserReadActionNames are the actions the read-only agent types keep.
 var browserReadActionNames = []string{
-	"console", "controls", "find", "network", "screenshot", "scroll", "snapshot", "tabs", "text", "wait",
+	"attr", "console", "controls", "find", "find_all", "html", "network", "page", "screenshot", "scroll", "snapshot", "tabs", "text", "value", "wait",
 }
 
 // readOnlyAgentTypes are the subagent types the browser tool refuses mutations for.
@@ -73,15 +73,20 @@ func TestBrowserRefusal_ReadOnlyAgentsRefuseEveryMutatingAction(t *testing.T) {
 // still runs for explore and context.
 func TestBrowserRefusal_ReadOnlyAgentsKeepEveryReadAction(t *testing.T) {
 	args := map[string]string{
+		"attr":       `{"action":"attr","target":"#q","attr":"title"}`,
 		"console":    `{"action":"console"}`,
 		"controls":   `{"action":"controls"}`,
 		"find":       `{"action":"find","target":"button"}`,
+		"find_all":   `{"action":"find_all","target":"button"}`,
+		"html":       `{"action":"html","target":"#q"}`,
 		"network":    `{"action":"network"}`,
+		"page":       `{"action":"page"}`,
 		"screenshot": `{"action":"screenshot"}`,
 		"scroll":     `{"action":"scroll","direction":"down"}`,
 		"snapshot":   `{"action":"snapshot"}`,
 		"tabs":       `{"action":"tabs"}`,
 		"text":       `{"action":"text"}`,
+		"value":      `{"action":"value","target":"#q"}`,
 		"wait":       `{"action":"wait","text":"Done"}`,
 	}
 	for _, agentName := range readOnlyAgentTypes {
