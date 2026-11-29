@@ -1234,6 +1234,155 @@ func TestNetworkRowMarksProxyBlockedResponses(t *testing.T) {
 	}
 }
 
+// TestNetworkRowMarksBlockedResponseInNormalOrder pins that the ordinary
+// response-before-finish sequence still emits one complete row.
+func TestNetworkRowMarksBlockedResponseInNormalOrder(t *testing.T) {
+	stub := newStubChrome()
+	defer stub.Close()
+	m := newTestManager(t, stub, nil, nil)
+	defer m.Close(context.Background())
+
+	sink := &testSink{}
+	tgt, err := m.Attach(context.Background(), "tab:blk-normal", sink)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	chReq := make(chan json.RawMessage)
+	chResp := make(chan json.RawMessage)
+	chFinished := make(chan json.RawMessage)
+	go tgt.handleRequestWillBeSent(chReq)
+	go tgt.handleResponseReceived(chResp)
+	go tgt.handleLoadingFinished(chFinished)
+
+	chReq <- json.RawMessage(`{"requestId":"R2","request":{"url":"http://10.0.0.1/","method":"GET"}}`)
+	time.Sleep(50 * time.Millisecond)
+	chResp <- json.RawMessage(`{"requestId":"R2","type":"Fetch","response":{"url":"http://10.0.0.1/","status":403,"headers":{"X-Ocode-Blocked":"private address"}}}`)
+	time.Sleep(50 * time.Millisecond)
+	chFinished <- json.RawMessage(`{"requestId":"R2","encodedDataLength":0}`)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var count int
+		for _, n := range sink.getNetworks() {
+			if n.RequestID == "R2" {
+				count++
+				if n.Status != 403 || n.Blocked != "private address" {
+					t.Fatalf("row = %+v, want status 403 blocked private address", n)
+				}
+			}
+		}
+		if count == 1 {
+			return
+		}
+		if count > 1 {
+			t.Fatalf("emitted %d rows for R2, want one", count)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no network row for R2; rows=%+v", sink.getNetworks())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestNetworkRowEmittedOnceWhenResponseEventIsLost pins the bounded fallback:
+// a finished request whose response event was dropped still emits one row.
+func TestNetworkRowEmittedOnceWhenResponseEventIsLost(t *testing.T) {
+	oldWait := networkResponseJoinWait
+	networkResponseJoinWait = 20 * time.Millisecond
+	defer func() { networkResponseJoinWait = oldWait }()
+
+	stub := newStubChrome()
+	defer stub.Close()
+	m := newTestManager(t, stub, nil, nil)
+	defer m.Close(context.Background())
+
+	sink := &testSink{}
+	tgt, err := m.Attach(context.Background(), "tab:blk-lost", sink)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	chReq := make(chan json.RawMessage)
+	chFinished := make(chan json.RawMessage)
+	go tgt.handleRequestWillBeSent(chReq)
+	go tgt.handleLoadingFinished(chFinished)
+
+	chReq <- json.RawMessage(`{"requestId":"R3","request":{"url":"http://10.0.0.1/","method":"GET"}}`)
+	time.Sleep(50 * time.Millisecond)
+	chFinished <- json.RawMessage(`{"requestId":"R3","encodedDataLength":0}`)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		count := 0
+		for _, n := range sink.getNetworks() {
+			if n.RequestID == "R3" {
+				count++
+			}
+		}
+		if count == 1 {
+			return
+		}
+		if count > 1 {
+			t.Fatalf("emitted %d rows for R3, want one", count)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no network row for R3 after the fallback; rows=%+v", sink.getNetworks())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestNetworkRowMarksBlockedResponseWhenLoadingFinishesFirst pins the ordering
+// bug that made the full-package test flaky: Network.loadingFinished can be
+// handled before Network.responseReceived, and the terminal handler must not
+// emit a status-0 row and drop the pending request before the 403 arrives.
+func TestNetworkRowMarksBlockedResponseWhenLoadingFinishesFirst(t *testing.T) {
+	stub := newStubChrome()
+	defer stub.Close()
+	m := newTestManager(t, stub, nil, nil)
+	defer m.Close(context.Background())
+
+	sink := &testSink{}
+	tgt, err := m.Attach(context.Background(), "tab:blk-order", sink)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+
+	chReq := make(chan json.RawMessage)
+	chResp := make(chan json.RawMessage)
+	chFinished := make(chan json.RawMessage)
+	go tgt.handleRequestWillBeSent(chReq)
+	go tgt.handleResponseReceived(chResp)
+	go tgt.handleLoadingFinished(chFinished)
+
+	chReq <- json.RawMessage(`{"requestId":"R1","request":{"url":"http://10.0.0.1/","method":"GET"}}`)
+	time.Sleep(50 * time.Millisecond)
+	chFinished <- json.RawMessage(`{"requestId":"R1","encodedDataLength":0}`)
+	time.Sleep(50 * time.Millisecond)
+	chResp <- json.RawMessage(`{"requestId":"R1","type":"Fetch","response":{"url":"http://10.0.0.1/","status":403,"headers":{"X-Ocode-Blocked":"private address"}}}`)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		var got *NetworkEvent
+		for _, n := range sink.getNetworks() {
+			if n.URL == "http://10.0.0.1/" && n.Status == 403 {
+				nn := n
+				got = &nn
+				break
+			}
+		}
+		if got != nil {
+			if got.Blocked != "private address" {
+				t.Fatalf("Blocked = %q, want %q", got.Blocked, "private address")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no 403 network row after the response arrived; rows=%+v", sink.getNetworks())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Navigating a target registers its top-level host with the egress proxy and
 // toggles Security.setIgnoreCertificateErrors: on for loopback (self-signed
 // dev servers, parity with local mode), off for everything else. Moving to a

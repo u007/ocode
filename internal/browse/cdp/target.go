@@ -274,6 +274,12 @@ type pendingReq struct {
 	ResponseHeaders map[string]string
 	ContentType     string
 	Blocked         string
+	// Finished is set by loadingFinished. A terminal event can be handled
+	// before responseReceived (the two are separate goroutines), so the row is
+	// emitted only once both are known, whichever arrives first.
+	Finished bool
+	Size     int64
+	finishAt time.Time
 }
 
 // completedReq holds metadata after loadingFinished for on-demand body lookup.
@@ -649,20 +655,36 @@ func (t *Target) handleResponseReceived(ch <-chan json.RawMessage) {
 				break
 			}
 		}
-		// Correlate: store response details in pending req.
+		// Correlate under one lock: set the response fields, and emit here if
+		// the terminal event already arrived. The two handlers cannot both
+		// emit or both skip the row because the entry is deleted in the same
+		// critical section that decides to emit.
 		t.pendingMu.Lock()
-		if pr, ok := t.pendingReqs[ev.RequestID]; ok {
-			pr.ResponseStatus = ev.Response.Status
-			pr.ResponseHeaders = redactHeaders(ev.Response.Headers)
-			pr.Blocked = blocked
-			for k, v := range ev.Response.Headers {
-				if strings.EqualFold(k, "content-type") {
-					pr.ContentType = v
-					break
-				}
+		pr, ok := t.pendingReqs[ev.RequestID]
+		if !ok {
+			// A late response for an already-completed or failed request is
+			// deliberately a no-op; the row was emitted by the terminal event.
+			t.pendingMu.Unlock()
+			continue
+		}
+		pr.ResponseStatus = ev.Response.Status
+		pr.ResponseHeaders = redactHeaders(ev.Response.Headers)
+		pr.Blocked = blocked
+		for k, v := range ev.Response.Headers {
+			if strings.EqualFold(k, "content-type") {
+				pr.ContentType = v
+				break
 			}
 		}
+		ready := pr.Finished
+		finishAt, size := pr.finishAt, pr.Size
+		if ready {
+			delete(t.pendingReqs, ev.RequestID)
+		}
 		t.pendingMu.Unlock()
+		if ready {
+			t.emitNetworkRow(ev.RequestID, pr, size, finishAt)
+		}
 	}
 }
 
@@ -794,68 +816,114 @@ func (t *Target) handleLoadingFinished(ch <-chan json.RawMessage) {
 			EncodedDataLength int64   `json:"encodedDataLength"`
 		}
 		_ = json.Unmarshal(raw, &ev)
-		// Correlate: emit completed request from pending details.
+		now := time.Now()
+
 		t.pendingMu.Lock()
 		pr, ok := t.pendingReqs[ev.RequestID]
-		if ok {
+		if !ok {
+			t.pendingMu.Unlock()
+			// No request details: still report the completion, as before.
+			t.emitNetworkRow(ev.RequestID, nil, ev.EncodedDataLength, now)
+			continue
+		}
+		pr.Finished = true
+		pr.finishAt = now
+		pr.Size = ev.EncodedDataLength
+		// A response may be processed later (the two are separate goroutines).
+		// Emit now only when it is already known; otherwise the response handler
+		// emits, with a bounded fallback for a dropped response event.
+		ready := pr.ResponseStatus != 0 || pr.Blocked != ""
+		finishAt := pr.finishAt
+		if ready {
 			delete(t.pendingReqs, ev.RequestID)
 		}
 		t.pendingMu.Unlock()
-		t.reqMu.Lock()
-		start := t.reqStart[ev.RequestID]
-		delete(t.reqStart, ev.RequestID)
-		t.reqMu.Unlock()
-
-		var dur int64
-		if !start.IsZero() {
-			dur = time.Since(start).Milliseconds()
+		if ready {
+			t.emitNetworkRow(ev.RequestID, pr, ev.EncodedDataLength, finishAt)
+			continue
 		}
-		t.mu.Lock()
-		sink := t.sink
-		t.mu.Unlock()
-		if sink != nil {
-			ne := NetworkEvent{
-				TS:   time.Now().UnixMilli(),
-				Size: ev.EncodedDataLength,
-			}
-			if pr != nil {
-				ne.RequestID = ev.RequestID
-				ne.Method = pr.Method
-				ne.URL = pr.URL
-				ne.DurationMs = dur
-				ne.RequestHeaders = pr.RequestHeaders
-				ne.Status = pr.ResponseStatus
-				ne.ResponseHeaders = pr.ResponseHeaders
-				ne.ContentType = pr.ContentType
-				ne.Blocked = pr.Blocked
-				ne.PostData = pr.PostData
-				// Store in completed cache for on-demand body lookup.
-				t.completedMu.Lock()
-				t.completedReqs[ev.RequestID] = &completedReq{
-					Method:          pr.Method,
-					URL:             pr.URL,
-					RequestHeaders:  pr.RequestHeaders,
-					PostData:        pr.PostData,
-					ResponseStatus:  pr.ResponseStatus,
-					ResponseHeaders: pr.ResponseHeaders,
-					ContentType:     pr.ContentType,
-					Size:            ev.EncodedDataLength,
-				}
-				// Evict oldest if over capacity.
-				if len(t.completedReqs) > maxCompletedReqs {
-					// Simple eviction: remove first entry (map iteration is random).
-					for id := range t.completedReqs {
-						delete(t.completedReqs, id)
-						break
-					}
-				}
-				t.completedMu.Unlock()
-			} else {
-				ne.RequestID = ev.RequestID
-			}
-			sink.Network(ne)
+		time.AfterFunc(networkResponseJoinWait, func() {
+			t.emitPendingWithoutResponse(ev.RequestID, pr)
+		})
+	}
+}
+
+// networkResponseJoinWait bounds how long a completed request waits for a
+// response event. Subscribe is lossy, so a missing response must not leave the
+// row unemitted forever. A var so tests can shorten it.
+// shortcut: a response later than this arrives after the row is emitted with
+// status 0; upgrade to a per-request wait when CDP event order is guaranteed.
+var networkResponseJoinWait = 100 * time.Millisecond
+
+// emitPendingWithoutResponse emits a finished row whose response event was
+// lost. The source pointer guards against a redirect reusing the request id:
+// a new requestWillBeSent replaces the entry, so this callback is a no-op then.
+func (t *Target) emitPendingWithoutResponse(requestID string, pr *pendingReq) {
+	t.pendingMu.Lock()
+	current, ok := t.pendingReqs[requestID]
+	if !ok || current != pr || !pr.Finished {
+		t.pendingMu.Unlock()
+		return
+	}
+	delete(t.pendingReqs, requestID)
+	finishAt, size := pr.finishAt, pr.Size
+	t.pendingMu.Unlock()
+	t.emitNetworkRow(requestID, pr, size, finishAt)
+}
+
+// emitNetworkRow sends one completed-request row and records it for on-demand
+// body lookup. Duration is measured to the terminal event, not to whichever
+// handler happened to emit last.
+func (t *Target) emitNetworkRow(requestID string, pr *pendingReq, size int64, finishAt time.Time) {
+	t.reqMu.Lock()
+	start := t.reqStart[requestID]
+	delete(t.reqStart, requestID)
+	t.reqMu.Unlock()
+	var dur int64
+	if !start.IsZero() && !finishAt.IsZero() {
+		dur = finishAt.Sub(start).Milliseconds()
+	}
+	t.mu.Lock()
+	sink := t.sink
+	t.mu.Unlock()
+	if sink == nil {
+		return
+	}
+	ne := NetworkEvent{TS: time.Now().UnixMilli(), Size: size}
+	if pr == nil {
+		ne.RequestID = requestID
+		sink.Network(ne)
+		return
+	}
+	ne.RequestID = requestID
+	ne.Method = pr.Method
+	ne.URL = pr.URL
+	ne.DurationMs = dur
+	ne.RequestHeaders = pr.RequestHeaders
+	ne.Status = pr.ResponseStatus
+	ne.ResponseHeaders = pr.ResponseHeaders
+	ne.ContentType = pr.ContentType
+	ne.Blocked = pr.Blocked
+	ne.PostData = pr.PostData
+	t.completedMu.Lock()
+	t.completedReqs[requestID] = &completedReq{
+		Method:          pr.Method,
+		URL:             pr.URL,
+		RequestHeaders:  pr.RequestHeaders,
+		PostData:        pr.PostData,
+		ResponseStatus:  pr.ResponseStatus,
+		ResponseHeaders: pr.ResponseHeaders,
+		ContentType:     pr.ContentType,
+		Size:            size,
+	}
+	if len(t.completedReqs) > maxCompletedReqs {
+		for id := range t.completedReqs {
+			delete(t.completedReqs, id)
+			break
 		}
 	}
+	t.completedMu.Unlock()
+	sink.Network(ne)
 }
 
 // GetResponseBody fetches the response body for a completed request on demand.
