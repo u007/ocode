@@ -67,12 +67,24 @@ func tuiPIDAlive(pid int) bool {
 	return exists
 }
 
-// HandleSessionCommStatus returns a compact inter-session communication snapshot.
-func (h *Handler) HandleSessionCommStatus(w http.ResponseWriter, r *http.Request, id string) {
+// commSnapshot is the compact inter-session view of one session, shared by
+// GET /comm-status and the peer control socket.
+type commSnapshot struct {
+	Project      string
+	Title        string
+	TurnActive   bool
+	Goal         any
+	Todo         any
+	LastMessage  string
+	MessageCount int
+}
+
+// sessionCommSnapshot builds the commSnapshot for id from the live agent when
+// one is resident, else from disk and the TUI status record.
+func (h *Handler) sessionCommSnapshot(id string) (commSnapshot, error) {
 	entry, err := h.sessions.Resolve(id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "session not found")
-		return
+		return commSnapshot{}, err
 	}
 	project := entry.ProjectRoot
 	if project == "" {
@@ -102,15 +114,33 @@ func (h *Handler) HandleSessionCommStatus(w http.ResponseWriter, r *http.Request
 			break
 		}
 	}
+	return commSnapshot{
+		Project:      project,
+		Title:        title,
+		TurnActive:   turnActive,
+		Goal:         h.pulseSessionGoal(id, project),
+		Todo:         h.pulseSessionTodo(project, id),
+		LastMessage:  lastAssistant,
+		MessageCount: len(msgs),
+	}, nil
+}
+
+// HandleSessionCommStatus returns a compact inter-session communication snapshot.
+func (h *Handler) HandleSessionCommStatus(w http.ResponseWriter, r *http.Request, id string) {
+	c, err := h.sessionCommSnapshot(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session_id":    id,
-		"project_path":  project,
-		"title":         title,
-		"turn_active":   turnActive,
-		"goal":          h.pulseSessionGoal(id, project),
-		"todo":          h.pulseSessionTodo(project, id),
-		"last_message":  lastAssistant,
-		"message_count": len(msgs),
+		"project_path":  c.Project,
+		"title":         c.Title,
+		"turn_active":   c.TurnActive,
+		"goal":          c.Goal,
+		"todo":          c.Todo,
+		"last_message":  c.LastMessage,
+		"message_count": c.MessageCount,
 	})
 }
 
@@ -264,9 +294,11 @@ func (h *Handler) runQueueDrainer(id string) {
 }
 
 // queueWorkRemains reports whether a drainer should keep going for id: queued
-// messages exist, a resident agent can run them, and the server is not shutting down.
+// messages exist, a resident agent can run them, the session is not paused by
+// a peer, and the server is not shutting down. A paused session's drainer
+// retires; resume schedules a new one.
 func (h *Handler) queueWorkRemains(id string) bool {
-	return h.sessions.PendingCount(id) > 0 && h.hasResidentAgent(id) && !h.shutdownBegun()
+	return h.sessions.PendingCount(id) > 0 && h.hasResidentAgent(id) && h.peerPausedBy(id) == "" && !h.shutdownBegun()
 }
 
 // retireQueueDrainer removes id's drainer entry and reports true, unless a queue

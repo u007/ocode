@@ -393,6 +393,8 @@ type Handler struct {
 	// (e.g. during bootstrap) is held here so executeTurnJob can observe it.
 	cancelMu      sync.Mutex
 	pendingCancel map[string]bool
+	// peerPause holds sessions an external agent paused (peer_host.go).
+	peerPause peerPauses
 	// turnInFlight counts dispatched turn jobs that have not finished yet
 	// (registered by dispatchTurn before the job goroutine starts, released
 	// by the job's deferred completion). A cancel arriving between dispatch

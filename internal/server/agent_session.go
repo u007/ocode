@@ -1609,6 +1609,11 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		// configured judge model (typesafe Decide or chat YES/NO). A pause on
 		// an unresolved permission/question ask never auto-continues — the
 		// turn is over until the dialog is answered.
+		// A peer pause ends the turn here: no auto-continue, no goal resume.
+		if by := h.peerPausedBy(sessionID); by != "" {
+			h.appendTranscriptNotice(as, headless, "paused by "+by+": auto-continue held until resume")
+			break
+		}
 		fire, triageDetail := h.autoContinueShouldResume(sessionID, as, autoContinueCount, autoContinueActions)
 		if fire.AnswerJSON != "" {
 			// The judge answered the open question ask on the user's behalf. Both
@@ -2296,6 +2301,7 @@ func (h *Handler) beginSyncTurn(id string) func() {
 func (h *Handler) runSyncTurn(id string, as *agentSession, content string, opts turnOptions) (string, error) {
 	release := h.beginSyncTurn(id)
 	defer release()
+	h.humanSendResumes(id, content)
 	// A human message reactivates a paused /goal. A retry re-runs the tail
 	// without a new message, so it does not count as one.
 	if content != "" && !opts.retryLast {
@@ -2305,6 +2311,7 @@ func (h *Handler) runSyncTurn(id string, as *agentSession, content string, opts 
 }
 
 func (h *Handler) dispatchTurnWithRewind(id, model, content string, opts turnOptions, rewindToken string) (*turnJob, error) {
+	h.humanSendResumes(id, content)
 	job := &turnJob{content: content, model: model, opts: opts, rewindToken: rewindToken, persistAck: make(chan struct{})}
 	// Refuse new turns once shutdown has begun: shutdown joins a bounded job
 	// set, so a turn dispatched after the join starts could create plugin/model
@@ -2520,10 +2527,15 @@ func (h *Handler) executeTurnJob(id string, job *turnJob) {
 	}
 
 	// 3. Turn every pending message in order.
-	for {
+	for first := true; ; first = false {
 		content, ok := h.sessions.PendingFront(id)
 		if !ok {
 			break
+		}
+		// A peer pause holds the queue after the turn that was running. The
+		// first item is the send that started this job, so it always runs.
+		if !first && h.peerPausedBy(id) != "" {
+			return
 		}
 		// Cancellation between pending items — stop draining queued messages
 		// until the user resumes. Preserve remaining queue.

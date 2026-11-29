@@ -79,8 +79,9 @@ type SessionInfo struct {
 	// the human answers it; peers can only see it.
 	PendingAsk string `json:"pending_ask,omitempty"`
 
-	Todo         string   `json:"todo,omitempty"`
-	Goal         string   `json:"goal,omitempty"`
+	// Todo and Goal are the host's own JSON shapes, passed through.
+	Todo         any      `json:"todo,omitempty"`
+	Goal         any      `json:"goal,omitempty"`
 	LastMessage  string   `json:"last_message,omitempty"`
 	TouchedFiles []string `json:"touched_files,omitempty"`
 }
@@ -101,4 +102,11 @@ func ValidateFrom(from string) error {
 // as a user turn (hooks, auto-continue) while the transcript shows its source.
 func ExternalMessage(from, text string) string {
 	return "[external-agent:" + from + "]\n" + text
+}
+
+// AskMessage frames a peer's side question as the last user message of the
+// side query. The answer goes back to the peer only; nothing is persisted.
+func AskMessage(from, question string) string {
+	return "[external-agent:" + from + " asks]\n" + question +
+		"\n\nAnswer from this session's context and the repository. Read-only: change nothing."
 }

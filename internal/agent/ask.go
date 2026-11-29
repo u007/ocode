@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -291,4 +292,41 @@ func (a *Agent) newSideQueryAgent(opts AskLoopOptions) (*Agent, error) {
 	child.OnMessage = opts.OnMessage
 	child.OnDelta = opts.OnDelta
 	return child, nil
+}
+
+// PeerAskToolNames are the only tools a peer's side question may use: read
+// and search, no shell and no writes. A peer is another agent, so its question
+// must never change the session's files, whatever the permission mode.
+var PeerAskToolNames = []string{"read", "glob", "grep", "rgrep", "list", "lsp"}
+
+// AskPeer answers a peer's side question synchronously: an AskLoopAsync side
+// query restricted to PeerAskToolNames. messages is the transcript snapshot
+// with the question appended. ctx cancels the loop.
+func (a *Agent) AskPeer(ctx context.Context, messages []Message) (string, error) {
+	allowed := make(map[string]bool, len(PeerAskToolNames))
+	for _, n := range PeerAskToolNames {
+		allowed[n] = true
+	}
+	var tools []tool.Tool
+	for _, t := range a.GetTools() {
+		if allowed[t.Name()] {
+			tools = append(tools, t)
+		}
+	}
+	type result struct {
+		content string
+		err     error
+	}
+	done := make(chan result, 1)
+	cancel := a.AskLoopAsync(messages, AskLoopOptions{
+		Tools:         tools,
+		ExcludedTools: BtwExcludedTools,
+	}, func(content string, err error) { done <- result{content, err} })
+	select {
+	case r := <-done:
+		return r.content, r.err
+	case <-ctx.Done():
+		cancel()
+		return "", ctx.Err()
+	}
 }

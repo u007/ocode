@@ -2513,6 +2513,11 @@ func (s *Server) Serve(ln net.Listener) error {
 	// tell a live owner from a recycled pid. Non-fatal by design.
 	cleanupInstance := registerServeInstance(ln.Addr().String(), s.workDir)
 	defer cleanupInstance()
+	// Local peer control socket (internal/peerctl): lets another agent process
+	// list, ask, queue into, stop and pause this server's live sessions.
+	if s.handler != nil {
+		defer s.handler.registerPeerHost()()
+	}
 	// A server that serves is the only one that needs the config/auth sync
 	// hooks, so they are installed here and stay until Shutdown.
 	s.registerSyncHooks()
