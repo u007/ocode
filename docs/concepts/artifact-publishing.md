@@ -16,7 +16,7 @@ tags:
   - mode-a
   - mode-b
   - hub
-timestamp: 2026-11-09T07:45:57Z
+timestamp: 2026-11-28T17:55:18Z
 ---
 # Artifact publishing / sharing (Phase 1: static snapshots)
 
@@ -524,6 +524,14 @@ Serving itself (`internal/server/handler_artifact_serve.go`):
   publish with 409 `hub_not_connected` rather than falling back to Mode A. Use **`sync_url`, never
   `backend_url`** (`backend_url` is local-dev-only;
   `concepts/backend-sync-url-split.md`).
+- **Preview origin in the SPA.** The preview host (`web/src/components/Preview/PreviewHost.tsx`,
+  `artifactUrlFromLocation`) frames an artifact URL only when its origin is the page's own
+  origin or the origin of the `VITE_ARTIFACT_HUB_ORIGIN` build value. That value is
+  normalised with `new URL(hub).origin`, so a trailing slash, a path or an uppercase host
+  still matches. Any other artifact URL resolves to no URL. A `VITE_ARTIFACT_HUB_ORIGIN`
+  that does not parse, or whose origin is `"null"`, is reported with `console.error` and
+  ignored; the page origin stays allowed.
+- The page's `grant` is forwarded as the wrapper's `access` only for a hub-origin URL that does not already carry `access`: a grant is never sent to the page's own origin, and an artifact URL's own token is never overwritten. An absent `?artifact=` resolves to no URL, so the Artifact surface never frames ocode itself.
 - The remote path in `handler_artifacts.go` proxies artifact requests to a **saved
   remote ocode host** (by `project_host`), not to the hub. Unreachable → 502
   (`stage "remote-connect"`), still connecting → 503 (`stage "remote-connecting"`);

@@ -1715,6 +1715,37 @@ describe("ChatPanel", () => {
       expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
     });
 
+    it("settles a superseded unanswered question as dismissed, not awaiting an answer", async () => {
+      // A message was sent while the question was open. The server answers only
+      // the trailing tool round, so this card can never be answered.
+      const superseded: Message = {
+        role: "tool",
+        content: `QUESTION_PROMPT:\n${JSON.stringify(questions)}\nWAITING_FOR_USER_RESPONSE`,
+        tool_call_id: "q-1",
+      };
+      const msgs: Message[] = [
+        mk("user", "deploy"),
+        questionCall(JSON.stringify({ questions })),
+        superseded,
+        mk("user", "continue"),
+        mk("assistant", "ok, moving on"),
+      ];
+      render(
+        <ChatProvider>
+          <LiveSeed sessionId="sess-superseded" messages={msgs} />
+          <ChatPanel sessionId="sess-superseded" />
+        </ChatProvider>,
+      );
+      await tick();
+      await flushRAF();
+
+      expect(screen.getByText("ok, moving on")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Open question" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
+      expect(screen.queryByText("awaiting your answer")).toBeNull();
+      expect(screen.queryByText(/running/)).toBeNull();
+    });
+
     it("offers no reopen button when the call's arguments do not hold the questions", async () => {
       const msgs: Message[] = [mk("user", "deploy"), questionCall("{not json"), dismissed];
       render(

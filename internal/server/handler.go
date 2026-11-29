@@ -2087,6 +2087,8 @@ func (h *Handler) HandleListModels(w http.ResponseWriter, r *http.Request) {
 	if providerFilter != "" {
 		if providerFilter == "claude-code" {
 			registry = agent.ClaudeCodeMainModelIDs()
+		} else if providerFilter == "antigravity" {
+			registry = agent.AntigravityMainModelIDs()
 		} else if refresh {
 			registry = agent.ProviderModels(providerFilter)
 		} else {
@@ -2165,6 +2167,12 @@ func (h *Handler) HandleListModels(w http.ResponseWriter, r *http.Request) {
 	// The installed Claude Code CLI is an external harness, not a registry
 	// provider. Offer its rows only when the binary resolves.
 	for _, id := range agent.ClaudeCodeMainModelIDs() {
+		addModel(id)
+	}
+
+	// The installed Gemini CLI is an external ACP harness. Offer its rows only
+	// when the binary resolves.
+	for _, id := range agent.AntigravityMainModelIDs() {
 		addModel(id)
 	}
 

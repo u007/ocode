@@ -162,6 +162,49 @@ func TestDBConnectUnlockResolvesTunnelFromNamedEnvFile(t *testing.T) {
 	}
 }
 
+// A sealed connection whose selected env file is missing still has its envelope
+// opened first: a wrong master password rejects the whole unlock with 401, and
+// only the right password reaches the per-connection env-file failure.
+func TestDBConnectUnlockWrongPasswordBeatsMissingEnvFileCheck(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	h, root := newFilesHandler(t)
+	if add := dbPostJSON(t, h.HandleDBConnectAdd, "/api/dbconnect/add", map[string]any{
+		"name": "sealed", "url": dbTestURL, "password": "master-pw",
+	}); add.Code != http.StatusCreated {
+		t.Fatalf("add = %d body=%s", add.Code, add.Body.String())
+	}
+	cfg, err := config.LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range cfg.DB.Connections {
+		if cfg.DB.Connections[i].Name == "sealed" {
+			cfg.DB.Connections[i].EnvFile = ".env.staging"
+		}
+	}
+	if err := config.SaveOcodeConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// .env.staging is deliberately not created in the project root.
+
+	wrong := dbPostJSON(t, h.HandleDBConnectUnlock, "/api/dbconnect/unlock", map[string]any{
+		"surface": "s-wrong", "project_path": root, "password": "wrong-pw",
+	})
+	if wrong.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password: unlock = %d body=%s; want 401", wrong.Code, wrong.Body.String())
+	}
+
+	right := dbPostJSON(t, h.HandleDBConnectUnlock, "/api/dbconnect/unlock", map[string]any{
+		"surface": "s-right", "project_path": root, "password": "master-pw",
+	})
+	if right.Code == http.StatusUnauthorized {
+		t.Fatalf("right password rejected as wrong: body=%s", right.Body.String())
+	}
+	if !strings.Contains(right.Body.String(), ".env.staging") {
+		t.Fatalf("right password: body=%s, want the per-connection env-file failure naming .env.staging", right.Body.String())
+	}
+}
+
 // A selected file that does not exist must fail its connection, even when the
 // URL itself is sealed and needs no template expansion.
 func TestDBConnectUnlockFailsWhenSelectedEnvFileIsMissing(t *testing.T) {

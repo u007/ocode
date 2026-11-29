@@ -58,6 +58,14 @@ func (m *model) openMainModelPicker() tea.Cmd {
 }
 
 func (m *model) appendClaudeCodeMainSection() {
+	m.appendExternalHarnessSection("Claude Code (external harness)", agent.ClaudeCodeMainModelIDs())
+	m.appendExternalHarnessSection("Antigravity (Gemini CLI, ACP)", agent.AntigravityMainModelIDs())
+}
+
+// appendExternalHarnessSection lists an external CLI harness's model ids under
+// its own header. Ids already in the picker are skipped, and an absent CLI
+// passes an empty list, so no row is offered for a model that cannot run.
+func (m *model) appendExternalHarnessSection(header string, ids []string) {
 	if m.pickerKind != "model" || m.pickerImageOnly {
 		return
 	}
@@ -65,7 +73,6 @@ func (m *model) appendClaudeCodeMainSection() {
 	for _, value := range m.pickerValues {
 		shown[value] = true
 	}
-	ids := agent.ClaudeCodeMainModelIDs()
 	missing := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if !shown[id] {
@@ -76,7 +83,7 @@ func (m *model) appendClaudeCodeMainSection() {
 		return
 	}
 	hadItems := len(m.pickerItems) > 0
-	m.pickerItems = append(m.pickerItems, "Claude Code (external harness)")
+	m.pickerItems = append(m.pickerItems, header)
 	m.pickerValues = append(m.pickerValues, "")
 	m.pickerIsHeader = append(m.pickerIsHeader, true)
 	for _, id := range missing {

@@ -117,6 +117,7 @@ func (a *Agent) DrainPendingInjections() []Message {
 func (a *Agent) SetProfile(profile string) { a.profile = profile }
 
 func (a *Agent) SetSessionID(sessionID string) {
+	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.sessionID = sessionID
 	a.opencodeSessionID = sessionID
@@ -128,6 +129,7 @@ func (a *Agent) SetSessionID(sessionID string) {
 		gc.setSessionID(sessionID)
 		gc.setClaudeSessionID("")
 	}
+	a.closeAntigravityOnRekey(prevAntigravityKey)
 	// Tag the snapshot store so backups are journaled under this session,
 	// then replay any journaled snapshots from a previous process into the
 	// (empty) store — this is what keeps the changes tab populated across
@@ -154,6 +156,7 @@ func (a *Agent) RekeySession(oldID, newID string) {
 	if a == nil || newID == "" {
 		return
 	}
+	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.sessionID = newID
 	a.opencodeSessionID = newID
@@ -165,6 +168,7 @@ func (a *Agent) RekeySession(oldID, newID string) {
 		gc.setSessionID(newID)
 		gc.setClaudeSessionID("")
 	}
+	a.closeAntigravityOnRekey(prevAntigravityKey)
 	if a.snapshotStore != nil {
 		a.snapshotStore.RekeySession(oldID, newID)
 	}
@@ -182,6 +186,7 @@ func (a *Agent) RekeyOpenCodeSession(oldID, newID string) {
 	if a == nil || newID == "" {
 		return
 	}
+	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.opencodeSessionID = newID
 	a.opencodeSessionMu.Unlock()
@@ -189,6 +194,7 @@ func (a *Agent) RekeyOpenCodeSession(oldID, newID string) {
 		gc.setOpencodeSessionID(newID)
 		gc.setClaudeSessionID("")
 	}
+	a.closeAntigravityOnRekey(prevAntigravityKey)
 	if a.snapshotStore != nil {
 		a.snapshotStore.RekeySession(oldID, newID)
 	}
@@ -287,6 +293,7 @@ func (a *Agent) SetOpenCodeSessionID(sessionID string) {
 	if a == nil || sessionID == "" {
 		return
 	}
+	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.opencodeSessionID = sessionID
 	client := a.clientSnapshot()
@@ -295,6 +302,7 @@ func (a *Agent) SetOpenCodeSessionID(sessionID string) {
 		gc.setOpencodeSessionID(sessionID)
 		gc.setClaudeSessionID("")
 	}
+	a.closeAntigravityOnRekey(prevAntigravityKey)
 }
 
 // OpenCodeSessionID returns the stable logical conversation identity. Explicit
@@ -3912,6 +3920,9 @@ func (a *Agent) bindClaudeCodeClientHooks(gc *GenericClient) {
 		}
 		return a.permissions.Mode()
 	}
+	gc.AutoPermissionEnabledFn = func() bool {
+		return a.permissions != nil && a.permissions.AutoPermissionEnabled()
+	}
 	gc.ClaudeCodeApproveFn = func(ctx context.Context, toolName string, input json.RawMessage, toolUseID string) (bool, json.RawMessage, string) {
 		if toolName == "AskUserQuestion" {
 			return a.answerClaudeCodeQuestion(ctx, input)
@@ -6826,7 +6837,9 @@ func (a *Agent) applySpecModel(spec *AgentSpec) {
 				}
 			}
 			a.clientSnapshotMu.Lock()
+			prevClient := a.client
 			a.client = client
+			closeAntigravityOnSwap(prevClient, client)
 			if gc, ok := a.client.(*GenericClient); ok {
 				a.bindClaudeCodeClientHooks(gc)
 			}
@@ -7093,6 +7106,9 @@ func (a *Agent) Shutdown() {
 	if a.runs != nil {
 		a.runs.CancelAll()
 	}
+	// Kill the gemini process for this conversation. Covers /new, /clear,
+	// idle eviction and the reset-id release. A no-op for other providers.
+	closeAntigravitySession(a.antigravityConversationKey())
 	a.closeSessionTools()
 	// Shut down doc maintenance worker (drains current item, drops queued).
 	a.docMaintShutdown()

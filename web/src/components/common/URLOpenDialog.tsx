@@ -33,18 +33,19 @@ export default function URLOpenDialog({
           <DialogTitle className="text-sm">Open link</DialogTitle>
           <DialogDescription>Choose where to open this URL.</DialogDescription>
         </DialogHeader>
-        <div className="rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs break-all">
+        <div className="min-w-0 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs break-all">
           {url}
         </div>
-        <DialogFooter className="gap-2">
+        <DialogFooter className="min-w-0 flex-wrap gap-2 sm:space-x-0">
           <Button variant="ghost" onClick={onCancel} data-dialog-default-action>
             Cancel
           </Button>
-          <Button variant="outline" onClick={onOpenExternal}>
+          <Button variant="outline" className="gap-2" onClick={onOpenExternal}>
             <ExternalLink className="h-4 w-4" aria-hidden="true" />
             Open in external browser
           </Button>
           <Button
+            className="gap-2"
             onClick={onOpenInTab}
             disabled={!canOpenInTab}
             title={

@@ -295,6 +295,9 @@ type GenericClient struct {
 	// PermissionModeFn, when set, reports the session's current permission
 	// mode. Used by chatClaudeCode to refuse locked/sandbox sessions.
 	PermissionModeFn func() PermissionMode
+	// AutoPermissionEnabledFn reports whether ocode's auto-permission judge is
+	// active. The antigravity transport uses it in normal mode to allow edits.
+	AutoPermissionEnabledFn func() bool
 	// ClaudeCodeApproveFn decides each tool call the Claude Code CLI asks about
 	// through the approval bridge. chatClaudeCode requires it in normal mode;
 	// it is bound per session by Agent.bindClaudeCodeClientHooks.
@@ -926,6 +929,8 @@ func (c *GenericClient) ChatWithContext(ctx context.Context, messages []Message,
 			msg, err = c.chatGoogle(callCtx, messages, tools)
 		} else if c.Provider == "claude-code" {
 			msg, err = c.chatClaudeCode(callCtx, messages, tools)
+		} else if c.Provider == "antigravity" {
+			msg, err = c.chatAntigravity(callCtx, messages, tools)
 		} else {
 			msg, err = c.chatOpenAI(callCtx, messages, tools)
 		}
@@ -4590,6 +4595,7 @@ var keyOptionalProviders = map[string]bool{
 	"lmstudio":    true, // local server, no key
 	"local":       true, // /localmodel-managed local server, no key
 	"claude-code": true, // shells out to the claude CLI, no API key
+	"antigravity": true, // runs the Gemini CLI over ACP; auth lives in ~/.gemini
 }
 
 // KeyOptionalProvider reports whether a provider can serve requests without an
@@ -4662,6 +4668,7 @@ var providers = map[string]providerInfo{
 	// provider here which shares one fixed endpoint).
 	"local":                 {"", ""},
 	"claude-code":           {"", "claude-code://local"},
+	"antigravity":           {"", "antigravity://local"},
 	"cloudflare-workers":    {"CLOUDFLARE_API_KEY", ""},
 	"cloudflare-gateway":    {"CLOUDFLARE_GATEWAY_KEY", ""},
 	"codex":                 {"OPENAI_API_KEY", "https://api.openai.com/v1"},

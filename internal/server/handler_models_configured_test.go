@@ -64,7 +64,9 @@ func TestListModelsConfiguredDropsUnconfiguredProviders(t *testing.T) {
 	// (they are added before the filter), and "other" is the no-slash fallback.
 	// claude-code is keyless: it shells out to the installed CLI, which is the
 	// credential check itself (the rows are only present when it resolves).
-	allowed := map[string]bool{"lmstudio": true, "local": true, "other": true, "claude-code": true}
+	// antigravity is the same: it runs the Gemini CLI, and its rows exist only
+	// when the gemini CLI resolves (agent.AntigravityMainModelIDs).
+	allowed := map[string]bool{"lmstudio": true, "local": true, "other": true, "claude-code": true, "antigravity": true}
 	for _, p := range auth.Providers {
 		allowed[p.ID] = true
 	}

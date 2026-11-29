@@ -1,7 +1,7 @@
 ---
 type: Gotcha
 title: Pending ask recovery from live session state (sentinel-less transcript)
-description: 'Gotcha: pending permission/question dialog not appearing when the SSE frame was missed, the transcript has no sentinel, or a send was refused as pending (409 or async turn_error) — livePendingAsks recovery, TryLock rule and child permission-ask registry.'
+description: 'Gotcha: pending permission/question dialog missing (missed SSE frame, no sentinel, a send refused as pending, or a question buried under a later message); livePendingAsks recovery and TryLock rule.'
 tags:
   - gotcha
   - web
@@ -14,7 +14,7 @@ tags:
   - pending-ask
   - async
   - turn_error
-timestamp: 2026-11-25T17:23:00Z
+timestamp: 2026-11-28T06:50:05Z
 status: active
 ---
 
@@ -22,8 +22,8 @@ status: active
 
 ## Problem
 
-When a session is paused on a permission or question ask, the browser can fail to
-show the approve/reject dialog while every send returns:
+When a session is paused on a permission ask, the browser can fail to show the
+approve/reject dialog while every send returns:
 
 > a permission decision is pending for this session; resolve it before sending a
 > new message
@@ -41,6 +41,18 @@ transcript (sqlite messages table). This happens when:
 2. A concurrent save overwrites the tail, dropping the sentinel.
 3. The tab was backgrounded and the live SSE frame carrying the ask was missed,
    and the follow-up reconcile refetch from disk finds only plain user messages.
+4. The question sentinel is persisted but no longer in the trailing tool round,
+   because a chat message was appended after it. Before 2026-11-28 `runTurn`
+   accepted a send while a question was open (it refused only permission asks),
+   so the prompt was buried. `livePendingAsks` reads only the trailing round
+   (`trailingToolRunStart`), so it cannot report the prompt. Answers returned 503
+   during the turn and 404/409 after it. Recovery cannot surface this case; the fix
+   is on the write side. A typed message now dismisses an open question first
+   (`dismissOpenQuestions`, see
+   [question dismiss, reopen and answer](../concepts/question-dismiss-reopen-answer.md)).
+   Sessions already stranded keep the sentinel on disk. Reload drops the incomplete
+   round (`removeIncompleteToolRequests`, `internal/session/session.go`), and the web
+   client settles the card as dismissed, but no stored row is rewritten.
 
 Pre-recovery, the only source of truth was `as.messages` (the live agent's
 in-memory transcript), but the web client never read it for asks.
@@ -120,7 +132,7 @@ dedupes by `request_id`, so an ask already set by the merge is unaffected.
 
 `web/src/hooks/useChat.ts` — when `api.sendMessage` fails with HTTP 409
 (`ErrPermissionPending`, `run_states.go:20`, turned into the 409 by
-`HandleSendMessage` at `handler.go:1869`), the catch
+`HandleSendMessage` at `handler.go:2039`), the catch
 block calls `hydratePendingAsks()` which fetches session state via
 `api.getSessionState` and dispatches `PERMISSION_REQUEST` / `QUESTION_REQUEST`
 for each pending ask, opening the dialog.
@@ -180,6 +192,9 @@ the (possibly stale) transcript.
   `TestLivePendingAsksNeverBlocksOnTheTurnLock`,
   `TestPendingPermissionAsksCountsChildAsksWhileTurnLockHeld`,
   `TestPendingPermissionAsksStillCountsMainAgentSentinelAsks`.
+- `internal/server/handler_questions_test.go` —
+  `TestSendMessageWhileQuestionPendingDismissesIt`: a send while a question is
+  open dismisses it and is not refused.
 - Client: the 409 path is exercised when a send is refused while a permission
   dialog is live but unseen.
 - Client: the async `turn_error` path is covered by

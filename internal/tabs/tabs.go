@@ -85,6 +85,11 @@ type Store struct {
 	// (mtime + size). Get/All reload when it no longer matches, so a write
 	// by another process becomes visible without re-reading on every call.
 	stamp fileStamp
+	// unseen holds, per project root, the ids of tabs AddTab appended that no
+	// client has read or written yet. Without it a stale window's whole-list PUT
+	// silently drops a tab the server added. Not persisted.
+	// shortcut: in-memory and per process, so a second stale window can still drop the tab after the first window adopted it; upgrade to a versioned PUT if that shows up.
+	unseen map[string]map[string]bool
 }
 
 // fileStamp is a cheap change-detector for the on-disk file.
@@ -110,6 +115,7 @@ func NewStoreAt(path string) (*Store, error) {
 		path:     path,
 		lockPath: path + ".lock",
 		cache:    map[string]ProjectTabs{},
+		unseen:   map[string]map[string]bool{},
 	}
 	if err := s.load(); err != nil {
 		log.Printf("tabs: loading tab state: %v (starting fresh)", err)
@@ -232,22 +238,73 @@ func (s *Store) withLock(fn func() error) error {
 }
 
 // Get returns the tab state for a project root. A missing project yields an
-// empty (zero) ProjectTabs without error.
+// empty (zero) ProjectTabs without error. A read adopts the project's
+// server-added tabs, so a later close is honoured (see keepUnseenLocked).
 func (s *Store) Get(path string) ProjectTabs {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfChangedLocked()
-	return s.cache[filepath.Clean(path)]
+	cleaned := filepath.Clean(path)
+	delete(s.unseen, cleaned)
+	return s.cache[cleaned]
 }
 
-// All returns a copy of every project's tab state, keyed by project root.
+// All returns a copy of every project's tab state, keyed by project root. A
+// read adopts every returned tab, so a later close is honoured (see
+// keepUnseenLocked).
 func (s *Store) All() map[string]ProjectTabs {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfChangedLocked()
+	clear(s.unseen)
 	out := make(map[string]ProjectTabs, len(s.cache))
 	for k, v := range s.cache {
 		out[k] = v
+	}
+	return out
+}
+
+// tabListHas reports whether tabs contains a tab with the given id.
+func tabListHas(tabs []Tab, id string) bool {
+	for _, tb := range tabs {
+		if tb.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// keepUnseenLocked returns the tab list to store for one project, given the
+// list a client sent. Tabs AddTab added that no client has read or written yet
+// are re-attached from the cache: a tab the incoming list already contains has
+// now been seen by a client, so it is forgotten; a tab the cache still holds is
+// appended and stays unseen; any other id is forgotten. A read consumes the
+// marker too (Get/All), so a client that has the tab in hand can close it. The
+// incoming slice is never mutated. Callers must hold s.mu and call this before
+// storing the list.
+func (s *Store) keepUnseenLocked(cleaned string, incoming []Tab) []Tab {
+	unseen := s.unseen[cleaned]
+	if len(unseen) == 0 {
+		return incoming
+	}
+	out := make([]Tab, len(incoming), len(incoming)+len(unseen))
+	copy(out, incoming)
+	// Walk the cache rather than the id set so re-attached tabs keep their
+	// stored order.
+	for _, tb := range s.cache[cleaned].Tabs {
+		if !unseen[tb.ID] || tabListHas(incoming, tb.ID) {
+			continue
+		}
+		out = append(out, tb)
+	}
+	kept := make(map[string]bool, len(out)-len(incoming))
+	for _, tb := range out[len(incoming):] {
+		kept[tb.ID] = true
+	}
+	if len(kept) == 0 {
+		delete(s.unseen, cleaned)
+	} else {
+		s.unseen[cleaned] = kept
 	}
 	return out
 }
@@ -272,11 +329,12 @@ func (s *Store) ApplyBulk(patch map[string]ProjectTabs) error {
 		s.reloadIfChangedLocked()
 		for k, v := range patch {
 			cleaned := filepath.Clean(k)
-			if len(v.Tabs) == 0 {
+			tabs := s.keepUnseenLocked(cleaned, v.Tabs)
+			if len(tabs) == 0 {
 				delete(s.cache, cleaned)
 				continue
 			}
-			s.cache[cleaned] = ProjectTabs{Tabs: capTabTitles(v.Tabs), Active: v.Active}
+			s.cache[cleaned] = ProjectTabs{Tabs: capTabTitles(tabs), Active: v.Active}
 		}
 		return s.saveLocked()
 	})
@@ -290,11 +348,39 @@ func (s *Store) Set(path string, pt ProjectTabs) error {
 		defer s.mu.Unlock()
 		s.reloadIfChangedLocked()
 		cleaned := filepath.Clean(path)
-		if len(pt.Tabs) == 0 {
+		tabs := s.keepUnseenLocked(cleaned, pt.Tabs)
+		if len(tabs) == 0 {
 			delete(s.cache, cleaned)
 		} else {
-			s.cache[cleaned] = ProjectTabs{Tabs: capTabTitles(pt.Tabs), Active: pt.Active}
+			s.cache[cleaned] = ProjectTabs{Tabs: capTabTitles(tabs), Active: pt.Active}
 		}
+		return s.saveLocked()
+	})
+}
+
+// AddTab appends a tab to a project without replacing the other tabs or
+// changing the active one. The latter matters when a session is created away
+// from the UI: switching every viewer to the new tab would pull them out of
+// whatever they were doing. An existing tab id is a no-op.
+func (s *Store) AddTab(path string, tab Tab) error {
+	if tab.ID == "" {
+		return fmt.Errorf("tabs: refusing a tab without id")
+	}
+	return s.withLock(func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.reloadIfChangedLocked()
+		cleaned := filepath.Clean(path)
+		pt := s.cache[cleaned]
+		if tabListHas(pt.Tabs, tab.ID) {
+			return nil
+		}
+		pt.Tabs = capTabTitles(append(pt.Tabs, tab))
+		s.cache[cleaned] = pt
+		if s.unseen[cleaned] == nil {
+			s.unseen[cleaned] = map[string]bool{}
+		}
+		s.unseen[cleaned][tab.ID] = true
 		return s.saveLocked()
 	})
 }
@@ -307,6 +393,7 @@ func (s *Store) Remove(path string) error {
 		defer s.mu.Unlock()
 		s.reloadIfChangedLocked()
 		cleaned := filepath.Clean(path)
+		delete(s.unseen, cleaned)
 		if _, ok := s.cache[cleaned]; !ok {
 			return nil
 		}

@@ -142,3 +142,22 @@ export function softKeyboardBackspace(ev: SoftKeyboardEventShape): string | null
   if (!looksLikeSoftKeyboard(ev)) return null;
   return "\x7f";
 }
+
+/**
+ * Control byte for one printable ASCII character, or null when Ctrl cannot
+ * apply to it.
+ *
+ * WHY this exists: a phone soft keyboard cannot hold Ctrl, so the key bar arms
+ * a sticky Ctrl instead and the panel converts the NEXT typed character here
+ * (`\x01` for a/A, `\x1b` for `[`). `charCode & 0x1f` is the terminal
+ * convention, with the one exception terminals define: Ctrl+? is DEL.
+ */
+export function ctrlByteFor(char: string): string | null {
+  if (char.length !== 1) return null;
+  const code = char.charCodeAt(0);
+  // Printable ASCII only. Anything outside is already a control byte or an
+  // escape-sequence frame, and masking those would corrupt a real keystroke.
+  if (code < 0x20 || code > 0x7e) return null;
+  if (code === 0x3f) return "\x7f";
+  return String.fromCharCode(code & 0x1f);
+}

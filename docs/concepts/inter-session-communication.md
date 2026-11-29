@@ -8,7 +8,7 @@ tags:
   - server
   - api
   - permissions
-timestamp: 2026-11-10T16:24:41Z
+timestamp: 2026-11-28T06:31:59Z
 ---
 # Inter-session communication — shared tools and HTTP surface for agents to inspect and drive other sessions
 
@@ -57,7 +57,7 @@ Full argument and return shapes are in [pulse-assistant.md](pulse-assistant.md)
 | `agent_runs` | read | Lists live sub-agent runs, optionally restricted to one session. |
 | `host_connect` | allow rule | Starts a bounded connect to a saved remote host; never reconnects a connected host. |
 | `session_send` | ask | Sends a message, starting a turn; `queue: true` handles a busy target. |
-| `session_new` | ask | Starts a new local session with an initial message and returns its id. |
+| `session_new` | ask | Starts a new local session with an initial message via async POST /api/chat and returns `{session_id, project_path}`. On success the server adds a background chat tab in that project (`Store.AddTab`) and publishes `tabs_changed`: every viewer sees the tab, nobody's active tab changes, and it works with no viewer open. A window's stale whole-list tab save cannot drop the new tab until a client write carries its id ([gotcha](../gotchas/shared-tabs-json-multi-writer-clobber.md)). |
 | `session_close` | ask | Tears down the resident agent for an idle session. |
 | `session_command` | ask | Runs one allowlisted slash command (`/btw`, `/cancel`, `/compact`, `/recap`, `/title`). |
 | `permission_resolve` | ask | Answers a pending permission ask with allow/deny. |

@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -245,6 +247,9 @@ func TestNormalizeName(t *testing.T) {
 		{".staging", ".env.staging", false},
 		{".env.staging", ".env.staging", false},
 		{".env", ".env", false},
+		{".env.production.local", ".env.production.local", false},
+		{"production.local", ".env.production.local", false},
+		{".env.staging.local", ".env.staging.local", false},
 		{"  production  ", ".env.production", false},
 		{"../.env", "", true},
 		{"/etc/passwd", "", true},
@@ -253,6 +258,8 @@ func TestNormalizeName(t *testing.T) {
 		{".env.", "", true},
 		{".env.a..b", "", true},
 		{".env..", "", true},
+		{".env.a.", "", true},
+		{".env..local", "", true},
 		{"..env", "", true},
 		{".env.a\\b", "", true},
 	}
@@ -306,6 +313,91 @@ func TestLoadNamedMissingFileIsAnError(t *testing.T) {
 	}
 }
 
+// Symlink creation needs privileges on Windows; the containment check itself is
+// platform-independent, so skip only the fixture setup there.
+func symlinksSupported(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs privileges on Windows")
+	}
+}
+
+func TestLoadNamedRefusesSymlinkOutsideRoot(t *testing.T) {
+	symlinksSupported(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secrets.env"), []byte("LEAK=yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secrets.env"), filepath.Join(root, ".env.staging")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadNamed(root, ".env.staging"); err == nil {
+		t.Fatalf("LoadNamed followed a symlink out of the root, got %v", got)
+	}
+}
+
+func TestLoadRefusesSymlinkOutsideRoot(t *testing.T) {
+	symlinksSupported(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secrets.env"), []byte("LEAK=yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secrets.env"), filepath.Join(root, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(root); err == nil {
+		t.Fatalf("Load followed a symlink out of the root, got %v", got)
+	}
+}
+
+func TestLoadNamedAllowsSymlinkInsideRoot(t *testing.T) {
+	symlinksSupported(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".env.production"), []byte("KEEP=yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".env.production", filepath.Join(root, ".env.staging")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadNamed(root, ".env.staging")
+	if err != nil {
+		t.Fatalf("LoadNamed refused an in-root symlink: %v", err)
+	}
+	if got["KEEP"] != "yes" {
+		t.Fatalf("values = %v, want KEEP=yes", got)
+	}
+}
+
+func TestListOmitsSymlinkOutsideRoot(t *testing.T) {
+	symlinksSupported(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secrets.env"), []byte("B=2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secrets.env"), filepath.Join(root, ".env.leak")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".env", filepath.Join(root, ".env.alias")); err != nil {
+		t.Fatal(err)
+	}
+	names, err := List(root)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if slices.Contains(names, ".env.leak") {
+		t.Fatalf("List offered an out-of-root symlink: %v", names)
+	}
+	if !slices.Contains(names, ".env") || !slices.Contains(names, ".env.alias") {
+		t.Fatalf("List = %v, want .env and the in-root alias", names)
+	}
+}
+
 func TestListSelectsEnvFileNames(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -317,7 +409,8 @@ func TestListSelectsEnvFileNames(t *testing.T) {
 		{".env.production", true, "a named environment"},
 		{".env.staging", true, "a named environment"},
 		{".env.", false, "empty suffix"},
-		{".env.a.b", false, "a dot is not a suffix character"},
+		{".env.a.b", true, "dot-separated suffix segments are a name"},
+		{".env.production.local", true, "a named environment with a local override"},
 		{".env.a b", false, "space is not a suffix character"},
 		{"env", false, "no leading dot"},
 		{".envrc", false, "a different dotfile"},

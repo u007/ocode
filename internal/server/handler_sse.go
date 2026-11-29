@@ -252,6 +252,7 @@ func (h *Handler) HandleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.dismissOpenQuestions(sessionID, as)
 	as.messages = append(as.messages, agent.Message{Role: "user", Content: message})
 	messages := append([]agent.Message(nil), as.messages...)
 	ag := as.agent

@@ -8,7 +8,7 @@ tags:
   - concurrency
   - multi-process
   - clobber
-timestamp: 2026-09-22T06:37:36Z
+timestamp: 2026-11-28T06:31:59Z
 ---
 ## Symptom
 
@@ -23,9 +23,26 @@ A user shared their desktop session (Share → LAN/Tailscale URL) and opened it 
 
 ## Fix (shipped)
 
-- **`internal/tabs/tabs.go`**: the bulk operation is now `ApplyBulk(patch)` = **MERGE**. Each provided project replaces its entry; an empty `tabs` list **DELETES** that project (explicit deletion signal); projects absent from the payload are **PRESERVED**. The read-modify-write runs under `filelock.WithFileLock` (cross-process), reloads the latest on-disk state first (`reloadIfChangedLocked` via an mtime+size stamp), and saves atomically (temp file + `os.Rename`). `Get`/`All` also reload when another process changed the file. `Set(path, empty)` clears a project; `ReplaceAll` was removed.
+- **`internal/tabs/tabs.go`**: the bulk operation is now `ApplyBulk(patch)` = **MERGE**. Each provided project replaces its entry; an empty `tabs` list **DELETES** that project (explicit deletion signal) unless it still holds an unseen server-added tab; projects absent from the payload are **PRESERVED**. The read-modify-write runs under `filelock.WithFileLock` (cross-process), reloads the latest on-disk state first (`reloadIfChangedLocked` via an mtime+size stamp), and saves atomically (temp file + `os.Rename`). `Get`/`All` also reload when another process changed the file. `Set(path, empty)` clears a project unless it holds an unseen server-added tab (see below); `ReplaceAll` was removed.
 - **`internal/server/handler_tabs.go`**: `PUT /api/tabs` bulk path calls `ApplyBulk`; per-path path calls `Set`. Comments now document the merge + explicit-delete contract.
 - **`web/src/stores/projectStore.tsx`**: `toServerTabs` emits an explicit empty entry for a known project whose last real tab closed (so deletion persists), and `REKEY_TABS` keeps the old path as `[]` instead of deleting the key (so the server gets the deletion).
+
+## Follow-up: tabs the server adds (`unseen`)
+
+The first fix still lost a tab the **server** added. `Store.AddTab` (used by Pulse
+`session_new`) appends a tab that no client list contains yet. A window with a pending
+debounced PUT replaces the project with its older copy, and the new tab disappeared.
+
+`tabs.Store` therefore keeps an in-memory `unseen` set of tab ids per project
+(`internal/tabs/tabs.go`). `ApplyBulk` and `Set` re-attach an unseen tab that the
+incoming list omits (`keepUnseenLocked`). Once a client write includes the id, the set
+forgets it, so a later omission is a real close. An empty list does not delete a project
+that still holds an unseen tab. `Remove` clears the set.
+
+Known limit (a code comment in `internal/tabs/tabs.go`): the set is per process and in
+memory. A second stale window can still drop the tab after the first window adopted it,
+and a second server process sharing `tabs.json` is not covered. The upgrade path is a
+versioned PUT.
 
 ## Rule to Capture
 

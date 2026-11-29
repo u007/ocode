@@ -4,7 +4,7 @@ title: Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing
 description: 'Gotcha: Files-tab auto-preview routing for binary/Office/media/HTML formats plus markdown/MDX/HTML Edit/Preview/Split mode switch. Open-classification model: specialized renderers + binary denylist + default text. An extension missing from kindByExt degrades the sidebar to raw text even when split preview handles it. UTF-16/UTF-32 BOM text is transcoded, not flagged binary. Per-kind find availability.'
 resource: ""
 tags: [gotcha, web, files-tab, editor, preview, monaco, binary, pdf, docx, pptx, excel, image, audio, video, media, routing, useEditorTabs, streaming, http-range, servecontent, capability-token, media-token, auth, markdown, mdx, split-mode, useResizableSplit, json, jsonviewer, find, html, htm, htmlviewer]
-timestamp: 2026-11-25T17:20:34Z
+timestamp: 2026-11-28T17:55:18Z
 ---
 # Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing + Local Media Streaming)
 
@@ -355,7 +355,7 @@ Legacy binary Office formats (`.doc`, `.ppt`) have no in-browser renderer
 `LegacyOfficePane` (`web/src/components/Preview/LegacyOfficePane.tsx`) renders
 the OS-open fallback instead of a "Binary File" editor dead-end. The pane was
 extracted out of `PreviewHost`, which now shares it
-(`web/src/components/Preview/PreviewHost.tsx:12`, used at `:414`).
+(`web/src/components/Preview/PreviewHost.tsx:19`, used at `:579`).
 "Open in app" runs on the **server** host (`POST /api/files/open` has no remote
 path — it uses the local OS on the server machine, not the user's browser/OS),
 so the user sees the server's default app for that type. The server must have a

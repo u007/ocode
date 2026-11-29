@@ -18,18 +18,27 @@ function makeTerm() {
 function renderPad(
   enabled: boolean,
   term: ReturnType<typeof makeTerm>["term"],
+  opts: { ctrlArmed?: boolean } = {},
 ) {
   const inputGuard = { noteInput: vi.fn() };
+  const onToggleCtrl = vi.fn();
   return {
     inputGuard,
+    onToggleCtrl,
     render: render(
       <TerminalKeyboardPad
         getTerm={() => term}
         enabled={enabled}
         inputGuard={inputGuard}
+        ctrlArmed={opts.ctrlArmed ?? false}
+        onToggleCtrl={onToggleCtrl}
       />,
     ),
   };
+}
+
+function key(id: string): HTMLElement {
+  return document.querySelector(`[data-testid="terminal-keyboard-${id}"]`)!;
 }
 
 describe("TerminalKeyboardPad", () => {
@@ -37,30 +46,24 @@ describe("TerminalKeyboardPad", () => {
     vi.restoreAllMocks();
   });
 
-  it("is disabled when the shell is not attached", () => {
+  it("renders every key and disables them all until the shell is attached", () => {
     const { term } = makeTerm();
     const { render: r } = renderPad(false, term);
-    const button = r.container.querySelector(
-      '[data-testid="terminal-keyboard-pad"]',
-    );
-    expect(button).not.toBeNull();
-    expect(button).toBeDisabled();
+    const bar = r.container.querySelector('[data-testid="terminal-keyboard-pad"]');
+    expect(bar).not.toBeNull();
+    const buttons = r.container.querySelectorAll("button");
+    // Esc, Tab, Ctrl, ^C, ^D, ^Z, ^L, ^R, ^A, 4 arrows, Home, End, PgUp,
+    // PgDn, Del, |, ~, /, -
+    expect(buttons.length).toBe(22);
+    for (const b of Array.from(buttons)) expect(b).toBeDisabled();
   });
 
   it("sends an up arrow as CSI in normal cursor mode", () => {
     const { term, input } = makeTerm();
     term.getMode = vi.fn(() => false); // normal cursor mode
-    const { render: r, inputGuard } = renderPad(true, term);
+    const { inputGuard } = renderPad(true, term);
 
-    fireEvent.click(
-      r.container.querySelector('[data-testid="terminal-keyboard-pad"]')!,
-    );
-    // Menu opens: click the up-arrow item.
-    fireEvent.click(
-      document.body.querySelector(
-        '[data-testid="terminal-keyboard-arrow-up"]',
-      )!,
-    );
+    fireEvent.click(key("up"));
 
     expect(input).toHaveBeenCalledWith("\x1b[A", true);
     expect(inputGuard.noteInput).toHaveBeenCalledTimes(1);
@@ -72,74 +75,87 @@ describe("TerminalKeyboardPad", () => {
   it("sends an up arrow in application-cursor mode when mode 1 is set", () => {
     const { term, input } = makeTerm();
     term.getMode = vi.fn((mode: number) => mode === 1); // DECCKM on
-    const { render: r } = renderPad(true, term);
+    renderPad(true, term);
 
-    fireEvent.click(
-      r.container.querySelector('[data-testid="terminal-keyboard-pad"]')!,
-    );
-    fireEvent.click(
-      document.body.querySelector(
-        '[data-testid="terminal-keyboard-arrow-up"]',
-      )!,
-    );
+    fireEvent.click(key("up"));
 
     expect(input).toHaveBeenCalledWith("\x1bOA", true);
   });
 
-  it("sends ^C for the interrupt item", () => {
+  it("sends the Home/End/PgUp/PgDn/Del sequences", () => {
     const { term, input } = makeTerm();
-    const { render: r } = renderPad(true, term);
-
-    fireEvent.click(
-      r.container.querySelector('[data-testid="terminal-keyboard-pad"]')!,
-    );
-    fireEvent.click(
-      document.body.querySelector('[data-testid="terminal-keyboard-^c"]')!,
-    );
-
-    expect(input).toHaveBeenCalledWith("\x03", true);
+    renderPad(true, term);
+    const cases: Array<[string, string]> = [
+      ["home", "\x1b[H"],
+      ["end", "\x1b[F"],
+      ["pgup", "\x1b[5~"],
+      ["pgdn", "\x1b[6~"],
+      ["delete", "\x1b[3~"],
+    ];
+    for (const [id, seq] of cases) {
+      input.mockClear();
+      fireEvent.click(key(id));
+      expect(input).toHaveBeenCalledWith(seq, true);
+    }
   });
 
-  it("sends Esc for the Esc item", () => {
+  it("sends literal control bytes for ^C, ^R, Tab and Esc", () => {
     const { term, input } = makeTerm();
-    const { render: r } = renderPad(true, term);
-
-    fireEvent.click(
-      r.container.querySelector('[data-testid="terminal-keyboard-pad"]')!,
-    );
-    fireEvent.click(
-      document.body.querySelector('[data-testid="terminal-keyboard-esc"]')!,
-    );
-
-    expect(input).toHaveBeenCalledWith("\x1b", true);
+    renderPad(true, term);
+    const cases: Array<[string, string]> = [
+      ["c-c", "\x03"],
+      ["c-r", "\x12"],
+      ["tab", "\t"],
+      ["esc", "\x1b"],
+    ];
+    for (const [id, bytes] of cases) {
+      input.mockClear();
+      fireEvent.click(key(id));
+      expect(input).toHaveBeenCalledWith(bytes, true);
+    }
   });
 
-  it("closes the popover after sending", () => {
+  it("sends printable shell characters", () => {
+    const { term, input } = makeTerm();
+    renderPad(true, term);
+    for (const [id, ch] of [["pipe", "|"], ["tilde", "~"], ["slash", "/"], ["dash", "-"]] as const) {
+      input.mockClear();
+      fireEvent.click(key(id));
+      expect(input).toHaveBeenCalledWith(ch, true);
+    }
+  });
+
+  it("toggles sticky Ctrl instead of sending bytes", () => {
+    const { term, input } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term);
+
+    fireEvent.click(key("ctrl"));
+
+    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it("reflects the armed Ctrl state", () => {
     const { term } = makeTerm();
-    const { render: r } = renderPad(true, term);
+    const { render: r } = renderPad(true, term, { ctrlArmed: true });
 
-    const trigger = r.container.querySelector(
-      '[data-testid="terminal-keyboard-pad"]',
-    )!;
-    fireEvent.click(trigger);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-
-    fireEvent.click(
-      document.body.querySelector('[data-testid="terminal-keyboard-esc"]')!,
+    const ctrl = key("ctrl");
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
+    expect(ctrl.className).toContain("bg-primary");
+    // A non-modifier key is never a toggle button.
+    expect(key("esc")).not.toHaveAttribute("aria-pressed", "true");
+    expect(r.container.querySelector('[data-testid="terminal-keyboard-pad"]')).toHaveAttribute(
+      "data-terminal-chrome",
+      "",
     );
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("does not send when disabled", () => {
     const { term, input } = makeTerm();
-    const { render: r, inputGuard } = renderPad(false, term);
+    const { inputGuard } = renderPad(false, term);
 
-    fireEvent.click(
-      r.container.querySelector('[data-testid="terminal-keyboard-pad"]')!,
-    );
-    expect(
-      document.body.querySelector('[role="menu"]'),
-    ).not.toBeInTheDocument();
+    fireEvent.click(key("esc"));
+
     expect(input).not.toHaveBeenCalled();
     expect(inputGuard.noteInput).not.toHaveBeenCalled();
   });

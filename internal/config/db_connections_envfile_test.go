@@ -299,8 +299,14 @@ func TestProjectSidecarFailureLeavesDBJSONSavedAndLoadable(t *testing.T) {
 		{Name: "staging", Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}", EnvFile: ".env.production"},
 		{Name: "reports", Driver: DBDriverMySQL, EncryptedURL: "ENCv1:x"},
 	}
-	if err := SaveProjectDBConnections(root, second); err == nil {
-		t.Fatal("want an error when the sidecar cannot be written")
+	// The sidecar failure is logged, not returned: db.json is already committed.
+	if err := SaveProjectDBConnections(root, second); err != nil {
+		t.Fatalf("a sidecar-only failure must not fail the save: %v", err)
+	}
+	// Pin the premise: if the blocker was replaced, no write failed and the test
+	// would silently stop exercising a sidecar failure.
+	if fi, err := os.Stat(ProjectDBEnvFilesPath(root)); err != nil || !fi.IsDir() {
+		t.Fatalf("sidecar blocker was replaced; no write failed: %v", err)
 	}
 
 	// db.json is written first and is authoritative: the new set is on disk.

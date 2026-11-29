@@ -42,7 +42,7 @@ import { actionForEvent, buildKeybindTable, type KeybindAction } from "./ghostty
 import { attachMouseReporting, sendWheelReport } from "./terminalMouse";
 import { attachImeHygiene } from "./terminalImeHygiene";
 import { createTerminalInputGuard, isTerminalGeneratedReply } from "./terminalInputGuard";
-import { softKeyboardBackspace, softKeyboardNavigationSequence } from "./terminalSoftKeyboard";
+import { ctrlByteFor, softKeyboardBackspace, softKeyboardNavigationSequence } from "./terminalSoftKeyboard";
 import TerminalFindBar from "./TerminalFindBar";
 import { TerminalKeyboardPad } from "./TerminalKeyboardPad";
 import { restoreTerminalHistory, TerminalHistoryError } from "./terminalHistory";
@@ -567,6 +567,16 @@ export default function TerminalPanel({
   // per-effect object, so the upload, voice, paste and key paths outside the
   // terminal effect can record the bytes they send. Stable for the panel's life.
   const [inputGuard] = useState(() => createTerminalInputGuard());
+  // Sticky Ctrl from the on-screen key bar. A phone soft keyboard cannot hold
+  // Ctrl, so the bar arms it and `term.onData` folds the NEXT typed character
+  // into its C0 byte (terminalSoftKeyboard.ctrlByteFor). The ref mirrors the
+  // state because the socket's onData closure reads it outside React.
+  const [ctrlArmed, setCtrlArmedState] = useState(false);
+  const ctrlArmedRef = useRef(false);
+  const setCtrlArmed = useCallback((next: boolean) => {
+    ctrlArmedRef.current = next;
+    setCtrlArmedState(next);
+  }, []);
   // Rendered form of attachedRef: true once the server's attach frame arrives on
   // the live socket, cleared when that socket goes away. Gates the voice button,
   // since term.paste (like every keystroke) is dropped until the handshake is done.
@@ -1722,6 +1732,10 @@ export default function TerminalPanel({
       // A new socket is a new attachment: a commit recorded on the old one must
       // not swallow a re-delivery on this one.
       inputGuard.reset();
+      // A new attachment starts with the modifier disarmed: an armed Ctrl left
+      // over from a dropped/taken-over socket would turn the first plain
+      // keystroke after reconnect into a C0 byte (e.g. ^C killing a job).
+      setCtrlArmed(false);
       if (
         previous &&
         previous !== nextSocket &&
@@ -2157,10 +2171,20 @@ export default function TerminalPanel({
         if (!sessionEnded && !isTerminalGeneratedReply(data)) setInputPaused(true);
         return;
       }
+      // Sticky Ctrl from the key bar: fold the next typed character into its
+      // control byte. Only a single printable ASCII frame qualifies, so mouse
+      // reports and escape sequences pass through untouched; any real keystroke
+      // (anything that is not a terminal-generated reply) disarms the modifier.
+      let payload = data;
+      if (ctrlArmedRef.current && !isTerminalGeneratedReply(data)) {
+        const ctrl = ctrlByteFor(data);
+        if (ctrl !== null) payload = ctrl;
+        setCtrlArmed(false);
+      }
       // A soft keyboard can deliver one commit twice; only frames that repeat a
       // commit we already sent are dropped (see terminalInputGuard.ts).
-      if (!inputGuard.accept(data)) return;
-      sock.send(data);
+      if (!inputGuard.accept(payload)) return;
+      sock.send(payload);
     });
 
     // On wake (network back / tab visible), skip the exponential backoff and
@@ -2180,8 +2204,13 @@ export default function TerminalPanel({
       connectSocket();
     });
 
+    // The root tracks pane resizes; the HOST is observed too because the docked
+    // key bar can change the host's height (a font load re-wraps the bar) while
+    // the root keeps its size — without this the grid would keep rows the canvas
+    // no longer has room for.
     const observer = new ResizeObserver(() => fitAndResize.current());
     observer.observe(el);
+    observer.observe(termHost);
 
     return () => {
       disposed = true;
@@ -2438,15 +2467,17 @@ export default function TerminalPanel({
     <>
     <div
       ref={containerRef}
-      // This div is the fit parent of the terminal host, so it stays
-      // padding-free: FitAddon subtracts the HOST's own CSS padding from the
-      // host's border-box size, so the 8px ring lives on the host (`p-2`, same
-      // color: --card equals the terminal background #18181b) and the fit is
-      // exact. overflow-y-auto is the requested "vertical scroll: auto": a
-      // scrollbar appears only when content genuinely overflows (font resize
-      // before refit, tiny windows where even one row doesn't fit).
-      // Horizontal overflow belongs to the terminal, hence overflow-x-hidden.
-      className="relative h-full w-full bg-card overflow-y-auto overflow-x-hidden overscroll-contain touch-none"
+      // This div is the terminal's column: the ghostty host takes the height
+      // left above the docked key bar. FitAddon subtracts the HOST's own CSS
+      // padding from its border-box size, so the 8px ring lives on the host
+      // (`p-2`, same color: --card equals the terminal background #18181b) and
+      // the fit is exact. The host carries min-h-0 so a wrapped key bar can
+      // never push it past the column. overflow-y-auto is the requested
+      // "vertical scroll: auto": a scrollbar appears only when content genuinely
+      // overflows (font resize before refit, tiny windows where even one row
+      // doesn't fit). Horizontal overflow belongs to the terminal, hence
+      // overflow-x-hidden.
+      className="relative flex h-full w-full flex-col bg-card overflow-y-auto overflow-x-hidden overscroll-contain touch-none"
       onContextMenu={handleContextMenu}
       // Capture phase: under mouse tracking terminalMouse.ts stops a left press on the
       // host, which would leave these refs stale and the link-click guard (dragMovedRef) stuck.
@@ -2486,7 +2517,7 @@ export default function TerminalPanel({
       {/* ghostty-web's open() makes this host contenteditable; its native caret would
           blink at column 0 and span the whole canvas height. The canvas draws the
           real cursor. */}
-      <div ref={hostRef} className="terminal-host h-full w-full p-2 caret-transparent" />
+      <div ref={hostRef} className="terminal-host min-h-0 w-full flex-1 p-2 caret-transparent" />
       {loadError && (
         <div
           role="alert"
@@ -2578,14 +2609,25 @@ export default function TerminalPanel({
           </div>,
           document.body,
         )}
-      {/* data-terminal-chrome keeps a tap on the mic from reading as a terminal
-          press (it would reset the selection snapshot and arm copy-on-select).
-          mousedown is cancelled so focus stays in the terminal and the phone
-          keyboard does not drop. aria-disabled, not disabled, when recording is
-          unsupported: a native disabled button swallows the tap that explains why. */}
-      <div data-terminal-chrome="" className="absolute bottom-3 right-3 z-10 flex items-center gap-2">
+      {/* The key bar is the terminal's last row, so it never covers output.
+          data-terminal-chrome keeps a tap on a key (or the mic) from reading as
+          a terminal press (it would reset the selection snapshot and arm
+          copy-on-select). mousedown is cancelled on the mic so focus stays in
+          the terminal and the phone keyboard does not drop. aria-disabled, not
+          disabled, when recording is unsupported: a native disabled button
+          swallows the tap that explains why. */}
+      <TerminalKeyboardPad
+        getTerm={() => termRef.current}
+        enabled={shellReady}
+        inputGuard={inputGuard}
+        ctrlArmed={ctrlArmed}
+        onToggleCtrl={() => setCtrlArmed(!ctrlArmedRef.current)}
+      >
         {voice.state !== "idle" && (
-          <span role="status" className="rounded-md border border-border bg-card/95 px-2 py-1 text-xs text-muted-foreground shadow-lg">
+          <span
+            role="status"
+            className="absolute bottom-full right-2 mb-1 rounded-md border border-border bg-card/95 px-2 py-1 text-xs text-muted-foreground shadow-lg"
+          >
             {voice.state === "recording"
               ? "Recording… tap to stop"
               : voice.installing
@@ -2602,7 +2644,7 @@ export default function TerminalPanel({
           aria-pressed={voice.state === "recording"}
           aria-label={voiceLabel}
           title={voiceTitle}
-          className={`flex h-11 w-11 items-center justify-center rounded-full border shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-full border shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
             voice.state === "recording"
               ? "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90"
               : "border-border bg-card/95 text-foreground hover:bg-accent hover:text-accent-foreground"
@@ -2618,12 +2660,7 @@ export default function TerminalPanel({
             <MicOff aria-hidden="true" className="h-5 w-5" />
           )}
         </button>
-        <TerminalKeyboardPad
-          getTerm={() => termRef.current}
-          enabled={shellReady}
-          inputGuard={inputGuard}
-        />
-      </div>
+      </TerminalKeyboardPad>
     </div>
     {/* Outside the container on purpose: React bubbles a portal's events up
         through this tree, so a click in the dialog would otherwise hit the

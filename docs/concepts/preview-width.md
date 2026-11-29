@@ -10,7 +10,7 @@ tags:
   - paper width
   - localStorage
   - typography
-timestamp: 2026-11-16T02:57:20Z
+timestamp: 2026-11-28T17:55:18Z
 ---
 # Markdown preview: persisted paper-width reading column
 
@@ -103,7 +103,7 @@ the only way to tell F4 apart from A4, and it was not built.
    focuses the reader and the find shortcut gate recognises it.
 
 2. **Control appears only for markdown.** `PreviewWidthMenu` is rendered only
-   when `doc.kind === "markdown"` (`PreviewHost.tsx:434`) and
+   when `doc.kind === "markdown"` (`PreviewHost.tsx:603`) and
    `selected?.kind === "markdown"` (`PreviewTabPage.tsx:155`). Every other kind
    either ignores it (PDF/deck/image) or is code, which stays full width.
 

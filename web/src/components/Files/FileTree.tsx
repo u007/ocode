@@ -2891,10 +2891,15 @@ export default function FileTree({
           {searchMode === "content" ? "Tip: Ctrl+F toggles content search · wildcards * and ** in ignore · filters persist per project" : "Tip: checkbox or ⌘/Ctrl-click to multi-select · right-click for actions"}
         </div>
         {isFiltering && searchMode === "path" && (
-          <div className="mt-1 text-[11px] text-muted-foreground truncate">
-            {fullTreeLoading
-              ? "Searching…"
-              : `${filteredCount} match${filteredCount === 1 ? "" : "es"}${fullTreeTruncated ? " — results may be incomplete (truncated)" : ""}`}
+          <div className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground truncate">
+            {fullTreeLoading ? (
+              <>
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-label="Searching files" />
+                Searching…
+              </>
+            ) : (
+              `${filteredCount} match${filteredCount === 1 ? "" : "es"}${fullTreeTruncated ? " — results may be incomplete (truncated)" : ""}`
+            )}
           </div>
         )}
         {searchMode === "content" && contentQuery.trim().length >= 2 && (
@@ -2975,12 +2980,7 @@ export default function FileTree({
             <p className="mt-1">Add a project from the sidebar to browse files</p>
           </div>
         ) : isFiltering ? (
-          fullTreeLoading ? (
-            <div className="flex items-center justify-center py-12 text-xs text-muted-foreground gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Filtering…
-            </div>
-          ) : !filteredTree || filteredTree.length === 0 ? (
+          !filteredTree || filteredTree.length === 0 ? (
             <div className="px-4 py-12 text-center text-xs text-muted-foreground">No matching files</div>
           ) : (
             <div className="py-1">

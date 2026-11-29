@@ -13,7 +13,7 @@ tags:
   - csv
   - server
   - security
-timestamp: 2026-11-11T01:36:41Z
+timestamp: 2026-11-28T12:00:00Z
 resource: "internal/tool/sqlite.go; internal/dbbrowse/dbbrowse.go; internal/dbbrowse/page.go; internal/dbbrowse/write.go; internal/dbbrowse/blob.go; internal/dbbrowse/rowkeys.go; internal/server/handler_db.go; internal/server/handler_db_blob.go; web/src/api/client.ts; web/src/components/Preview/SQLiteViewer.tsx; web/src/components/Preview/SQLiteResultGrid.tsx; web/src/components/Preview/SQLiteDialogs.tsx; web/src/components/Preview/BlobDialog.tsx; web/src/components/Preview/blobPreview.ts; web/src/components/Preview/csvExport.ts"
 ---
 # SQLite Browser / DB IDE (preview pane)
@@ -22,7 +22,7 @@ The web/desktop preview pane renders `.sqlite` / `.sqlite3` / `.db` / `.db3` fil
 
 ## Environment templates for SQLite paths
 
-A SQLite file path may contain ${NAME} or $NAME references (docs/concepts/db-environment-templates.md). The path is expanded by dbExpandPath (handler_db.go:191) before resolution and containment: dbconnect.IsTemplate checks whether the value must expand (expand.go:151), then ExpandEnv substitutes it against the session project (dbconnect_env.go:27 dbEnvLookup). The expanded path then goes through the same resolveDBPath containment gate (handler_db.go:91) — expansion is never a bypass: an expanded path pointing outside allowed roots is refused exactly like a literal one (handler_db.go:89). A bare $NAME never makes a path a template, so a file named we$ird.db stays literal. A braced ${DB_FILE} is expanded, and a missing one produces an error naming the variable. See the new doc for the full mechanism.
+A SQLite file path may contain ${NAME} or $NAME references (docs/concepts/db-environment-templates.md). The path is expanded by dbExpandPath (handler_db.go:191) before resolution and containment: dbconnect.IsTemplate checks whether the value must expand (expand.go:151), then ExpandEnv substitutes it against the session project (dbconnect_env.go:36 dbEnvLookup). That lookup still reads the server's process environment: the repo-defined-connection rule in docs/concepts/db-environment-templates.md does not cover SQLite paths. The expanded path then goes through the same resolveDBPath containment gate (handler_db.go:91) — expansion is never a bypass: an expanded path pointing outside allowed roots is refused exactly like a literal one (handler_db.go:89). A bare $NAME never makes a path a template, so a file named we$ird.db stays literal. A braced ${DB_FILE} is expanded, and a missing one produces an error naming the variable. See the new doc for the full mechanism.
 
 ## 1. The engine is server-side, never WASM
 

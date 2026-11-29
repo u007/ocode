@@ -12,8 +12,10 @@ package envfile
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -182,9 +184,11 @@ func unescapeDouble(s string) string {
 
 // NormalizeName turns a user-supplied env-file name into a basename of the form
 // .env or .env.<suffix>. ".staging" and "staging" both become ".env.staging".
-// An empty input means no file was selected. Paths and suffixes outside
-// [A-Za-z0-9_-] are rejected: a connection must never be able to read a file
-// outside the project root.
+// An empty input means no file was selected. The suffix is one or more
+// dot-separated segments (".env.production.local"); every segment must be
+// non-empty and use only [A-Za-z0-9_-]. Paths, spaces, and empty segments are
+// rejected: a connection must never be able to read a file outside the project
+// root.
 func NormalizeName(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -201,10 +205,21 @@ func NormalizeName(s string) (string, error) {
 		name = ".env." + name
 	}
 	suffix := strings.TrimPrefix(name, ".env.")
-	if suffix == "" || !validSuffix(suffix) {
+	if suffix == "" || !validDottedSuffix(suffix) {
 		return "", fmt.Errorf("invalid env file name %q: use .env or .env.<name>", s)
 	}
 	return name, nil
+}
+
+// validDottedSuffix accepts dot-separated segments, each one a valid suffix
+// segment. An empty segment (".env..x", ".env.x.", ".env..") is rejected.
+func validDottedSuffix(s string) bool {
+	for _, seg := range strings.Split(s, ".") {
+		if seg == "" || !validSuffix(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 func validSuffix(s string) bool {
@@ -215,6 +230,32 @@ func validSuffix(s string) bool {
 		return false
 	}
 	return true
+}
+
+// envFileRealPath resolves path and refuses a target outside dir. The project
+// root itself may be a symlink (a checkout under /var on macOS), so both sides
+// are resolved before the containment check.
+//
+// shortcut: a symlink swapped between this resolve and the open is not detected,
+// and hard links cannot be detected at all; both need local write access to the
+// checkout.
+func envFileRealPath(dir, path string) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve env dir %s: %w", dir, err)
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("env file %q resolves outside the project root", filepath.Base(path))
+	}
+	return real, nil
 }
 
 // LoadNamed reads exactly one named dotenv file from dir. A missing file is an
@@ -230,7 +271,11 @@ func LoadNamed(dir, name string) (map[string]string, error) {
 		return nil, fmt.Errorf("env file name is required")
 	}
 	path := filepath.Join(dir, normalized)
-	f, err := os.Open(path)
+	real, err := envFileRealPath(dir, path)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(real)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -245,11 +290,13 @@ func LoadNamed(dir, name string) (map[string]string, error) {
 // List returns the sorted basenames of the dotenv files in dir: the
 // non-directory entries whose name is exactly what NormalizeName accepts, so
 // ".env" and ".env.<suffix>" with a valid suffix. Anything else in dir (".envrc",
-// "env", a directory named ".env.d", ".env.", or a suffix with a dot or a space) is not an env file and
+// "env", a directory named ".env.d", ".env.", a suffix with an empty dot
+// segment such as ".env.a..b", or a suffix with a space) is not an env file and
 // is left out.
 //
 // Only names are returned, never contents. A missing or unreadable dir is an
-// error.
+// error. A symlink whose target resolves outside dir is skipped, and so is one
+// that does not resolve to a regular file.
 func List(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -263,6 +310,13 @@ func List(dir string) ([]string, error) {
 		name := e.Name()
 		normalized, err := NormalizeName(name)
 		if err != nil || normalized != name {
+			continue
+		}
+		real, err := envFileRealPath(dir, filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		out = append(out, name)
@@ -283,7 +337,14 @@ func Load(dir string) (map[string]string, error) {
 	out := make(map[string]string)
 	for _, name := range []string{FileName, LocalFileName} {
 		path := filepath.Join(dir, name)
-		values, err := loadFile(path)
+		real, err := envFileRealPath(dir, path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		values, err := loadFile(real)
 		if err != nil {
 			return nil, err
 		}

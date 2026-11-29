@@ -1430,6 +1430,9 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 	// the existing rows, exactly like the TUI's Ctrl+Y retry.
 	var userSeq int
 	if !opts.retryLast {
+		// A typed message dismisses any open question prompt before the user row
+		// lands after it (see dismissOpenQuestions).
+		h.dismissOpenQuestions(sessionID, as)
 		userSeq = nextUserSeq(as.messages)
 		as.messages = append(as.messages, agent.Message{Role: "user", Content: content, UserSeq: userSeq})
 	}

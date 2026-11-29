@@ -123,7 +123,17 @@ FILE: [file path]
 LINE: [line number or 0]
 MESSAGE: [logic|non-logic] [description]
 SUGGESTION: [suggested fix, if applicable]
+
+### Logic Changes
+- [Added|Changed] [one plain sentence per behaviour the diff adds or changes]
 ```
+
+`### Logic Changes` is always the last section. It lists what the diff makes the software do differently, not what the review found:
+
+- One short bullet per behaviour, in plain words a non-author can follow. Group related hunks into one bullet.
+- No file paths, line numbers, symbol names or code. Findings carry those.
+- Cover only `logic` hunks as defined in section 4; leave out everything `non-logic`.
+- If nothing changes behaviour, write `No logic changes.`
 
 The tag lives **inside** MESSAGE on purpose: it adds no key to the parsed block, so consumers that expect only SEVERITY/FILE/LINE/MESSAGE/SUGGESTION keep working.
 
@@ -141,6 +151,7 @@ Tag rules:
 - [ ] Summary ends with `Logic-related: N of M findings.` and N equals the count of `[logic]` findings.
 - [ ] Every finding names its concrete case, and the lines were re-read to confirm it.
 - [ ] Within each severity, `[logic]` findings come first.
+- [ ] The report ends with `### Logic Changes`, in plain words, with no file paths, line numbers, symbol names or code.
 - [ ] No finding was retagged to `[non-logic]` merely because the fix is cosmetic or the change looked intentional.
 
 ## Usage

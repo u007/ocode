@@ -7,6 +7,7 @@ import {
   parsePermissionFromMessage,
   parseQuestionFromMessage,
   isDismissedQuestionResult,
+  QUESTION_DISMISSED_RESULT,
   questionsFromToolCallArgs,
   trailingToolRunStart,
   type PermissionRequest,
@@ -420,6 +421,8 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     // The last committed tool result per MCP Apps widget: only that card starts
     // its widget, so older cards never open a second poller on the same server.
     const lastMcpAppIdx = new Map<string, number>();
+    // Only the trailing tool round can take an answer; the server rejects any other.
+    const trailingStart = trailingToolRunStart(messages);
     messages.forEach((m, idx) => {
       if (m.role === "tool" && m.tool_call_id && !isSentinelToolContent(m.content)) {
         resultById.set(m.tool_call_id, { content: m.content, idx, durationMs: m.tool_duration_ms, images: m.images, mcpApp: m.mcp_app });
@@ -428,14 +431,20 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
         lastMcpAppIdx.set(mcpAppKey(m.mcp_app), idx);
       }
       if (m.role === "tool" && m.tool_call_id) {
-        const q = parseQuestionFromMessage(m);
-        if (q) pendingQuestionById.set(m.tool_call_id, q);
-        const p = parsePermissionFromMessage(m);
-        if (p) pendingPermissionById.set(m.tool_call_id, p);
+        if (idx >= trailingStart) {
+          const q = parseQuestionFromMessage(m);
+          if (q) pendingQuestionById.set(m.tool_call_id, q);
+          const p = parsePermissionFromMessage(m);
+          if (p) pendingPermissionById.set(m.tool_call_id, p);
+        } else if (parseQuestionFromMessage(m) && !resultById.has(m.tool_call_id)) {
+          // Superseded ask (a message was sent while it was open): the server
+          // answers only the trailing round, so settle it as dismissed instead of
+          // leaving a card that reads "awaiting your answer" forever.
+          resultById.set(m.tool_call_id, { content: QUESTION_DISMISSED_RESULT, idx });
+        }
       }
     });
     const entries: RenderEntry[] = [];
-    const trailingStart = trailingToolRunStart(messages);
     // Pre-mark ids that will be consumed by upcoming assistant groups so that
     // when we later encounter the tool message we can skip it. Building the
     // set in a first pass keeps the second pass strictly forward and avoids

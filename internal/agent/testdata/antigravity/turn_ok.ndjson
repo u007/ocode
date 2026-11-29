@@ -1,0 +1,8 @@
+> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}}
+< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"oauth-personal","name":"Log in with Google","description":null},{"id":"gemini-api-key","name":"Use Gemini API key","description":"Requires setting the `GEMINI_API_KEY` environment variable"},{"id":"vertex-ai","name":"Vertex AI","description":null}],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"mcpCapabilities":{"http":true,"sse":true}}}}
+> {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/private/tmp/claude-501/-Users-james-www-ocode/d4101bfe-974f-43cf-8de1-93856e310107/scratchpad/acp-scratch", "mcpServers": []}}
+< {"jsonrpc":"2.0","id":2,"result":{"sessionId":"75d79e24-3a4b-4765-aa16-019777987412"}}
+> {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "75d79e24-3a4b-4765-aa16-019777987412", "prompt": [{"type": "text", "text": "Reply with exactly the word OK and nothing else."}]}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"75d79e24-3a4b-4765-aa16-019777987412","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"**Confirming Setup Completion**\n\nI've registered the completion of the setup as requested. Everything is now in order from my end.\n\n"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"75d79e24-3a4b-4765-aa16-019777987412","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OK"}}}}
+< {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}

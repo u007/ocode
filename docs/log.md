@@ -1,7 +1,35 @@
 # Directory Update Log
 
+## 2026-11-29
+
+* **Update**: Removed stray handler_dbconnect.go:923 anchor from the no-envelope-decrypted-twice cite. ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+* **Update**: Re-derived remaining stale anchors: 2476->2480, 2516->2520, 2643->2647, 2625->2629, 2170->2175, 2159->2163, 2162->2166, 2232->2236, 2553->2557, 1918->1922, 1941-1949->1945-1952, 1760->1764, 2167->2171. ([concepts/web-terminal-ghostty-web.md](/concepts/web-terminal-ghostty-web.md))
+* **Update**: Corrected dbEnvLookup citation :196->:195 in the Known gap note; verified remaining anchors. ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+* **Update**: Re-derived stale anchors: data-terminal-chrome :95-96->:133-134, aria-pressed :111->:108, bg-primary :120->:117, modified-arrow guard :112->:113. ([concepts/web-terminal-ghostty-web.md](/concepts/web-terminal-ghostty-web.md))
+* **Update**: Correct stale code-line anchors in antigravity ACP connector doc (agent.go and client.go lines re-derived by symbol). ([concepts/antigravity-acp-connector.md](/concepts/antigravity-acp-connector.md))
+* **Update**: Corrected the softKeyboardNavigationSequence anchor (:91 -> :103); verified the other terminalSoftKeyboard.ts line anchors (softKeySequence :91, modified-key guard :112, looksLikeSoftKeyboard guard :124, softKeyboardBackspace :137, ctrlByteFor :155). ([concepts/web-terminal-ghostty-web.md](/concepts/web-terminal-ghostty-web.md))
+* **Update**: Corrected PreviewHost.tsx anchor for the markdown guard (:434 -> :603). ([concepts/preview-width.md](/concepts/preview-width.md))
+* **Update**: Corrected PreviewHost.tsx anchors after line shift (import at :19, render at :579). ([gotchas/files-tab-preview-only-routing.md](/gotchas/files-tab-preview-only-routing.md))
+* **Update**: Added grant-forwarding/absent-artifact rules to the Preview origin paragraph. ([concepts/artifact-publishing.md](/concepts/artifact-publishing.md))
+* **Update**: Resolve symlinks in envfile loader: Load/LoadNamed refuse outside targets; List omits outside/non-regular symlinks; add four tests ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+* **Update**: Add env_files_current marker gate to Load/Save description. ([concepts/db-connector-ssh-tunnel.md](/concepts/db-connector-ssh-tunnel.md))
+* **Update**: Project sidecar reconciled only when db.json lacks env_files_current; stale mirror ignored. ([concepts/db-connector.md](/concepts/db-connector.md))
+* **Update**: Reconcile env-file sidecar only when db.json lacks env_files_current; mark current saves authoritative. ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+
 ## 2026-11-28
 
+* **Update**: Rewrite on-screen keyboard pad section: docked key bar replacing floating FAB/popover; add sticky Ctrl, new key set and tests; fix drifted anchors ([concepts/web-terminal-ghostty-web.md](/concepts/web-terminal-ghostty-web.md))
+* **Update**: A question left unanswered under a later chat message is now a pending-ask trigger that live recovery cannot see; fixed on the write side, stranded rows not repaired; corrected the 409 anchor to handler.go:2039. ([gotchas/pending-ask-recovery-live-session-state.md](/gotchas/pending-ask-recovery-live-session-state.md))
+* **Update**: A chat message sent while a question prompt is open now dismisses that prompt instead of burying it, so the prompt settles; documented the typed-message dismissal, its gate row, and the new tests. ([concepts/question-dismiss-reopen-answer.md](/concepts/question-dismiss-reopen-answer.md))
+* **Update**: Documented which artifact origins the SPA preview host frames, including the VITE_ARTIFACT_HUB_ORIGIN build value and its console.error fallbacks ([concepts/artifact-publishing.md](/concepts/artifact-publishing.md))
+* **Update**: The session_new row notes that a stale window's whole-list tab save cannot drop the new tab until a client write carries its id ([concepts/inter-session-communication.md](/concepts/inter-session-communication.md))
+* **Update**: Added the unseen set so a tab the server adds (Pulse session_new) survives a stale whole-list tabs PUT; the limit is per process and in memory ([gotchas/shared-tabs-json-multi-writer-clobber.md](/gotchas/shared-tabs-json-multi-writer-clobber.md))
+* **Update**: A failed env-file sidecar write is logged and the save returns nil because db.json is already committed; code anchors for the unlock and remove handlers were re-derived ([concepts/db-connector-ssh-tunnel.md](/concepts/db-connector-ssh-tunnel.md))
+* **Update**: Env file names accept dot-separated suffixes such as .env.production.local, unlock opens sealed envelopes before the per-connection checks, the env-file sidecar failure is logged and the save succeeds, and code anchors were re-derived ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+* **Update**: Re-derived the dbEnvLookup anchor to dbconnect_env.go:36 and noted that SQLite path expansion still reads the server process environment (the open gap in db-environment-templates.md). ([concepts/sqlite-browser.md](/concepts/sqlite-browser.md))
+* **Update**: Unlock row: repo-defined URL templates never read the process environment; tunnel ${VAR} fields are documented as named-env-file only (dbTunnelEnvLookup), not the URL lookup; re-derived handler_dbconnect.go and db_project.go anchors after the concurrent shifts. ([concepts/db-connector-ssh-tunnel.md](/concepts/db-connector-ssh-tunnel.md))
+* **Update**: Saved connections, project_path and the unlock precedence now distinguish project-defined connections (.ocode/db.json, file-only lookup) from global ones; documented GET /api/dbconnect/env-files and the env-file picker that replaces the free-text field; re-derived anchors against the current source. ([concepts/db-connector.md](/concepts/db-connector.md))
+* **Update**: Project-defined connections resolve their URL template from .env and .env.local only (dbFileEnvLookup, no process env); global connections keep the process-env precedence; documented the env-file picker and GET /api/dbconnect/env-files, the envfile.List rule and dotted env-file names, the SQLite dbExpandPath process-env gap; re-derived anchors against the current source. ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
 * **Update**: SetRule anchor re-derived after the permissions.go shift from commits dc9ffa82 and b7642a06. ([scheduled-jobs.md](/scheduled-jobs.md))
 * **Update**: Line anchors re-derived after the agent.go shifts from commits dc9ffa82 and b7642a06; the model-context load and cache reset sites now cite their current lines. ([gotchas/session-snapshot-stale-derived-fields.md](/gotchas/session-snapshot-stale-derived-fields.md))
 * **Update**: Line anchors re-derived after the permissions.go shifts from commits dc9ffa82 and b7642a06; sensitiveSandboxDecision, isHarmfulForceCommand, IsHarmfulBashCommand and isReadOnlyGitStashForm now cite their current lines. ([gotchas/sandbox-git-push-ssh-agent-tty.md](/gotchas/sandbox-git-push-ssh-agent-tty.md))
@@ -24,7 +52,10 @@
 
 ## 2026-11-27
 
+* **Update**: Softened two claims: model ids not yet checked against the installed Gemini CLI (TODO.md), and the live test passed against gemini 0.28.2 (not a model-list check). ([concepts/antigravity-acp-connector.md](/concepts/antigravity-acp-connector.md))
+* **Creation**: Added the antigravity ACP connector page: gemini --experimental-acp as a long-lived ACP client, the never-session/load restart rule, transcript resend, permission mapping, cancel and wiring; anchors re-derived against the worktree. Existing pages left unchanged. ([concepts/antigravity-acp-connector.md](/concepts/antigravity-acp-connector.md))
 * **Update**: Permission mapping rewritten: yolo to bypassPermissions with no bridge, normal to manual with the mcp__ocode__approve approval bridge (per-run loopback MCP server, 0600 config, 1200000 ms tool timeout); documented tool decisions, AskUserQuestion routing to the question judge or host dialog, parked-question hosts, is_error surfacing, subscription-login env stripping, live test, and known gaps ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+* **Update**: `session_new` now returns `{session_id, project_path}` and the server registers a background chat tab via `Store.AddTab` + `tabs_changed` (no focus change, works with zero viewers) ([concepts/pulse-assistant.md](/concepts/pulse-assistant.md), [concepts/inter-session-communication.md](/concepts/inter-session-communication.md))
 * **Update**: Note env_file dotenv selection and db_env_files forward-compat ([concepts/db-connector.md](/concepts/db-connector.md))
 * **Update**: Document ${VAR} templates in DBTunnel string fields and companion *_env ports; resolution at unlock ([concepts/db-connector-ssh-tunnel.md](/concepts/db-connector-ssh-tunnel.md))
 * **Update**: Add env_file named-dotenv selection, SSH tunnel ${VAR} templates, and db_env_files forward-compat notes ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))

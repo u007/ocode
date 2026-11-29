@@ -7371,3 +7371,46 @@ Now a read-only Univer sheet fed by an ExcelJS/SheetJS -> `IWorkbookData` conver
 - **Root cause still unset on that host:** its sshd has no `ClientAliveInterval`, so a client that vanishes without a FIN (laptop sleep, partition) leaves a forward-only session holding `127.0.0.1:3845` indefinitely. That is what blocked the htr relay for 6h40m on 2026-11-23.
 - Pending action, needs `sudo` on the host: add `ClientAliveInterval 30` + `ClientAliveCountMax 3` in `/etc/ssh/sshd_config.d/`, then `sshd -t` and reload sshd. A vanished client's forward then disappears within ~90 s and the htr auto-start re-maps on its next poll.
 - The reaper covers the same failure without root, but only after a busy-port failure and only when the peer is *provably* unreachable (retransmitting with no healthy connection), so a live `ssh -N` forward is never killed. Documented in `skills/ocode-remote-ssh/SKILL.md` §12 and `docs/concepts/htr-shared-daemon.md`.
+
+## Open: per-owner artifact subdomains — env var rename after spec approval (2026-11-27)
+
+- Draft spec: `artifact-subdomain-design.md` at the ocode repo root. Not approved, no implementation.
+- `web/.env.example` currently documents `VITE_ARTIFACT_HUB_ORIGIN` (single origin), and `web/.env.local` sets `https://hub.mercstudio.com`. After approval, rename the accepted-host rule to a suffix (planned `VITE_ARTIFACT_HUB_SUFFIX=.hub.mercstudio.com`) in the SPA, `.env.example`, and the deployment reminder. Without that change, per-owner hosts are rejected.
+- No tests or builds were run for the draft spec itself.
+
+## Open: BrowserPanel WKWebView compositing hint unproven (2026-11-27)
+
+- `web/src/components/Browser/BrowserPanel.tsx` now gives the local-mode iframe viewport `isolate [transform:translateZ(0)]` to stop a scrolled WKWebView iframe from keeping a stale tiled layer that also swallows clicks outside the panel.
+- No desktop WKWebView repro succeeded here: headless Chrome browse proxy stayed "Connecting…", Safari via safaridriver is not WKWebView. Need a live desktop check: scroll a browser tab several notches, then click outside the panel and confirm hits land on the expected element.
+- If clicks still fail, use `document.elementFromPoint` in Web Inspector to identify the catcher; the hint should then be removed in favour of fixing that element.
+
+## Open: Pulse session_new viewer PUT race (2026-11-27)
+
+- Implemented and tested (2026-11-27): Pulse assistant `session_new` now adds a background tab server-side via `tabs.Store.AddTab` (called from `pulseSessionNewTool`), published through `tabs_changed`, so it works with no Pulse drawer open and does not change the active tab. The client-side bridge attempt was removed after advisor review (it died when the drawer closed). Go `internal/tabs` tests cover add/idempotence/no-focus/cross-process. `bun check .` has one unrelated pre-existing error in untracked `web/src/components/Layout/DBPanel.logs.test.tsx`.
+- Docs updated: `docs/concepts/pulse-assistant.md` and `docs/concepts/inter-session-communication.md` now describe `{session_id, project_path}` and the server-side background tab; `docs/log.md` has the entry. `okf:context-writer` stayed 429-blocked; the OKF skill's general-subagent fallback did the write under `docs/.okf.lock`.
+- Surviving narrow race (accepted, 2026-11-29): a server-added tab now survives the FIRST stale whole-project PUT (`keepUnseenLocked` re-attaches it), and any client read consumes the marker so a later close is honoured. What remains: once a tab has been read, a *different* stale window's PUT can still omit it and drop it — per-project revisions to tell "deleted" from "never heard of" would close that, a protocol change, out of scope here. The session still exists and is reachable from the session list; the same race already exists between two browser windows.
+
+## Open: antigravity ACP connector (2026-11-27)
+
+Provider `antigravity` runs the Gemini CLI as an ACP agent (`gemini --experimental-acp`). Code: `internal/agent/antigravity_acp.go`, `antigravity_launch.go`, `antigravity_registry.go`, `antigravity_client.go`. Tests: `antigravity_acp_test.go` (fake peer replaying `testdata/antigravity/*.ndjson`), `antigravity_client_test.go` (gated live test, `OCODE_ANTIGRAVITY_LIVE=1`).
+
+Decided: ocode never calls `session/load`. The capture shows the agent replays the previous turn's answer after the load response, and no fixed rule separates that replay from the new answer. A fresh process (first turn, crash, model switch) runs `initialize` then `session/new`. When earlier conversation exists, the transcript is resent as text in the first prompt, and the turn carries the Notice "agent process restarted; earlier conversation resent, agent-side memory lost". No Gemini session id is stored. `/reset-id` and `/new` close the process through the same rekey path.
+
+- **Transcript resend has no token budget.** `antigravityTranscript` sends the whole earlier conversation on a restart. It must be bounded or summarized, or a long chat overflows the Gemini context on the first turn after a crash.
+- **Compaction is not mirrored into the agent.** ocode compacts its own history, but a live Gemini process keeps its full memory until it restarts. A restart after compaction resends the compacted transcript, so the two views diverge until then.
+- **`normal` mode has no interactive permission ask.** `GenericClient` exposes no ask callback, so `normal` rejects every request, and edits are allowed only with auto-permission on. Wire the real ask path (the one the tool path uses). The read loop must keep running while that ask is pending.
+- **Usage is not reported.** The captured `session/prompt` result has only `stopReason`, so `Message.Usage` stays nil. Do not invent numbers. Revisit when the agent exposes token counts.
+- **`tool_call` / `tool_call_update` shapes are unverified.** The captures contain only the permission request. The parser follows the ACP spec shape (`toolCallId`, `title`, `kind`, `status`). Confirm against a real capture.
+- **Cancel outcome for an unmatched permission option is unverified.** When no option matches the wanted kind, ocode answers `{"outcome":{"outcome":"cancelled"}}` per the ACP spec. Permission answers are synchronous, so none is pending at cancel time today. Confirm the Gemini CLI accepts it.
+- **Orphan guard unverified.** Stdin EOF is meant to make `gemini` exit when ocode dies (SIGKILL). Not checked. Verify with a kill -9 on the ocode test process and a `ps` check.
+- **Windows.** `killClaudeCodeProcess` kills only the direct child on Windows (existing limitation, shared with claude-code).
+- **Live test needs the real home.** `TestMain` replaces HOME with an empty test home, so `TestAntigravityLiveTwoTurns` passes the real HOME to the child through `useRealGeminiHome` (`os/user`). Without it, the handshake fails with "Gemini API key is missing".
+- **Model list is not verified against the installed CLI.** `AntigravityModelAliases` is taken from the Gemini CLI constants as given in the task (7 ids). Confirm against the installed Gemini CLI version (0.28.2 installed here).
+- **Not wired:** provider alias normalization in `internal/config/ocodeconfig.go` (`case "claude-code", ...`) has no `antigravity` alias. The model dialog (`web/src/components/Layout/ModelDialog.tsx`, `modelSelection.ts`) and `docs/` were not touched.
+- **Harness registry:** no `harness.go` entry. The registry holds outbound HTTP fingerprint presets, and this transport makes no HTTP request.
+
+## Open: pulse session_new sends the wrong session-id JSON key (2026-11-29)
+
+- `internal/server/pulse_tools_write.go` (`pulseSessionNewTool`, around `:634`) POSTs `"session_id": sid`, but `ChatRequest` reads `sessionId` (`internal/server/server.go:3648`). HandleChat ignores the tool's generated id and creates its own; `pulseCreatedSessionID` reads the server-bound id, so the tool still works and the generated id is wasted.
+- Fix: rename the key to `sessionId` (or drop the generated id), then update `TestPulseSessionNewRegistersChatTabAndPublishesTabsChanged` in `internal/server/pulse_tools_session_create_test.go`. Check Pulse session ownership and `/reset-id` before changing which id the session gets.
+- Pre-existing in this working tree, found during the 2026-11-29 review. Left unfixed: outside the approved review scope.

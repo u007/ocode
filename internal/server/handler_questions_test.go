@@ -55,6 +55,62 @@ func sampleQuestion() tool.QuestionPrompt {
 	}
 }
 
+// qdDrainHeadless empties the buffered headless subscription and groups frames
+// by event name. broadcastEvent sends synchronously, so draining after the
+// handler returns sees every frame the dismissal emitted.
+func qdDrainHeadless(sub chan SSEEvent) map[string][]SSEEvent {
+	got := map[string][]SSEEvent{}
+	for {
+		select {
+		case ev := <-sub:
+			got[ev.Event] = append(got[ev.Event], ev)
+		default:
+			return got
+		}
+	}
+}
+
+func eventNames(events map[string][]SSEEvent) []string {
+	names := make([]string, 0, len(events))
+	for name := range events {
+		names = append(names, name)
+	}
+	return names
+}
+
+// qdHasDismissalSnapshot looks for the messages frame dismissQuestionsAt emits
+// BEFORE the new user row is appended. Later turn snapshots include that row,
+// so they cannot stand in for the frame that clears the dialog on screen.
+func qdHasDismissalSnapshot(events map[string][]SSEEvent, wantRows int, wantIDs ...string) bool {
+	for _, ev := range events["messages"] {
+		msgs, ok := ev.Data.([]agent.Message)
+		if !ok || len(msgs) != wantRows {
+			continue
+		}
+		hasUserRow := false
+		for _, m := range msgs {
+			if m.Role == "user" && m.Content == "continue" {
+				hasUserRow = true
+			}
+		}
+		if hasUserRow {
+			continue
+		}
+		matched := 0
+		for _, m := range msgs {
+			for _, id := range wantIDs {
+				if m.ToolID == id && m.Content == tool.QuestionDismissedResult {
+					matched++
+				}
+			}
+		}
+		if matched == len(wantIDs) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestParseQuestionAsk(t *testing.T) {
 	content := questionAskContent(t, sampleQuestion())
 	prompts, ok := parseQuestionAsk(content)
@@ -986,6 +1042,210 @@ func TestDismissQuestionAllowsNextTurnAndHidesSentinel(t *testing.T) {
 	}
 	if !foundDismissal {
 		t.Fatalf("dismissal result not present in persisted transcript: %v", messageContents(loaded.Messages))
+	}
+}
+
+// A typed message while a question prompt is open dismisses that prompt before
+// the user row is appended after it. Otherwise the sentinel is stranded as
+// "unanswered" (the user row moves it off the tail) and a later answer hangs.
+func TestSendMessageWhileQuestionPendingDismissesIt(t *testing.T) {
+	h := NewHandler()
+	projectRoot := t.TempDir()
+	id := session.NewSessionID()
+	h.sessions.Register(id, projectRoot)
+
+	ask := []agent.Message{
+		{Role: "user", Content: "deploy", UserSeq: 1},
+		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1"}}},
+		{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
+	}
+	if err := session.SaveForDir(projectRoot, id, "", ask, nil); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	as := &agentSession{
+		agent:       agent.NewAgent(questionFakeClient{}, nil, nil, nil),
+		model:       "fake-model",
+		messages:    append([]agent.Message(nil), ask...),
+		credVersion: auth.CredentialVersion(),
+	}
+	h.agents[id] = as
+
+	// The browser settles a dismissed dialog from these frames, not from the
+	// transcript poll: a resolved frame per ask plus a messages snapshot.
+	sub := h.subscribeHeadless()
+	defer h.unsubscribeHeadless(sub)
+
+	rec := httptest.NewRecorder()
+	h.HandleSendMessage(rec, httptest.NewRequest("POST", "/api/sessions/"+id+"/messages",
+		strings.NewReader(`{"content":"continue","async":false}`)), id)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("send status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	events := qdDrainHeadless(sub)
+	resolved := events["question_resolved"]
+	if len(resolved) != 1 {
+		t.Fatalf("question_resolved frame count = %d, want 1 (events: %v)", len(resolved), eventNames(events))
+	}
+	data, ok := resolved[0].Data.(map[string]string)
+	if !ok {
+		t.Fatalf("question_resolved data type = %T, want map[string]string", resolved[0].Data)
+	}
+	if got := data["request_id"]; got != "call-1" {
+		t.Fatalf("question_resolved request_id = %q, want call-1", got)
+	}
+	if !qdHasDismissalSnapshot(events, 3, "call-1") {
+		t.Fatalf("no dismissal messages snapshot so the transcript drops the prompt (events: %v)", eventNames(events))
+	}
+
+	loaded, err := session.LoadForDir(projectRoot, id)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	for i, m := range loaded.Messages {
+		if isQuestionAsk(m.Content) {
+			t.Fatalf("row %d still a pending question ask: %q", i, m.Content)
+		}
+	}
+	askRow := -1
+	for i, m := range loaded.Messages {
+		if m.ToolID == "call-1" {
+			askRow = i
+			if m.Content != tool.QuestionDismissedResult {
+				t.Fatalf("call-1 row content = %q, want dismissed result", m.Content)
+			}
+		}
+	}
+	if askRow < 0 {
+		t.Fatalf("call-1 row missing from persisted transcript: %v", messageContents(loaded.Messages))
+	}
+	continueRow := -1
+	for i, m := range loaded.Messages {
+		if m.Role == "user" && m.Content == "continue" {
+			continueRow = i
+		}
+	}
+	if continueRow <= askRow {
+		t.Fatalf("user row \"continue\" (index %d) not after call-1 row (index %d): %v",
+			continueRow, askRow, messageContents(loaded.Messages))
+	}
+
+	as.mu.Lock()
+	msgs := append([]agent.Message(nil), as.messages...)
+	as.mu.Unlock()
+	if tailIsQuestionAsk(msgs) {
+		t.Fatalf("in-memory tail still reads as a question ask: %v", messageContents(msgs))
+	}
+	if len(msgs) < 3 {
+		t.Fatalf("in-memory transcript too short: %v", messageContents(msgs))
+	}
+	if msgs[2].Content != tool.QuestionDismissedResult {
+		t.Fatalf("in-memory index 2 = %q, want dismissed result", msgs[2].Content)
+	}
+
+	// The superseded ask is cleanly stale: answering it must be refused, not hang.
+	answerBody := `{"request_id":"call-1","session_id":"` + id + `","answers":[{"header":"Deploy target","question":"Where should I deploy?","answers":[{"label":"Staging"}]}]}`
+	rec = httptest.NewRecorder()
+	h.HandleAnswerQuestion(rec, httptest.NewRequest("POST", "/api/questions", strings.NewReader(answerBody)))
+	if rec.Code == http.StatusOK {
+		t.Fatalf("answer for superseded ask status = 200, want non-200 (body=%s)", rec.Body.String())
+	}
+}
+
+// A single tool round can pause on more than one question (parallel dispatch).
+// A typed message must rewrite EVERY ask in the trailing tool run and emit one
+// resolved frame per request id, or a browser showing two dialogs settles only
+// one and the stranded sentinel reopens on reload.
+func TestSendMessageWhileTwoQuestionsPendingDismissesBoth(t *testing.T) {
+	h := NewHandler()
+	projectRoot := t.TempDir()
+	id := session.NewSessionID()
+	h.sessions.Register(id, projectRoot)
+
+	ask := []agent.Message{
+		{Role: "user", Content: "deploy", UserSeq: 1},
+		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1"}, {ID: "call-2"}}},
+		{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
+		{Role: "tool", ToolID: "call-2", Content: questionAskContent(t, sampleQuestion())},
+	}
+	if err := session.SaveForDir(projectRoot, id, "", ask, nil); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	as := &agentSession{
+		agent:       agent.NewAgent(questionFakeClient{}, nil, nil, nil),
+		model:       "fake-model",
+		messages:    append([]agent.Message(nil), ask...),
+		credVersion: auth.CredentialVersion(),
+	}
+	h.agents[id] = as
+
+	sub := h.subscribeHeadless()
+	defer h.unsubscribeHeadless(sub)
+
+	rec := httptest.NewRecorder()
+	h.HandleSendMessage(rec, httptest.NewRequest("POST", "/api/sessions/"+id+"/messages",
+		strings.NewReader(`{"content":"continue","async":false}`)), id)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("send status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	as.mu.Lock()
+	msgs := append([]agent.Message(nil), as.messages...)
+	as.mu.Unlock()
+	if len(msgs) < 4 {
+		t.Fatalf("in-memory transcript too short: %v", messageContents(msgs))
+	}
+	for _, idx := range []int{2, 3} {
+		if msgs[idx].Content != tool.QuestionDismissedResult {
+			t.Fatalf("in-memory row %d content = %q, want dismissed result", idx, msgs[idx].Content)
+		}
+	}
+	if tailIsQuestionAsk(msgs) {
+		t.Fatalf("trailing tool round still has an unresolved ask: %v", messageContents(msgs))
+	}
+
+	loaded, err := session.LoadForDir(projectRoot, id)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	for i, m := range loaded.Messages {
+		if isQuestionAsk(m.Content) {
+			t.Fatalf("persisted row %d still a pending question ask: %q", i, m.Content)
+		}
+	}
+	for _, wantID := range []string{"call-1", "call-2"} {
+		found := false
+		for _, m := range loaded.Messages {
+			if m.ToolID == wantID {
+				found = true
+				if m.Content != tool.QuestionDismissedResult {
+					t.Fatalf("persisted %s row content = %q, want dismissed result", wantID, m.Content)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("persisted %s row missing: %v", wantID, messageContents(loaded.Messages))
+		}
+	}
+
+	events := qdDrainHeadless(sub)
+	resolved := events["question_resolved"]
+	if len(resolved) != 2 {
+		t.Fatalf("question_resolved frame count = %d, want 2 (events: %v)", len(resolved), eventNames(events))
+	}
+	ids := map[string]int{}
+	for _, ev := range resolved {
+		data, ok := ev.Data.(map[string]string)
+		if !ok {
+			t.Fatalf("question_resolved data type = %T, want map[string]string", ev.Data)
+		}
+		ids[data["request_id"]]++
+	}
+	if ids["call-1"] != 1 || ids["call-2"] != 1 {
+		t.Fatalf("question_resolved request ids = %v, want one each for call-1 and call-2", ids)
+	}
+	if !qdHasDismissalSnapshot(events, 4, "call-1", "call-2") {
+		t.Fatalf("no dismissal messages snapshot so the transcript drops both prompts (events: %v)", eventNames(events))
 	}
 }
 

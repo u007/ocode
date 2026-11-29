@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/projects"
 	"github.com/u007/ocode/internal/session"
+	"github.com/u007/ocode/internal/tabs"
 )
 
 // Write tools of the Pulse assistant (docs/concepts/pulse-assistant.md). They
@@ -218,7 +220,7 @@ func (h *Handler) pulseWriteTools() []*pulseTool {
 		},
 		{
 			name: "session_new",
-			desc: "Start a new chat session in a project, optionally with an initial message, and return its session id. Local projects only for now (remote SSH/WSL hosts are refused here; use session_send on a session created on the host). Needs the operator's approval.",
+			desc: "Start a new chat session in a project with an initial message, and return its session id and project path. Local projects only for now (remote SSH/WSL hosts are refused here; use session_send on a session created on the host). Needs the operator's approval.",
 			ask:  true,
 			props: map[string]any{
 				"project_path": str("Project root of the new session (local server project root)"),
@@ -631,6 +633,21 @@ func (h *Handler) pulseSessionNewTool(raw json.RawMessage) (string, error) {
 	createdID, err := pulseCreatedSessionID(out)
 	if err != nil {
 		return "", fmt.Errorf("create session in %s: %w", projectRoot, err)
+	}
+	// Register the tab server-side, not from the Pulse drawer: the assistant can
+	// create sessions while no drawer is open (activation wake), and every viewer
+	// then learns the tab through the normal tabs_changed sync. AddTab never
+	// changes the active tab, so nobody is pulled out of their current work.
+	if h.tabsStore != nil {
+		if err := h.tabsStore.AddTab(projectRoot, tabs.Tab{
+			ID:     createdID,
+			Title:  args.Content,
+			SubTab: "chat",
+		}); err != nil {
+			log.Printf("pulse: add tab for new session %s: %v", createdID, err)
+		} else {
+			h.bus.Publish("tabs_changed", "", "", nil)
+		}
 	}
 	return marshalPulseString(map[string]any{"session_id": createdID, "project_path": projectRoot})
 }

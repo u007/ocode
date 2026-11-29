@@ -1,4 +1,4 @@
-import { render, act, waitFor, cleanup } from "@testing-library/react";
+import { render, act, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { TerminalProvider } from "../../stores/terminalStore";
 import TerminalPanel, { writeClipboardText } from "./TerminalPanel";
@@ -13,8 +13,10 @@ import { FakeTerminal } from "./ghosttyWebMock";
 
 const h = vi.hoisted(() => ({
   sockets: [] as Array<{
+    readyState: number;
     onopen: (() => void) | null;
     onmessage: ((e: { data: unknown }) => void) | null;
+    onclose: ((e: { wasClean: boolean; code: number; reason: string }) => void) | null;
     send: ((data: string) => void) & { mockClear: () => void };
   }>,
 }));
@@ -344,6 +346,93 @@ describe("soft-keyboard Backspace in the terminal", () => {
     const { event } = fireKeyDown(term.textarea!, { key: "Backspace", code: "Backspace", keyCode: 8 });
     expect(socket.send).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
+  });
+});
+
+describe("key bar and sticky Ctrl", () => {
+  it("docks the key bar after the canvas instead of covering it", async () => {
+    const { term } = await mountPanel();
+    const bar = document.querySelector('[data-testid="terminal-keyboard-pad"]')!;
+    expect(bar).toBeTruthy();
+    // A floating/absolute bar would paint over the terminal's last rows.
+    expect(bar.className).not.toMatch(/\b(absolute|fixed)\b/);
+    // The bar is the column's last child, so it follows the terminal host.
+    expect(term.element!.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("folds the next typed character into a control byte, then disarms", async () => {
+    const { term, socket } = await mountPanel();
+    const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
+    expect(ctrl).toBeEnabled();
+
+    fireEvent.click(ctrl);
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
+
+    socket.send.mockClear();
+    act(() => {
+      term.input("a", true);
+    });
+    expect(socket.send).toHaveBeenCalledWith("\x01");
+    expect(ctrl).toHaveAttribute("aria-pressed", "false");
+
+    // One shot per arm: the next character is ordinary text again.
+    socket.send.mockClear();
+    act(() => {
+      term.input("a", true);
+    });
+    expect(socket.send).toHaveBeenCalledWith("a");
+  });
+
+  it("keeps Ctrl armed across a terminal-generated reply", async () => {
+    const { term, socket } = await mountPanel();
+    const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
+    fireEvent.click(ctrl);
+
+    // Focus reports and mouse reports ride the same onData path as typing.
+    socket.send.mockClear();
+    act(() => {
+      term.input("\x1b[I", true);
+    });
+    expect(socket.send).toHaveBeenCalledWith("\x1b[I");
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
+
+    socket.send.mockClear();
+    act(() => {
+      term.input("l", true);
+    });
+    expect(socket.send).toHaveBeenCalledWith("\x0c");
+  });
+
+  it("disarms Ctrl when the socket drops and reattaches", async () => {
+    const { term, socket } = await mountPanel();
+    const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
+    fireEvent.click(ctrl);
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
+
+    // Lose the socket unexpectedly, then reattach on wake. A fresh socket must
+    // start with the modifier disarmed, or the next plain keystroke becomes a
+    // C0 byte that can interrupt a foreground job the user never meant to signal.
+    act(() => {
+      socket.readyState = 3; // WebSocket.CLOSED
+      socket.onclose?.({ wasClean: false, code: 1006, reason: "" });
+    });
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(h.sockets.length).toBe(2);
+    const next = h.sockets[1];
+    await act(async () => {
+      next.onopen?.();
+      next.onmessage?.({ data: JSON.stringify({ type: "attach", resumed: true }) });
+    });
+
+    next.send.mockClear();
+    act(() => {
+      term.input("a", true);
+    });
+    expect(next.send).toHaveBeenCalledWith("a");
+    expect(next.send).not.toHaveBeenCalledWith("\x01");
+    expect(ctrl).toHaveAttribute("aria-pressed", "false");
   });
 });
 

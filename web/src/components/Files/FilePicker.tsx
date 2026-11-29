@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Eye, EyeOff, Folder, FolderOpen } from "lucide-react";
+import { Eye, EyeOff, Folder, FolderOpen, Loader2 } from "lucide-react";
 import { useEffect, useState, useMemo, useRef } from "react";
 import {
   Command,
@@ -132,6 +132,9 @@ function outsideProjectPath(typed: string, projectRoot?: string): string | null 
 
 export default function FilePicker({ open, onClose, onOpenFile, onOpenFolder, onOpenOutsideProject, projectPath, projectHost, initialQuery }: Props) {
   const [tree, setTree] = useState<FlatTree>({ files: [], folders: [] });
+  // The full-tree index is fetched when the dialog opens. Show progress inline
+  // but keep the list mounted so direct-hit / outside-project rows stay usable.
+  const [treeLoading, setTreeLoading] = useState(false);
   const [query, setQuery] = useState("");
   // True when the server's tree walk hit its node cap, so the index is
   // incomplete and some files on disk are not searchable.
@@ -168,8 +171,10 @@ export default function FilePicker({ open, onClose, onOpenFile, onOpenFolder, on
     if (!open) return;
     if (!projectPath) {
       setTree({ files: [], folders: [] });
+      setTreeLoading(false);
       return;
     }
+    setTreeLoading(true);
     const controller = new AbortController();
     // depth=0 asks the server for the full tree (no depth cap) so files
     // nested deep in the project are searchable, not just the shallow ones.
@@ -186,9 +191,11 @@ export default function FilePicker({ open, onClose, onOpenFile, onOpenFolder, on
         // searches for a file that is on disk and is told it does not exist.
         setTreeTruncated(!!data.truncated);
         setTree(flattenTree(data.children));
+        setTreeLoading(false);
       })
       .catch((err) => {
         if ((err as Error).name !== "AbortError") console.error("Failed to load file tree:", err);
+        if (!controller.signal.aborted) setTreeLoading(false);
       });
     return () => controller.abort();
   }, [open, projectPath, projectHost, showHiddenFiles]);
@@ -331,7 +338,7 @@ export default function FilePicker({ open, onClose, onOpenFile, onOpenFolder, on
           </div>
           <CommandInput placeholder="Filter by keywords..." value={query} onValueChange={setQuery} />
           <CommandList ref={scrollContainerRef}>
-            <CommandEmpty>{keywords.length > 0 ? "No matching files" : "No files found"}</CommandEmpty>
+            <CommandEmpty>{treeLoading ? "Loading files…" : keywords.length > 0 ? "No matching files" : "No files found"}</CommandEmpty>
             {outsidePath && (
               <CommandGroup heading="Outside this project">
                 <CommandItem
@@ -349,7 +356,18 @@ export default function FilePicker({ open, onClose, onOpenFile, onOpenFolder, on
               </CommandGroup>
             )}
             <CommandGroup
-              heading={`Files${keywords.length > 0 ? ` — ${filteredFiles.length} match${filteredFiles.length === 1 ? "" : "es"}${filteredFiles.length !== entries.length ? ` of ${entries.length}` : ""}` : ""}${treeTruncated ? " — results may be incomplete (truncated)" : ""}`}
+              heading={
+                <>
+                  {treeLoading && <Loader2 className="mr-1 inline-block h-3 w-3 animate-spin align-[-1px]" aria-label="Loading files" />}
+                  Files
+                  {treeLoading
+                    ? " — Loading files…"
+                    : keywords.length > 0
+                      ? ` — ${filteredFiles.length} match${filteredFiles.length === 1 ? "" : "es"}${filteredFiles.length !== entries.length ? ` of ${entries.length}` : ""}`
+                      : ""}
+                  {treeTruncated ? " — results may be incomplete (truncated)" : ""}
+                </>
+              }
             >
               <div
                 ref={listRef}

@@ -10,7 +10,7 @@ tags:
   - server
   - api
   - prompt-cache
-timestamp: 2026-11-10T16:37:26Z
+timestamp: 2026-11-27T13:53:10Z
 ---
 # Pulse assistant — overview chat that reads and, with approval, acts on sessions (server side)
 
@@ -366,7 +366,7 @@ rule; the ask tools keep the normal permission dialog. See
 | `permission_resolve` | `session_id`, `request_id`, `decision` allow/deny | `{session_id, request_id, decision, accepted: true}` via `HandleResolvePermission` | **asks**; unknown request id is an error; always_* decisions are not offered |
 | `question_answer` | `session_id`, `request_id`, `answers` | `{session_id, request_id, accepted: true}` via `HandleAnswerQuestion` (same payload as `POST /api/questions`) | **asks**; unknown request id is an error. Each answer is `{header, question, answers: [{label, text, custom}]}` — labels select an option, `text`+`custom` sends a free-text/custom entry, `multiple` allows several choices per question. |
 | `question_dismiss` | `session_id`, `request_id` | `{session_id, request_id, dismissed: true}` via `HandleDismissQuestion` | **asks**; cancels a pending question without answering it (no continuation turn). "Switch tab" for a multi-question prompt means answering each question in its own `answers` entry. |
-| `session_new` | `message` | `{session_id}`; starts a new local chat session with an initial message via the async chat path | **asks**; local only — remote/WSL hosts refused |
+| `session_new` | `project_path`, `host?`, `content` | `{session_id, project_path}`; starts a new local chat session with an initial message via an async `POST /api/chat` (202). On success the SERVER registers a background chat tab in that project (`Store.AddTab` in `internal/tabs/tabs.go`) and publishes `tabs_changed`; every viewer sees the tab without anyone's active tab changing, and it works with zero viewers (e.g. an activation wake). The server-side registration is deliberate: the assistant can create sessions while no Pulse drawer is open, and a drawer-local listener would miss them | **asks**; local only — remote/WSL hosts refused; a tab-add failure is logged and the tool still returns success, because the session already exists and erroring would duplicate it on retry |
 | `session_close` | `session_id` | `{session_id, closed: true}` | **asks**; refuses the assistant's own session, child sessions, unknown ids |
 | `terminal_new` | `project_path?`, `host?`, `title?` | `{terminal_id, host?, project_path?}`; starts a new pty shell, locally or on a connected remote host | **asks**; Unix-only (Windows refuses); refuses unregistered projects, gated on terminal access. With `host` the path must be a saved project of that host and the host connected; the shell is created by a websocket attach on the host and left detached (see "Remote hosts") |
 | `terminal_kill` | `terminal_id`, `host?` | `{terminal_id, host?, killed: true}`; kills the shell, removes history and shared tab entry | **asks**; refuses a terminal whose project is not a registered project root. With `host` the terminal must be live on that host and in one of its saved projects |

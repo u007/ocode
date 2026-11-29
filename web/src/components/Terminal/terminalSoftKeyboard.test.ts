@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ctrlByteFor,
   softKeyboardBackspace,
   softKeyboardNavigationSequence,
   type SoftKeyboardEventShape,
@@ -54,5 +55,38 @@ describe("softKeyboardNavigationSequence (shared soft-keyboard check)", () => {
   it("still maps a soft-keyboard arrow and leaves a hardware arrow alone", () => {
     expect(softKeyboardNavigationSequence(ev({ key: "ArrowUp", keyCode: 229 }), false)).toBe("\x1b[A");
     expect(softKeyboardNavigationSequence(ev({ key: "ArrowUp", code: "ArrowUp", keyCode: 38 }), false)).toBeNull();
+  });
+});
+
+describe("ctrlByteFor", () => {
+  it("masks a letter to its C0 byte, case-insensitively", () => {
+    expect(ctrlByteFor("a")).toBe("\x01");
+    expect(ctrlByteFor("A")).toBe("\x01");
+    expect(ctrlByteFor("c")).toBe("\x03");
+    expect(ctrlByteFor("z")).toBe("\x1a");
+  });
+
+  it("covers the printable punctuation terminals bind", () => {
+    expect(ctrlByteFor(" ")).toBe("\x00"); // Ctrl+Space is NUL
+    expect(ctrlByteFor("[")).toBe("\x1b"); // Ctrl+[ is ESC
+    expect(ctrlByteFor("\\")).toBe("\x1c");
+    expect(ctrlByteFor("]")).toBe("\x1d");
+    expect(ctrlByteFor("_")).toBe("\x1f");
+    // Any other printable folds through the same mask (not a real binding, but
+    // the terminal convention for Ctrl+<char>).
+    expect(ctrlByteFor("/")).toBe("\x0f");
+  });
+
+  it("sends DEL for Ctrl+?", () => {
+    expect(ctrlByteFor("?")).toBe("\x7f");
+  });
+
+  it("refuses frames it must not rewrite", () => {
+    expect(ctrlByteFor("")).toBeNull();
+    expect(ctrlByteFor("ls")).toBeNull();
+    expect(ctrlByteFor("\x03")).toBeNull();
+    expect(ctrlByteFor("\x1b[A")).toBeNull();
+    expect(ctrlByteFor("\r")).toBeNull();
+    expect(ctrlByteFor("é")).toBeNull();
   });
 });

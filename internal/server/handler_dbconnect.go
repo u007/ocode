@@ -906,6 +906,20 @@ func (h *Handler) HandleDBConnectUnlock(w http.ResponseWriter, r *http.Request) 
 			// not unlocking the sealed set.
 			continue
 		}
+		// A sealed envelope is opened BEFORE the per-connection checks below, so
+		// a wrong master password rejects the whole unlock with 401 even when
+		// this connection would also fail its own checks. It is opened exactly
+		// once; the URL is kept and used for the grant further down.
+		var sealedURL string
+		if c.EnvTemplate == "" {
+			opened, err := dbconnect.OpenURL(c.EncryptedURL, req.Password)
+			if err != nil {
+				log.Printf("dbconnect: unlock %q: %v", c.Name, err)
+				writeError(w, http.StatusUnauthorized, "master password does not open connection "+c.Name)
+				return
+			}
+			sealedURL = opened
+		}
 		if dbTunnelHasEnv(c.Tunnel) && strings.TrimSpace(c.EnvFile) == "" {
 			// A ${VAR} tunnel field has no env file to read from. Refuse this
 			// connection rather than resolving it from the process environment
@@ -916,8 +930,9 @@ func (h *Handler) HandleDBConnectUnlock(w http.ResponseWriter, r *http.Request) 
 			staleNames = append(staleNames, c.Name)
 			continue
 		}
-		// The URL is resolved (and a sealed one opened) BEFORE the tunnel
-		// password, so a wrong master password still aborts the whole unlock.
+		// The URL is resolved here (a sealed one was opened above, before the
+		// checks), and the tunnel password comes after it, so a wrong master
+		// password still aborts the whole unlock.
 		var connURL string
 		// The URL keeps the env lookup (process env first unless a file is
 		// selected). A repo-defined connection gets the file-only lookup
@@ -966,13 +981,7 @@ func (h *Handler) HandleDBConnectUnlock(w http.ResponseWriter, r *http.Request) 
 			}
 			connURL = resolved
 		} else {
-			opened, err := dbconnect.OpenURL(c.EncryptedURL, req.Password)
-			if err != nil {
-				log.Printf("dbconnect: unlock %q: %v", c.Name, err)
-				writeError(w, http.StatusUnauthorized, "master password does not open connection "+c.Name)
-				return
-			}
-			connURL = opened
+			connURL = sealedURL
 		}
 		entry := dbGrantEntry{url: connURL}
 		if c.Tunnel != nil {

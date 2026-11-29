@@ -600,7 +600,7 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
           {current.fromEnv && (
             <span
               className="rounded border border-border px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
-              title="The connection URL is read from this project's .env / .env.local when loaded — no stored secret. A value exported in the server's own environment takes precedence."
+              title="The connection URL is read from this project's .env / .env.local when loaded — no stored secret. A project connection never reads the server's environment; a global one reads it first."
             >
               env
             </span>
@@ -656,8 +656,8 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
               <p className="text-[11px] text-muted-foreground">
                 No password needed — nothing is stored or encrypted. The URL is read from{" "}
                 <code className="font-mono">.env</code> / <code className="font-mono">.env.local</code> in the
-                project root when you load it. A variable exported in the server&apos;s environment takes
-                precedence.
+                project root when you load it. A project connection never reads the server&apos;s environment; a
+                global one reads it first.
               </p>
             </>
           ) : (

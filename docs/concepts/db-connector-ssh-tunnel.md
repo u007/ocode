@@ -11,7 +11,7 @@ tags:
   - tunnel
   - project-config
   - security
-timestamp: 2026-11-27T16:03:00Z
+timestamp: 2026-11-28T06:31:59Z
 ---
 # DB Connector: per-project config + SSH tunnel
 
@@ -25,9 +25,9 @@ Extends the global-only model in `concepts/db-connector.md` in two ways:
 A tunnel can live in either file. The per-project file never carries a sealed
 secret: a project connection holds templates and tunnel descriptors only, and
 `HandleDBConnectAdd` clears any tunnel password before it saves one
-(`handler_dbconnect.go:659-661`). A **global** connection may store a tunnel
+(`handler_dbconnect.go:684-686`). A **global** connection may store a tunnel
 password, sealed under the master password (`storesTunnelPassword`,
-`handler_dbconnect.go:554-556`).
+`handler_dbconnect.go:579`).
 
 ## Status note
 
@@ -49,21 +49,27 @@ optional `tunnel` descriptor (`DBConnection.Tunnel`, `db_connections.go:128`).
 - **Only environment templates** (`"${DATABASE_URL}"`) and tunnel descriptors are
   valid here. A literal URL would be an unencrypted credential in a repo, so
   `HandleDBConnectAdd` rejects a non-template connection with `project_path`
-  (`handler_dbconnect.go:643-646`). Sealed URLs stay global.
-- `ProjectDBConfigPath` → `<root>/.ocode/db.json` (`db_project.go:35`).
-- `LoadProjectDBConnections` (`db_project.go:46`): a missing or empty file returns
-  `(nil, nil)`; a malformed file is an error (`db_project.go:63`). It then
-  reconciles the env-file sidecar onto the connections. `db.json` is
+  (`handler_dbconnect.go:668-670`). Sealed URLs stay global.
+- `ProjectDBConfigPath` → `<root>/.ocode/db.json` (`db_project.go:41`).
+- `LoadProjectDBConnections` (`db_project.go:52`): a missing or empty file returns
+  `(nil, nil)`; a malformed file is an error (`db_project.go:69`). It then
+  reconciles the env-file sidecar onto the connections **only when `db.json`
+  lacks `env_files_current`**; a `db.json` written by this binary is
+  authoritative, so a stale sidecar from a failed write is ignored. `db.json` is
   authoritative and a torn or unreadable sidecar is logged and ignored (see
   `docs/concepts/db-environment-templates.md`, § "Project connections: the sidecar").
-- `SaveProjectDBConnections` (`db_project.go:142`): `MkdirAll .ocode` at `0700`,
-  then, under one `5s` `filelock` on `<path>.lock` (`db_project.go:169`), writes
-  `db.json` **first** and the env-file sidecar second. Each file goes through a
-  temp file and a rename (`writeDBFileAtomic`, `db_project.go:96`), so a reader
+- `SaveProjectDBConnections` (`db_project.go:154`): `MkdirAll .ocode` at `0700`,
+  then, under one `5s` `filelock` on `<path>.lock` (`db_project.go:183`), writes
+  `db.json` **first** (always with `env_files_current: true`) and the env-file sidecar second. Each file goes through a
+  temp file and a rename (`writeDBFileAtomic`, `db_project.go:108`), so a reader
   sees the old file or the new one. If the sidecar write fails after `db.json`
-  is saved, the connections still load. The file/dir modes are pinned by
+  is saved, the failure is logged (`db_project.go:188`) and the save returns nil:
+  `db.json` is already committed and carries `env_files_current`, so callers must
+  not report the set as unsaved (the add and remove handlers would skip their
+  cleanup) and a stale sidecar from the failed write is ignored on load. The
+  file/dir modes are pinned by
   `TestProjectDBConfig_FileMode`.
-- `MergeDBConnections(global, project)` (`db_project.go:182`) keeps first-seen
+- `MergeDBConnections(global, project)` (`db_project.go:196`) keeps first-seen
   order and **overwrites by name from project**, so a project entry shadows a
   same-named global one (`TestProjectDBConfig_LoadSaveMerge`).
 
@@ -80,12 +86,12 @@ environment (`dbUnlockProjectRoot`, `handler_dbconnect.go:215`).
 | Handler | `project_path` behaviour |
 |---|---|
 | **List** (`HandleDBConnectList`, `handler_dbconnect.go:428`) | With `project_path`, loads `.ocode/db.json` and merges it over global before sorting by name (`handler_dbconnect.go:455-459`). Missing/unreadable project config is silently ignored here. |
-| **Add** (`HandleDBConnectAdd`, `handler_dbconnect.go:484`) | With `project_path`, saves into `.ocode/db.json` instead of global; **requires** an env template (`handler_dbconnect.go:643-646`). Duplicate name in the project file → 409. |
-| **Remove** (`HandleDBConnectRemove`, `handler_dbconnect.go:706`) | With `project_path`, deletes the named entry from `.ocode/db.json`; not found → 404. Then drops the in-memory grant/pool for that name (`handler_dbconnect.go:750`) and stops its tunnel (`:752`). |
-| **Unlock** (`HandleDBConnectUnlock`, `handler_dbconnect.go:786`) | With `project_path`, merges `.ocode/db.json` over global before resolving (`handler_dbconnect.go:818-825`). The project root is only required and validated when at least one connection needs a project: a template, a non-empty `env_file`, or a tunnel with `${VAR}` fields (`dbConnectionNeedsProject`, `handler_dbconnect.go:834-848`). A sealed-only unlock succeeds even if the project dir has moved. Templates with no project are reported in `failed`, never resolved from the process env (`handler_dbconnect.go:893-900`). |
+| **Add** (`HandleDBConnectAdd`, `handler_dbconnect.go:509`) | With `project_path`, saves into `.ocode/db.json` instead of global; **requires** an env template (`handler_dbconnect.go:668-670`). Duplicate name in the project file → 409. |
+| **Remove** (`HandleDBConnectRemove`, `handler_dbconnect.go:731`) | With `project_path`, deletes the named entry from `.ocode/db.json`; not found → 404. Then drops the in-memory grant/pool for that name (`handler_dbconnect.go:760`) and stops its tunnel (`:761`). |
+| **Unlock** (`HandleDBConnectUnlock`, `handler_dbconnect.go:811`) | With `project_path`, merges `.ocode/db.json` over global before resolving (`handler_dbconnect.go:843-855`). The project root is only required and validated when at least one connection needs a project: a template, a non-empty `env_file`, or a tunnel with `${VAR}` fields (`dbConnectionNeedsProject`, `handler_dbconnect.go:869-876`). A sealed-only unlock succeeds even if the project dir has moved. Templates with no project are reported in `failed`, never resolved from the process env (`handler_dbconnect.go:963-970`). A repo-defined connection's URL template reads the project's env files only, never the process environment (`dbFileEnvLookup`, `handler_dbconnect.go:947-951`). |
 
 `driver` on Add accepts `postgres` and `mysql`; any other value is a 400
-(`handler_dbconnect.go:508-510`).
+(`handler_dbconnect.go:533`).
 
 ## Drivers and read-only enforcement
 
@@ -114,7 +120,7 @@ true})`. Each driver turns that into its dialect's read-only transaction:
 
 `IsReadOnlyViolation` (`dbconnect.go:56`) recognises exactly those codes — by
 SQLSTATE for Postgres, by error number for MySQL, never by message text. The
-query handler (`HandleDBConnectQuery`, `handler_dbconnect.go:1074`) uses that
+query handler (`HandleDBConnectQuery`, `handler_dbconnect.go:1139`) uses that
 signal to classify a statement as a write: without `confirm` it returns 409 and
 the UI asks the user, and with `confirm` the same SQL is re-run in a read-write
 transaction (`ExecWrite`, `internal/dbconnect/write.go:20`).
@@ -125,9 +131,9 @@ MySQL URLs are additionally hardened: `ParseURL` refuses `allowallfiles`,
 would otherwise read local files or re-enable multi-statement execution from a
 repo-supplied URL. Both stay off by default in the driver.
 
-**Driver label:** an explicit `driver` is validated (`handler_dbconnect.go:508-510`)
+**Driver label:** an explicit `driver` is validated (`handler_dbconnect.go:533`)
 and stored as given. Without one, Add guesses from the URL scheme: `mysql://`
-is stored as `mysql`, anything else as `postgres` (`handler_dbconnect.go:572-578`).
+is stored as `mysql`, anything else as `postgres` (`handler_dbconnect.go:599-601`).
 The scheme is also what selects the driver at open time. SQLite stays file-click
 based (no saved config).
 
@@ -161,7 +167,7 @@ descriptor instead of failing to parse the whole file. `dbTunnelHasEnv`
 
 **Resolution.** At unlock, `dbResolveTunnel` (`dbconnect_tunnel_env.go:44`) expands
 every field that holds a braced `${VAR}` reference against the connection's env
-file (the same lookup as the URL, via `dbResolveTemplateWithLookup`), and runs
+file (the named env file only, through `dbTunnelEnvLookup`, `dbconnect_env.go:145`; the process environment is never consulted, and with no env file nothing resolves), and runs
 `ValidateTunnelDescriptor` on the **resolved** values before the descriptor is
 cached in the grant. A literal value is copied verbatim and never run through
 the expander, so a literal `$work` in a host or path stays as written
@@ -174,7 +180,7 @@ fields are cleared in the resolved copy, so the cached grant holds only values s
 can use directly. Tunnel passwords are deliberately excluded: they are a sealed
 envelope and are never expanded.
 
-Add-time rules in `HandleDBConnectAdd` (`handler_dbconnect.go:515-530`, `:581-589`):
+Add-time rules in `HandleDBConnectAdd` (`handler_dbconnect.go:528`, `:541-553`, `:579-583`):
 
 - A tunnel with `${VAR}` fields under a **literal** URL is rejected with 400:
   `SSH tunnel fields that use ${VAR} need a template URL (with an env file); use literal tunnel values with a literal URL`.
@@ -182,7 +188,7 @@ Add-time rules in `HandleDBConnectAdd` (`handler_dbconnect.go:515-530`, `:581-58
   tunnel uses `${VAR}`.
 - A tunnel with `${VAR}` fields needs an `env_file` and an allowed project
   (`a tunnel with environment references needs an env file and an allowed project`).
-  The descriptor is resolved and validated at Add (`dbResolveTunnel`, `:589`).
+  The descriptor is resolved and validated at Add (`dbResolveTunnel`, `:614`).
 
 ## Validation (`ValidateTunnelDescriptor`, `internal/remote/dbtunnel.go:103`)
 
@@ -236,17 +242,17 @@ The shape above is key/agent auth. Built in `ensureOnce` (`dbtunnel.go:243-277`)
 Stored passwords: a global connection's tunnel password is sealed under the
 master password. At unlock it is opened with that password, and the client's
 value is never substituted for it (`dbUnlockTunnelPassword`,
-`handler_dbconnect.go:1134`). Only a connection with no stored password takes the
+`handler_dbconnect.go:1199`). Only a connection with no stored password takes the
 password the client supplied for this unlock.
 
 ## Lifecycle: when a tunnel starts, reuse, cooldown, teardown
 
 **The tunnel does not start at unlock.** Unlock (`HandleDBConnectUnlock`,
-`handler_dbconnect.go:786`) resolves the descriptor (`dbResolveTunnel`,
-`handler_dbconnect.go:939`), reads the tunnel password (`:930`), and checks that
+`handler_dbconnect.go:811`) resolves the descriptor (`dbResolveTunnel`,
+`handler_dbconnect.go:1004`), reads the tunnel password (`:994`), and checks that
 the URL can be routed through the tunnel (`rewriteURLForTunnel(connURL, 1)`,
-`:947`). The grant keeps the resolved URL unchanged. The code comment at
-`:924-929` gives the reason: a project's `.ocode/db.json` comes from the repo, so
+`:1012`). The grant keeps the resolved URL unchanged. The code comment at
+`:988-993` gives the reason: a project's `.ocode/db.json` comes from the repo, so
 unlocking a cloned repo must not make ocode dial a host the repo chose.
 
 The tunnel starts the first time the connection is opened. `dbGrantDB`
@@ -278,7 +284,7 @@ remote host is never in the grant.
 - **Teardown.** `Stop(name, t)` cancels and kills one descriptor's process
   (`dbtunnel.go:454`). `StopConnection(name)` does the same for every tunnel of
   one saved connection (`dbtunnel.go:469`), and is what Remove calls
-  (`handler_dbconnect.go:752`). `StopAll()` tears down every tunnel and clears the
+  (`handler_dbconnect.go:761`). `StopAll()` tears down every tunnel and clears the
   map (`dbtunnel.go:485`). There is no automatic reaper in this pass.
 
 Constants (`dbtunnel.go:32-38`): connect wait `2s`, cooldown `5s`, port-check

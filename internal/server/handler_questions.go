@@ -81,6 +81,48 @@ func tailIsQuestionAsk(msgs []agent.Message) bool {
 	return false
 }
 
+// dismissOpenQuestions rewrites every unanswered question prompt in the trailing
+// tool round to tool.QuestionDismissedResult. A user row appended after an open
+// ask moves it off the tail, so applyQuestionAnswer and the pending-ask scan can
+// never resolve it again and it would stay "unanswered" forever. Sending a new
+// message therefore dismisses the open question. The caller holds as.mu.
+func (h *Handler) dismissOpenQuestions(sessionID string, as *agentSession) {
+	var asks []int
+	for i := trailingToolRunStart(as.messages); i < len(as.messages); i++ {
+		if isQuestionAsk(as.messages[i].Content) {
+			asks = append(asks, i)
+		}
+	}
+	h.dismissQuestionsAt(sessionID, as, asks)
+}
+
+// dismissQuestionsAt rewrites each question ask at idxs to
+// tool.QuestionDismissedResult, mirrors each rewritten row to disk, and tells
+// every watcher. One place owns the persist-and-notify contract so the bulk
+// (a typed message) and single (Esc) dismissals cannot drift. The caller holds
+// as.mu and idxs index as.messages.
+func (h *Handler) dismissQuestionsAt(sessionID string, as *agentSession, idxs []int) {
+	if len(idxs) == 0 {
+		return
+	}
+	working := append([]agent.Message(nil), as.messages...)
+	for _, i := range idxs {
+		working[i].Content = tool.QuestionDismissedResult
+		h.rewriteAskResult(sessionID, working, i)
+	}
+	as.messages = working
+	// The request_id lets a client that shows more than one question round drop
+	// only the resolved one; `messages` replaces the raw sentinel on screen.
+	for _, i := range idxs {
+		h.broadcastEvent(SSEEvent{
+			SessionID: sessionID,
+			Event:     "question_resolved",
+			Data:      map[string]string{"request_id": working[i].ToolID},
+		})
+	}
+	h.broadcastEvent(SSEEvent{SessionID: sessionID, Event: "messages", Data: as.messages})
+}
+
 // applyQuestionAnswer replaces the pending question prompt (a tool result at the
 // tail whose ToolID matches requestID) with the answer JSON, in place. It
 // returns true when a matching unanswered prompt was found. A dismissed prompt
@@ -194,26 +236,7 @@ func (h *Handler) HandleDismissQuestion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	working := append([]agent.Message(nil), as.messages...)
-	working[askIdx].Content = tool.QuestionDismissedResult
-
-	// Mirror the dismissal onto the stored row before memory diverges from
-	// disk (see rewriteAskResult). Unlike the answer path there is no
-	// continuation Step, so this single-row rewrite is the only persist
-	// needed — every other row is unchanged.
-	h.rewriteAskResult(sessID, working, askIdx)
-	as.messages = working
-
-	// Tell every watcher the dialog can be dismissed NOW. The request_id lets a
-	// client that shows more than one question round drop only this one.
-	h.broadcastEvent(SSEEvent{
-		SessionID: sessID,
-		Event:     "question_resolved",
-		Data:      map[string]string{"request_id": req.RequestID},
-	})
-	// Mirror the updated transcript so the chat replaces the pending sentinel
-	// with the dismissal result instead of leaving the raw prompt on screen.
-	h.broadcastEvent(SSEEvent{SessionID: sessID, Event: "messages", Data: as.messages})
+	h.dismissQuestionsAt(sessID, as, []int{askIdx})
 
 	writeJSON(w, http.StatusOK, ChatResponse{SessionID: sessID, Model: as.model})
 }

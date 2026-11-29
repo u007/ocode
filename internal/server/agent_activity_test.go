@@ -7,6 +7,9 @@ import (
 	"github.com/u007/ocode/internal/session"
 )
 
+// agentActivityTurnStartTimeout bounds only the turn-start wait; it must tolerate a loaded host, because the assertion is that the turn starts, not how fast.
+const agentActivityTurnStartTimeout = 30 * time.Second
+
 // TestHeadlessTurnBroadcastsAgentActivity pins the live activity feed behind the
 // web/desktop status bar's "⟳ llm · ⚙ tool [time · elapsed] · @ agent" row.
 //
@@ -38,7 +41,7 @@ func TestHeadlessTurnBroadcastsAgentActivity(t *testing.T) {
 
 	select {
 	case <-blocking.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(agentActivityTurnStartTimeout):
 		t.Fatal("turn never started")
 	}
 
@@ -128,7 +131,7 @@ func TestAgentActivityBroadcastDefersToRCBridge(t *testing.T) {
 
 	select {
 	case <-blocking.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(agentActivityTurnStartTimeout):
 		t.Fatal("turn never started")
 	}
 

@@ -1,9 +1,7 @@
-import { useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Keyboard } from "lucide-react";
-import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
 import { softKeySequence } from "./terminalSoftKeyboard";
 
-/** One shortcut exposed by the terminal's floating keyboard pad.
+/** One shortcut exposed by the terminal's on-screen key bar.
  *
  *  Clicking an item feeds its byte sequence to the pty through `term.input(..., true)` —
  *  the same typed-input path a hardware key uses — so the shell sees exactly what a
@@ -11,23 +9,50 @@ import { softKeySequence } from "./terminalSoftKeyboard";
  *  mode, ^C as \x03, Esc as \x1b).
  */
 type Shortcut = {
-  /** Key name for the escape-sequence table (arrows only); null for literal bytes. */
+  /** Stable test id suffix; explicit because labels like `|` make poor ids. */
+  id: string;
+  /** Key name for the escape-sequence table (nav keys); null for literal bytes. */
   keyName: string | null;
-  /** Literal bytes written to the pty when `keyName` is null (^C, Esc). */
+  /** Literal bytes written to the pty when `keyName` is null. */
   bytes: string;
   /** Accessible name / visible text for the item. */
   label: string;
   /** On-screen icon; null means render the `label` as text instead. */
   icon: React.ElementType | null;
+  /** Toggles the sticky Ctrl modifier instead of sending anything. */
+  modifier?: boolean;
 };
 
-const SHORTCUTS: Shortcut[] = [
-  { keyName: "ArrowUp", bytes: "", label: "Arrow up", icon: ArrowUp },
-  { keyName: "ArrowDown", bytes: "", label: "Arrow down", icon: ArrowDown },
-  { keyName: "ArrowLeft", bytes: "", label: "Arrow left", icon: ArrowLeft },
-  { keyName: "ArrowRight", bytes: "", label: "Arrow right", icon: ArrowRight },
-  { keyName: null, bytes: "\x03", label: "^C", icon: null },
-  { keyName: null, bytes: "\x1b", label: "Esc", icon: null },
+const CTRL_SHORTCUTS: Shortcut[] = [
+  { id: "esc", keyName: null, bytes: "\x1b", label: "Esc", icon: null },
+  { id: "tab", keyName: null, bytes: "\t", label: "Tab", icon: null },
+  { id: "ctrl", keyName: null, bytes: "", label: "Ctrl", icon: null, modifier: true },
+  { id: "c-c", keyName: null, bytes: "\x03", label: "^C", icon: null },
+  { id: "c-d", keyName: null, bytes: "\x04", label: "^D", icon: null },
+  { id: "c-z", keyName: null, bytes: "\x1a", label: "^Z", icon: null },
+  { id: "c-l", keyName: null, bytes: "\x0c", label: "^L", icon: null },
+  { id: "c-r", keyName: null, bytes: "\x12", label: "^R", icon: null },
+  { id: "c-a", keyName: null, bytes: "\x01", label: "^A", icon: null },
+];
+
+/** Rendered as ONE flex unit: a wrap between the arrows separates the cluster. */
+const ARROW_SHORTCUTS: Shortcut[] = [
+  { id: "left", keyName: "ArrowLeft", bytes: "", label: "Arrow left", icon: ArrowLeft },
+  { id: "up", keyName: "ArrowUp", bytes: "", label: "Arrow up", icon: ArrowUp },
+  { id: "down", keyName: "ArrowDown", bytes: "", label: "Arrow down", icon: ArrowDown },
+  { id: "right", keyName: "ArrowRight", bytes: "", label: "Arrow right", icon: ArrowRight },
+];
+
+const NAV_SHORTCUTS: Shortcut[] = [
+  { id: "home", keyName: "Home", bytes: "", label: "Home", icon: null },
+  { id: "end", keyName: "End", bytes: "", label: "End", icon: null },
+  { id: "pgup", keyName: "PageUp", bytes: "", label: "PgUp", icon: null },
+  { id: "pgdn", keyName: "PageDown", bytes: "", label: "PgDn", icon: null },
+  { id: "delete", keyName: "Delete", bytes: "", label: "Del", icon: null },
+  { id: "pipe", keyName: null, bytes: "|", label: "|", icon: null },
+  { id: "tilde", keyName: null, bytes: "~", label: "~", icon: null },
+  { id: "slash", keyName: null, bytes: "/", label: "/", icon: null },
+  { id: "dash", keyName: null, bytes: "-", label: "-", icon: null },
 ];
 
 interface TerminalKeyboardPadProps {
@@ -36,83 +61,86 @@ interface TerminalKeyboardPadProps {
   /** True once the terminal shell is attached and input is accepted (`shellReady`). */
   enabled: boolean;
   inputGuard: { noteInput: () => void };
+  /** Sticky Ctrl: armed means the NEXT typed character is sent as a control byte. */
+  ctrlArmed: boolean;
+  onToggleCtrl: () => void;
+  /** Trailing actions pinned to the right of the last row (the voice mic). */
+  children?: React.ReactNode;
 }
 
-/** Floating keyboard pad for the web terminal.
+/** On-screen key bar docked under the web terminal.
  *
- *  A `Keyboard`-icon button (same corner/style as the voice mic in the terminal's
- *  chrome bar) opens a pop-up menu of shortcut icons above it — an Android FAB
- *  speed-dial for keys a phone soft keyboard can't easily send (arrows, ^C, Esc).
- *  Pointer/mousedown is cancelled on both the trigger and each item so tapping
- *  keeps focus in the terminal and the mobile keyboard stays open.
+ *  Keys a phone soft keyboard cannot send (arrows, ^C, Esc, `|`) are always
+ *  visible instead of hidden behind a floating button: the bar is the last row
+ *  of the terminal panel, so it never covers output and never steals the soft
+ *  keyboard's height. It wraps (`flex-wrap`), so a narrow phone gets 2-3 rows
+ *  and a desktop pane keeps one.
  *
- *  Accessibility: plain labelled buttons in a popover (no `role="menu"`/`menuitem`),
- *  because the items have no arrow-key navigation — screen readers should not expect
- *  a menu widget they cannot traverse.
+ *  Pointer/mousedown is cancelled on every key so tapping keeps focus in the
+ *  terminal and the mobile keyboard stays open.
  */
-export function TerminalKeyboardPad({ getTerm, enabled, inputGuard }: TerminalKeyboardPadProps) {
-  const [open, setOpen] = useState(false);
-
-  const send = (keyName: string | null, bytes: string) => {
+export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, onToggleCtrl, children }: TerminalKeyboardPadProps) {
+  const send = (item: Shortcut) => {
+    if (!enabled) return;
+    if (item.modifier) {
+      onToggleCtrl();
+      return;
+    }
     const term = getTerm();
-    if (!enabled || !term) return;
+    if (!term) return;
     inputGuard.noteInput();
-    if (keyName !== null) {
-      const seq = softKeySequence(keyName, term.getMode(1, false));
+    if (item.keyName !== null) {
+      const seq = softKeySequence(item.keyName, term.getMode(1, false));
       if (seq !== null) term.input(seq, true);
     } else {
-      term.input(bytes, true);
+      term.input(item.bytes, true);
     }
-    setOpen(false);
+  };
+
+  const renderKey = (item: Shortcut) => {
+    const Icon = item.icon;
+    const armed = item.modifier === true && ctrlArmed;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        aria-label={item.label}
+        aria-pressed={item.modifier ? ctrlArmed : undefined}
+        data-testid={`terminal-keyboard-${item.id}`}
+        disabled={!enabled}
+        onPointerDown={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => send(item)}
+        title={item.label}
+        className={`flex h-8 min-w-[1.75rem] shrink-0 items-center justify-center rounded-md border px-1 font-mono text-[10px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${
+          armed
+            ? "border-primary bg-primary text-primary-foreground"
+            : "border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
+        }`}
+      >
+        {Icon ? (
+          <Icon className="h-4 w-4" aria-hidden="true" />
+        ) : (
+          <span>{item.label}</span>
+        )}
+      </button>
+    );
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-testid="terminal-keyboard-pad"
-          aria-label="Keyboard shortcuts"
-          aria-expanded={open}
-          disabled={!enabled}
-          onPointerDown={(e) => e.preventDefault()}
-          onMouseDown={(e) => e.preventDefault()}
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-lg transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:pointer-events-none"
-          title="Keyboard shortcuts"
-        >
-          <Keyboard className="h-5 w-5" aria-hidden="true" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        side="top"
-        align="center"
-        sideOffset={6}
-        className="w-auto p-1 gap-1"
-        // Keep focus in the terminal: Radix moves focus into the popover on open,
-        // which would dismiss the phone keyboard.
-        onOpenAutoFocus={(e: Event) => e.preventDefault()}
-        onCloseAutoFocus={(e: Event) => e.preventDefault()}
-      >
-        {SHORTCUTS.map(({ keyName, bytes, label, icon: Icon }) => (
-          <button
-            key={label}
-            type="button"
-            aria-label={label}
-            data-testid={`terminal-keyboard-${label.replace(/\s+/g, "-").toLowerCase()}`}
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => send(keyName, bytes)}
-            className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-card text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            title={label}
-          >
-            {Icon ? (
-              <Icon className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <span className="text-xs font-mono text-foreground">{label}</span>
-            )}
-          </button>
-        ))}
-      </PopoverContent>
-    </Popover>
+    <div
+      data-testid="terminal-keyboard-pad"
+      data-terminal-chrome=""
+      role="toolbar"
+      aria-label="Terminal keys"
+      className="relative flex shrink-0 flex-wrap items-center gap-1 border-t border-border bg-card px-1.5 py-1"
+      // The bar sits inside the panel root, whose context menu is the terminal's.
+      onContextMenu={(e) => e.stopPropagation()}
+    >
+      {CTRL_SHORTCUTS.map(renderKey)}
+      <div className="flex shrink-0 gap-1">{ARROW_SHORTCUTS.map(renderKey)}</div>
+      {NAV_SHORTCUTS.map(renderKey)}
+      {children}
+    </div>
   );
 }

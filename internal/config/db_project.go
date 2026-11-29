@@ -29,6 +29,12 @@ const dbProjectEnvFilesFileName = "db-env-files.json"
 // dbProjectConfig is the on-disk shape of .ocode/db.json.
 type dbProjectConfig struct {
 	Connections []DBConnection `json:"connections,omitempty"`
+	// EnvFilesCurrent marks a db.json written by a binary that also maintained
+	// the env-files sidecar. A binary that predates env_file re-marshals db.json
+	// from its own struct and drops this key; that absence is what tells load to
+	// reconcile the sidecar. When present, db.json is authoritative and a stale
+	// sidecar left by a failed write must not restore a cleared selection.
+	EnvFilesCurrent bool `json:"env_files_current,omitempty"`
 }
 
 // ProjectDBConfigPath returns the path to a project's DB config file.
@@ -62,7 +68,13 @@ func LoadProjectDBConnections(projectRoot string) ([]DBConnection, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("parse project db config %s: %w", p, err)
 	}
-	reconcileDBEnvFiles(cfg.Connections, loadProjectDBEnvFiles(projectRoot))
+	// Reconcile only a db.json that predates this binary's marker: a binary that
+	// predates env_file re-marshals db.json without it. A db.json written by this
+	// binary already carries every EnvFile, so a stale sidecar left by a failed
+	// write must not override it (it would restore a cleared selection).
+	if !cfg.EnvFilesCurrent {
+		reconcileDBEnvFiles(cfg.Connections, loadProjectDBEnvFiles(projectRoot))
+	}
 	return cfg.Connections, nil
 }
 
@@ -157,7 +169,7 @@ func SaveProjectDBConnections(projectRoot string, conns []DBConnection) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create .ocode dir: %w", err)
 	}
-	cfg := dbProjectConfig{Connections: conns}
+	cfg := dbProjectConfig{Connections: conns, EnvFilesCurrent: true}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal project db config: %w", err)
@@ -165,13 +177,15 @@ func SaveProjectDBConnections(projectRoot string, conns []DBConnection) error {
 	lockPath := ProjectDBConfigPath(projectRoot) + ".lock"
 	// Both files are written under one lock, so two saves cannot interleave
 	// their db.json and sidecar writes. db.json goes first: it is the
-	// authoritative copy, so a failure after it leaves a valid, loadable state.
+	// authoritative copy and already carries EnvFile, so a sidecar failure after
+	// it is logged and ignored, not reported as "not saved": callers would skip
+	// cleanup for a set that is already committed.
 	return filelock.WithFileLockTimeout(lockPath, 5*time.Second, func() error {
 		if err := writeDBFileAtomic(ProjectDBConfigPath(projectRoot), raw); err != nil {
 			return fmt.Errorf("write project db config: %w", err)
 		}
 		if err := saveProjectDBEnvFiles(projectRoot, conns); err != nil {
-			return fmt.Errorf("project db.json was saved, but its env-files sidecar was not: %w", err)
+			log.Printf("config: project db.json saved for %s, but its env-files sidecar was not: %v", projectRoot, err)
 		}
 		return nil
 	})

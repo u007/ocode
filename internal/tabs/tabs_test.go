@@ -170,3 +170,187 @@ func TestLoadCapsOversizedTabTitleFromDisk(t *testing.T) {
 		t.Fatalf("load kept %d runes, want <= %d", n, session.MaxStoredTitleRunes)
 	}
 }
+
+// A session created by the Pulse assistant must not pull the operator out of
+// their current tab. AddTab appends without touching Active.
+func TestAddTabKeepsActiveTab(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.ApplyBulk(map[string]ProjectTabs{"/proj": pt("s1")}); err != nil {
+		t.Fatalf("ApplyBulk: %v", err)
+	}
+	if err := s.AddTab("/proj", Tab{ID: "s2", Title: "Created", SubTab: "chat"}); err != nil {
+		t.Fatalf("AddTab: %v", err)
+	}
+	got := s.Get("/proj")
+	if len(got.Tabs) != 2 || got.Tabs[1].ID != "s2" {
+		t.Fatalf("tabs = %+v, want s1 then s2", got.Tabs)
+	}
+	if got.Active != "s1" {
+		t.Fatalf("Active = %q, want s1 (unchanged)", got.Active)
+	}
+}
+
+func TestAddTabIsIdempotent(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.AddTab("/proj", Tab{ID: "s1", Title: "One"}); err != nil {
+		t.Fatalf("AddTab: %v", err)
+	}
+	if err := s.AddTab("/proj", Tab{ID: "s1", Title: "Replacement"}); err != nil {
+		t.Fatalf("AddTab duplicate: %v", err)
+	}
+	if got := s.Get("/proj").Tabs; len(got) != 1 || got[0].Title != "One" {
+		t.Fatalf("tabs = %+v, want one unchanged tab", got)
+	}
+}
+
+func TestAddTabRefusesEmptyID(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.AddTab("/proj", Tab{Title: "No id"}); err == nil {
+		t.Fatal("AddTab with no id must fail")
+	}
+}
+
+// Two server processes share tabs.json; a tab added by one must be visible to
+// the other without either clobbering the other's projects.
+func TestAddTabVisibleAcrossStoreInstances(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tabs.json")
+	writer := newTestStore(t, path)
+	reader := newTestStore(t, path)
+	if err := reader.ApplyBulk(map[string]ProjectTabs{"/other": pt("o1")}); err != nil {
+		t.Fatalf("reader ApplyBulk: %v", err)
+	}
+	if err := writer.AddTab("/proj", Tab{ID: "s2", Title: "Created"}); err != nil {
+		t.Fatalf("writer AddTab: %v", err)
+	}
+	all := reader.All()
+	if len(all["/proj"].Tabs) != 1 || all["/proj"].Tabs[0].ID != "s2" {
+		t.Fatalf("reader did not see added tab: %+v", all)
+	}
+	if len(all["/other"].Tabs) != 1 {
+		t.Fatalf("reader lost its own project: %+v", all)
+	}
+}
+
+// tabIDs returns the ids of tabs in order, for order-sensitive assertions.
+func tabIDs(tabs []Tab) []string {
+	ids := make([]string, 0, len(tabs))
+	for _, tb := range tabs {
+		ids = append(ids, tb.ID)
+	}
+	return ids
+}
+
+func sameIDs(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A tab the Pulse assistant added server-side must survive a stale window's
+// debounced PUT that predates it: the window never saw c, so its omission is
+// not a close.
+func TestUnseenAddedTabSurvivesStaleApplyBulk(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.AddTab("/proj", Tab{ID: "c", Title: "c"}); err != nil {
+		t.Fatalf("AddTab: %v", err)
+	}
+	if err := s.ApplyBulk(map[string]ProjectTabs{"/proj": pt("a", "b")}); err != nil {
+		t.Fatalf("ApplyBulk: %v", err)
+	}
+	got := s.Get("/proj")
+	if ids := tabIDs(got.Tabs); !sameIDs(ids, "a", "b", "c") {
+		t.Fatalf("tab ids = %v, want [a b c]", ids)
+	}
+	if got.Active != "b" {
+		t.Fatalf("Active = %q, want b (as the client sent it)", got.Active)
+	}
+}
+
+// Once a client has included the tab in a write, the tab is known to that
+// client, so a later omission is a real close and must be honoured.
+func TestUnseenTabForgottenOnceClientSeesIt(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.AddTab("/proj", Tab{ID: "c", Title: "c"}); err != nil {
+		t.Fatalf("AddTab: %v", err)
+	}
+	if err := s.ApplyBulk(map[string]ProjectTabs{"/proj": pt("a", "b", "c")}); err != nil {
+		t.Fatalf("ApplyBulk with c: %v", err)
+	}
+	if err := s.ApplyBulk(map[string]ProjectTabs{"/proj": pt("a", "b")}); err != nil {
+		t.Fatalf("ApplyBulk without c: %v", err)
+	}
+	if ids := tabIDs(s.Get("/proj").Tabs); !sameIDs(ids, "a", "b") {
+		t.Fatalf("tab ids = %v, want [a b] (c was seen and then closed)", ids)
+	}
+}
+
+// A read adopts the server-added tab: the client has it in hand and can close
+// it, so the marker must not survive the read. Otherwise every close is
+// reverted by keepUnseenLocked and the tab can never be closed.
+func TestUnseenTabIsConsumedByRead(t *testing.T) {
+	for _, read := range []struct {
+		name  string
+		adopt func(*Store)
+	}{
+		{"All", func(s *Store) { s.All() }},
+		{"Get", func(s *Store) { s.Get("/proj") }},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+			if err := s.AddTab("/proj", Tab{ID: "c", Title: "c"}); err != nil {
+				t.Fatalf("AddTab: %v", err)
+			}
+			read.adopt(s)
+			if err := s.ApplyBulk(map[string]ProjectTabs{"/proj": pt("a", "b")}); err != nil {
+				t.Fatalf("ApplyBulk after read: %v", err)
+			}
+			if ids := tabIDs(s.Get("/proj").Tabs); !sameIDs(ids, "a", "b") {
+				t.Fatalf("tab ids = %v, want [a b] after the reader closed c", ids)
+			}
+		})
+	}
+}
+
+// An empty PUT from a stale window must not delete a project that still holds
+// a tab the window has never seen.
+func TestUnseenAddedTabSurvivesEmptySet(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.AddTab("/proj", Tab{ID: "c", Title: "c"}); err != nil {
+		t.Fatalf("AddTab: %v", err)
+	}
+	if err := s.Set("/proj", ProjectTabs{}); err != nil {
+		t.Fatalf("Set empty: %v", err)
+	}
+	if ids := tabIDs(s.Get("/proj").Tabs); !sameIDs(ids, "c") {
+		t.Fatalf("tab ids = %v, want [c] after an empty Set", ids)
+	}
+}
+
+// Removing a project discards its unseen tabs; a later write of that project
+// must not bring them back.
+func TestRemoveDiscardsUnseenTabs(t *testing.T) {
+	s := newTestStore(t, filepath.Join(t.TempDir(), "tabs.json"))
+	if err := s.AddTab("/proj", Tab{ID: "c", Title: "c"}); err != nil {
+		t.Fatalf("AddTab: %v", err)
+	}
+	if err := s.Remove("/proj"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	// The write below would pass even if Remove kept the unseen id (the cache
+	// check alone forgets it), so assert the bookkeeping directly.
+	if left := s.unseen[filepath.Clean("/proj")]; len(left) != 0 {
+		t.Fatalf("Remove left unseen ids %v", left)
+	}
+	if err := s.ApplyBulk(map[string]ProjectTabs{"/proj": pt("a")}); err != nil {
+		t.Fatalf("ApplyBulk: %v", err)
+	}
+	if ids := tabIDs(s.Get("/proj").Tabs); !sameIDs(ids, "a") {
+		t.Fatalf("tab ids = %v, want [a] (removed unseen tab must not return)", ids)
+	}
+}

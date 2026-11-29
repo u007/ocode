@@ -599,7 +599,10 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
           </button>
         </div>
       )}
-      <div className="relative flex-1 min-h-0">
+      {/* WKWebView mitigation (unverified in a live desktop repro): a scrolled
+          iframe can stay in a stale tiled layer that swallows clicks outside
+          the panel. Give the viewport its own compositing layer. */}
+      <div className="relative flex-1 min-h-0 isolate [transform:translateZ(0)]">
         {showIframe && effectiveMode === "local" && (
           <iframe
             ref={iframeRef}

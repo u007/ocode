@@ -1,17 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { BrowserPanel } from "../Browser/BrowserPanel";
 import type { StateKey } from "../../lib/browserStore";
-import { previewKindForPath, resolvePreviewDoc, type PreviewOpenRequest } from "../../lib/previewKind";
+import {
+  previewKindForPath,
+  resolvePreviewDoc,
+  type PreviewOpenRequest,
+} from "../../lib/previewKind";
 import { resolveAgainstRoot } from "../../lib/outOfProjectFiles";
 import { api } from "../../api/client";
 import PreviewSurface from "./PreviewSurface";
-import { OutsideRootGrantPrompt, type GrantAnchor } from "./OutsideRootGrantPrompt";
+import {
+  OutsideRootGrantPrompt,
+  type GrantAnchor,
+} from "./OutsideRootGrantPrompt";
 import { isOutsideProjectRoot } from "./outsideRootAccess";
 import { PreviewWidthMenu } from "./PreviewWidthMenu";
 import { PrintPreviewButton } from "./PrintPreviewButton";
 import LegacyOfficePane from "./LegacyOfficePane";
 import { dispatchOpenPreview } from "../../lib/previewKind";
-import { loadSidebarPreviewState, saveSidebarPreviewState, type SidebarPreviewState } from "./sidebarPreviewState";
+import {
+  loadSidebarPreviewState,
+  saveSidebarPreviewState,
+  type SidebarPreviewState,
+} from "./sidebarPreviewState";
 import { eventBus } from "../../lib/eventBus";
 import {
   isMutatingTool,
@@ -25,11 +36,51 @@ type Surface = "browser" | "preview" | "artifact";
 
 /** The spike's artifact wrapper URL comes from the host page query string. */
 function artifactUrlFromLocation(): string {
-  const raw = new URLSearchParams(window.location.search).get("artifact") ?? "";
+  const query = new URLSearchParams(window.location.search);
+  const raw = query.get("artifact") ?? "";
+  // No ?artifact= is not "the app's own URL": framing that would render ocode
+  // inside itself whenever the Artifact surface is restored from storage.
+  if (!raw) return "";
+  let hubOrigin: string | null = null;
+  const hub = (import.meta.env as Record<string, string | undefined>)
+    .VITE_ARTIFACT_HUB_ORIGIN;
+  if (hub) {
+    try {
+      // Normalise to a bare origin: a trailing slash, a path or an uppercase
+      // host must not stop a real hub artifact matching u.origin below.
+      const parsed = new URL(hub).origin;
+      if (parsed === "null") {
+        console.error(
+          `VITE_ARTIFACT_HUB_ORIGIN is not a web origin; ignoring it. Parsed value: ${JSON.stringify(hub)}`,
+        );
+      } else {
+        hubOrigin = parsed;
+      }
+    } catch (err) {
+      console.error(
+        `VITE_ARTIFACT_HUB_ORIGIN could not be parsed as a URL; ignoring it. Parsed value: ${JSON.stringify(hub)}`,
+        err,
+      );
+    }
+  }
+  const allowed = new Set([window.location.origin]);
+  if (hubOrigin) allowed.add(hubOrigin);
   try {
     const u = new URL(raw, window.location.origin);
     if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    if (!allowed.has(u.origin)) return "";
     u.searchParams.set("embedOrigin", window.location.origin);
+    // The page grant is hub-scoped: never send it to the app origin, and never
+    // replace an access token the artifact URL already carries.
+    const grant = query.get("grant");
+    if (
+      grant &&
+      hubOrigin &&
+      u.origin === hubOrigin &&
+      !u.searchParams.has("access")
+    ) {
+      u.searchParams.set("access", grant);
+    }
     return u.href;
   } catch {
     return "";
@@ -57,7 +108,9 @@ type PendingGrant = Doc & { page: number };
  * verbatim showed the markup as source until the file was reopened. The stored
  * kind is only a fallback for a path the resolver cannot classify.
  */
-function restoredPreviewKind(initial: SidebarPreviewState | null | undefined): Doc["kind"] | null {
+function restoredPreviewKind(
+  initial: SidebarPreviewState | null | undefined,
+): Doc["kind"] | null {
   if (!initial || initial.surface !== "preview" || !initial.path) return null;
   return previewKindForPath(initial.path) ?? initial.kind ?? null;
 }
@@ -112,7 +165,9 @@ export default function PreviewHost({
   const initial = initialRef.current;
 
   const [surface, setSurface] = useState<Surface>(
-    initial?.surface === "preview" || initial?.surface === "artifact" ? initial.surface : "browser",
+    initial?.surface === "preview" || initial?.surface === "artifact"
+      ? initial.surface
+      : "browser",
   );
   // Spike proof surface: the kakiit wrapper URL is supplied by the host page.
   // Only absolute http(s) URLs are accepted; no token is synthesized here.
@@ -169,7 +224,10 @@ export default function PreviewHost({
   // For a remote doc the button is therefore hidden: showing it would open
   // an unrelated server-local file (or 400) while implying the remote file
   // opened.
-  const [unsupported, setUnsupported] = useState<{ path: string; projectRoot?: string } | null>(() =>
+  const [unsupported, setUnsupported] = useState<{
+    path: string;
+    projectRoot?: string;
+  } | null>(() =>
     initial?.surface === "preview" && initial.unsupportedPath
       ? { path: initial.unsupportedPath, projectRoot: initial.projectRoot }
       : null,
@@ -186,55 +244,68 @@ export default function PreviewHost({
     if (!resolved.kind) {
       setPendingGrant(null);
       setDoc(null);
-      setUnsupported({ path: resolved.unsupported, projectRoot: request.projectRoot ?? projectRoot });
+      setUnsupported({
+        path: resolved.unsupported,
+        projectRoot: request.projectRoot ?? projectRoot,
+      });
       setSurface("preview");
       return;
     }
     setUnsupported(null);
     const anchor = request.projectRoot ?? projectRoot;
     const anchorHost = request.projectHost ?? projectHost;
-    const next: Doc = { path: request.path, kind: resolved.kind, projectRoot: anchor, projectHost: anchorHost };
+    const next: Doc = {
+      path: request.path,
+      kind: resolved.kind,
+      projectRoot: anchor,
+      projectHost: anchorHost,
+    };
     const nextPage = Math.max(1, request.page);
     // Ask the server before showing the file. An outside-root file gets the
     // grant prompt; the viewer would only fail with the raw refusal. The grant
     // names the file's ABSOLUTE path, resolved against the anchor root.
-    void isOutsideProjectRoot(request.path, anchor, anchorHost).then((outside) => {
-      if (token !== probeTokenRef.current) return;
-      if (unmountedRef.current) {
-        // The panel is gone, so an outside-root grant prompt cannot be shown:
-        // that request is dropped and the file must be opened again. An in-root
-        // file is saved under this session surface so the next mount restores it.
-        // Same belongs-here test as the persist effect below.
-        const belongsHere =
-          (next.projectHost ?? "") === (projectHost ?? "") &&
-          (!next.projectRoot ||
-            next.projectRoot === projectRoot ||
-            (next.grantedFrom !== undefined && next.grantedFrom === projectRoot));
-        if (!outside && belongsHere) {
-          saveSidebarPreviewState(stateKey, {
-            surface: "preview",
-            path: next.path,
-            kind: next.kind,
-            projectRoot: next.projectRoot,
-            projectHost: next.projectHost,
-            grantedFrom: next.grantedFrom,
-            page: nextPage,
-            unsupportedPath: undefined,
-          });
+    void isOutsideProjectRoot(request.path, anchor, anchorHost).then(
+      (outside) => {
+        if (token !== probeTokenRef.current) return;
+        if (unmountedRef.current) {
+          // The panel is gone, so an outside-root grant prompt cannot be shown:
+          // that request is dropped and the file must be opened again. An in-root
+          // file is saved under this session surface so the next mount restores it.
+          // Same belongs-here test as the persist effect below.
+          const belongsHere =
+            (next.projectHost ?? "") === (projectHost ?? "") &&
+            (!next.projectRoot ||
+              next.projectRoot === projectRoot ||
+              (next.grantedFrom !== undefined &&
+                next.grantedFrom === projectRoot));
+          if (!outside && belongsHere) {
+            saveSidebarPreviewState(stateKey, {
+              surface: "preview",
+              path: next.path,
+              kind: next.kind,
+              projectRoot: next.projectRoot,
+              projectHost: next.projectHost,
+              grantedFrom: next.grantedFrom,
+              page: nextPage,
+              unsupportedPath: undefined,
+            });
+          }
+          return;
         }
-        return;
-      }
-      setSurface("preview");
-      const grantPath = outside ? resolveAgainstRoot(anchor ?? "", request.path) : null;
-      if (grantPath !== null) {
-        setPendingGrant({ ...next, path: grantPath, page: nextPage });
-        return;
-      }
-      setPendingGrant(null);
-      setDoc(next);
-      setDocVerified(true);
-      setPage(nextPage);
-    });
+        setSurface("preview");
+        const grantPath = outside
+          ? resolveAgainstRoot(anchor ?? "", request.path)
+          : null;
+        if (grantPath !== null) {
+          setPendingGrant({ ...next, path: grantPath, page: nextPage });
+          return;
+        }
+        setPendingGrant(null);
+        setDoc(next);
+        setDocVerified(true);
+        setPage(nextPage);
+      },
+    );
     // onConsumeActivation is a stable App callback; not a trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request, nonce, projectRoot, projectHost]);
@@ -276,12 +347,14 @@ export default function PreviewHost({
     // Same containment check for the legacy fallback: a request that carried
     // another project's root must not be restored from this project's slot.
     const unsupportedBelongsHere =
-      !!unsupported && (unsupported.projectRoot ?? projectRoot ?? "") === (projectRoot ?? "");
+      !!unsupported &&
+      (unsupported.projectRoot ?? projectRoot ?? "") === (projectRoot ?? "");
     // A foreign doc/unsupported entry cannot be stored here — but do NOT fall
     // through to writing the path-less snapshot: that would overwrite this
     // project's valid saved preview with an empty entry, so switching away and
     // back would drop it. Leave the stored state untouched instead.
-    if ((doc && !docBelongsHere) || (unsupported && !unsupportedBelongsHere)) return;
+    if ((doc && !docBelongsHere) || (unsupported && !unsupportedBelongsHere))
+      return;
     saveSidebarPreviewState(stateKey, {
       surface,
       path: docBelongsHere ? doc.path : undefined,
@@ -298,10 +371,14 @@ export default function PreviewHost({
   // change normally remounts this panel, in which case the initial-read above
   // already applied the right project's state).
   useEffect(() => {
-    setDoc((d) => (d && !d.projectRoot && projectRoot ? { ...d, projectRoot } : d));
+    setDoc((d) =>
+      d && !d.projectRoot && projectRoot ? { ...d, projectRoot } : d,
+    );
   }, [projectRoot]);
   useEffect(() => {
-    setDoc((d) => (d && !d.projectHost && projectHost ? { ...d, projectHost } : d));
+    setDoc((d) =>
+      d && !d.projectHost && projectHost ? { ...d, projectHost } : d,
+    );
   }, [projectHost]);
 
   // Report the open doc to the chat's viewer context, so the next message can
@@ -312,7 +389,12 @@ export default function PreviewHost({
     setViewerDoc(
       sessionId,
       surface === "preview" && doc && docVerified
-        ? { path: doc.path, kind: doc.kind, projectRoot: doc.projectRoot, projectHost: doc.projectHost ?? projectHost }
+        ? {
+            path: doc.path,
+            kind: doc.kind,
+            projectRoot: doc.projectRoot,
+            projectHost: doc.projectHost ?? projectHost,
+          }
         : null,
     );
   }, [sessionId, surface, doc, docVerified, projectHost]);
@@ -348,7 +430,10 @@ export default function PreviewHost({
       if (!isMutatingTool(data.tool)) return;
       const d = docRef.current;
       const paths = mutatedPathsFromToolCall(data.tool, data.command);
-      if (d && previewPathMutated(d.path, paths, d.projectRoot ?? rootRef.current)) {
+      if (
+        d &&
+        previewPathMutated(d.path, paths, d.projectRoot ?? rootRef.current)
+      ) {
         revisionRef.current += 1;
         setRevision(revisionRef.current);
       }
@@ -392,7 +477,10 @@ export default function PreviewHost({
     // docs use their anchor, else the pane default.
     // Remote docs never reach this (the button is hidden when a host is
     // set — see the toolbar below), so no host routing is needed here.
-    const fallbackRoot = unsupported && targetPath && unsupported.path === targetPath ? unsupported.projectRoot : undefined;
+    const fallbackRoot =
+      unsupported && targetPath && unsupported.path === targetPath
+        ? unsupported.projectRoot
+        : undefined;
     const targetRoot = fallbackRoot ?? doc?.projectRoot ?? projectRoot;
     const targetHost = doc?.projectHost ?? projectHost;
     if (!targetPath || targetHost) return;
@@ -407,11 +495,21 @@ export default function PreviewHost({
     }
   };
 
-  const openLinked = (p: string) => dispatchOpenPreview(p, 1, doc?.projectRoot ?? projectRoot, doc?.projectHost ?? projectHost);
+  const openLinked = (p: string) =>
+    dispatchOpenPreview(
+      p,
+      1,
+      doc?.projectRoot ?? projectRoot,
+      doc?.projectHost ?? projectHost,
+    );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1" role="tablist" aria-label="Sidebar surface">
+      <div
+        className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1"
+        role="tablist"
+        aria-label="Sidebar surface"
+      >
         <button
           type="button"
           role="tab"
@@ -461,11 +559,20 @@ export default function PreviewHost({
           {/* App passes the ACTIVE project's own host here (never a lookup by
               path), and Project.host is omitted for local projects, so an
               absent projectHost is this machine, not an unresolved project. */}
-          <BrowserPanel key={stateKey} stateKey={stateKey} mode="side" host={projectHost ?? ""} />
+          <BrowserPanel
+            key={stateKey}
+            stateKey={stateKey}
+            mode="side"
+            host={projectHost ?? ""}
+          />
         </div>
       ) : pendingGrant ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <OutsideRootGrantPrompt path={pendingGrant.path} host={pendingGrant.projectHost} onGrant={grantPending} />
+          <OutsideRootGrantPrompt
+            path={pendingGrant.path}
+            host={pendingGrant.projectHost}
+            onGrant={grantPending}
+          />
         </div>
       ) : unsupported ? (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -480,21 +587,38 @@ export default function PreviewHost({
       ) : doc ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1 text-xs">
-            <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={doc.path}>
+            <span
+              className="min-w-0 flex-1 truncate font-mono text-muted-foreground"
+              title={doc.path}
+            >
               {doc.path}
             </span>
-            {osOpenState && <span className="shrink-0 text-muted-foreground">{osOpenState}</span>}
+            {osOpenState && (
+              <span className="shrink-0 text-muted-foreground">
+                {osOpenState}
+              </span>
+            )}
             {/* Reading-column control. Markdown only: every other kind either
                 ignores it (PDF/deck/image) or is code, which stays full width. */}
             {doc.kind === "markdown" && <PreviewWidthMenu />}
             <PrintPreviewButton
               kind={doc.kind}
               title={doc.path.split("/").pop() || doc.path}
-              source={{ origin: "disk", path: doc.path, projectRoot: doc.projectRoot, projectHost: doc.projectHost ?? projectHost }}
+              source={{
+                origin: "disk",
+                path: doc.path,
+                projectRoot: doc.projectRoot,
+                projectHost: doc.projectHost ?? projectHost,
+              }}
               className="shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted"
             />
             {!(doc.projectHost ?? projectHost) && (
-              <button type="button" onClick={() => openWithOS()} className="shrink-0 rounded px-1.5 py-0.5 hover:bg-muted" title="Open with the OS default app (native PowerPoint/Keynote/Word playback)">
+              <button
+                type="button"
+                onClick={() => openWithOS()}
+                className="shrink-0 rounded px-1.5 py-0.5 hover:bg-muted"
+                title="Open with the OS default app (native PowerPoint/Keynote/Word playback)"
+              >
                 Open in app
               </button>
             )}
@@ -508,28 +632,31 @@ export default function PreviewHost({
             </button>
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-          <ViewerReportContext.Provider value={sessionId ?? null}>
-            <PreviewSurface
-              path={doc.path}
-              kind={doc.kind}
-              projectRoot={doc.projectRoot}
-              projectHost={doc.projectHost ?? projectHost}
-              page={page}
-              onPageChange={setPage}
-              slide={page}
-              onSlideChange={setPage}
-              onOpenFile={openLinked}
-              revision={revision}
-              followTail={turnActive}
-            />
-          </ViewerReportContext.Provider>
+            <ViewerReportContext.Provider value={sessionId ?? null}>
+              <PreviewSurface
+                path={doc.path}
+                kind={doc.kind}
+                projectRoot={doc.projectRoot}
+                projectHost={doc.projectHost ?? projectHost}
+                page={page}
+                onPageChange={setPage}
+                slide={page}
+                onSlideChange={setPage}
+                onOpenFile={openLinked}
+                revision={revision}
+                followTail={turnActive}
+              />
+            </ViewerReportContext.Provider>
           </div>
         </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
-          <div className="text-xs text-muted-foreground">No file previewed yet.</div>
+          <div className="text-xs text-muted-foreground">
+            No file previewed yet.
+          </div>
           <div className="max-w-[220px] text-[11px] leading-relaxed text-muted-foreground/70">
-            Right-click a file → Preview in sidebar, click a diagram node link, or ask the AI to preview a PDF, deck, doc, or diagram.
+            Right-click a file → Preview in sidebar, click a diagram node link,
+            or ask the AI to preview a PDF, deck, doc, or diagram.
           </div>
         </div>
       )}

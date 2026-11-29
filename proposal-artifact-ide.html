@@ -83,7 +83,9 @@
 <li>Identity and lifecycle: sync-token → kakiit user/org mapping; delete, member-leave, export, retention and quota owner.</li>
 <li>Two public paths: keep or retire the Tailscale funnel <code>/p</code>; add a per-artifact kill switch and phased rollout.</li>
 <li>Wrapper framing: allows <code>'self'</code>, loopback over http/https on any port, and the <code>embedOrigin</code> supplied by the host SPA, so remote/LAN/Tailscale-hosted UI works. Any local process can still frame it; narrow the loopback list when preview origins are fully known.</li>
-<li>Private artifact embeds use the 7-day signed access grant from password unlock or invite redemption, passed as <code>access</code> in the wrapper URL and storage requests. The cookie remains HttpOnly for normal browsing; the wrapper sends <code>Referrer-Policy: no-referrer</code> and is not cached.</li>
+<li>Private embeds use a 15-minute signed grant from password unlock or invite redemption, bound to both the embedder origin and the artifact link. The 7-day cookie grant stays HttpOnly for normal browsing and is rejected when passed in a URL. The wrapper carries the grant in the path so relative subresources inherit it, sends <code>Referrer-Policy: no-referrer</code>, and is not cached.</li>
+<li>The SPA accepts a wrapper URL only from its own origin or <code>VITE_ARTIFACT_HUB_ORIGIN</code>, and forwards a host-supplied <code>grant</code> as the wrapper's <code>access</code> parameter.</li>
+<li>Decision: public artifacts get a wrapper but no live storage, because anonymous viewers have no identity. Personal/shared pools remain a later step.</li>
 </ul>
 
 <h2>10. Decision requested</h2>
