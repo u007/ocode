@@ -115,7 +115,8 @@ func TestValidateFromAndMarker(t *testing.T) {
 type fakeHost struct {
 	mu     sync.Mutex
 	calls  []string
-	busy   int // Info reports TurnActive for this many more calls
+	ids    []string // sessions listed; nil means ses_a and ses_b
+	busy   int      // Info reports TurnActive for this many more calls
 	queued string
 }
 
@@ -126,15 +127,20 @@ func (f *fakeHost) record(s string) {
 }
 
 func (f *fakeHost) Sessions() ([]SessionInfo, error) {
-	return []SessionInfo{{ID: "ses_b"}, {ID: "ses_a"}}, nil
+	ids := f.ids
+	if ids == nil {
+		ids = []string{"ses_b", "ses_a"}
+	}
+	out := make([]SessionInfo, len(ids))
+	for i, id := range ids {
+		out[i] = SessionInfo{ID: id}
+	}
+	return out, nil
 }
 
 func (f *fakeHost) Info(id string) (SessionInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if id != "ses_a" {
-		return SessionInfo{}, errors.New("no such session")
-	}
 	active := f.busy > 0
 	if active {
 		f.busy--
@@ -175,11 +181,11 @@ func serveFake(t *testing.T) (*fakeHost, string) {
 	SetDirForTest(dir)
 	t.Cleanup(func() { SetDirForTest("") })
 	h := &fakeHost{}
-	stop, err := Serve(h)
+	unregister, err := Register(h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(stop)
+	t.Cleanup(unregister)
 	return h, filepath.Join(dir, strconv.Itoa(os.Getpid())+".sock")
 }
 
@@ -229,6 +235,32 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if _, err := Call(ctx, sock, Request{Op: OpInfo, SessionID: "nope"}); err == nil {
 		t.Fatal("info on unknown session succeeded")
+	}
+}
+
+func TestTwoHostsOneSocket(t *testing.T) {
+	first, sock := serveFake(t)
+	first.ids = []string{"ses_tui"}
+	second := &fakeHost{ids: []string{"ses_srv"}}
+	unregister, err := Register(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	resp, err := Call(ctx, sock, Request{Op: OpList})
+	if err != nil || len(resp.Sessions) != 2 || resp.Sessions[0].ID != "ses_srv" {
+		t.Fatalf("list = %+v, %v", resp.Sessions, err)
+	}
+	if _, err := Call(ctx, sock, Request{Op: OpStop, SessionID: "ses_srv", From: "cc"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.calls) != 0 || len(second.calls) != 1 {
+		t.Fatalf("stop routed wrong: first %v second %v", first.calls, second.calls)
+	}
+	unregister()
+	// The first host keeps the socket alive.
+	if _, err := Call(ctx, sock, Request{Op: OpList}); err != nil {
+		t.Fatalf("socket closed after one of two hosts left: %v", err)
 	}
 }
 

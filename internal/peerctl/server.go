@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/u007/ocode/internal/crashguard"
@@ -53,9 +54,66 @@ func Dir() (string, error) {
 	return paths.PeersDir()
 }
 
-// Serve listens on this process's socket and dispatches each request to host.
-// The returned stop closes the listener and removes the socket file.
-func Serve(host Host) (stop func(), err error) {
+// registry is the process-wide set of hosts behind this process's one socket.
+// A TUI that also runs the embedded /rc server registers two hosts; each owns
+// its own sessions.
+var registry struct {
+	mu    sync.Mutex
+	next  int
+	hosts map[int]Host
+	stop  func()
+}
+
+// Register adds host to this process's socket, starting the listener on the
+// first registration. The returned func unregisters it; the last one stops the
+// listener and removes the socket file.
+func Register(host Host) (unregister func(), err error) {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if registry.hosts == nil {
+		stop, err := listen()
+		if err != nil {
+			return nil, err
+		}
+		registry.hosts = map[int]Host{}
+		registry.stop = stop
+	}
+	registry.next++
+	key := registry.next
+	registry.hosts[key] = host
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			registry.mu.Lock()
+			defer registry.mu.Unlock()
+			delete(registry.hosts, key)
+			if len(registry.hosts) == 0 {
+				registry.stop()
+				registry.hosts = nil
+				registry.stop = nil
+			}
+		})
+	}, nil
+}
+
+// hostsSnapshot returns the registered hosts in registration order.
+func hostsSnapshot() []Host {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	keys := make([]int, 0, len(registry.hosts))
+	for k := range registry.hosts {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	out := make([]Host, len(keys))
+	for i, k := range keys {
+		out[i] = registry.hosts[k]
+	}
+	return out
+}
+
+// listen opens this process's socket and serves it until stop.
+func listen() (stop func(), err error) {
 	dir, err := Dir()
 	if err != nil {
 		return nil, err
@@ -83,7 +141,7 @@ func Serve(host Host) (stop func(), err error) {
 				}
 				return
 			}
-			crashguard.Go(func() { handleConn(ctx, host, conn) })
+			crashguard.Go(func() { handleConn(ctx, conn) })
 		}
 	})
 	return func() {
@@ -97,7 +155,7 @@ func Serve(host Host) (stop func(), err error) {
 	}, nil
 }
 
-func handleConn(ctx context.Context, host Host, conn net.Conn) {
+func handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	if err := conn.SetReadDeadline(time.Now().Add(readDeadline)); err != nil {
 		log.Printf("peerctl: set read deadline: %v", err)
@@ -113,7 +171,7 @@ func handleConn(ctx context.Context, host Host, conn net.Conn) {
 	if err := json.Unmarshal(line, &req); err != nil {
 		resp.Error = "bad request: " + err.Error()
 	} else {
-		resp = dispatch(ctx, host, req)
+		resp = dispatch(ctx, hostsSnapshot(), req)
 	}
 	if err := conn.SetWriteDeadline(time.Now().Add(writeDeadline)); err != nil {
 		log.Printf("peerctl: set write deadline: %v", err)
@@ -129,9 +187,9 @@ func handleConn(ctx context.Context, host Host, conn net.Conn) {
 	}
 }
 
-// dispatch runs one request. Exported behaviour is defined here, not in each
-// host, so every host validates and times out the same way.
-func dispatch(ctx context.Context, host Host, req Request) Response {
+// dispatch runs one request. Validation and timeouts live here, not in each
+// host, so every host behaves the same way.
+func dispatch(ctx context.Context, hosts []Host, req Request) Response {
 	fail := func(err error) Response { return Response{Error: err.Error()} }
 	if req.Op != OpList && req.Op != OpInfo && req.Op != OpWait {
 		if err := ValidateFrom(req.From); err != nil {
@@ -141,14 +199,23 @@ func dispatch(ctx context.Context, host Host, req Request) Response {
 	if req.Op != OpList && req.SessionID == "" {
 		return fail(errors.New("session_id is required"))
 	}
-	switch req.Op {
-	case OpList:
-		ss, err := host.Sessions()
-		if err != nil {
-			return fail(err)
+	if req.Op == OpList {
+		var all []SessionInfo
+		for _, h := range hosts {
+			ss, err := h.Sessions()
+			if err != nil {
+				return fail(err)
+			}
+			all = append(all, ss...)
 		}
-		sort.Slice(ss, func(i, j int) bool { return ss[i].ID < ss[j].ID })
-		return Response{Sessions: ss}
+		sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+		return Response{Sessions: all}
+	}
+	host, err := owner(hosts, req.SessionID)
+	if err != nil {
+		return fail(err)
+	}
+	switch req.Op {
 	case OpInfo:
 		s, err := host.Info(req.SessionID)
 		if err != nil {
@@ -191,6 +258,22 @@ func dispatch(ctx context.Context, host Host, req Request) Response {
 	default:
 		return fail(fmt.Errorf("unknown op %q", req.Op))
 	}
+}
+
+// owner returns the host that lists session id.
+func owner(hosts []Host, id string) (Host, error) {
+	for _, h := range hosts {
+		ss, err := h.Sessions()
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range ss {
+			if s.ID == id {
+				return h, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("session %s is not live in this process", id)
 }
 
 func errOnly(err error) Response {
