@@ -628,6 +628,38 @@ flat fan-out exactly. Scheduler: `internal/agent/task_dag.go`. Spec and semantic
 - `id`/`depends_on` are static schema props: never enumerate live ids in a tool
   description (busts the cached prefix). v1 is in-batch only, no nested DAGs.
 
+## Peer control socket (`internal/peerctl`)
+
+Another local agent (Claude Code through the claude-si `ocode-peers` plugin, or a
+second ocode) drives live sessions through `ocode session ls|info|wait|ask|tell|stop|pause|resume`.
+Plan and rationale: `PLAN-peer-control/`.
+
+- **One Unix socket per process**, `<GlobalDataDir>/peers/<pid>.sock` (dir 0700,
+  socket 0600). Same-uid trust, no token. Never add an HTTP route for this: default
+  `serve` has no auth. Hosts register with `peerctl.Register`; a TUI running `/rc`
+  has two hosts (TUI + embedded server) on one socket, and the server host skips
+  the bridged session so the TUI owns it.
+- **Same project = `peerctl.ProjectKey`**: the git common dir, so linked worktrees
+  match their main checkout. Never compare project slugs (they hash the toplevel,
+  which differs per worktree).
+- **TUI ops go through `Update`** (`peerRequestMsg`). A peer `tell` uses
+  `queuePeerInput` → `submitOrQueueInput`, never `askAgent`, so it cannot start a
+  second concurrent turn. `ask` snapshots in `Update` and runs the side query on
+  the socket goroutine.
+- **`ask` is read-only by allowlist**: `Agent.AskPeer` sets
+  `AskLoopOptions.AllowedTools = PeerAskToolNames` on the FINAL tool map. Never
+  widen it to bash or a write tool, and never switch it to an exclusion list.
+- **`tell` is a user turn** marked `[external-agent:<name>]` (`peerctl.ExternalMessage`),
+  deliberately not `[ocode:`, so hooks and auto-continue treat it as human input.
+- **Peers never answer asks.** No op resolves a permission or question; `info`
+  only reports `pending_ask`.
+- **Pause holds after the current turn.** Server gates: `queueWorkRemains`, the
+  `executeTurnJob` pending loop (after the first item), and the auto-continue/goal
+  branch of `runTurn`. TUI gates: `queueDrainBlocked`, `autoContinueLive`,
+  `maybeDispatchGoalJudge`. A new path that starts a turn without a human must
+  check the pause too. A human send clears it (`humanSendResumes`, `markHumanTurn`);
+  `[ocode:` rows do not. `/reset-id` moves it (`rekeyPeerPause`).
+
 ## Web/Desktop Server: `Handler.mu` is a map lock, never a work lock
 `Handler.mu` guards the `h.agents` map and small config fields and is taken by every
 endpoint, so holding it across slow work freezes all sessions ("a session is stuck

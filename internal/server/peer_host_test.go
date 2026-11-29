@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -105,5 +106,16 @@ func TestPendingAskSummary(t *testing.T) {
 	got := pendingAskSummary(&PendingAsks{Permissions: make([]PermissionEvent, 2), Questions: make([]QuestionEvent, 1)})
 	if got != "2 permission, 1 question" {
 		t.Fatalf("summary = %q", got)
+	}
+}
+
+func TestSessionStateReportsPeerPause(t *testing.T) {
+	h := pulseTestHandler(t)
+	registerResidentSession(t, h, "ses_st", t.TempDir(), false, nil)
+	h.setPeerPause("ses_st", "cc")
+	rec := httptest.NewRecorder()
+	h.HandleSessionState(rec, httptest.NewRequest("GET", "/api/sessions/ses_st/state", nil), "ses_st")
+	if !strings.Contains(rec.Body.String(), `"peer_paused_by":"cc"`) {
+		t.Fatalf("state body = %s", rec.Body.String())
 	}
 }
