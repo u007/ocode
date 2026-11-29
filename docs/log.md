@@ -2,6 +2,8 @@
 
 ## 2026-11-30
 
+* **Update**: Add blank line before permission_resolve human-only asks subsection. ([concepts/pulse-assistant.md](/concepts/pulse-assistant.md))
+* **Update**: Document permission_resolve fail-closed on allow unless the requested request_id is visible in h.livePendingAsks(session_id); deny still passes through. ([concepts/pulse-assistant.md](/concepts/pulse-assistant.md))
 * **Update**: Clarified needs_input applies to select_option too. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
 * **Update**: Added scroll_to and drag_refs browser actions and their roles; updated content-guard exempt list and controlOperations note. ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))
 * **Update**: Added select_option, scroll_to_ref and drag_refs operations; separate drop request; v1 drag limit; pinned-definition hash note; re-derived anchors. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))

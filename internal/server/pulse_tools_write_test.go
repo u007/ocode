@@ -187,6 +187,34 @@ func TestSessionCommandTool(t *testing.T) {
 	h.cancelBtwRun(id, true)
 }
 
+// TestPermissionResolveRefusesAllowWithoutLiveAsk pins that the Pulse caller
+// fails closed on approval when it cannot see a live ask. Deny still reaches
+// the resolver, which reports the missing ask itself.
+func TestPermissionResolveRefusesAllowWithoutLiveAsk(t *testing.T) {
+	h, id, _ := writeTarget(t)
+	args := `{"session_id":"` + id + `","request_id":"c1","decision":"allow"}`
+	out, err := runPulseTool(t, h, "permission_resolve", args)
+	if err == nil || !strings.Contains(err.Error(), "no live pending ask") {
+		t.Fatalf("allow with no live ask: out=%s err=%v", out, err)
+	}
+	_, err = runPulseTool(t, h, "permission_resolve", `{"session_id":"`+id+`","request_id":"c1","decision":"deny"}`)
+	if err == nil || !strings.Contains(err.Error(), "no pending permission") {
+		t.Fatalf("deny must reach the resolver, got %v", err)
+	}
+
+	// A non-empty live view for a DIFFERENT request id must not let an allow
+	// through: the guard loop finds no match for c1.
+	as := h.lookupAgentSession(id)
+	as.mu.Lock()
+	as.messages = append(as.messages, toolCallMessage("bash", `{"command":"id"}`),
+		permissionAskMessage("c2", samplePermissionRequest()))
+	as.mu.Unlock()
+	_, err = runPulseTool(t, h, "permission_resolve", args)
+	if err == nil || !strings.Contains(err.Error(), "no live pending ask") {
+		t.Fatalf("allow for c1 with only c2 live: err=%v", err)
+	}
+}
+
 func TestPermissionResolveAndQuestionAnswerTools(t *testing.T) {
 	h, id, _ := writeTarget(t)
 	for name, args := range map[string]string{

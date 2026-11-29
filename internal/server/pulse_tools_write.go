@@ -499,8 +499,17 @@ func (h *Handler) pulsePermissionResolveTool(raw json.RawMessage) (string, error
 	// refused — approving it would let Pulse silently authorize a privileged
 	// command. Keeping this in the Pulse-only caller preserves legitimate web/TUI
 	// elevation approvals, which go through the shared handler with a password.
-	if asks := h.livePendingAsks(args.SessionID); asks != nil {
+	asks := h.livePendingAsks(args.SessionID)
+	// Fail closed on approval: the human-only guards below only see asks in the
+	// live view. HandleResolvePermission waits briefly for a resident ask and has
+	// no human-only check on a plain allow, so a late-appearing or partial-view
+	// ask must not be approved. Deny stays available.
+	found := false
+	if asks != nil {
 		for _, perm := range asks.Permissions {
+			if perm.RequestID == args.RequestID {
+				found = true
+			}
 			if perm.RequestID == args.RequestID && agent.IsElevationRequest(agent.PermissionRequest{ToolName: perm.Tool, ElevationCommand: perm.ElevationCommand}) {
 				return "", fmt.Errorf("elevation ask %s requires an interactive session; the Pulse assistant cannot resolve it", args.RequestID)
 			}
@@ -521,6 +530,9 @@ func (h *Handler) pulsePermissionResolveTool(raw json.RawMessage) (string, error
 				return "", fmt.Errorf("login-state ask %s: a login-state access must be approved by the user in that session; the Pulse assistant cannot approve it", args.RequestID)
 			}
 		}
+	}
+	if args.Decision == PermDecisionAllow && !found {
+		return "", fmt.Errorf("cannot resolve %s: no live pending ask found on %s", args.RequestID, args.SessionID)
 	}
 	if _, err := pulseCall(http.MethodPost, "/api/permissions/resolve",
 		map[string]any{"request_id": args.RequestID, "session_id": args.SessionID, "decision": args.Decision},

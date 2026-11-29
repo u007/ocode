@@ -10,7 +10,7 @@ tags:
   - server
   - api
   - prompt-cache
-timestamp: 2026-11-27T13:53:10Z
+timestamp: 2026-11-29T17:21:50Z
 ---
 # Pulse assistant — overview chat that reads and, with approval, acts on sessions (server side)
 
@@ -565,6 +565,27 @@ an allow rule for every tool with `ask == false` (board, transcript, recap, ask
 inspection, project list, run list, `host_connect`). The ask tools keep no rule, so
 each call raises the normal permission dialog for that session exactly as it does
 for the assistant. There is no separate comm permission mode.
+
+### `permission_resolve` and human-only asks
+
+`permission_resolve` is an ask tool, so it runs through `pulsePermissionResolveTool`
+(`internal/server/pulse_tools_write.go:478`). Before delegating to
+`HandleResolvePermission` (`internal/server/handler_permissions_resolve.go:180`), the
+Pulse caller reads `h.livePendingAsks(session_id)`
+(`internal/server/handler_session_state.go:143`) and runs the human-only guards
+(elevation, browser box start, browser escape hatch, login-state) only over that
+live view (`internal/server/pulse_tools_write.go:513-531`). An `allow` is now
+refused unless the exact requested `request_id` is present in that view
+(`internal/server/pulse_tools_write.go:534-536`); a nil view (no resident agent, or
+`TryLock` failure) or a view containing only asks for other request ids therefore
+fails closed. The reason: `livePendingAsks` can return nil or a partial view, while
+`HandleResolvePermission` has no human-only guard on a plain allow and waits briefly
+for a resident ask, so a stale or partial view could otherwise approve a
+human-only ask. `deny` is unchanged: it always passes through, and the resolver
+reports a missing ask itself (`no pending permission found for request_id`).
+Covered by `TestPermissionResolveRefusesAllowWithoutLiveAsk`
+(`internal/server/pulse_tools_write_test.go:193`), which checks both the nil view and
+a live view containing only a different request id.
 
 ## Memory layout
 
