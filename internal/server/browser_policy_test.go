@@ -10,8 +10,8 @@ import (
 // browserMutatingActions are the actions that can change a page, send a request
 // or read a local file. The read-only agent types are refused every one of them.
 var browserMutatingActions = []string{
-	"back", "block", "cdp", "check", "click", "clear", "close", "collect", "command", "context", "dblclick", "dialog", "drag", "eval", "extract", "fill", "fill_form", "forward", "hover", "key",
-	"keydown", "keyup", "mock", "mousedown", "mouseup", "mousemove", "navigate", "open", "pick", "recordings", "reload", "select", "trace", "type", "uncheck", "unmock", "upload",
+	"back", "block", "cdp", "check", "click", "clear", "close", "collect", "command", "context", "dblclick", "dialog", "drag", "drag_refs", "eval", "extract", "fill", "fill_form", "forward", "hover", "key",
+	"keydown", "keyup", "mock", "mousedown", "mouseup", "mousemove", "navigate", "open", "pick", "recordings", "reload", "scroll_to", "select", "trace", "type", "uncheck", "unmock", "upload",
 }
 
 // browserReadActionNames are the actions the read-only agent types keep.

@@ -62,21 +62,22 @@ var navigatedAwayMessages = []string{
 // controlOperations maps an accessibility role to the operations a control with
 // that role offers. Each list is sorted, and a disabled control offers none.
 var controlOperations = map[string][]string{
-	"button":           {"click", "dblclick", "hover"},
-	"checkbox":         {"check", "uncheck"},
-	"combobox":         {"click", "fill"},
-	"link":             {"click", "dblclick", "hover"},
-	"menuitem":         {"click"},
-	"menuitemcheckbox": {"click"},
-	"menuitemradio":    {"click"},
-	"option":           {"click"},
-	"radio":            {"check", "uncheck"},
-	"searchbox":        {"click", "fill"},
-	"spinbutton":       {"click", "fill"},
-	"switch":           {"check", "uncheck"},
-	"tab":              {"click"},
-	"textbox":          {"click", "fill"},
-	"treeitem":         {"click"},
+	"button":           {"click", "dblclick", "drag_refs", "hover", "scroll_to_ref"},
+	"checkbox":         {"check", "scroll_to_ref", "uncheck"},
+	"combobox":         {"click", "fill", "scroll_to_ref", "select_option"},
+	"link":             {"click", "dblclick", "drag_refs", "hover", "scroll_to_ref"},
+	"listbox":          {"click", "scroll_to_ref", "select_option"},
+	"menuitem":         {"click", "drag_refs", "scroll_to_ref"},
+	"menuitemcheckbox": {"click", "scroll_to_ref"},
+	"menuitemradio":    {"click", "scroll_to_ref"},
+	"option":           {"click", "drag_refs", "scroll_to_ref"},
+	"radio":            {"check", "scroll_to_ref", "uncheck"},
+	"searchbox":        {"click", "fill", "scroll_to_ref"},
+	"spinbutton":       {"click", "fill", "scroll_to_ref"},
+	"switch":           {"check", "scroll_to_ref", "uncheck"},
+	"tab":              {"click", "drag_refs", "scroll_to_ref"},
+	"textbox":          {"click", "fill", "scroll_to_ref"},
+	"treeitem":         {"click", "drag_refs", "scroll_to_ref"},
 }
 
 // controlContextRoles are the roles whose named ancestors give a control its

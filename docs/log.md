@@ -1,5 +1,11 @@
 # Directory Update Log
 
+## 2026-11-30
+
+* **Update**: Clarified needs_input applies to select_option too. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
+* **Update**: Added scroll_to and drag_refs browser actions and their roles; updated content-guard exempt list and controlOperations note. ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))
+* **Update**: Added select_option, scroll_to_ref and drag_refs operations; separate drop request; v1 drag limit; pinned-definition hash note; re-derived anchors. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
+
 ## 2026-11-29
 
 * **Update**: Updated guarded action count 13->20 to include attr, collect, extract, find_all, html, page, value ([concepts/inbound-content-guardrail.md](/concepts/inbound-content-guardrail.md))

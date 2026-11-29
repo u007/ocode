@@ -263,10 +263,10 @@ func TestBrowserRunBackendNeedsTheSessionFlag(t *testing.T) {
 	}
 }
 
-// browserRunDefinitionSHA is the sha256 of json.Marshal(browser_run's Definition) as
-// it stood before the box backend existed. With the flag off the definition must
-// still hash to it: the tools array is part of the prompt cache.
-const browserRunDefinitionSHA = "e02369bbf9e6b86e8da4c06d9a09a1a4fc278755805068cd8ea9254705702daf"
+// browserRunDefinitionSHA is the sha256 of json.Marshal(browser_run's current
+// flag-off Definition). The tools array is part of the prompt cache, so any
+// change to the description or schema must update this hash in the same change.
+const browserRunDefinitionSHA = "8d291979731b95551897cc7913c25e21e53d0807f88406ca4043c80b27f06916"
 
 // TestBrowserRunDefinitionByteIdenticalWithoutBoxBackend pins the flag-off definition
 // to its pre-change bytes, and checks the flag-on definition adds only backend.

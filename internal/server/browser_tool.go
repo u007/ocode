@@ -61,9 +61,9 @@ const (
 // deterministic (the tools array is part of the prompt cache).
 var browserActions = []string{
 	"attr", "back", "block", "cdp", "check", "clear", "click", "close", "collect", "command", "console", "context", "controls",
-	"dblclick", "dialog", "drag", "eval", "extract", "fill", "fill_form", "find", "find_all", "forward", "hover", "html",
+	"dblclick", "dialog", "drag", "drag_refs", "eval", "extract", "fill", "fill_form", "find", "find_all", "forward", "hover", "html",
 	"key", "keydown", "keyup", "mock", "mousedown", "mousemove", "mouseup", "navigate", "network", "open", "page", "pick",
-	"recordings", "reload", "screenshot", "scroll", "select", "snapshot", "tabs", "text", "trace", "type", "uncheck", "unmock",
+	"recordings", "reload", "screenshot", "scroll", "scroll_to", "select", "snapshot", "tabs", "text", "trace", "type", "uncheck", "unmock",
 	"upload", "value", "wait",
 }
 
@@ -110,9 +110,9 @@ var browserCommandActions = map[string]bool{
 // is the subset that cannot run without one. browserFrameActions take frame, a
 // same-origin iframe selector (empty means the top document).
 var (
-	browserTargetActions  = []string{"attr", "check", "click", "clear", "collect", "dblclick", "extract", "fill", "find", "find_all", "hover", "html", "pick", "select", "type", "uncheck", "upload", "value", "wait"}
-	browserTargetRequired = []string{"attr", "check", "clear", "collect", "dblclick", "extract", "fill", "find", "find_all", "hover", "html", "pick", "select", "uncheck", "upload", "value"}
-	browserFrameActions   = []string{"attr", "check", "click", "clear", "collect", "dblclick", "extract", "fill", "fill_form", "find", "find_all", "hover", "html", "pick", "select", "snapshot", "type", "uncheck", "upload", "value", "wait"}
+	browserTargetActions  = []string{"attr", "check", "click", "clear", "collect", "dblclick", "drag_refs", "extract", "fill", "find", "find_all", "hover", "html", "pick", "scroll_to", "select", "type", "uncheck", "upload", "value", "wait"}
+	browserTargetRequired = []string{"attr", "check", "clear", "collect", "dblclick", "drag_refs", "extract", "fill", "find", "find_all", "hover", "html", "pick", "scroll_to", "select", "uncheck", "upload", "value"}
+	browserFrameActions   = []string{"attr", "check", "click", "clear", "collect", "dblclick", "drag_refs", "extract", "fill", "fill_form", "find", "find_all", "hover", "html", "pick", "scroll_to", "select", "snapshot", "type", "uncheck", "upload", "value", "wait"}
 )
 
 // browserSurface is the slice of cdp.Target the tool drives. *cdp.Target
@@ -525,7 +525,7 @@ func browserBaseDefinition() map[string]interface{} {
 				},
 				"options": map[string]interface{}{
 					"type":        "object",
-					"description": "Action-specific JSON. drag: {\"x2\":300,\"y2\":400} for the destination, with x and y as the source. mouse actions may put x and y here instead of at the top level.",
+					"description": "Action-specific JSON. drag: {\"x2\":300,\"y2\":400} for the destination, with x and y as the source. drag_refs: {\"to\":\"@e7\"} for the destination ref or selector, with target as the source. mouse actions may put x and y here instead of at the top level.",
 				},
 			},
 			"required": []string{"action"},
@@ -729,7 +729,7 @@ func (b *browserTool) perform(actCtx context.Context, tabID string, surf browser
 		return b.click(actCtx, tabID, surf, p)
 	case "dblclick", "hover":
 		return b.pointerElement(actCtx, tabID, surf, p)
-	case "clear", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "drag",
+	case "clear", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "drag", "drag_refs", "scroll_to",
 		"attr", "html", "value", "page", "find_all", "collect", "extract",
 		"dialog", "mock", "block", "unmock", "recordings", "context", "trace":
 		return b.typedAction(actCtx, tabID, surf, p)
@@ -1041,6 +1041,13 @@ func (p browserArgs) checkShape() error {
 		}
 		if json.Unmarshal(p.Options, &dest) != nil || dest.X == nil || dest.Y == nil {
 			return errDragDestination
+		}
+	case "drag_refs":
+		var dest struct {
+			To string `json:"to"`
+		}
+		if json.Unmarshal(p.Options, &dest) != nil || dest.To == "" {
+			return errDragRefsDestination
 		}
 	}
 	return nil

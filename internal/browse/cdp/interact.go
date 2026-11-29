@@ -658,3 +658,21 @@ func (t *Target) PointerElement(ctx context.Context, frame, target, kind string,
 	}
 	return "", fmt.Errorf("unknown pointer kind %q", kind)
 }
+
+// ScrollIntoView resolves target, scrolls it into view and returns the centre of
+// its content box in top-viewport CSS pixels. scroll_to ignores the point;
+// drag_refs uses it for both ends of a trusted mouse gesture.
+func (t *Target) ScrollIntoView(ctx context.Context, frame, target string, refs *RefTable) (float64, float64, error) {
+	el, err := t.resolveInteract(ctx, frame, target, refs)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := t.conn.Call(ctx, t.sessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": el.backendID}, nil); err != nil {
+		return 0, 0, fmt.Errorf("DOM.scrollIntoViewIfNeeded for backendNodeId %d: %w", el.backendID, err)
+	}
+	x, y, err := t.refCenter(ctx, el.backendID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s: %w", clipText(target, interactTextMax), err)
+	}
+	return x, y, nil
+}

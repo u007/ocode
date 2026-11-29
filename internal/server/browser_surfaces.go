@@ -135,6 +135,38 @@ func (c cdpAgentSurface) TypedAction(ctx context.Context, req browserTypedReques
 			}
 		}
 		return fmt.Sprintf("drag from %d,%d to %d,%d", *req.X, *req.Y, *req.DestX, *req.DestY), nil
+	case "scroll_to":
+		if _, _, err := c.Target.ScrollIntoView(ctx, req.Frame, req.Target, refs); err != nil {
+			return "", err
+		}
+		return "scrolled " + req.Target + " into view", nil
+	case "drag_refs":
+		if req.DestTarget == "" {
+			return "", errDragRefsDestination
+		}
+		sx, sy, err := c.Target.ScrollIntoView(ctx, req.Frame, req.Target, refs)
+		if err != nil {
+			return "", err
+		}
+		dx, dy, err := c.Target.ScrollIntoView(ctx, req.Frame, req.DestTarget, refs)
+		if err != nil {
+			return "", err
+		}
+		steps := []map[string]any{
+			{"type": "mousePressed", "x": sx, "y": sy, "button": "left", "buttons": 1, "clickCount": 1},
+			{"type": "mouseMoved", "x": dx, "y": dy, "button": "left", "buttons": 1},
+			{"type": "mouseReleased", "x": dx, "y": dy, "button": "left", "buttons": 0, "clickCount": 1},
+		}
+		for _, step := range steps {
+			raw, err := typedParam(step)
+			if err != nil {
+				return "", err
+			}
+			if _, err := c.Target.RawCDP(ctx, "Input.dispatchMouseEvent", raw); err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("drag_refs %s to %s", req.Target, req.DestTarget), nil
 	case "attr", "html", "value", "page", "find_all", "collect", "extract":
 		expr, err := browserReadExpression(req)
 		if err != nil {

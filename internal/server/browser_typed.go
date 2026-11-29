@@ -14,17 +14,19 @@ import (
 // It is deliberately smaller than browserArgs: the surface needs only what the
 // input primitive acts on, never the tool's other argument fields.
 type browserTypedRequest struct {
-	Action  string
-	Target  string
-	Frame   string
-	Key     string
-	Attr    string
-	Text    string
-	X, Y    *int
-	DestX   *int
-	DestY   *int
-	Max     int
-	Options json.RawMessage
+	Action string
+	Target string
+	Frame  string
+	Key    string
+	Attr   string
+	Text   string
+	X, Y   *int
+	DestX  *int
+	DestY  *int
+	// DestTarget is options.to: the destination ref or selector for drag_refs.
+	DestTarget string
+	Max        int
+	Options    json.RawMessage
 }
 
 // hasMouseCoords reports whether the call carries both coordinates, either as
@@ -79,10 +81,11 @@ func (p browserArgs) typedRequest() (browserTypedRequest, error) {
 		return req, nil
 	}
 	var opts struct {
-		X     *int `json:"x"`
-		Y     *int `json:"y"`
-		DestX *int `json:"x2"`
-		DestY *int `json:"y2"`
+		X          *int   `json:"x"`
+		Y          *int   `json:"y"`
+		DestX      *int   `json:"x2"`
+		DestY      *int   `json:"y2"`
+		DestTarget string `json:"to"`
 	}
 	if err := json.Unmarshal(p.Options, &opts); err != nil {
 		return req, fmt.Errorf("browser: options: %w", err)
@@ -94,6 +97,7 @@ func (p browserArgs) typedRequest() (browserTypedRequest, error) {
 		req.Y = opts.Y
 	}
 	req.DestX, req.DestY = opts.DestX, opts.DestY
+	req.DestTarget = opts.DestTarget
 	return req, nil
 }
 
@@ -122,6 +126,10 @@ func typedParam(params map[string]any) (json.RawMessage, error) {
 }
 
 var errDragDestination = errors.New("drag needs options with x2 and y2: the destination coordinates")
+
+// errDragRefsDestination is the ref-based counterpart: a drag_refs destination
+// travels in options.to as an @eN ref or selector, not coordinates.
+var errDragRefsDestination = errors.New("drag_refs needs options.to: the destination @eN ref or selector")
 
 // jsLiteral JSON-encodes a Go string into a JavaScript string literal, so a
 // selector or attribute name cannot break out of the expression.

@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Browser agent tool — agents see and drive the browser tabs of their session's machine
-description: 'The single browser tool (action enum) that any agent of a web/desktop session can use to list, open, screenshot, read, snapshot, find, find_all, controls, click, dblclick, hover, fill, type, check, select, pick, fill forms, upload files, wait on, read the console and network, and extract attributes/html/values/page info, collect/extract data, handle dialogs, mock/block/unmock network, and recordings/context/trace of browser tabs. Covers how a session reaches tabs (the browsertabs strip, tab:<id> stateKeys, headless attach-if-absent that never replaces a panel sink, agent-opened tabs), the backend-neutral tool schema and the static [ocode:htr_routing] shell-htrcli availability fragment, element refs and their stale rule, same-origin iframe frames, upload confinement, remote-project sessions driving their host''s Chrome or, with an htrcli token, the client''s browser over htrcli, subagents (own instances, same permission asks), the optional Upstash box backend (the backend field, start and terminate, retained boxes, the box start ask, login states), the screenshot coordinate contract, timed frames contact sheets (view-only) and then_text waits, permission classes, the human-only eval/cdp/command escape hatches, which page-derived results the inbound guard scans, Stop cancellation on the image path, and known limits.'
+description: 'The single browser tool (action enum) that any agent of a web/desktop session can use to list, open, screenshot, read, snapshot, find, find_all, controls, click, dblclick, drag_refs, hover, fill, type, check, select, pick, fill forms, scroll_to, upload files, wait on, read the console and network, and extract attributes/html/values/page info, collect/extract data, handle dialogs, mock/block/unmock network, and recordings/context/trace of browser tabs. Covers how a session reaches tabs (the browsertabs strip, tab:<id> stateKeys, headless attach-if-absent that never replaces a panel sink, agent-opened tabs), the backend-neutral tool schema and the static [ocode:htr_routing] shell-htrcli availability fragment, element refs and their stale rule, same-origin iframe frames, upload confinement, remote-project sessions driving their host''s Chrome or, with an htrcli token, the client''s browser over htrcli, subagents (own instances, same permission asks), the optional Upstash box backend (the backend field, start and terminate, retained boxes, the box start ask, login states), the screenshot coordinate contract, timed frames contact sheets (view-only) and then_text waits, permission classes, the human-only eval/cdp/command escape hatches, which page-derived results the inbound guard scans, Stop cancellation on the image path, and known limits.'
 tags:
   - browser
   - agent
@@ -15,7 +15,7 @@ tags:
   - desktop
   - htr
   - htrcli
-timestamp: 2026-11-29T17:00:00+08:00
+timestamp: 2026-11-30T12:00:00+08:00
 ---
 # Browser agent tool
 
@@ -324,11 +324,13 @@ ask is what gates that network access, as it does for bash.
 | `network` | `max` | newest request records since the tab was attached (no headers, cookies or bodies) | allow on an agent-opened tab; ask on a user tab |
 | `controls` | none | the page's interactive elements as one JSON object, each with its `@eN` ref, operations, `box` and `in_viewport`, plus the viewport size and scroll offset, read after the page settles (see the `browser_run` section) | allow on an agent-opened tab; ask on a user tab |
 | `scroll` | `direction` | one viewport up or down (`window.scrollBy`) | allow (on any tab, by design: it only moves the viewport) |
+| `scroll_to` | `target`, `frame` (optional) | scroll the named element into view through the shared `browserTyper` bridge: local CDP surface uses `DOM.scrollIntoViewIfNeeded`; HTR surface forwards `scroll_to` with an identity-backed ref | ask |
 | `click` | `target` (and `frame`), or `x` and `y`; optional `frames` or `then_text` | the element (scrolled into view; the click lands at its content-box centre, and is refused if another element covers that point), or a point of the last screenshot; then the timed frames, or the text wait and a normal screenshot | ask |
 | `dblclick` | `target`, `frame` (optional) | trusted double-click on the named element: resolve, wait actionable, hit-test, then real `Input.dispatchMouseEvent` pressed+released with clickCount 2 (local CDP surface: `Target.PointerElement`; HTR surface: the daemon's own `dblclick` action with an identity-backed ref). No raw-capability fallback; both surfaces implement `browserPointer` | ask |
 | `hover` | `target`, `frame` (optional) | trusted hover on the named element: resolve, wait actionable, hit-test, then real `Input.dispatchMouseEvent` mouseMoved (local CDP surface: `Target.PointerElement`; HTR surface: the daemon's own `hover` action with an identity-backed ref). No raw-capability fallback; both surfaces implement `browserPointer` | ask |
 | `clear` | `target`, `frame` (optional) | clear a text field's value through the shared `browserTyper` bridge: local CDP surface uses the existing `FillElement` with an empty value; HTR surface forwards `clear` with an identity-backed ref | ask |
 | `drag` | `x`, `y` plus `options` with `x2`/`y2`; optional `target`, `frame` | drag from `(x, y)` to `(x2, y2)` through the shared `browserTyper` bridge: local CDP surface sends `Input.dispatchMouseEvent` pressed/moved/released; HTR surface forwards `drag` with the source coordinates and `x2`/`y2` options | ask |
+| `drag_refs` | `target`, `options` with `to` (and `frame`) | drag the source element onto the destination element through the shared `browserTyper` bridge: local CDP surface drags via element centres; HTR surface forwards `drag_refs` with both refs | ask |
 | `keydown` | `key`; optional `x`, `y`, `target`, `frame` (coordinates/target via `options`) | key-down through the shared `browserTyper` bridge: local CDP surface sends `Input.dispatchKeyEvent` (type `keyDown`); HTR surface forwards `keydown` with the key in options | ask |
 | `keyup` | `key`; optional `x`, `y`, `target`, `frame` (coordinates/target via `options`) | key-up through the shared `browserTyper` bridge: local CDP surface sends `Input.dispatchKeyEvent` (type `keyUp`); HTR surface forwards `keyup` with the key in options | ask |
 | `mousedown` | `x`, `y`; optional `target`, `frame` (via `options`) | mouse button down at `(x, y)` through the shared `browserTyper` bridge: local CDP surface sends `Input.dispatchMouseEvent` (`mousePressed`); HTR surface forwards `mousedown` with viewport coordinates | ask |
@@ -680,7 +682,7 @@ successful results, as it scans `webfetch`:
 | `select` | the Go-quoted option text only (the target is excluded), unless the tab's page is loopback and the read names no `frame` | `browser select result` |
 | `fill_form` | the report body after the host wrapper header, unless the tab's page is loopback and the read names no `frame` | `browser fill_form report` |
 
-Not scanned: `screenshot` (an image the text judge cannot read), and every `frames` contact sheet for the same reason; `close`, `scroll`, `wait` and the element writes (`click`, `fill`, `type`, `check`, `uncheck`, `upload`, `key`), whose results are host status text; the typed input primitives (`clear`, `dblclick`, `drag`, `hover`, `keydown`, `keyup`, `mousedown`, `mousemove`, `mouseup`) are in the same exempt class and are pinned by `TestBrowserInputActionsAreExplicitlyUnguarded`; the load actions `open` (with a URL), `navigate`, `back`, `forward` and `reload`, whose results end with one location sentence naming only the scheme and host of the tab's current URL (see Limits, "Where the tab is"); and browser errors (an error is not a tool result). The empty tabs listing is guarded but yields an empty view, so the host's own empty-strip line never reaches the judge. A frame's `snapshot` and `find` are guarded like the top document, but a frame read is never exempt as a loopback page. The rules are in [inbound-content-guardrail](inbound-content-guardrail.md#browser-results-what-is-and-is-not-judged-2026-11-09).
+Not scanned: `screenshot` (an image the text judge cannot read), and every `frames` contact sheet for the same reason; `close`, `scroll`, `wait` and the element writes (`click`, `fill`, `type`, `check`, `uncheck`, `upload`, `key`), whose results are host status text; the typed input primitives (`clear`, `dblclick`, `drag`, `drag_refs`, `hover`, `keydown`, `keyup`, `mousedown`, `mousemove`, `mouseup`, `scroll_to`) are in the same exempt class and are pinned by `TestBrowserInputActionsAreExplicitlyUnguarded`; the load actions `open` (with a URL), `navigate`, `back`, `forward` and `reload`, whose results end with one location sentence naming only the scheme and host of the tab's current URL (see Limits, "Where the tab is"); and browser errors (an error is not a tool result). The empty tabs listing is guarded but yields an empty view, so the host's own empty-strip line never reaches the judge. A frame's `snapshot` and `find` are guarded like the top document, but a frame read is never exempt as a loopback page. The rules are in [inbound-content-guardrail](inbound-content-guardrail.md#browser-results-what-is-and-is-not-judged-2026-11-09).
 
 The judge does not read a browser result raw. The host's wrapper line is removed, and a
 `controls` result is judged as plain lines (title, url, text, then one line per control). The
@@ -885,8 +887,7 @@ open.
   chords. Keys go through the same `keyEventParams` path as the panel, so the
   macOS unhandled-key freeze fix applies (see
   `docs/gotchas/chrome-headless-mac-key-redispatch-freeze.md`).
-- Modifier-key chords are not implemented. See TODO.md (which also tracks the
-  remaining `browser_run` items: select-option, scroll-to-ref and drag).
+- Modifier-key chords are not implemented. See TODO.md.
 - `scroll` moves the window, not inner scroll containers.
 - Headless targets run without a sink, and start no screencast at all: Chrome
   streams nothing until a panel attaches with a sink.
@@ -949,7 +950,7 @@ open.
   the strip store that publishes `browser_tabs_changed` on each write.
   `internal/server/browser_surfaces.go`: the adapter over the browse server,
   including `cdpAgentSurface.RawCDP` / `RawCommand` / `Eval` and `PointerElement` (the `browserPointer` interface).
-- `internal/server/browser_typed.go`: `browserTypedRequest`, `browserTyper`, `typedRequest`, `typedAction`, `typedParam`, `errDragDestination`, `jsLiteral`, `browserReadExpression`, `hasMouseCoords` (the shared bridge for the typed input primitives `clear`, `drag`, `keydown`, `keyup`, `mousedown`, `mousemove`, `mouseup`, and the read/extract/dialog/mock/block/unmock/recordings/context/trace actions).
+- `internal/server/browser_typed.go`: `browserTypedRequest`, `browserTyper`, `typedRequest`, `typedAction`, `typedParam`, `errDragDestination`, `jsLiteral`, `browserReadExpression`, `hasMouseCoords` (the shared bridge for the typed input primitives `clear`, `drag`, `drag_refs`, `keydown`, `keyup`, `mousedown`, `mousemove`, `mouseup`, `scroll_to`, and the read/extract/dialog/mock/block/unmock/recordings/context/trace actions).
 - `internal/browse/cdp/pagedom_read.go` (`Snapshot`, `FindElements`, `Wait`),
   `pagedom_frame.go` (`resolveFrameID`, the same-origin check), `refs.go`
   (`RefTable`, `resolveRef`, stale refs), `interact.go` (`ClickElement`,
@@ -975,7 +976,7 @@ open.
   `internal/agent/permission_typesafe.go`: `browserDecision`,
   `browserUserTabReadDecision` (the consult-time read gate).
 - `internal/agent/browser_run.go` (the step loop), `internal/browse/cdp/pagedom_controls.go`
-  (`Settle`, `controlOperations` (now `{click, dblclick, hover}` for button/link roles), `DocumentID`, `AwaitLoad`, `Controls`, `controlsFingerprint`), `internal/browse/cdp/pagedom_read.go` (the
+  (`Settle`, `controlOperations` (now includes `click`, `dblclick`, `drag_refs`, `hover`, `scroll_to_ref` for button/link roles), `DocumentID`, `AwaitLoad`, `Controls`, `controlsFingerprint`), `internal/browse/cdp/pagedom_read.go` (the
   `controls` caps), `internal/server/browser_tool.go` (the `controls` action).
 - **Page-exposed callable surface.** Installing the vendored bundle exposes `window.__htrcliDom` on the page's main world (`window`), providing `exec`, `evaluate`, `getLocalStorage`, and `fetchFromCS` (the last can make a credentialed POST carrying a page JWT). The ocode Go layer's ordinary `browser` actions are the closed DOM/form action set, so the model cannot reach the rest through them; page scripts can. Three escape hatches do reach page code and raw DevTools: `eval` (JavaScript in the main world), `cdp` (one allowlisted DevTools method, local surface only) and `command` (one allowlisted htrcli action, HTR/extension surface only). They are human-only (no allow rule, host list or auto-judge) and never fall back across transports. This is a documented limit, not a protected boundary — the guard is the scope of the tool definition, not a sandbox around the page.
 

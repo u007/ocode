@@ -1785,6 +1785,15 @@ func (s htrSurface) TypedAction(ctx context.Context, req browserTypedRequest, re
 		}
 		cmd.Options["x2"] = *req.DestX
 		cmd.Options["y2"] = *req.DestY
+	case "drag_refs":
+		if req.DestTarget == "" {
+			return "", errDragRefsDestination
+		}
+		destRef, err := s.elementRef(ctx, req.Frame, refs, req.DestTarget)
+		if err != nil {
+			return "", err
+		}
+		cmd.Options["to"] = destRef
 	case "attr":
 		cmd.Options["attr"] = req.Attr
 	case "extract", "find_all", "collect":

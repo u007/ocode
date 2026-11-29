@@ -108,7 +108,7 @@ func (b *brFakeBrowser) Execute(args json.RawMessage) (string, error) {
 	b.calls = append(b.calls, brCall{action: action, args: m})
 	if action != "controls" {
 		denied := action == b.denyAct
-		stale := action == "click" && b.staleRef != "" && m["target"] == b.staleRef
+		stale := (action == "click" || action == "select") && b.staleRef != "" && m["target"] == b.staleRef
 		b.mu.Unlock()
 		if stale {
 			return "", errors.New("stale ref " + b.staleRef + ": the element is gone, take a new snapshot")
@@ -722,6 +722,38 @@ func TestBrowserRunStaleRefCostsAStepAndDecidesAgain(t *testing.T) {
 	clicks := br.callsFor("click")
 	if len(clicks) != 2 || clicks[0]["target"] != "@e2" || clicks[1]["target"] != "@e3" {
 		t.Fatalf("click calls = %v, want @e2 once then @e3", clicks)
+	}
+}
+
+// TestBrowserRunStaleRefAfterSelectCostsAStepAndDoesNotResend pins that a select
+// is sent once: a stale ref uses the step, the loop re-reads controls and decides
+// again from the new page, and the browser is never asked to repeat the old ref.
+func TestBrowserRunStaleRefAfterSelectCostsAStepAndDoesNotResend(t *testing.T) {
+	fresh := brOpPage("fresh",
+		browserRunControl{Ref: "@e5", Role: "combobox", Label: "Country", Operations: []string{brOpSelectOption}},
+	)
+	br := newBrFakeBrowser(t,
+		brOpPage("before", browserRunControl{Ref: "@e4", Role: "combobox", Label: "Country", Operations: []string{brOpSelectOption}}),
+		fresh,
+	)
+	br.staleRef = "@e4"
+	jev := &brFakeJev{t: t, replies: []map[string]any{
+		brActStep(brOpSelectOption, "@e4", 0.9), brValueReply("country"),
+		brActStep(brOpSelectOption, "@e5", 0.9), brValueReply("country"),
+		brDoneReply(),
+	}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`","data":{"country":"CA"}}`)
+
+	brAssertContains(t, out, "status=done", "steps=2", `1. select_option @e4 combobox "Country" ← data.country → stale ref`)
+	selects := br.callsFor("select")
+	if len(selects) != 2 || selects[0]["target"] != "@e4" || selects[1]["target"] != "@e5" {
+		t.Fatalf("select calls = %v; want @e4 once then @e5", selects)
+	}
+	if strings.Contains(jev.request(0), "CA") || strings.Contains(jev.request(2), "CA") {
+		t.Fatal("a decision request contains the select value")
 	}
 }
 
@@ -1436,9 +1468,9 @@ func TestBrowserRunShotDrawsAtDevicePixelRatio(t *testing.T) {
 	}
 }
 
-// TestBrowserRunPointerOperationsAreOffered pins that hover and double-click are
-// real target operations with their own criteria, and that the list stays sorted
-// so the decision request is deterministic.
+// TestBrowserRunPointerOperationsAreOffered pins that the target operations are
+// real operations with their own criteria, and that the list stays sorted so the
+// decision request is deterministic.
 func brLinkPage(fingerprint, url string) brPage {
 	return brPage{
 		fingerprint: fingerprint,
@@ -1540,7 +1572,7 @@ func TestBrowserRunPointerOperationsAreOffered(t *testing.T) {
 	if !slices.IsSorted(brTargetOps) {
 		t.Fatalf("brTargetOps is not sorted: %v", brTargetOps)
 	}
-	for _, op := range []string{brOpDblClick, brOpHover} {
+	for _, op := range []string{brOpDblClick, brOpDragRefs, brOpHover, brOpScrollToRef, brOpSelectOption} {
 		if !slices.Contains(brTargetOps, op) {
 			t.Errorf("brTargetOps lacks %s", op)
 		}
@@ -1548,8 +1580,8 @@ func TestBrowserRunPointerOperationsAreOffered(t *testing.T) {
 			t.Errorf("brOpCriteria lacks %s", op)
 		}
 	}
-	// These are the only new operations; eval, cdp, command and navigate stay
-	// outside the loop's contract and must never appear here.
+	// Escape hatches and page loads stay outside the loop's contract and must
+	// never appear here.
 	for _, forbidden := range []string{"eval", "cdp", "command", "navigate", "open", "upload", "mock"} {
 		if slices.Contains(brTargetOps, forbidden) {
 			t.Errorf("brTargetOps must not contain %s", forbidden)
@@ -1573,5 +1605,186 @@ func TestBrowserRunStopsOnNavigationFromOtherOperations(t *testing.T) {
 
 			brAssertContains(t, out, "status=error", "via "+op)
 		})
+	}
+}
+
+// brOpPage builds a page whose controls offer ops, so the step question offers
+// the matching target operation.
+func brOpPage(fingerprint string, controls ...browserRunControl) brPage {
+	return brPage{fingerprint: fingerprint, text: "Choose an option.", controls: controls}
+}
+
+// TestBrowserRunSelectOptionSendsTheDataValueButNotToTheJudge pins that a
+// combobox pick uses the fill value path: the data value goes to the browser,
+// only its key reaches Jev, and the mutation is sent once.
+func TestBrowserRunSelectOptionSendsTheDataValueButNotToTheJudge(t *testing.T) {
+	const secret = "canada@secret.example"
+	page := brOpPage("before", browserRunControl{
+		Ref: "@e1", Role: "combobox", Label: "Country", Operations: []string{brOpSelectOption},
+	})
+	after := page
+	after.fingerprint = "after"
+	br := newBrFakeBrowser(t, page, after)
+	jev := &brFakeJev{t: t, replies: []map[string]any{
+		brActStep(brOpSelectOption, "@e1", 0.9),
+		brValueReply("country"),
+		brDoneReply(),
+	}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`","data":{"country":"`+secret+`"}}`)
+
+	brAssertContains(t, out, "status=done", "jev_calls=3", `1. select_option @e1 combobox "Country" ← data.country → page changed`)
+	if strings.Contains(jev.request(0), brValueKey) {
+		t.Fatal("the step request asks the value question; it must come in its own request")
+	}
+	selects := br.callsFor("select")
+	if len(selects) != 1 {
+		t.Fatalf("select calls = %d, want 1", len(selects))
+	}
+	if selects[0]["target"] != "@e1" || selects[0]["value"] != secret {
+		t.Fatalf("select call = %v; want target @e1 and the data value", selects[0])
+	}
+	if !strings.Contains(jev.request(0), `"country"`) {
+		t.Fatal("decision request does not name the data key country")
+	}
+	for i := 0; i < jev.requestCount(); i++ {
+		if strings.Contains(jev.request(i), secret) {
+			t.Fatalf("decision request %d carries the data value", i+1)
+		}
+	}
+}
+
+// TestBrowserRunScrollToRefSendsScrollToWithTheChosenRef pins the typed scroll_to
+// contract: the action carries the chosen ref and nothing else.
+func TestBrowserRunScrollToRefSendsScrollToWithTheChosenRef(t *testing.T) {
+	page := brOpPage("before", browserRunControl{
+		Ref: "@e3", Role: "button", Label: "Load more", Operations: []string{brOpScrollToRef},
+	})
+	br := newBrFakeBrowser(t, page, page)
+	jev := &brFakeJev{t: t, replies: []map[string]any{
+		brActStep(brOpScrollToRef, "@e3", 0.9),
+		brDoneReply(),
+	}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+	brAssertContains(t, out, "status=done", "jev_calls=2", `1. scroll_to_ref @e3 button "Load more"`)
+	scrolls := br.callsFor("scroll_to")
+	if len(scrolls) != 1 {
+		t.Fatalf("scroll_to calls = %d, want 1", len(scrolls))
+	}
+	if scrolls[0]["target"] != "@e3" {
+		t.Fatalf("scroll_to target = %v, want @e3", scrolls[0]["target"])
+	}
+	if _, hasValue := scrolls[0]["value"]; hasValue {
+		t.Fatalf("scroll_to carries a value: %v", scrolls[0])
+	}
+}
+
+// TestBrowserRunDragRefsUsesTwoChosenControls pins that the destination is
+// chosen in a second request after the source is known, and that the browser
+// gets the typed {"to": dest} contract with one mutation.
+func TestBrowserRunDragRefsUsesTwoChosenControls(t *testing.T) {
+	page := brOpPage("before",
+		browserRunControl{Ref: "@e3", Role: "button", Label: "Item", Operations: []string{brOpDragRefs}},
+		browserRunControl{Ref: "@e7", Role: "button", Label: "Cart", Operations: []string{brOpDragRefs}},
+	)
+	after := page
+	after.fingerprint = "after"
+	br := newBrFakeBrowser(t, page, after)
+	step := brActStep(brOpDragRefs, "@e3", 0.9)
+	drop := brChoiceAnswer("@e7", 0.9)
+	jev := &brFakeJev{t: t, replies: []map[string]any{step, {"drop_target": drop}, brDoneReply()}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+	brAssertContains(t, out, "status=done", "jev_calls=3", `1. drag_refs @e3 button "Item" onto @e7 button "Cart" → page changed`)
+	for _, want := range []string{`"target_drag_refs"`, `"@e3"`} {
+		if !strings.Contains(jev.request(0), want) {
+			t.Fatalf("step request lacks %s", want)
+		}
+	}
+	for _, want := range []string{`"drop_target"`, `"@e7"`} {
+		if !strings.Contains(jev.request(1), want) {
+			t.Fatalf("drop request lacks %s", want)
+		}
+	}
+	drags := br.callsFor("drag_refs")
+	if len(drags) != 1 {
+		t.Fatalf("drag_refs calls = %d, want 1", len(drags))
+	}
+	if drags[0]["target"] != "@e3" {
+		t.Fatalf("drag_refs target = %v, want @e3", drags[0]["target"])
+	}
+	opts, ok := drags[0]["options"].(map[string]any)
+	if !ok || opts["to"] != "@e7" {
+		t.Fatalf("drag_refs options = %v, want {\"to\":\"@e7\"}", drags[0]["options"])
+	}
+}
+
+// TestBrowserRunDragDestinationIsFlooredLikeThePrimaryTarget pins that the
+// separate drop answer carries the same gate as the first target: a missing,
+// rejected or below-floor answer sends no browser mutation.
+func TestBrowserRunDragDestinationIsFlooredLikeThePrimaryTarget(t *testing.T) {
+	cases := []struct {
+		name string
+		dest map[string]any
+		want string
+	}{
+		{"missing", nil, "drag destination answer missing"},
+		{"below floor", brChoiceWithProbability("@e7", 0.5, 0.9), "drag destination probability 0.50 is below the 0.60 floor"},
+		{"same as source", brChoiceAnswer("@e3", 0.9), "drag destination answer rejected"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := brOpPage("before",
+				browserRunControl{Ref: "@e3", Role: "button", Label: "Item", Operations: []string{brOpDragRefs}},
+				browserRunControl{Ref: "@e7", Role: "button", Label: "Cart", Operations: []string{brOpDragRefs}},
+			)
+			br := newBrFakeBrowser(t, page)
+			step := brActStep(brOpDragRefs, "@e3", 0.9)
+			replies := []map[string]any{step}
+			if tc.dest != nil {
+				replies = append(replies, map[string]any{"drop_target": tc.dest})
+			} else {
+				// A response with no answer at all, not an unscripted judge error.
+				replies = append(replies, map[string]any{})
+			}
+			jev := &brFakeJev{t: t, replies: replies}
+			ag := newBrowserRunAgent(t, br, jev)
+			brYolo(ag)
+
+			out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+			brAssertContains(t, out, "status=unsure", tc.want)
+			if n := len(br.callsFor("drag_refs")); n != 0 {
+				t.Fatalf("drag_refs calls = %d, want none", n)
+			}
+		})
+	}
+}
+
+// TestBrowserRunDragNotOfferedWithOneCandidate pins that a page with a single
+// draggable control cannot offer a self-drag.
+func TestBrowserRunDragNotOfferedWithOneCandidate(t *testing.T) {
+	page := brOpPage("before", browserRunControl{
+		Ref: "@e3", Role: "button", Label: "Item", Operations: []string{brOpDragRefs},
+	})
+	br := newBrFakeBrowser(t, page)
+	jev := &brFakeJev{t: t, replies: []map[string]any{brActStep(brOpDragRefs, "@e3", 0.9)}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+	brAssertContains(t, out, "status=unsure", "operation answer rejected:")
+	if n := len(br.callsFor("drag_refs")); n != 0 {
+		t.Fatalf("drag_refs calls = %d, want none", n)
 	}
 }

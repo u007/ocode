@@ -308,13 +308,13 @@ func TestHTRSurface_ControlsRolesOperationsAndOmitted(t *testing.T) {
 			t.Fatalf("control %s ref %s is not in the agent's table: %v", c.Role, c.Ref, err)
 		}
 	}
-	if got := byRole["textbox"]; strings.Join(got.Operations, ",") != "click,fill" || got.Value != "a@b.c" || got.Context != "Sign in" {
+	if got := byRole["textbox"]; strings.Join(got.Operations, ",") != "click,fill,scroll_to_ref" || got.Value != "a@b.c" || got.Context != "Sign in" {
 		t.Fatalf("textbox control = %+v", got)
 	}
 	if got := byRole["button"]; len(got.Operations) != 0 || got.States[0] != "disabled" {
 		t.Fatalf("disabled button must offer no operations: %+v", got)
 	}
-	if got := byRole["checkbox"]; strings.Join(got.Operations, ",") != "check,uncheck" || strings.Join(got.States, ",") != "checked" {
+	if got := byRole["checkbox"]; strings.Join(got.Operations, ",") != "check,scroll_to_ref,uncheck" || strings.Join(got.States, ",") != "checked" {
 		t.Fatalf("checkbox control = %+v", got)
 	}
 	if page.Settled != true || page.Fingerprint == "" || page.Title != "Sign in" {

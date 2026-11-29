@@ -87,11 +87,12 @@ func TestBrowserEscapeHatchesAreContentGuarded(t *testing.T) {
 }
 
 // TestBrowserInputActionsAreExplicitlyUnguarded pins the exempt list for the
-// typed input primitives: they produce only host status, never page-derived
-// content, so the inbound content guard intentionally skips them. A new action
-// that returns page text must be added to browserGuardedOutputs instead.
+// typed input primitives and the element-targeting scroll and drag actions:
+// they produce only host status, never page-derived content, so the inbound
+// content guard intentionally skips them. A new action that returns page text
+// must be added to browserGuardedOutputs instead.
 func TestBrowserInputActionsAreExplicitlyUnguarded(t *testing.T) {
-	for _, action := range []string{"clear", "dblclick", "drag", "hover", "keydown", "keyup", "mousedown", "mousemove", "mouseup"} {
+	for _, action := range []string{"clear", "dblclick", "drag", "drag_refs", "hover", "keydown", "keyup", "mousedown", "mousemove", "mouseup", "scroll_to"} {
 		if browserGuardedOutputs[action] != "" {
 			t.Errorf("input action %s unexpectedly returns guarded page content", action)
 		}

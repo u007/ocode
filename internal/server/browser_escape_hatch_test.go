@@ -101,6 +101,9 @@ func TestBrowserTypedInputShapes(t *testing.T) {
 		{"mousemove needs coords", `{"action":"mousemove"}`, "needs x and y"},
 		{"drag needs source", `{"action":"drag","options":{"x2":2,"y2":3}}`, "needs x and y"},
 		{"drag needs destination", `{"action":"drag","x":1,"y":2}`, "x2 and y2"},
+		{"scroll_to needs target", `{"action":"scroll_to"}`, "needs target"},
+		{"drag_refs needs target", `{"action":"drag_refs"}`, "needs target"},
+		{"drag_refs needs destination", `{"action":"drag_refs","target":"@e3"}`, "needs options.to"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,6 +125,8 @@ func TestBrowserTypedInputReachesTheSurface(t *testing.T) {
 		`{"action":"keydown","key":"Shift"}`,
 		`{"action":"mousemove","x":1,"y":2}`,
 		`{"action":"drag","x":1,"y":2,"options":{"x2":3,"y2":4}}`,
+		`{"action":"scroll_to","target":"@e3"}`,
+		`{"action":"drag_refs","target":"@e3","options":{"to":"@e7"}}`,
 		`{"action":"value","target":"#q"}`,
 		`{"action":"page"}`,
 	} {

@@ -94,10 +94,17 @@ func controlsOn(t *testing.T, nodes []any, refs *RefTable) ControlsPage {
 // spec names, and a non-interactive role (heading) is not a control at all.
 func TestControlsOperationsPerRole(t *testing.T) {
 	want := map[string][]string{
-		"button": {"click", "dblclick", "hover"}, "link": {"click", "dblclick", "hover"}, "tab": {"click"}, "menuitem": {"click"},
-		"menuitemcheckbox": {"click"}, "menuitemradio": {"click"}, "option": {"click"}, "treeitem": {"click"},
-		"textbox": {"click", "fill"}, "searchbox": {"click", "fill"}, "combobox": {"click", "fill"}, "spinbutton": {"click", "fill"},
-		"checkbox": {"check", "uncheck"}, "radio": {"check", "uncheck"}, "switch": {"check", "uncheck"},
+		"button":           {"click", "dblclick", "drag_refs", "hover", "scroll_to_ref"},
+		"link":             {"click", "dblclick", "drag_refs", "hover", "scroll_to_ref"},
+		"tab":              {"click", "drag_refs", "scroll_to_ref"},
+		"menuitem":         {"click", "drag_refs", "scroll_to_ref"},
+		"menuitemcheckbox": {"click", "scroll_to_ref"}, "menuitemradio": {"click", "scroll_to_ref"},
+		"option": {"click", "drag_refs", "scroll_to_ref"}, "treeitem": {"click", "drag_refs", "scroll_to_ref"},
+		"textbox": {"click", "fill", "scroll_to_ref"}, "searchbox": {"click", "fill", "scroll_to_ref"},
+		"combobox": {"click", "fill", "scroll_to_ref", "select_option"}, "spinbutton": {"click", "fill", "scroll_to_ref"},
+		"listbox":  {"click", "scroll_to_ref", "select_option"},
+		"checkbox": {"check", "scroll_to_ref", "uncheck"}, "radio": {"check", "scroll_to_ref", "uncheck"},
+		"switch": {"check", "scroll_to_ref", "uncheck"},
 	}
 	var nodes []map[string]any
 	var children []string
@@ -365,7 +372,7 @@ func TestControlsPageMetadataAndSettledFlag(t *testing.T) {
 	if page.Settled {
 		t.Errorf("Settled = true, want false from the settle reply")
 	}
-	if len(page.Controls) != 1 || !slices.Equal(page.Controls[0].Operations, []string{"click", "dblclick", "hover"}) {
+	if len(page.Controls) != 1 || !slices.Equal(page.Controls[0].Operations, []string{"click", "dblclick", "drag_refs", "hover", "scroll_to_ref"}) {
 		t.Errorf("controls = %+v", page.Controls)
 	}
 }
