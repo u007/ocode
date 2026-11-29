@@ -201,6 +201,7 @@ func (m *model) settleAutoContinueChain() {
 // retries and job completions never reach it, so a goal paused on awaiting_user
 // stays paused across them.
 func (m *model) markHumanTurn() {
+	m.peerPausedBy = ""
 	if m.agent != nil {
 		m.agent.GoalMarkHumanTurn()
 	}
@@ -251,7 +252,7 @@ func (m *model) fireStepLimitAutoContinue() tea.Cmd {
 // case). forRC records whether the eventual verdict must re-arm /rc
 // listening (see autoContinueJudgeForRC).
 func (m *model) maybeDispatchAutoContinueJudge(forRC bool) bool {
-	if !m.autoContinueEnabled || m.agent == nil || m.autoContinueCount >= autoContinueMaxChain {
+	if !m.autoContinueLive() || m.agent == nil || m.autoContinueCount >= autoContinueMaxChain {
 		return false
 	}
 	agentMsgs, _ := m.buildAgentMessagesSnapshot()
@@ -276,6 +277,9 @@ func (m *model) goalEvaluable() bool {
 // verdict, so a transcript hint says so and no result arrives. forRC records
 // whether the eventual verdict must re-arm the /rc listener.
 func (m *model) maybeDispatchGoalJudge(forRC bool) bool {
+	if m.peerPausedBy != "" {
+		return false
+	}
 	agentMsgs, _ := m.buildAgentMessagesSnapshot()
 	newGen := m.goalGen + 1
 	if !m.agent.GoalJudgeAsync(agentMsgs, newGen) {
@@ -1714,6 +1718,10 @@ type model struct {
 	delayedChatInputs        []string
 	delayedChatGeneration    uint64
 	queuedItems              []queuedItem // unified queue preserving insertion order
+	// peerPausedBy names the external agent that paused this session over the
+	// peer control socket (peer_host.go); "" when not paused. While set, queued
+	// items, auto-continue and goal resumes are held. A human send clears it.
+	peerPausedBy string
 	pendingJobMsgs           []message
 	expandedToolOutputs      map[int]bool
 	toolOutputRegions        []toolOutputRegion
@@ -3879,23 +3887,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.generation != m.delayedChatGeneration || !m.hasDelayedChatInput() {
 			return m, nil
 		}
-		text := m.takeDelayedChatInput()
-		if m.streaming || m.shellInFlight() {
-			m.queuedItems = append(m.queuedItems, queuedItem{kind: queueItemInput, text: text})
-			// Inject only into a live agent turn (see the matching gate in
-			// handleChatKeys): during a `!` shell command there is no Step
-			// loop, so an injection would never be consumed. shellFinishedMsg
-			// drains it instead.
-			if m.streaming && m.agent != nil {
-				m.agent.EnqueueInjection(agent.Message{Role: "user", Content: text})
-			}
-			return m, nil
-		}
-		if m.compacting || len(m.pendingCompactUIIdx) > 0 {
-			m.queuedItems = append(m.queuedItems, queuedItem{kind: queueItemCompactInput, text: text})
-			return m, nil
-		}
-		return m, m.processFileReferences(text)
+		return m, m.submitOrQueueInput(m.takeDelayedChatInput())
 	case fileSearchFinishedMsg:
 		if msg.err != nil {
 			m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Error processing files: %v", msg.err)})
@@ -5177,6 +5169,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, waitForIDEUpdate(m.ideCh)
 		}
 		return m, nil
+	case peerRequestMsg:
+		return m, m.handlePeerRequest(msg)
 	case rcRequestMsg:
 		committedUserSeq := 0
 		if msg.req.RewindToken != "" {
@@ -5489,7 +5483,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingRC == nil && m.pendingRCAutoContinue {
 			m.settleAutoContinueChain()
 			stepLimitHit := msg.err == nil && m.agent != nil && m.agent.StepLimitHit()
-			if shouldAutoContinue(m.autoContinueEnabled, stepLimitHit, m.autoContinueCount) {
+			if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
 				m.pendingRCAutoContinue = true
 				return m, m.fireStepLimitAutoContinue()
 			}
@@ -5562,7 +5556,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			stepLimitHit := msg.err == nil && m.agent != nil && m.agent.StepLimitHit()
 			// RC-owned turn: the question judge never runs here (see the
 			// RC-chain continuation branch above).
-			if shouldAutoContinue(m.autoContinueEnabled, stepLimitHit, m.autoContinueCount) {
+			if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
 				// Do NOT also re-arm waitForRCRequest here: rcRequestMsg's
 				// handler unconditionally clobbers m.pendingRC and calls
 				// askAgent() with no re-entrancy guard against m.streaming,
@@ -5723,7 +5717,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// is asked whether the reply still looks interrupted — its
 				// verdict lands later via autoContinueJudgeFinishedMsg.
 				stepLimitHit := m.agent != nil && m.agent.StepLimitHit()
-				if shouldAutoContinue(m.autoContinueEnabled, stepLimitHit, m.autoContinueCount) {
+				if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
 					return m, m.fireStepLimitAutoContinue()
 				}
 				// The chain declined to fire: say WHY in the transcript instead
@@ -7432,9 +7426,10 @@ func (m model) hasActiveAgentWork() bool {
 	return false
 }
 
-// handleEscKey is shared esc logic: cancel stream first, then double-esc either
-// exits shell mode or opens the message picker.
-func (m model) handleEscKey() (tea.Model, tea.Cmd) {
+// interruptActiveWork cancels the running turn and any sub-agent runs, as Esc
+// does. While streaming it returns the Cmd that ends the turn; otherwise nil.
+// Shared by Esc and the peer stop op.
+func (m *model) interruptActiveWork() tea.Cmd {
 	hadActiveWork := m.hasActiveAgentWork()
 	if m.streaming && m.cancelStream != nil {
 		select {
@@ -7465,8 +7460,18 @@ func (m model) handleEscKey() (tea.Model, tea.Cmd) {
 		m.clearPermAskState()
 		m.clearQuestionAskState()
 		epoch := m.agentEpoch
-		return m, func() tea.Msg { return streamDoneMsg{err: context.Canceled, epoch: epoch} }
+		return func() tea.Msg { return streamDoneMsg{err: context.Canceled, epoch: epoch} }
 	}
+	return nil
+}
+
+// handleEscKey is shared esc logic: cancel stream first, then double-esc either
+// exits shell mode or opens the message picker.
+func (m model) handleEscKey() (tea.Model, tea.Cmd) {
+	if m.streaming {
+		return m, m.interruptActiveWork()
+	}
+	m.interruptActiveWork()
 	if !m.detail.empty() {
 		m.detail.pop()
 		return m, nil
@@ -9596,7 +9601,13 @@ func (m *model) handleCommand(text string) (tea.Model, tea.Cmd) {
 // judge, the goal judge, the advisor) underneath a dialog the user was still
 // looking at.
 func (m *model) queueDrainBlocked() bool {
-	return m.anyAskPending()
+	return m.anyAskPending() || m.peerPausedBy != ""
+}
+
+// autoContinueLive reports whether auto-continue may fire: enabled, and not
+// held by a peer pause.
+func (m *model) autoContinueLive() bool {
+	return m.autoContinueEnabled && m.peerPausedBy == ""
 }
 
 // removeQueuedInputByText removes the first queueItemInput entry matching
@@ -21998,6 +22009,9 @@ func (m *model) renderStatus() string {
 			}
 			llmState = fmt.Sprintf("%s · %s%s", llmState, formatDuration(elapsed), tokStr)
 		}
+	}
+	if m.peerPausedBy != "" {
+		llmState += " · paused by " + m.peerPausedBy
 	}
 	permissionMode := ""
 	if m.agent != nil && m.agent.Permissions() != nil {

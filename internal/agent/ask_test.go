@@ -404,3 +404,33 @@ func TestSideQueryClientUsesAgentProfile(t *testing.T) {
 		t.Fatalf("side-query client model = %q, want the main client's model", gotModel)
 	}
 }
+
+// TestAskLoopAsyncAllowedToolsIsFinalAllowlist: a peer's side query must end
+// with exactly the allowlisted tools, even though NewAgent always registers
+// the dispatch family and the caller passes the full builtin set (bash, write).
+func TestAskLoopAsyncAllowedToolsIsFinalAllowlist(t *testing.T) {
+	main := newTestAgent(&MockClient{}, nil, nil, nil)
+	child, err := main.newSideQueryAgent(AskLoopOptions{
+		Client:       &MockClient{Response: &Message{Role: "assistant", Content: "ok"}},
+		Tools:        tool.InitBuiltinTools(nil, nil, nil),
+		AllowedTools: PeerAskToolNames,
+	})
+	if err != nil {
+		t.Fatalf("newSideQueryAgent err: %v", err)
+	}
+	defer child.shutdownTransient()
+	allowed := map[string]bool{}
+	for _, n := range PeerAskToolNames {
+		allowed[n] = true
+	}
+	var names []string
+	for name := range child.tools {
+		names = append(names, name)
+		if !allowed[name] {
+			t.Errorf("peer side query keeps non-allowlisted tool %q", name)
+		}
+	}
+	if len(names) == 0 {
+		t.Fatal("allowlist removed every tool")
+	}
+}

@@ -80,6 +80,11 @@ type AskLoopOptions struct {
 	// NewAgent, so the model never sees them and cannot dispatch sub-agents
 	// or mutate session-owned state from inside the popup loop.
 	ExcludedTools []string
+	// AllowedTools, when non-nil, is an allowlist enforced on the FINAL tool
+	// map: every tool not named here is removed after NewAgent, including the
+	// ones NewAgent always registers. A peer's side query uses it so its tool
+	// set cannot grow past read-only, whatever the permission mode.
+	AllowedTools []string
 	// MaxSteps caps the agentic loop. 0 = default cap (8).
 	MaxSteps int
 	// Client, when set, is used directly as the side-query client (test seam
@@ -245,6 +250,17 @@ func (a *Agent) newSideQueryAgent(opts AskLoopOptions) (*Agent, error) {
 	for _, name := range opts.ExcludedTools {
 		delete(child.tools, name)
 	}
+	if opts.AllowedTools != nil {
+		allowed := make(map[string]bool, len(opts.AllowedTools))
+		for _, n := range opts.AllowedTools {
+			allowed[n] = true
+		}
+		for name := range child.tools {
+			if !allowed[name] {
+				delete(child.tools, name)
+			}
+		}
+	}
 	// Match the main agent's project root so the environment prompt and
 	// path-scoped permission checks agree with the active /cd target. Direct
 	// field assignment (not SetWorkDir) so the SHARED snapshot store's base
@@ -319,8 +335,8 @@ func (a *Agent) AskPeer(ctx context.Context, messages []Message) (string, error)
 	}
 	done := make(chan result, 1)
 	cancel := a.AskLoopAsync(messages, AskLoopOptions{
-		Tools:         tools,
-		ExcludedTools: BtwExcludedTools,
+		Tools:        tools,
+		AllowedTools: PeerAskToolNames,
 	}, func(content string, err error) { done <- result{content, err} })
 	select {
 	case r := <-done:
