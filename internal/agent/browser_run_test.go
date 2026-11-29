@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -153,7 +154,9 @@ func (b *brFakeBrowser) callsFor(action string) []map[string]any {
 type brPage struct {
 	fingerprint string
 	text        string
-	controls    []browserRunControl
+	// url overrides the default shop URL in the controls result.
+	url      string
+	controls []browserRunControl
 	// unsettled and textTruncated mirror the browser tool's own flags. The zero
 	// value is the settled, unclipped page.
 	unsettled     bool
@@ -179,8 +182,12 @@ func brShopPage(fingerprint string) brPage {
 // ending in a colon, then one JSON object.
 func brControlsResult(t *testing.T, p brPage) string {
 	t.Helper()
+	u := p.url
+	if u == "" {
+		u = "https://shop.example/cart"
+	}
 	body, err := json.Marshal(map[string]any{
-		"url":             "https://shop.example/cart",
+		"url":             u,
 		"title":           "Cart",
 		"fingerprint":     p.fingerprint,
 		"settled":         !p.unsettled,
@@ -1426,5 +1433,145 @@ func TestBrowserRunShotDrawsAtDevicePixelRatio(t *testing.T) {
 	}
 	if isMark(499, 115) {
 		t.Fatalf("pixel (499,115) outside the button is drawn")
+	}
+}
+
+// TestBrowserRunPointerOperationsAreOffered pins that hover and double-click are
+// real target operations with their own criteria, and that the list stays sorted
+// so the decision request is deterministic.
+func brLinkPage(fingerprint, url string) brPage {
+	return brPage{
+		fingerprint: fingerprint,
+		url:         url,
+		text:        "Docs",
+		controls: []browserRunControl{
+			{Ref: "@e3", Role: "link", Label: "Docs", Operations: []string{"click"}},
+		},
+	}
+}
+
+// TestBrowserRunStopsOnUnexpectedNavigation pins that a mutation which lands on
+// another page ends the run without a retry. Only a link click may navigate.
+func TestBrowserRunStopsOnUnexpectedNavigation(t *testing.T) {
+	after := brShopPage("after")
+	after.url = "https://other.example/landing"
+	br := newBrFakeBrowser(t, brShopPage("before"), after)
+	jev := &brFakeJev{t: t, replies: []map[string]any{brActStep("fill", "@e1", 0.9), brValueReply("email")}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`","data":{"email":"x@example.com"}}`)
+
+	brAssertContains(t, out,
+		"status=error",
+		"step 1 navigated from https://shop.example/cart to https://other.example/landing via fill",
+		"steps=1",
+	)
+	if n := len(br.callsFor("fill")); n != 1 {
+		t.Fatalf("fill calls = %d, want 1 with no retry", n)
+	}
+	// Two calls are the operation and value questions, not a retry of the mutation.
+	if n := jev.decisionCalls(); n != 2 {
+		t.Fatalf("decision calls = %d, want 2 (operation and value)", n)
+	}
+}
+
+// TestBrowserRunStopsWhenHoverNavigates pins the pointer-op half of the rule:
+// a hover handler that loads a new page must not continue the run.
+func TestBrowserRunStopsWhenHoverNavigates(t *testing.T) {
+	before := brPage{
+		fingerprint: "before",
+		text:        "Menu",
+		controls: []browserRunControl{
+			{Ref: "@e4", Role: "button", Label: "Menu", Operations: []string{"hover"}},
+		},
+	}
+	after := before
+	after.fingerprint = "after"
+	after.url = "https://other.example/landing"
+	br := newBrFakeBrowser(t, before, after)
+	jev := &brFakeJev{t: t, replies: []map[string]any{brActStep("hover", "@e4", 0.9)}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+	brAssertContains(t, out,
+		"status=error",
+		"step 1 navigated from https://shop.example/cart to https://other.example/landing via hover",
+	)
+	if n := len(br.callsFor("hover")); n != 1 {
+		t.Fatalf("hover calls = %d, want 1 with no retry", n)
+	}
+}
+
+// TestBrowserRunLinkClickMayNavigate keeps the documented link-follow path.
+func TestBrowserRunLinkClickMayNavigate(t *testing.T) {
+	br := newBrFakeBrowser(t,
+		brLinkPage("before", "https://shop.example/cart"),
+		brLinkPage("after", "https://docs.example/guide"),
+	)
+	jev := &brFakeJev{t: t, replies: []map[string]any{brActStep("click", "@e3", 0.9), brDoneReply()}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+	brAssertContains(t, out, "status=done", "page=https://docs.example/guide")
+}
+
+// TestBrowserRunFragmentChangeIsNotNavigation keeps in-page anchors usable.
+func TestBrowserRunFragmentChangeIsNotNavigation(t *testing.T) {
+	before := brShopPage("before")
+	before.url = "https://shop.example/cart#top"
+	after := brShopPage("after")
+	after.url = "https://shop.example/cart#item"
+	br := newBrFakeBrowser(t, before, after)
+	jev := &brFakeJev{t: t, replies: []map[string]any{brActStep("click", "@e2", 0.9), brDoneReply()}}
+	ag := newBrowserRunAgent(t, br, jev)
+	brYolo(ag)
+
+	out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+	brAssertContains(t, out, "status=done", "page=https://shop.example/cart#item")
+}
+
+func TestBrowserRunPointerOperationsAreOffered(t *testing.T) {
+	if !slices.IsSorted(brTargetOps) {
+		t.Fatalf("brTargetOps is not sorted: %v", brTargetOps)
+	}
+	for _, op := range []string{brOpDblClick, brOpHover} {
+		if !slices.Contains(brTargetOps, op) {
+			t.Errorf("brTargetOps lacks %s", op)
+		}
+		if brOpCriteria[op] == "" {
+			t.Errorf("brOpCriteria lacks %s", op)
+		}
+	}
+	// These are the only new operations; eval, cdp, command and navigate stay
+	// outside the loop's contract and must never appear here.
+	for _, forbidden := range []string{"eval", "cdp", "command", "navigate", "open", "upload", "mock"} {
+		if slices.Contains(brTargetOps, forbidden) {
+			t.Errorf("brTargetOps must not contain %s", forbidden)
+		}
+	}
+}
+
+// TestBrowserRunStopsOnNavigationFromOtherOperations covers the non-pointer
+// mutations that can also land on a new page: a button click and Enter.
+func TestBrowserRunStopsOnNavigationFromOtherOperations(t *testing.T) {
+	for _, op := range []string{brOpClick, brOpPressEnter} {
+		t.Run(op, func(t *testing.T) {
+			after := brShopPage("after")
+			after.url = "https://other.example/landing"
+			br := newBrFakeBrowser(t, brShopPage("before"), after)
+			jev := &brFakeJev{t: t, replies: []map[string]any{brActStep(op, "@e2", 0.9)}}
+			ag := newBrowserRunAgent(t, br, jev)
+			brYolo(ag)
+
+			out := runBrowserRun(t, ag, `{"goal":"`+brGoal+`"}`)
+
+			brAssertContains(t, out, "status=error", "via "+op)
+		})
 	}
 }

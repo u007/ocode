@@ -11,7 +11,7 @@ tags:
   - agent
   - tools
   - permissions
-timestamp: 2026-11-25T17:23:00Z
+timestamp: 2026-11-29T16:30:00+08:00
 status: active
 ---
 # browser_run step loop
@@ -32,7 +32,7 @@ slower per task).
 
 The browser tool sits in `internal/server` and cannot reach the agent's deciders or its
 permission layer. So `browser_run` is an agent tool (`browserRunTool`,
-`internal/agent/browser_run.go:255`). Each sub-step is a real call to
+`internal/agent/browser_run.go:259`). Each sub-step is a real call to
 `handleToolCallWithContext` (`internal/agent/agent.go:4224`) with the tool name
 `browser`. That keeps the refusals, static rules, judge, human asks, network guard and
 inbound content guard that a hand-written call gets. Sub-step results are consumed by the
@@ -42,7 +42,7 @@ loop and never appended to the transcript. Only `browser_run`'s own result is.
 
 Arguments: `goal` (required), `data` (named string values the loop may type), `tab`
 (as for `browser`), `backend` (only in a session with the Upstash box backend; every sub-step drives the backend the run was given), and `max_steps` (default 15, at most 40). The tool is registered only
-when the agent has a `browser` tool (`bindBrowserRun`, `internal/agent/browser_run.go:388`).
+when the agent has a `browser` tool (`bindBrowserRun`, `internal/agent/browser_run.go:392`).
 It is `PermissionAllow` by default (the allow list in `NewPermissionManager`, `internal/agent/permissions.go`), because it
 performs nothing on its own.
 
@@ -69,7 +69,7 @@ model to check the result with `browser` reads before reporting success.
    so does a target or value answer whose chosen option has probability below 0.60. A
    `stuck` operation stops as `stalled`. A `fill` with no fitting data key stops as
    `needs_input`.
-4. **Act.** The loop checks the step limit, then runs one sub-step: `click`, `check` or
+4. **Act.** The loop checks the step limit, then runs one sub-step: `click`, `dblclick`, `hover`, `check` or
    `uncheck` with the ref as `target`; `fill` with `target` and `value`; `scroll` down; or
    `key` Enter. Every sub-step carries a `run_step` summary for the permission dialog.
 5. **Check for progress.** The loop reads the controls again and compares fingerprints.
@@ -87,8 +87,8 @@ Each step sends one batched request with these questions. The value question is 
 | --- | --- | --- |
 | `done` | noul | the goal is met on this page, given the recent actions |
 | `operation` | choice | the operations the page offers, plus `scroll_down`, `press_enter` and `stuck` |
-| `target_click`, `target_fill`, `target_check`, `target_uncheck` | choice | the controls offering that operation. Asked only for operations with at least one candidate |
-| `value_fill` | choice | asked in its own second request, only when the operation is `fill` and its target is accepted. Its instructions name the field (role, label, context) and never quote its current text: a field that already holds something is named `(already filled)` (`browserRunFieldDescription`, `internal/agent/browser_run.go:899`). That hint reads the unredacted copy of the kept controls that `state` returns to the caller, not the copy sent to Jev, so the value text still never reaches Jev. Criteria: the `data` key names, plus `none` |
+| `target_click`, `target_fill`, `target_check`, `target_uncheck`, `target_dblclick`, `target_hover` | choice | the controls offering that operation. Asked only for operations with at least one candidate |
+| `value_fill` | choice | asked in its own second request, only when the operation is `fill` and its target is accepted. Its instructions name the field (role, label, context) and never quote its current text: a field that already holds something is named `(already filled)` (`browserRunFieldDescription`, `internal/agent/browser_run.go:927`). That hint reads the unredacted copy of the kept controls that `state` returns to the caller, not the copy sent to Jev, so the value text still never reaches Jev. Criteria: the `data` key names, plus `none` |
 
 Answers in one request cannot see each other. A value asked beside its target was answered
 without knowing the field: live, `none` at probability 0.61 for a "Name" field. Asked in its
@@ -100,7 +100,7 @@ done. A rejected operation, target or value answer stops the run as `unsure`.
 The state carries `goal`, `date`, `page` (url, title, text, settled), `data_keys`,
 `recent_actions` (the last 8 steps), `elements` (the controls as offered, copied with
 their current `value` cleared by `browserRunRedactedControls`,
-`internal/agent/browser_run.go:911`), and `omitted_elements`. `page.settled` is false
+`internal/agent/browser_run.go:939`), and `omitted_elements`. `page.settled` is false
 when the settle bound ran out, so the judge can see that a listing may still be
 mid-render. Data values never enter the state. Only key names do. This is the text view's
 state. A page the text view cannot judge is sent as a screenshot instead (see
@@ -237,7 +237,7 @@ backend or to the main model.
   sub-step is denied.
 - **Main-agent asks block for a person.** The main agent has no `OnPermissionAsk`. When
   the host has a sub-agent asker, each sub-step attaches a per-call asker named
-  `browser_run` (`internal/agent/browser_run.go:536`, `withPermissionAsker` in
+  `browser_run` (`internal/agent/browser_run.go:544`, `withPermissionAsker` in
   `internal/agent/agent.go`). The dialog then reads like
   `browser_run step 3/15 (goal): click "@e12" "Add to cart"` (built in `browserAction`, `internal/agent/permissions.go`),
   and the loop waits for the answer. With no asker at all, the step stops as
@@ -246,7 +246,7 @@ backend or to the main model.
   `browser_run`, and so do the unlisted `general` and `review` definitions. `explore` and
   `context` do not get it. A read-only agent's sub-steps still hit the browser tool's
   refusal for each mutating step.
-- **Content guard.** Each sub-step result is guarded (`browser_run.go:559`), and so is
+- **Content guard.** Each sub-step result is guarded (`browser_run.go:567`), and so is
   `browser_run`'s own result (the `browser_run` case of `contentGuardSourceFor`,
   `internal/agent/content_guard_typesafe.go:320`). Known gap: on the main agent, a
   content-guard ask on a sub-step result becomes `needs_approval`, not a blocking ask.
@@ -273,7 +273,7 @@ backend or to the main model.
 - It never calls `navigate` or `open`. Jev may act only on controls the page offers, so a
   link is followed by clicking it.
 - It never retries a mutation. A stale ref costs one step. A failed controls read is
-  retried once. A click, fill, check or key is sent once.
+  retried once. A click, fill, check, dblclick, hover or key is sent once.
 - It writes nothing to the transcript except `browser_run`'s own result.
 - It never falls back to another decision backend.
 
@@ -294,7 +294,8 @@ whole document, so they add one CDP round trip per read, not one per control. Ch
 rectangles are in document coordinates, so the scroll offset is taken away from them. The operations come from the role (`controlOperations`,
 `internal/browse/cdp/pagedom_controls.go:64`):
 
-- `button`, `link`, `tab`, `menuitem` and similar: `click`.
+- `button`, `link`: `click`, `dblclick`, `hover`.
+- `tab`, `menuitem` and similar: `click`.
 - `checkbox`, `radio`, `switch`: `check` and `uncheck`.
 - `textbox`, `searchbox`, `combobox`, `spinbutton`: `click` and `fill`.
 - A disabled control offers no operations.
@@ -342,6 +343,36 @@ The model picks its browser path from tool descriptions and the skill catalog, b
 - **webfetch hint.** `isJSShell` (`internal/tool/web.go:143`) decides when a page is a client-rendered shell: converted text under 200 bytes and the raw HTML contains `<script` or `<noscript`. Only then does the result end with the `[ocode]` line (`jsShellHint`, `internal/tool/web.go:133`).
 - **Prompt fragment.** When the session has a `browser` tool, `BasePromptMessages` (`internal/agent/prompt.go:244`) adds one static `[ocode:browser_routing]` system message (`browserRoutingPromptContent`, `internal/agent/prompt.go:43`). The browser tool is bound at construction, so the fragment is fixed for the session and the cached prefix stays byte-identical.
 
+## Unexpected navigation during a step
+
+A step may land the page on a different URL than it started on: a form submit
+button, a control with a JavaScript handler, or a link. `browser_run` compares
+the page URL before and after each acted step, with the fragment stripped by
+`browserRunNavURL` (`internal/agent/browser_run.go:638`), so an in-page anchor
+is not treated as navigation. The check is made in `execute`
+(`internal/agent/browser_run.go:419`) immediately after the follow-up
+`readControls` call (`internal/agent/browser_run.go:466`); it uses the URL
+already present in that controls result, so no extra browser call is made.
+
+If the URL changed, the run stops with `status=error` and a detail such as
+`step N navigated from <old> to <new> via <op>`; the mutation is not retried.
+The decision is made by `(*browserRunRun).unexpectedNavigation`
+(`internal/agent/browser_run.go:646`), which allows exactly one case: a `click`
+on a control whose `Role` is `"link"`, so the documented "to follow a link,
+click it" path keeps working. Every other operation that changes the URL stops
+the run, including `hover` and `dblclick` (whose JavaScript handlers can
+navigate) and a `click` on a form submit button whose `Role` is `"button"`.
+
+This is an accepted known limit, not a bug: `browser_run` never calls
+`navigate` or `open`, and Jev may act only on controls the page offers. When a
+button loads a new page, the run stops and the main agent starts a new
+`browser_run` on that page.
+
+Pinned by `TestBrowserRunStopsOnUnexpectedNavigation`,
+`TestBrowserRunStopsWhenHoverNavigates`, `TestBrowserRunLinkClickMayNavigate`,
+and `TestBrowserRunFragmentChangeIsNotNavigation`
+(`internal/agent/browser_run_test.go`).
+
 ## Limits in v1
 
 - The text view offers only the first 160 controls. A page with more is judged on a
@@ -352,9 +383,10 @@ The model picks its browser path from tool descriptions and the skill catalog, b
   change nothing else end the run as `stalled`. On the screenshot view a moved scroll offset
   counts as progress (see Screenshot view). That needs the browser tool's controls output to
   carry `scroll_x` and `scroll_y`.
-- Operations are `click`, `fill`, `check`, `uncheck`, `scroll_down` and `press_enter`.
+- Operations are `click`, `dblclick`, `hover`, `fill`, `check`, `uncheck`, `scroll_down` and `press_enter`.
   There is no `pick`, `select`, `upload`, `type` or key-chord operation. Use the `browser`
   tool directly for those.
+- `dblclick` and `hover` can run page handlers that navigate. `act()` reads the tab list before and after those operations and stops the run as `stalled` with `unexpected navigation after <op>` if any tab URL changed. `browserRunNeedsURLRecheck` limits this to those two gestures; `browserRunTabURLs` compares only the http(s) URLs, so a changed tab label or active marker is not mistaken for navigation. `click` is excluded because its load path already reports the address.
 - `controls` reads the top document only. Frames are not targeted.
 - An htrcli extension older than the host returns a snapshot with no viewport or scroll offset, so `controls` fails with an error naming the extension, and `browser_run` ends `error` after one controls read: `readControls` does not retry an error wrapping `cdp.ErrClientExtensionOutdated`, because it fails identically every time. The fix is for the user to update and reload the extension; meanwhile the browser tool's snapshot, find, text and screenshot still work.
 - Typed text comes only from caller-supplied `data`. The model writes no field text.
@@ -391,7 +423,7 @@ re-tuned on that corpus.
 
 - `internal/agent/browser_run.go`: `browserRunTool` (255), `ExecuteCtx` (323),
   `bindBrowserRun` (381), `execute` (408), `readControls` (480), `subStep` (509),
-  `act` (567), `scrolledView` (622), `decide` (627), `view` (641), `screenshotView` (666),
+  `act` (567), `browserRunNeedsURLRecheck` (638), `browserRunTabURLs` (644), `scrolledView` (622), `decide` (627), `view` (641), `screenshotView` (666),
   `screenshot` (733), `choose` (763), `ask` (831), `decideValue` (852), `valueQuestion` (877),
   `questions` (926), `state` (951), `format` (1065), `parseBrowserRunPage` (1089). The floor and
   cap constants are in the const block at the top of the file (`browserRunDoneAcceptFrom` to

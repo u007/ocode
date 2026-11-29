@@ -87,7 +87,9 @@ const (
 const (
 	brOpCheck      = "check"
 	brOpClick      = "click"
+	brOpDblClick   = "dblclick"
 	brOpFill       = "fill"
+	brOpHover      = "hover"
 	brOpUncheck    = "uncheck"
 	brOpScrollDown = "scroll_down"
 	brOpPressEnter = "press_enter"
@@ -100,13 +102,15 @@ const (
 
 // brTargetOps are the operations that act on a control, sorted. Each one gets a
 // target question when some control on the page offers it.
-var brTargetOps = []string{brOpCheck, brOpClick, brOpFill, brOpUncheck}
+var brTargetOps = []string{brOpCheck, brOpClick, brOpDblClick, brOpFill, brOpHover, brOpUncheck}
 
 // brOpCriteria tells the decision model what each operation choice means.
 var brOpCriteria = map[string]string{
 	brOpCheck:      "check a checkbox, radio or switch that is off",
 	brOpClick:      "click a button, link, tab or menu item",
+	brOpDblClick:   "double-click a button, link or tab that needs a double-click",
 	brOpFill:       "type a data value into a text field",
+	brOpHover:      "hover a button, link or tab to reveal a menu or tooltip",
 	brOpUncheck:    "uncheck a checkbox, radio or switch that is on",
 	brOpScrollDown: "scroll the page down to reveal more controls",
 	brOpPressEnter: "press Enter in the focused field to submit it",
@@ -464,6 +468,10 @@ func (r *browserRunRun) execute(decider Decider) (browserRunEnd, browserRunPage)
 			r.steps[idx].outcome = "ok"
 			return *rend, page
 		}
+		if r.unexpectedNavigation(dec, page, next) {
+			r.steps[idx].outcome = "unexpected navigation"
+			return *browserRunStop(browserRunError, fmt.Sprintf("step %d navigated from %s to %s via %s; browser_run stops on navigation outside a link click", idx+1, page.URL, next.URL, dec.op)), page
+		}
 		switch {
 		case next.Fingerprint != page.Fingerprint:
 			r.steps[idx].outcome = "page changed"
@@ -574,7 +582,7 @@ func (r *browserRunRun) subStep(args map[string]any) (string, *browserRunEnd) {
 func (r *browserRunRun) act(dec browserRunDecision) (string, *browserRunEnd) {
 	args := map[string]any{}
 	switch dec.op {
-	case brOpClick, brOpCheck, brOpUncheck:
+	case brOpClick, brOpCheck, brOpUncheck, brOpDblClick, brOpHover:
 		args["action"] = dec.op
 		args["target"] = dec.control.Ref
 	case brOpFill:
@@ -595,7 +603,11 @@ func (r *browserRunRun) act(dec browserRunDecision) (string, *browserRunEnd) {
 		"label": clipLabel(dec.control.Label, 80),
 	}
 	r.owner.emitDebug("BROWSER_RUN", fmt.Sprintf("step %d op=%s ref=%s data_key=%s", r.acted+1, dec.op, dec.control.Ref, dec.dataKey))
-	return r.subStep(args)
+	res, end := r.subStep(args)
+	if end != nil {
+		return "", end
+	}
+	return res, nil
 }
 
 // browserRunView is the decision request for one step: the state it carries, the
@@ -620,6 +632,22 @@ func (v browserRunView) instruct(text string) string {
 		return text
 	}
 	return text + " " + v.note
+}
+
+// browserRunNavURL drops the fragment: an in-page anchor is not navigation.
+func browserRunNavURL(raw string) string {
+	base, _, _ := strings.Cut(raw, "#")
+	return base
+}
+
+// unexpectedNavigation reports a URL change the run did not ask for. Following a
+// link by clicking it is the one navigation the tool allows; hover, double-click
+// and form controls must never land the run on another page.
+func (r *browserRunRun) unexpectedNavigation(dec browserRunDecision, prev, next browserRunPage) bool {
+	if dec.op == brOpClick && dec.control.Role == "link" {
+		return false
+	}
+	return browserRunNavURL(prev.URL) != browserRunNavURL(next.URL)
 }
 
 // scrolledView reports whether the last step moved the viewport on the screenshot
