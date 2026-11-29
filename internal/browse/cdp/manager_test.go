@@ -1284,6 +1284,147 @@ func TestNetworkRowMarksBlockedResponseInNormalOrder(t *testing.T) {
 	}
 }
 
+// newNetworkJoinTarget attaches a sink-backed target for direct join tests.
+func newNetworkJoinTarget(t *testing.T, key string) (*Target, *testSink) {
+	t.Helper()
+	stub := newStubChrome()
+	t.Cleanup(stub.Close)
+	m := newTestManager(t, stub, nil, nil)
+	t.Cleanup(func() { m.Close(context.Background()) })
+	sink := &testSink{}
+	tgt, err := m.Attach(context.Background(), key, sink)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	return tgt, sink
+}
+
+const (
+	joinRequest  = `{"requestId":"R1","request":{"url":"http://10.0.0.1/","method":"GET"}}`
+	joinResponse = `{"requestId":"R1","type":"Fetch","response":{"url":"http://10.0.0.1/","status":403,"headers":{"X-Ocode-Blocked":"private address"}}}`
+	joinFinished = `{"requestId":"R1","encodedDataLength":0}`
+)
+
+// TestNetworkRowJoinAllOrderings feeds all six event orders directly to the
+// join handlers. Each must emit exactly one complete blocked-403 row.
+func TestNetworkRowJoinAllOrderings(t *testing.T) {
+	type step struct {
+		name string
+		run  func(*Target)
+	}
+	steps := []step{
+		{"request", func(tg *Target) { tg.onRequestWillBeSent(json.RawMessage(joinRequest)) }},
+		{"response", func(tg *Target) { tg.onResponseReceived(json.RawMessage(joinResponse)) }},
+		{"finished", func(tg *Target) { tg.onLoadingFinished(json.RawMessage(joinFinished)) }},
+	}
+	var permute func(n int, used []bool, order []step, visit func([]step))
+	permute = func(n int, used []bool, order []step, visit func([]step)) {
+		if len(order) == n {
+			cp := append([]step(nil), order...)
+			visit(cp)
+			return
+		}
+		for i, st := range steps {
+			if used[i] {
+				continue
+			}
+			used[i] = true
+			permute(n, used, append(order, st), visit)
+			used[i] = false
+		}
+	}
+	permute(3, make([]bool, 3), nil, func(order []step) {
+		name := order[0].name + "-" + order[1].name + "-" + order[2].name
+		t.Run(name, func(t *testing.T) {
+			tgt, sink := newNetworkJoinTarget(t, "tab:join-"+name)
+			for _, st := range order {
+				st.run(tgt)
+			}
+			rows := sink.getNetworks()
+			var matching []NetworkEvent
+			for _, n := range rows {
+				if n.RequestID == "R1" {
+					matching = append(matching, n)
+				}
+			}
+			if len(matching) != 1 {
+				t.Fatalf("rows=%+v, want exactly one for R1", rows)
+			}
+			got := matching[0]
+			if got.URL != "http://10.0.0.1/" || got.Method != "GET" || got.Status != 403 || got.Blocked != "private address" {
+				t.Fatalf("row = %+v", got)
+			}
+			tgt.pendingMu.Lock()
+			left := len(tgt.pendingReqs)
+			tgt.pendingMu.Unlock()
+			if left != 0 {
+				t.Fatalf("%d pending requests left behind", left)
+			}
+		})
+	})
+}
+
+// TestNetworkRowDropsLateResponseAfterFallback pins that a response arriving
+// after the bounded fallback cannot create a placeholder that never completes.
+func TestNetworkRowDropsLateResponseAfterFallback(t *testing.T) {
+	oldWait := networkResponseJoinWait
+	networkResponseJoinWait = 20 * time.Millisecond
+	defer func() { networkResponseJoinWait = oldWait }()
+
+	tgt, sink := newNetworkJoinTarget(t, "tab:join-late")
+	tgt.onRequestWillBeSent(json.RawMessage(joinRequest))
+	tgt.onLoadingFinished(json.RawMessage(joinFinished))
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(sink.getNetworks()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	tgt.onResponseReceived(json.RawMessage(joinResponse))
+	time.Sleep(50 * time.Millisecond)
+	if n := len(sink.getNetworks()); n != 1 {
+		t.Fatalf("rows = %d, want one after a late response", n)
+	}
+	tgt.pendingMu.Lock()
+	left := len(tgt.pendingReqs)
+	tgt.pendingMu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d pending requests left behind", left)
+	}
+}
+
+// TestNetworkRowFailedBeforeSent pins that loadingFailed before requestWillBeSent
+// emits one failed row and drops the late request instead of leaving an orphan.
+func TestNetworkRowFailedBeforeSent(t *testing.T) {
+	tgt, sink := newNetworkJoinTarget(t, "tab:join-failed")
+	tgt.onLoadingFailed(json.RawMessage(`{"requestId":"R1","type":"Fetch","errorText":"net::ERR_TUNNEL_CONNECTION_FAILED"}`))
+	tgt.onRequestWillBeSent(json.RawMessage(joinRequest))
+	tgt.onResponseReceived(json.RawMessage(joinResponse))
+	rows := sink.getNetworks()
+	if len(rows) != 1 || rows[0].Blocked != "private address" {
+		t.Fatalf("rows = %+v, want one failed row blocked private address", rows)
+	}
+	tgt.pendingMu.Lock()
+	left := len(tgt.pendingReqs)
+	tgt.pendingMu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d pending requests left behind", left)
+	}
+}
+
+// TestNetworkRowRedirectUsesSecondURL pins that a redirect reusing the request
+// id emits the final hop's URL.
+func TestNetworkRowRedirectUsesSecondURL(t *testing.T) {
+	tgt, sink := newNetworkJoinTarget(t, "tab:join-redirect")
+	tgt.onRequestWillBeSent(json.RawMessage(`{"requestId":"R1","request":{"url":"http://first.test/","method":"GET"}}`))
+	tgt.onRequestWillBeSent(json.RawMessage(joinRequest))
+	tgt.onResponseReceived(json.RawMessage(joinResponse))
+	tgt.onLoadingFinished(json.RawMessage(joinFinished))
+	rows := sink.getNetworks()
+	if len(rows) != 1 || rows[0].URL != "http://10.0.0.1/" || rows[0].Status != 403 {
+		t.Fatalf("rows = %+v, want one row for the second hop", rows)
+	}
+}
+
 // waitPendingReq waits for a handler to reach a visible state instead of
 // sleeping a fixed time, which is too short under -race.
 func waitPendingReq(t *testing.T, tgt *Target, id string, check func(*pendingReq) bool) {

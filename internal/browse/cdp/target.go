@@ -207,6 +207,9 @@ type Target struct {
 	// start. A background handler must not read the package var a later test
 	// may change.
 	networkJoinWait time.Duration
+	// recentlyEmitted holds ids whose row already went out, so a late event
+	// cannot create a placeholder that nothing completes.
+	recentlyEmitted map[string]time.Time
 
 	// completed requests for on-demand body lookup: requestID → completed metadata
 	completedReqs map[string]*completedReq
@@ -281,9 +284,68 @@ type pendingReq struct {
 	// Finished is set by loadingFinished. A terminal event can be handled
 	// before responseReceived (the two are separate goroutines), so the row is
 	// emitted only once both are known, whichever arrives first.
-	Finished bool
-	Size     int64
-	finishAt time.Time
+	// Sent and Responded join with Finished: any of the three events can be
+	// processed first, so no single handler can emit a complete row alone.
+	Sent      bool
+	Responded bool
+	Finished  bool
+	Size      int64
+	finishAt  time.Time
+}
+
+// pendingForLocked returns the tracked request for id, creating a placeholder
+// when a terminal or response event arrived before requestWillBeSent. The
+// caller holds pendingMu. StartTime bounds the placeholder's lifetime in the
+// stale-entry sweep, same as a real request.
+func (t *Target) pendingForLocked(requestID string) *pendingReq {
+	pr := t.pendingReqs[requestID]
+	if pr == nil {
+		now := time.Now()
+		pr = &pendingReq{StartTime: now}
+		t.pendingReqs[requestID] = pr
+		if len(t.pendingReqs) > 200 {
+			for id, r := range t.pendingReqs {
+				if now.Sub(r.StartTime) > 60*time.Second {
+					delete(t.pendingReqs, id)
+				}
+			}
+		}
+	}
+	return pr
+}
+
+// markEmittedLocked records an id whose row was sent. Later events for it are
+// dropped, so they cannot leave a placeholder behind after the fallback fired.
+func (t *Target) markEmittedLocked(requestID string, now time.Time) {
+	if t.recentlyEmitted == nil {
+		t.recentlyEmitted = make(map[string]time.Time)
+	}
+	t.recentlyEmitted[requestID] = now
+	if len(t.recentlyEmitted) > 200 {
+		for id, ts := range t.recentlyEmitted {
+			if now.Sub(ts) > 60*time.Second {
+				delete(t.recentlyEmitted, id)
+			}
+		}
+	}
+}
+
+// recentlyEmittedLocked reports whether a row already went out for id.
+func (t *Target) recentlyEmittedLocked(requestID string) bool {
+	_, ok := t.recentlyEmitted[requestID]
+	return ok
+}
+
+// takeIfReadyLocked deletes and returns the request when all three events are
+// known. Deleting under the same lock that decides to emit prevents two
+// handlers from emitting the same row.
+func (t *Target) takeIfReadyLocked(requestID string, pr *pendingReq) bool {
+	if !pr.Sent || !pr.Responded || !pr.Finished || t.pendingReqs[requestID] != pr {
+		return false
+	}
+	delete(t.pendingReqs, requestID)
+	t.markEmittedLocked(requestID, time.Now())
+	return true
 }
 
 // completedReq holds metadata after loadingFinished for on-demand body lookup.
@@ -627,230 +689,236 @@ func (t *Target) handleNavigatedWithinDocument(ch <-chan json.RawMessage) {
 
 func (t *Target) handleResponseReceived(ch <-chan json.RawMessage) {
 	for raw := range ch {
-		t.recordResponseReceived(raw)
-		var ev struct {
-			RequestID string `json:"requestId"`
-			Type      string `json:"type"`
-			FrameID   string `json:"frameId"`
-			Response  struct {
-				URL     string            `json:"url"`
-				Status  int               `json:"status"`
-				Headers map[string]string `json:"headers"`
-			} `json:"response"`
+		t.onResponseReceived(raw)
+	}
+}
+
+// onResponseReceived stores the response on the tracked request, creating a
+// placeholder if the response was processed before requestWillBeSent.
+func (t *Target) onResponseReceived(raw json.RawMessage) {
+	var ev struct {
+		RequestID string `json:"requestId"`
+		Type      string `json:"type"`
+		FrameID   string `json:"frameId"`
+		Response  struct {
+			URL     string            `json:"url"`
+			Status  int               `json:"status"`
+			Headers map[string]string `json:"headers"`
+		} `json:"response"`
+	}
+	_ = json.Unmarshal(raw, &ev)
+	t.pendingMu.Lock()
+	late := t.recentlyEmittedLocked(ev.RequestID)
+	t.pendingMu.Unlock()
+	if late {
+		return
+	}
+	t.recordResponseReceived(raw)
+	t.mu.Lock()
+	mainID := t.mainFrameID
+	t.mu.Unlock()
+	if ev.Type == "Document" && (mainID == "" || ev.FrameID == mainID) {
+		if mainID == "" {
+			t.mu.Lock()
+			t.mainFrameID = ev.FrameID
+			t.mu.Unlock()
 		}
-		_ = json.Unmarshal(raw, &ev)
-		t.mu.Lock()
-		mainID := t.mainFrameID
-		t.mu.Unlock()
-		// Determine if main document response
-		if ev.Type == "Document" && (mainID == "" || ev.FrameID == mainID) {
-			// Update mainFrameID if unknown
-			if mainID == "" {
-				t.mu.Lock()
-				t.mainFrameID = ev.FrameID
-				t.mu.Unlock()
-			}
-			t.manager.emitNav(NavEvent{StateKey: t.stateKey, URL: ev.Response.URL, Status: ev.Response.Status})
+		t.manager.emitNav(NavEvent{StateKey: t.stateKey, URL: ev.Response.URL, Status: ev.Response.Status})
+	}
+	blocked := ""
+	for k, v := range ev.Response.Headers {
+		if strings.EqualFold(k, "X-Ocode-Blocked") {
+			blocked = v
+			break
 		}
-		// An egress-proxy policy 403 identifies itself via X-Ocode-Blocked
-		blocked := ""
-		for k, v := range ev.Response.Headers {
-			if strings.EqualFold(k, "X-Ocode-Blocked") {
-				blocked = v
-				break
-			}
+	}
+	t.pendingMu.Lock()
+	pr := t.pendingForLocked(ev.RequestID)
+	pr.ResponseStatus = ev.Response.Status
+	pr.ResponseHeaders = redactHeaders(ev.Response.Headers)
+	pr.Blocked = blocked
+	for k, v := range ev.Response.Headers {
+		if strings.EqualFold(k, "content-type") {
+			pr.ContentType = v
+			break
 		}
-		// Correlate under one lock: set the response fields, and emit here if
-		// the terminal event already arrived. The two handlers cannot both
-		// emit or both skip the row because the entry is deleted in the same
-		// critical section that decides to emit.
-		t.pendingMu.Lock()
-		pr, ok := t.pendingReqs[ev.RequestID]
-		if !ok {
-			// A late response for an already-completed or failed request is
-			// deliberately a no-op; the row was emitted by the terminal event.
-			t.pendingMu.Unlock()
-			continue
-		}
-		pr.ResponseStatus = ev.Response.Status
-		pr.ResponseHeaders = redactHeaders(ev.Response.Headers)
-		pr.Blocked = blocked
-		for k, v := range ev.Response.Headers {
-			if strings.EqualFold(k, "content-type") {
-				pr.ContentType = v
-				break
-			}
-		}
-		ready := pr.Finished
-		finishAt, size := pr.finishAt, pr.Size
-		if ready {
-			delete(t.pendingReqs, ev.RequestID)
-		}
-		t.pendingMu.Unlock()
-		if ready {
-			t.emitNetworkRow(ev.RequestID, pr, size, finishAt)
-		}
+	}
+	pr.Responded = true
+	ready := t.takeIfReadyLocked(ev.RequestID, pr)
+	finishAt, size := pr.finishAt, pr.Size
+	t.pendingMu.Unlock()
+	if ready {
+		t.emitNetworkRow(ev.RequestID, pr, size, finishAt)
 	}
 }
 
 func (t *Target) handleLoadingFailed(ch <-chan json.RawMessage) {
 	for raw := range ch {
-		t.recordLoadingFailed(raw)
-		var ev struct {
-			RequestID     string `json:"requestId"`
-			Type          string `json:"type"`
-			FrameID       string `json:"frameId"`
-			ErrorText     string `json:"errorText"`
-			BlockedReason string `json:"blockedReason"`
-			Canceled      bool   `json:"canceled"`
-		}
-		_ = json.Unmarshal(raw, &ev)
-		// Main document error → nav error
-		t.mu.Lock()
-		mainID := t.mainFrameID
-		t.mu.Unlock()
-		isMain := ev.Type == "Document" && (mainID == "" || ev.FrameID == mainID)
-		if isMain {
-			errText := ev.ErrorText
-			// Map tunnel/proxy errors
-			if strings.Contains(errText, "ERR_TUNNEL_CONNECTION_FAILED") || strings.Contains(errText, "ERR_PROXY_CONNECTION_FAILED") {
-				errText = errText + " not reachable from Chrome mode — open externally"
-			}
-			// Certificate failures carry the same stable prefix local mode
-			// uses so the SPA can offer its "Continue anyway" interstitial.
-			if strings.Contains(errText, "ERR_CERT_") || strings.Contains(errText, "ERR_SSL_") {
-				errText = "TLS certificate not trusted — " + errText
-			}
-			t.manager.emitNav(NavEvent{StateKey: t.stateKey, Error: errText, Status: 0})
-		}
-		// Network telemetry with blocked
-		blocked := ""
-		if strings.Contains(ev.ErrorText, "ERR_TUNNEL_CONNECTION_FAILED") || ev.BlockedReason != "" {
-			if strings.Contains(ev.ErrorText, "ERR_TUNNEL") || strings.Contains(ev.ErrorText, "ERR_PROXY") {
-				blocked = "private address"
-			} else if ev.BlockedReason != "" {
-				blocked = ev.BlockedReason
-			}
-		}
-		// Correlate: emit failed request from pending details.
-		t.pendingMu.Lock()
-		pr, ok := t.pendingReqs[ev.RequestID]
-		if ok {
-			delete(t.pendingReqs, ev.RequestID)
-		}
-		t.pendingMu.Unlock()
-		t.reqMu.Lock()
-		start := t.reqStart[ev.RequestID]
-		delete(t.reqStart, ev.RequestID)
-		t.reqMu.Unlock()
+		t.onLoadingFailed(raw)
+	}
+}
 
-		var dur int64
-		if !start.IsZero() {
-			dur = time.Since(start).Milliseconds()
+// onLoadingFailed emits a failed request once and marks the id as emitted, so
+// a request or response event processed later cannot leave an orphan row.
+func (t *Target) onLoadingFailed(raw json.RawMessage) {
+	t.recordLoadingFailed(raw)
+	var ev struct {
+		RequestID     string `json:"requestId"`
+		Type          string `json:"type"`
+		FrameID       string `json:"frameId"`
+		ErrorText     string `json:"errorText"`
+		BlockedReason string `json:"blockedReason"`
+		Canceled      bool   `json:"canceled"`
+	}
+	_ = json.Unmarshal(raw, &ev)
+	t.mu.Lock()
+	mainID := t.mainFrameID
+	t.mu.Unlock()
+	isMain := ev.Type == "Document" && (mainID == "" || ev.FrameID == mainID)
+	if isMain {
+		errText := ev.ErrorText
+		if strings.Contains(errText, "ERR_TUNNEL_CONNECTION_FAILED") || strings.Contains(errText, "ERR_PROXY_CONNECTION_FAILED") {
+			errText = errText + " not reachable from Chrome mode — open externally"
 		}
-		t.mu.Lock()
-		sink := t.sink
-		t.mu.Unlock()
-		if sink != nil {
-			ne := NetworkEvent{
-				Status:  0,
-				TS:      time.Now().UnixMilli(),
-				Blocked: blocked,
-			}
-			if pr != nil {
-				ne.RequestID = ev.RequestID
-				ne.Method = pr.Method
-				ne.URL = pr.URL
-				ne.DurationMs = dur
-				ne.RequestHeaders = pr.RequestHeaders
-			}
-			sink.Network(ne)
+		if strings.Contains(errText, "ERR_CERT_") || strings.Contains(errText, "ERR_SSL_") {
+			errText = "TLS certificate not trusted — " + errText
 		}
+		t.manager.emitNav(NavEvent{StateKey: t.stateKey, Error: errText, Status: 0})
+	}
+	blocked := ""
+	if strings.Contains(ev.ErrorText, "ERR_TUNNEL_CONNECTION_FAILED") || ev.BlockedReason != "" {
+		if strings.Contains(ev.ErrorText, "ERR_TUNNEL") || strings.Contains(ev.ErrorText, "ERR_PROXY") {
+			blocked = "private address"
+		} else if ev.BlockedReason != "" {
+			blocked = ev.BlockedReason
+		}
+	}
+	t.pendingMu.Lock()
+	if t.recentlyEmittedLocked(ev.RequestID) {
+		t.pendingMu.Unlock()
+		return
+	}
+	pr := t.pendingForLocked(ev.RequestID)
+	pr.Finished = true
+	pr.finishAt = time.Now()
+	delete(t.pendingReqs, ev.RequestID)
+	t.markEmittedLocked(ev.RequestID, time.Now())
+	t.pendingMu.Unlock()
+	t.reqMu.Lock()
+	start := t.reqStart[ev.RequestID]
+	delete(t.reqStart, ev.RequestID)
+	t.reqMu.Unlock()
+	var dur int64
+	if !start.IsZero() {
+		dur = time.Since(start).Milliseconds()
+	}
+	t.mu.Lock()
+	sink := t.sink
+	t.mu.Unlock()
+	if sink != nil {
+		ne := NetworkEvent{Status: 0, TS: time.Now().UnixMilli(), Blocked: blocked}
+		if pr != nil {
+			ne.RequestID = ev.RequestID
+			ne.Method = pr.Method
+			ne.URL = pr.URL
+			ne.DurationMs = dur
+			ne.RequestHeaders = pr.RequestHeaders
+		}
+		sink.Network(ne)
 	}
 }
 
 func (t *Target) handleRequestWillBeSent(ch <-chan json.RawMessage) {
 	for raw := range ch {
-		t.recordRequestWillBeSent(raw)
-		var ev struct {
-			RequestID string `json:"requestId"`
-			Request   struct {
-				URL      string            `json:"url"`
-				Method   string            `json:"method"`
-				Headers  map[string]string `json:"headers"`
-				PostData string            `json:"postData"`
-			} `json:"request"`
-		}
-		_ = json.Unmarshal(raw, &ev)
-		now := time.Now()
-		t.reqMu.Lock()
-		t.reqStart[ev.RequestID] = now
-		t.reqMu.Unlock()
-		// Capture bounded request body.
-		postData := ev.Request.PostData
-		if len(postData) > maxPostDataLen {
-			postData = postData[:maxPostDataLen] + "…"
-		}
-		// Store request details for correlation.
-		t.pendingMu.Lock()
-		t.pendingReqs[ev.RequestID] = &pendingReq{
-			Method:         ev.Request.Method,
-			URL:            ev.Request.URL,
-			RequestHeaders: redactHeaders(ev.Request.Headers),
-			PostData:       postData,
-			StartTime:      now,
-		}
-		// Evict stale entries (>60s old) to bound memory.
-		if len(t.pendingReqs) > 200 {
-			for id, r := range t.pendingReqs {
-				if now.Sub(r.StartTime) > 60*time.Second {
-					delete(t.pendingReqs, id)
-				}
-			}
-		}
-		t.pendingMu.Unlock()
+		t.onRequestWillBeSent(raw)
+	}
+}
+
+// onRequestWillBeSent merges request details into a placeholder left by an
+// earlier terminal or response event. A second request with the same id is a
+// redirect: replace the entry, since the earlier hop's flags belong to it.
+func (t *Target) onRequestWillBeSent(raw json.RawMessage) {
+	t.recordRequestWillBeSent(raw)
+	var ev struct {
+		RequestID string `json:"requestId"`
+		Request   struct {
+			URL      string            `json:"url"`
+			Method   string            `json:"method"`
+			Headers  map[string]string `json:"headers"`
+			PostData string            `json:"postData"`
+		} `json:"request"`
+	}
+	_ = json.Unmarshal(raw, &ev)
+	t.pendingMu.Lock()
+	late := t.recentlyEmittedLocked(ev.RequestID)
+	t.pendingMu.Unlock()
+	if late {
+		return
+	}
+	now := time.Now()
+	t.reqMu.Lock()
+	t.reqStart[ev.RequestID] = now
+	t.reqMu.Unlock()
+	postData := ev.Request.PostData
+	if len(postData) > maxPostDataLen {
+		postData = postData[:maxPostDataLen] + "…"
+	}
+	t.pendingMu.Lock()
+	pr := t.pendingReqs[ev.RequestID]
+	if pr == nil || pr.Sent {
+		pr = &pendingReq{StartTime: now}
+		t.pendingReqs[ev.RequestID] = pr
+	}
+	pr.Method = ev.Request.Method
+	pr.URL = ev.Request.URL
+	pr.RequestHeaders = redactHeaders(ev.Request.Headers)
+	pr.PostData = postData
+	pr.StartTime = now
+	pr.Sent = true
+	ready := t.takeIfReadyLocked(ev.RequestID, pr)
+	finishAt, size := pr.finishAt, pr.Size
+	t.pendingMu.Unlock()
+	if ready {
+		t.emitNetworkRow(ev.RequestID, pr, size, finishAt)
 	}
 }
 
 func (t *Target) handleLoadingFinished(ch <-chan json.RawMessage) {
 	for raw := range ch {
-		t.recordLoadingFinished(raw)
-		var ev struct {
-			RequestID         string  `json:"requestId"`
-			Timestamp         float64 `json:"timestamp"`
-			EncodedDataLength int64   `json:"encodedDataLength"`
-		}
-		_ = json.Unmarshal(raw, &ev)
-		now := time.Now()
-
-		t.pendingMu.Lock()
-		pr, ok := t.pendingReqs[ev.RequestID]
-		if !ok {
-			t.pendingMu.Unlock()
-			// No request details: still report the completion, as before.
-			t.emitNetworkRow(ev.RequestID, nil, ev.EncodedDataLength, now)
-			continue
-		}
-		pr.Finished = true
-		pr.finishAt = now
-		pr.Size = ev.EncodedDataLength
-		// A response may be processed later (the two are separate goroutines).
-		// Emit now only when it is already known; otherwise the response handler
-		// emits, with a bounded fallback for a dropped response event.
-		ready := pr.ResponseStatus != 0 || pr.Blocked != ""
-		finishAt := pr.finishAt
-		if ready {
-			delete(t.pendingReqs, ev.RequestID)
-		}
-		t.pendingMu.Unlock()
-		if ready {
-			t.emitNetworkRow(ev.RequestID, pr, ev.EncodedDataLength, finishAt)
-			continue
-		}
-		time.AfterFunc(t.networkJoinWait, func() {
-			t.emitPendingWithoutResponse(ev.RequestID, pr)
-		})
+		t.onLoadingFinished(raw)
 	}
+}
+
+// onLoadingFinished marks the request complete. The row is emitted only when
+// the request and response events are also known, whichever order they
+// arrived in; a bounded fallback covers a dropped event.
+func (t *Target) onLoadingFinished(raw json.RawMessage) {
+	t.recordLoadingFinished(raw)
+	var ev struct {
+		RequestID         string  `json:"requestId"`
+		Timestamp         float64 `json:"timestamp"`
+		EncodedDataLength int64   `json:"encodedDataLength"`
+	}
+	_ = json.Unmarshal(raw, &ev)
+	t.pendingMu.Lock()
+	if t.recentlyEmittedLocked(ev.RequestID) {
+		t.pendingMu.Unlock()
+		return
+	}
+	pr := t.pendingForLocked(ev.RequestID)
+	pr.Finished = true
+	pr.finishAt = time.Now()
+	pr.Size = ev.EncodedDataLength
+	ready := t.takeIfReadyLocked(ev.RequestID, pr)
+	finishAt := pr.finishAt
+	t.pendingMu.Unlock()
+	if ready {
+		t.emitNetworkRow(ev.RequestID, pr, ev.EncodedDataLength, finishAt)
+		return
+	}
+	time.AfterFunc(t.networkJoinWait, func() {
+		t.emitPendingWithoutResponse(ev.RequestID, pr)
+	})
 }
 
 // networkResponseJoinWait bounds how long a completed request waits for a
@@ -871,6 +939,7 @@ func (t *Target) emitPendingWithoutResponse(requestID string, pr *pendingReq) {
 		return
 	}
 	delete(t.pendingReqs, requestID)
+	t.markEmittedLocked(requestID, time.Now())
 	finishAt, size := pr.finishAt, pr.Size
 	t.pendingMu.Unlock()
 	t.emitNetworkRow(requestID, pr, size, finishAt)
