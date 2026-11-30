@@ -48,6 +48,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      // See src/lib/ariaHiddenShim.ts: the real package stalls WebKit for seconds.
+      "aria-hidden": path.resolve(__dirname, "./src/lib/ariaHiddenShim.ts"),
     },
   },
   server: {
