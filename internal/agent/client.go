@@ -310,6 +310,18 @@ type GenericClient struct {
 	// out-of-process writes back into ocode's change tracking.
 	Changes       *changes.Registry
 	SnapshotStore *snapshot.Store
+	// ClaudeCodeInjectionPending reports whether a user message is queued for
+	// this session. Set by Agent.bindClaudeCodeClientHooks; it lets a run
+	// waiting on a background task notice a queued message.
+	ClaudeCodeInjectionPending func() bool
+	// ClaudeCodeInjectionSignal is pinged when a message is queued. Set by
+	// Agent.bindClaudeCodeClientHooks alongside ClaudeCodeInjectionPending.
+	ClaudeCodeInjectionSignal <-chan struct{}
+	// claudeRunMu guards claudeRunParked.
+	claudeRunMu sync.Mutex
+	// claudeRunParked is a live CLI run that returned early so the Step loop
+	// can splice in a queued message. The next chatClaudeCode call continues it.
+	claudeRunParked *claudeCodeRun
 	// claudeCLIPathOverride is a test seam for the installed CLI path. Empty
 	// means resolve through claudeCLIPath() (login-shell PATH aware).
 	claudeCLIPathOverride string

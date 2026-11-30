@@ -435,3 +435,92 @@ func TestClaudeCodePreHookBlocksDecision(t *testing.T) {
 	}
 	assertNotExists(t, target)
 }
+
+// TestClaudeCodeUnmappedAlwaysAllowPersists checks that an always-allow answer
+// for an unmapped tool installs the claude-code:<tool> rule, so the same tool is
+// not asked again, while a different unmapped tool still asks.
+func TestClaudeCodeUnmappedAlwaysAllowPersists(t *testing.T) {
+	a, _ := claudeCodeTestAgent(t)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionAllow, PersistTool: true}}
+	a.SetBridgePermAsker(rec.ask)
+	input := json.RawMessage(`{"sql":"select 1"}`)
+
+	allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "mcp__srv__query", input, "toolu_u1")
+	if !allowed {
+		t.Fatalf("first call: allowed = false, message %q", msg)
+	}
+	if len(rec.calls) != 1 {
+		t.Fatalf("after first call asker called %d times, want 1", len(rec.calls))
+	}
+
+	allowed, msg = a.decideClaudeCodeToolUse(context.Background(), "mcp__srv__query", input, "toolu_u2")
+	if !allowed {
+		t.Fatalf("second call: allowed = false, message %q", msg)
+	}
+	if len(rec.calls) != 1 {
+		t.Fatalf("after second call asker called %d times, want still 1", len(rec.calls))
+	}
+
+	// A different unmapped tool has no rule of its own, so it still asks.
+	a.decideClaudeCodeToolUse(context.Background(), "WebSearch", json.RawMessage(`{"query":"go"}`), "toolu_u3")
+	if len(rec.calls) != 2 {
+		t.Fatalf("after WebSearch asker called %d times, want 2", len(rec.calls))
+	}
+}
+
+// TestClaudeCodeUnmappedPlainAllowAsksAgain checks that a plain allow (no
+// persist) is honored once but does not install a rule.
+func TestClaudeCodeUnmappedPlainAllowAsksAgain(t *testing.T) {
+	a, _ := claudeCodeTestAgent(t)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionAllow}}
+	a.SetBridgePermAsker(rec.ask)
+	input := json.RawMessage(`{"sql":"select 1"}`)
+
+	for i := 0; i < 2; i++ {
+		allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "mcp__srv__query", input, "toolu_u4")
+		if !allowed {
+			t.Fatalf("call %d: allowed = false, message %q", i+1, msg)
+		}
+	}
+	if len(rec.calls) != 2 {
+		t.Fatalf("asker called %d times, want 2", len(rec.calls))
+	}
+}
+
+// TestClaudeCodeUnmappedDenyRuleDeniesWithoutAsk checks that a deny rule for
+// claude-code:<tool> refuses the call without asking the human.
+func TestClaudeCodeUnmappedDenyRuleDeniesWithoutAsk(t *testing.T) {
+	a, _ := claudeCodeTestAgent(t)
+	a.permissions.SetRule("claude-code:mcp__srv__query", PermissionDeny)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionAllow}}
+	a.SetBridgePermAsker(rec.ask)
+
+	allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "mcp__srv__query", json.RawMessage(`{"sql":"select 1"}`), "toolu_u5")
+	if allowed {
+		t.Fatal("allowed = true for a deny rule")
+	}
+	if msg == "" {
+		t.Fatal("deny message is empty")
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("asker called %d times for a denied tool, want 0", len(rec.calls))
+	}
+}
+
+// TestClaudeCodeUnmappedPresetAllowRuleSkipsAsk checks that a preset user-confirmed
+// allow rule for claude-code:<tool> (what the web server's persistAlwaysAllow
+// writes) runs the call without asking.
+func TestClaudeCodeUnmappedPresetAllowRuleSkipsAsk(t *testing.T) {
+	a, _ := claudeCodeTestAgent(t)
+	a.permissions.SetUserConfirmedRule("claude-code:mcp__srv__query", PermissionAllow)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionDeny}}
+	a.SetBridgePermAsker(rec.ask)
+
+	allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "mcp__srv__query", json.RawMessage(`{"sql":"select 1"}`), "toolu_u6")
+	if !allowed {
+		t.Fatalf("allowed = false under an allow rule, message %q", msg)
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("asker called %d times under an allow rule, want 0", len(rec.calls))
+	}
+}

@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/u007/ocode/internal/changes"
 	"github.com/u007/ocode/internal/crashguard"
@@ -40,6 +43,13 @@ var ClaudeCodeModelAliases = []string{
 func ClaudeCodeAvailable() bool {
 	_, err := exec.LookPath(claudeCLIPath())
 	return err == nil
+}
+
+// IsClaudeCodeModel reports whether a qualified provider/model id selects the
+// external Claude Code CLI harness. One predicate for every caller that must
+// hide a control the CLI does not honour (currently temperature).
+func IsClaudeCodeModel(modelID string) bool {
+	return strings.HasPrefix(modelID, "claude-code/")
 }
 
 // ClaudeCodeMainModelIDs returns the selectable main-model ids when the CLI is
@@ -98,11 +108,6 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		return nil, err
 	}
 
-	c.hydrateClaudeSessionID()
-	if c.claudeSessionIDValue() == "" && hasPriorClaudeConversation(messages) {
-		return nil, fmt.Errorf("claude-code: the stored Claude session id is missing, so earlier turns cannot be resumed; start a new chat")
-	}
-
 	// Concatenate every user message since the last assistant message so a
 	// synthetic tail block ([ocode:todo], [ocode:discovery], ...) cannot be
 	// mistaken for the human prompt.
@@ -120,6 +125,61 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		return nil, fmt.Errorf("claude-code: no user message to send")
 	}
 
+	// A run parked on a background task continues in place. A changed permission
+	// mode ends it: the CLI keeps the mode it started with, so the bridge and the
+	// CLI's own prompts must not be carried over silently.
+	run := c.takeParkedClaudeCodeRun()
+	if run != nil && run.mode != claudeMode {
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("permission mode is now %s: ending the parked run", claudeMode))
+		run.kill()
+		run = nil
+	}
+	if run != nil {
+		run.turn.setMessages(messages)
+	} else {
+		c.hydrateClaudeSessionID()
+		if c.claudeSessionIDValue() == "" && hasPriorClaudeConversation(messages) {
+			return nil, fmt.Errorf("claude-code: the stored Claude session id is missing, so earlier turns cannot be resumed; start a new chat")
+		}
+		run, err = c.startClaudeCodeRun(claudeMode, messages)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := run.send(lastUser); err != nil {
+		if !errors.Is(err, syscall.EPIPE) {
+			run.kill()
+			return nil, fmt.Errorf("claude-code: send prompt: %w", err)
+		}
+		// The CLI exited before it read its prompt. The stream and exit handling
+		// below report the real outcome.
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("send prompt: %v", err))
+		run.closeStdin()
+	}
+	return c.readClaudeCodeSegment(ctx, run)
+}
+
+// startClaudeCodeRun starts one Claude Code process for a new run. Prompts are
+// written to its stdin (stream-json), so the process can outlive one call.
+func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message) (*claudeCodeRun, error) {
+	// One run state per process: the approval bridge reads the transcript and the
+	// judge-answer cap from it, and its notice lines join the tool rows.
+	run := &claudeCodeRun{
+		mode:       claudeMode,
+		turn:       newClaudeCodeTurn(messages),
+		toolNames:  map[string]string{},
+		stop:       make(chan struct{}),
+		lines:      make(chan string),
+		readerDone: make(chan struct{}),
+	}
+	// Until the process starts, the run owns only the cleanup it has collected.
+	started := false
+	defer func() {
+		if !started {
+			run.runCleanup()
+		}
+	}()
+
 	claudePath := c.claudeCLIPathOverride
 	if claudePath == "" {
 		claudePath = claudeCLIPath()
@@ -131,33 +191,30 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	// The permission flags depend on the mode. Manual mode sends every prompt
 	// to ocode through the approval bridge for the life of this run. Bypass
 	// mode has no prompts to answer, so inside -p they are denied outright.
-	// One run state per chat call: the approval bridge reads the transcript and
-	// the judge-answer cap from it, and its notice lines join the tool rows below.
-	turn := newClaudeCodeTurn(messages)
 	var permissionArgs []string
 	switch claudeMode {
 	case "manual":
 		if c.ClaudeCodeApproveFn == nil {
 			return nil, fmt.Errorf("claude-code: no approval bridge is bound to this client; refusing to run in normal mode")
 		}
-		bridge, err := startClaudeCodeBridge(claudeCodeApproveForTurn(c.ClaudeCodeApproveFn, turn))
+		bridge, err := startClaudeCodeBridge(claudeCodeApproveForTurn(c.ClaudeCodeApproveFn, run.turn))
 		if err != nil {
 			return nil, fmt.Errorf("claude-code: start approval bridge: %w", err)
 		}
-		defer func() {
+		run.cleanup = append(run.cleanup, func() {
 			if err := bridge.Close(); err != nil {
 				emitDebug("CLAUDE-CODE", fmt.Sprintf("close approval bridge: %v", err))
 			}
-		}()
+		})
 		mcpConfig, err := writeClaudeCodeMCPConfig(bridge.URL, bridge.Token)
 		if err != nil {
 			return nil, fmt.Errorf("claude-code: %w", err)
 		}
-		defer func() {
+		run.cleanup = append(run.cleanup, func() {
 			if err := os.Remove(mcpConfig); err != nil {
 				emitDebug("CLAUDE-CODE", fmt.Sprintf("remove mcp config: %v", err))
 			}
-		}()
+		})
 		permissionArgs = []string{
 			"--permission-prompts", "host",
 			"--mcp-config", mcpConfig,
@@ -172,23 +229,25 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		return nil, fmt.Errorf("claude-code: unsupported CLI permission mode %q", claudeMode)
 	}
 
+	// Do NOT forward ocode's system messages: they describe ocode tools that
+	// this path never exposes, and they duplicate the CLAUDE.md that the CLI
+	// already loads from cmd.Dir. ocode's tool definitions are omitted on
+	// purpose — Claude Code owns its own tool set.
 	args := []string{
 		"-p",
 		"--verbose",
 		"--output-format", "stream-json",
-		"--input-format", "text",
+		"--input-format", "stream-json",
 		"--model", c.Model,
 		"--permission-mode", claudeMode,
+	}
+	if effort := claudeCodeEffort(c.ThinkingBudget); effort != "" {
+		args = append(args, "--effort", effort)
 	}
 	args = append(args, permissionArgs...)
 	if sid := c.claudeSessionIDValue(); sid != "" {
 		args = append(args, "--resume", sid)
 	}
-	// Do NOT forward ocode's system messages: they describe ocode tools that
-	// this path never exposes, and they duplicate the CLAUDE.md that the CLI
-	// already loads from cmd.Dir. ocode's tool definitions are omitted on
-	// purpose — Claude Code owns its own tool set.
-	args = append(args, "--", lastUser)
 
 	// Reuse the bash pre/post stat hook: Claude Code writes files inside its own
 	// process, so this is the only place its changes can enter ocode's change
@@ -197,11 +256,8 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	// shortcut: the stat diff cannot distinguish Claude Code writes from a
 	// concurrent user/formatter/other-session write in WorkDir; detect by diff,
 	// upgrade when the CLI exposes a tool-call file list.
-	var recorder changes.BashRecorder
-	var baseline changes.BashBaseline
-	exitCode := 0
 	if c.Changes != nil && c.WorkDir != "" {
-		recorder = changes.NewStatBashRecorder(c.WorkDir, c.Changes,
+		run.recorder = changes.NewStatBashRecorder(c.WorkDir, c.Changes,
 			changes.WithWriteHook(func(touches []changes.BashTouch) {
 				if c.SnapshotStore == nil {
 					return
@@ -210,13 +266,14 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 					c.SnapshotStore.RecordExternalWrite(touch.Path)
 				}
 			}))
-		baseline = recorder.Pre()
-		defer func() { recorder.Post(baseline, "claude-code", exitCode) }()
+		run.baseline = run.recorder.Pre()
 	}
 
 	// No shared process-spawn helper exists for a streamed CLI: this path needs
-	// a stdout pipe, its own process group, and a login-shell environment.
-	cmd := exec.CommandContext(ctx, claudePath, args...)
+	// stdin and stdout pipes, its own process group, and a login-shell environment.
+	// exec.Command, not CommandContext: the process can outlive one call. A
+	// cancelled call kills it in readClaudeCodeSegment.
+	cmd := exec.Command(claudePath, args...)
 	if c.WorkDir != "" {
 		cmd.Dir = c.WorkDir
 	}
@@ -228,172 +285,526 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	// kill the whole tree.
 	configureClaudeCodeCommand(cmd)
 
-	devNull, err := os.Open(os.DevNull)
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("claude-code: open /dev/null: %w", err)
+		return nil, fmt.Errorf("claude-code: stdin pipe: %w", err)
 	}
-	cmd.Stdin = devNull
-	defer devNull.Close()
-
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("claude-code: stdout pipe: %w", err)
 	}
-	var stderrBuf strings.Builder
-	cmd.Stderr = &stderrBuf
+	run.stderr = &strings.Builder{}
+	cmd.Stderr = run.stderr
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("claude-code: start: %w", err)
 	}
-	done := make(chan struct{})
-	crashguard.Go(func() {
+	run.cmd = cmd
+	run.stdin = stdin
+	run.stdinOpen = true
+	run.startReader(stdout)
+	started = true
+	return run, nil
+}
+
+// readClaudeCodeSegment reads the run's output for one chat call. It returns
+// early, parking the run, when a user message is queued while the CLI waits on
+// a background task. The next call then continues the same process.
+func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCodeRun) (*Message, error) {
+	seg := &claudeCodeSegment{}
+	// waiting is set after a result while background tasks still run. The CLI
+	// then waits for input, so a queued message can be delivered to it.
+	waiting := false
+	for {
+		var wake <-chan struct{}
+		if waiting {
+			wake = c.ClaudeCodeInjectionSignal
+		}
 		select {
 		case <-ctx.Done():
-			killClaudeCodeProcess(cmd)
-		case <-done:
-		}
-	})
-
-	var resultText string
-	var textParts []string
-	var resultIsError bool
-	var sessionID string
-	var usage *TokenUsage
-	var toolNotices []string
-	toolNames := map[string]string{}
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024*4)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var ev map[string]any
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			emitDebug("CLAUDE-CODE", fmt.Sprintf("json parse error: %v (line=%s)", err, truncateCC(line, 200)))
-			continue
-		}
-		// A judge answer lands between its tool_use row and its tool_result row,
-		// so moving the queued lines here keeps the transcript in stream order.
-		toolNotices = c.appendClaudeJudgeNotices(toolNotices, turn)
-		typ, _ := ev["type"].(string)
-		switch typ {
-		case "system":
-			if sub, _ := ev["subtype"].(string); sub == "init" {
-				if sid, ok := ev["session_id"].(string); ok && sid != "" {
-					sessionID = sid
-					c.persistClaudeSessionID(sid)
-				}
+			run.kill()
+			return nil, fmt.Errorf("claude-code: %w", ctx.Err())
+		case <-wake:
+			if c.canParkClaudeCodeSegment(seg) {
+				return c.parkClaudeCodeSegment(ctx, run, seg)
 			}
-		case "assistant":
-			msg, _ := ev["message"].(map[string]any)
-			content, _ := msg["content"].([]any)
-			// Task sub-agent messages carry a parent_tool_use_id; their text is internal detail.
-			parentToolUseID, _ := ev["parent_tool_use_id"].(string)
-			for _, cb := range content {
-				b, _ := cb.(map[string]any)
-				switch b["type"] {
-				case "text":
-					if parentToolUseID != "" {
-						break
+		case line, ok := <-run.lines:
+			if !ok {
+				return c.finishClaudeCodeRun(run, seg)
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var ev map[string]any
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				emitDebug("CLAUDE-CODE", fmt.Sprintf("json parse error: %v (line=%s)", err, truncateCC(line, 200)))
+				continue
+			}
+			// A judge answer lands between its tool_use row and its tool_result row,
+			// so moving the queued lines here keeps the transcript in stream order.
+			seg.toolNotices = c.appendClaudeJudgeNotices(seg.toolNotices, run.turn)
+			typ, _ := ev["type"].(string)
+			switch typ {
+			case "system":
+				sub, _ := ev["subtype"].(string)
+				switch sub {
+				case "init":
+					if sid, ok := ev["session_id"].(string); ok && sid != "" {
+						run.sessionID = sid
+						c.persistClaudeSessionID(sid)
 					}
-					if t, ok := b["text"].(string); ok && t != "" {
-						textParts = append(textParts, t)
-						if fn := c.onDelta(); fn != nil {
-							fn("text", t)
+				case "background_tasks_changed":
+					// The list is the full set of running tasks, so its length is the
+					// count the run waits for.
+					tasks, _ := ev["tasks"].([]any)
+					run.bgTasks = len(tasks)
+				case "task_started":
+					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, c.redactClaudeNotice("⋯ background: "+claudeBackgroundLabel(ev)))
+				case "task_notification":
+					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, c.redactClaudeNotice("← background "+claudeBackgroundSummary(ev)))
+				}
+			case "assistant":
+				waiting = false
+				msg, _ := ev["message"].(map[string]any)
+				content, _ := msg["content"].([]any)
+				// Task sub-agent messages carry a parent_tool_use_id; their text is internal detail.
+				parentToolUseID, _ := ev["parent_tool_use_id"].(string)
+				// Each assistant event carries a snapshot of that API call's usage.
+				// Keep the LAST one: turn-total usage in the result event re-counts
+				// the cached prefix once per tool-loop iteration and would inflate
+				// the context gauge.
+				if parentToolUseID == "" {
+					if msgUsage := claudeCodeUsage(msg["usage"]); msgUsage != nil {
+						if n := anthropicContextOccupancy(msgUsage); n > 0 {
+							seg.lastContextTokens = n
 						}
 					}
-				case "tool_use":
-					name, _ := b["name"].(string)
-					id, _ := b["id"].(string)
-					if id != "" && name != "" {
-						toolNames[id] = name
+				}
+				for _, cb := range content {
+					b, _ := cb.(map[string]any)
+					switch b["type"] {
+					case "text":
+						if parentToolUseID != "" {
+							break
+						}
+						if t, ok := b["text"].(string); ok && t != "" {
+							seg.textParts = append(seg.textParts, t)
+							if fn := c.onDelta(); fn != nil {
+								fn("text", t)
+							}
+						}
+					case "tool_use":
+						name, _ := b["name"].(string)
+						id, _ := b["id"].(string)
+						if id != "" && name != "" {
+							run.toolNames[id] = name
+						}
+						if name != "" {
+							input, _ := b["input"].(map[string]any)
+							line := c.redactClaudeNotice("→ " + name + claudeToolInputSummary(input))
+							seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, line)
+						}
 					}
-					if name != "" {
-						input, _ := b["input"].(map[string]any)
-						line := c.redactClaudeNotice("→ " + name + claudeToolInputSummary(input))
-						toolNotices = appendClaudeToolNotice(toolNotices, line)
+				}
+			case "user":
+				// Tool results are Claude Code's internal execution detail. They are
+				// surfaced as display-only transcript notices; they must never become
+				// ocode ToolCalls, which would be executed a second time by Step.
+				waiting = false
+				msg, _ := ev["message"].(map[string]any)
+				content, _ := msg["content"].([]any)
+				for _, cb := range content {
+					b, _ := cb.(map[string]any)
+					if b["type"] != "tool_result" {
+						continue
 					}
+					id, _ := b["tool_use_id"].(string)
+					name := run.toolNames[id]
+					if name == "" {
+						name = "tool"
+					}
+					status := "ok"
+					if isErr, _ := b["is_error"].(bool); isErr {
+						status = "error"
+					}
+					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, "← "+name+" "+status)
 				}
-			}
-		case "user":
-			// Tool results are Claude Code's internal execution detail. They are
-			// surfaced as display-only transcript notices; they must never become
-			// ocode ToolCalls, which would be executed a second time by Step.
-			msg, _ := ev["message"].(map[string]any)
-			content, _ := msg["content"].([]any)
-			for _, cb := range content {
-				b, _ := cb.(map[string]any)
-				if b["type"] != "tool_result" {
-					continue
+			case "result":
+				if r, ok := ev["result"].(string); ok {
+					seg.resultText = r
 				}
-				id, _ := b["tool_use_id"].(string)
-				name := toolNames[id]
-				if name == "" {
-					name = "tool"
+				seg.resultIsError, _ = ev["is_error"].(bool)
+				seg.usage = addClaudeCodeUsage(seg.usage, claudeCodeUsage(ev["usage"]))
+				// The CLI reports the window it actually uses for THIS model.
+				// modelUsage may also contain side models (e.g. Haiku), so match
+				// the requested alias exactly instead of taking any entry.
+				if window := claudeCodeContextWindow(ev["modelUsage"], c.Model); window > 0 {
+					seg.lastWindow = window
 				}
-				status := "ok"
-				if isErr, _ := b["is_error"].(bool); isErr {
-					status = "error"
+				if sid, ok := ev["session_id"].(string); ok && run.sessionID == "" {
+					run.sessionID = sid
+					c.persistClaudeSessionID(sid)
 				}
-				toolNotices = appendClaudeToolNotice(toolNotices, "← "+name+" "+status)
-			}
-		case "result":
-			if r, ok := ev["result"].(string); ok {
-				resultText = r
-			}
-			resultIsError, _ = ev["is_error"].(bool)
-			usage = claudeCodeUsage(ev["usage"])
-			if sid, ok := ev["session_id"].(string); ok && sessionID == "" {
-				sessionID = sid
-				c.persistClaudeSessionID(sid)
+				// Each result ends one stretch of the CLI's work. A queued message goes
+				// to the CLI now. Background tasks keep it waiting for input. Otherwise
+				// stdin closes, and the CLI exits once it is idle.
+				switch {
+				case c.canParkClaudeCodeSegment(seg):
+					return c.parkClaudeCodeSegment(ctx, run, seg)
+				case run.bgTasks > 0 && !seg.resultIsError:
+					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, claudeWaitingNotice(run.bgTasks))
+					waiting = true
+				default:
+					run.closeStdin()
+				}
 			}
 		}
 	}
-	if scErr := scanner.Err(); scErr != nil {
-		emitDebug("CLAUDE-CODE", fmt.Sprintf("scanner error: %v", scErr))
+}
+
+// claudeBackgroundLabel names a background task for its start notice.
+func claudeBackgroundLabel(ev map[string]any) string {
+	if desc, _ := ev["description"].(string); strings.TrimSpace(desc) != "" {
+		return desc
 	}
-	waitErr := cmd.Wait()
-	close(done)
-	devNull.Close()
-	if waitErr != nil || resultIsError {
+	id, _ := ev["task_id"].(string)
+	return "task " + id
+}
+
+// claudeBackgroundSummary is the completion line of a background task. The CLI
+// summary is used when present; the fallback names the task and its status.
+func claudeBackgroundSummary(ev map[string]any) string {
+	if summary, _ := ev["summary"].(string); strings.TrimSpace(summary) != "" {
+		return summary
+	}
+	id, _ := ev["task_id"].(string)
+	status, _ := ev["status"].(string)
+	return "task " + id + " " + status
+}
+
+// claudeWaitingNotice is the row shown while the CLI waits on background tasks.
+func claudeWaitingNotice(tasks int) string {
+	if tasks == 1 {
+		return "… waiting for 1 background task"
+	}
+	return fmt.Sprintf("… waiting for %d background tasks", tasks)
+}
+
+// claudeCodeRun is one claude process and the state its calls share. A
+// background task keeps the process alive between calls, so a run is parked
+// between calls and then finished or killed exactly once.
+type claudeCodeRun struct {
+	// mode is the permission mode the process was started with.
+	mode       string
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdinOpen  bool
+	lines      chan string   // stdout lines; closed at EOF
+	stop       chan struct{} // closed by kill so the reader stops sending
+	readerDone chan struct{}
+	stderr     *strings.Builder // read only after cmd.Wait
+	turn       *claudeCodeTurn
+	toolNames  map[string]string
+	// bgTasks is the length of the latest background_tasks_changed list.
+	bgTasks   int
+	sessionID string
+	recorder  changes.BashRecorder
+	baseline  changes.BashBaseline
+	// cleanup releases the approval bridge and the MCP config. It runs once,
+	// when the run ends.
+	cleanup []func()
+}
+
+// claudeCodeSegment is what one chat call has read from its run.
+type claudeCodeSegment struct {
+	textParts         []string
+	toolNotices       []string
+	resultText        string
+	resultIsError     bool
+	usage             *TokenUsage
+	lastContextTokens int64
+	lastWindow        int64
+}
+
+// content is every assistant text block in stream order, not just the result
+// event's text (which is only the last block). Live text already went through
+// OnDelta, so it is not streamed a second time. A call with no assistant text
+// (local slash commands such as /cost) uses the result text.
+func (s *claudeCodeSegment) content() string {
+	if len(s.textParts) > 0 {
+		return strings.Join(s.textParts, "\n\n")
+	}
+	return s.resultText
+}
+
+// send writes one user message to the CLI's stdin in stream-json form.
+func (r *claudeCodeRun) send(text string) error {
+	if !r.stdinOpen {
+		return fmt.Errorf("stdin is closed")
+	}
+	line, err := json.Marshal(map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": text},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = r.stdin.Write(append(line, '\n'))
+	return err
+}
+
+// closeStdin ends the CLI's input. The CLI exits once it is idle with no
+// background task left.
+func (r *claudeCodeRun) closeStdin() {
+	if !r.stdinOpen {
+		return
+	}
+	r.stdinOpen = false
+	if err := r.stdin.Close(); err != nil {
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("close claude stdin: %v", err))
+	}
+}
+
+// startReader pumps stdout lines into r.lines until EOF or until kill closes
+// r.stop. Both channels close on every exit path.
+func (r *claudeCodeRun) startReader(stdout io.Reader) {
+	crashguard.Go(func() {
+		defer func() {
+			close(r.lines)
+			close(r.readerDone)
+		}()
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024*4)
+		for scanner.Scan() {
+			select {
+			case r.lines <- scanner.Text():
+			case <-r.stop:
+				return
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			emitDebug("CLAUDE-CODE", fmt.Sprintf("scanner error: %v", err))
+		}
+	})
+}
+
+// finishChanges records the changes made since the baseline.
+func (r *claudeCodeRun) finishChanges(exitCode int) {
+	if r.recorder != nil {
+		r.recorder.Post(r.baseline, "claude-code", exitCode)
+	}
+}
+
+// rebaseline records the changes of one segment and starts a new baseline, so
+// the next segment (or a background task's writes while parked) is measured
+// from here.
+func (r *claudeCodeRun) rebaseline() {
+	if r.recorder == nil {
+		return
+	}
+	r.finishChanges(0)
+	r.baseline = r.recorder.Pre()
+}
+
+// runCleanup releases what the run holds, last acquired first.
+func (r *claudeCodeRun) runCleanup() {
+	for i := len(r.cleanup) - 1; i >= 0; i-- {
+		r.cleanup[i]()
+	}
+	r.cleanup = nil
+}
+
+// kill stops a run that is not finishing normally: a cancelled call, a parked
+// run whose Step ended, or a run replaced by a permission-mode change.
+func (r *claudeCodeRun) kill() {
+	r.closeStdin()
+	close(r.stop)
+	killClaudeCodeProcess(r.cmd)
+	// Wait before the reader is joined: Wait closes the stdout read end, which
+	// unblocks a reader stuck in Read even when a grandchild still holds the pipe.
+	if err := r.cmd.Wait(); err != nil {
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("killed claude run: %v", err))
+	}
+	<-r.readerDone
+	r.finishChanges(1)
+	r.runCleanup()
+}
+
+// canParkClaudeCodeSegment reports whether a queued message can go to the CLI
+// now. It needs a queued message, content to hand back, and a successful
+// result: an error result ends the run.
+func (c *GenericClient) canParkClaudeCodeSegment(seg *claudeCodeSegment) bool {
+	return c.ClaudeCodeInjectionPending != nil && c.ClaudeCodeInjectionPending() &&
+		!seg.resultIsError && strings.TrimSpace(seg.content()) != ""
+}
+
+// parkClaudeCodeSegment hands this call's message back to Step and keeps the
+// CLI running, waiting for the next message on stdin.
+func (c *GenericClient) parkClaudeCodeSegment(ctx context.Context, run *claudeCodeRun, seg *claudeCodeSegment) (*Message, error) {
+	// Cancellation wins over a park: the turn is ending, so the run is killed
+	// here rather than handed back.
+	if err := ctx.Err(); err != nil {
+		run.kill()
+		return nil, fmt.Errorf("claude-code: %w", err)
+	}
+	msg := c.buildClaudeCodeMessage(run, seg)
+	run.rebaseline()
+	c.parkClaudeCodeRun(run)
+	return msg, nil
+}
+
+// finishClaudeCodeRun ends a run whose stream reached EOF and reports its outcome.
+func (c *GenericClient) finishClaudeCodeRun(run *claudeCodeRun, seg *claudeCodeSegment) (*Message, error) {
+	// The stream reached EOF, so the reader is done and Wait cannot race a read.
+	run.closeStdin()
+	waitErr := run.cmd.Wait()
+	<-run.readerDone
+	run.runCleanup()
+	exitCode := 0
+	var err error
+	switch {
+	case waitErr != nil || seg.resultIsError:
 		exitCode = 1
 		// The CLI reports most failures (e.g. "Not logged in") as an is_error
 		// result on stdout with an empty stderr, so both are surfaced.
-		detail := strings.TrimSpace(strings.TrimSpace(stderrBuf.String()) + "\n" + strings.TrimSpace(resultText))
-		if claudeCodeAuthError(detail) {
-			return nil, fmt.Errorf("claude-code: not authenticated; run `claude` and sign in again: %s", detail)
+		detail := strings.TrimSpace(strings.TrimSpace(run.stderr.String()) + "\n" + strings.TrimSpace(seg.resultText))
+		switch {
+		case claudeCodeAuthError(detail):
+			err = fmt.Errorf("claude-code: not authenticated; run `claude` and sign in again: %s", detail)
+		case waitErr != nil:
+			err = fmt.Errorf("claude-code: %w\n%s", waitErr, detail)
+		default:
+			err = fmt.Errorf("claude-code: %s", detail)
 		}
-		if waitErr != nil {
-			return nil, fmt.Errorf("claude-code: %w\n%s", waitErr, detail)
-		}
-		return nil, fmt.Errorf("claude-code: %s", detail)
-	}
-	// The transcript value is every assistant text block in stream order, not
-	// just the result event's text (which is only the last block). Live text
-	// already went through OnDelta, so it is not streamed a second time here.
-	content := strings.Join(textParts, "\n\n")
-	if len(textParts) == 0 {
-		// Local slash commands (e.g. /cost) emit only a result event, no assistant text.
-		content = resultText
-	}
-	if strings.TrimSpace(content) == "" {
+	case strings.TrimSpace(seg.content()) == "":
 		exitCode = 1
-		return nil, fmt.Errorf("claude-code: empty result")
+		err = fmt.Errorf("claude-code: empty result")
 	}
+	run.finishChanges(exitCode)
+	if err != nil {
+		return nil, err
+	}
+	return c.buildClaudeCodeMessage(run, seg), nil
+}
+
+// buildClaudeCodeMessage is the assistant message for one call's segment.
+func (c *GenericClient) buildClaudeCodeMessage(run *claudeCodeRun, seg *claudeCodeSegment) *Message {
 	modelID := "claude-code/" + c.Model
+	usage := seg.usage
 	if usage != nil {
+		if seg.lastContextTokens > 0 {
+			occupancy := seg.lastContextTokens
+			usage.ContextOccupancy = &occupancy
+		}
+		if seg.lastWindow > 0 {
+			window := seg.lastWindow
+			usage.ContextWindow = &window
+		}
 		usage.DebugLog(modelID, c.emitDebug)
 	}
-	toolNotices = c.appendClaudeJudgeNotices(toolNotices, turn)
-	msg := &Message{Role: "assistant", Content: content, Model: modelID, Usage: usage}
-	if len(toolNotices) > 0 {
+	seg.toolNotices = c.appendClaudeJudgeNotices(seg.toolNotices, run.turn)
+	msg := &Message{Role: "assistant", Content: seg.content(), Model: modelID, Usage: usage}
+	if len(seg.toolNotices) > 0 {
 		// Notice is UI-only, persisted with the transcript, and never sent to a
 		// model. It gives the web/TUI a tool-activity row without creating
 		// executable tool calls.
-		msg.Notice = "Claude Code tools:\n" + strings.Join(toolNotices, "\n")
+		msg.Notice = "Claude Code tools:\n" + strings.Join(seg.toolNotices, "\n")
 	}
-	return msg, nil
+	return msg
+}
+
+// parkClaudeCodeRun holds run for the next chat call. Only one run can be
+// parked: a second one would orphan the first CLI, so it is killed.
+func (c *GenericClient) parkClaudeCodeRun(run *claudeCodeRun) {
+	c.claudeRunMu.Lock()
+	stale := c.claudeRunParked
+	c.claudeRunParked = run
+	c.claudeRunMu.Unlock()
+	if stale != nil {
+		emitDebug("CLAUDE-CODE", "a parked run was still held; killing it")
+		stale.kill()
+	}
+}
+
+// takeParkedClaudeCodeRun removes and returns the parked run, nil when none.
+func (c *GenericClient) takeParkedClaudeCodeRun() *claudeCodeRun {
+	c.claudeRunMu.Lock()
+	defer c.claudeRunMu.Unlock()
+	run := c.claudeRunParked
+	c.claudeRunParked = nil
+	return run
+}
+
+// hasParkedClaudeCodeRun reports whether a run is parked between calls.
+func (c *GenericClient) hasParkedClaudeCodeRun() bool {
+	c.claudeRunMu.Lock()
+	defer c.claudeRunMu.Unlock()
+	return c.claudeRunParked != nil
+}
+
+// closeParkedClaudeCodeRun kills the parked run, if any.
+func (c *GenericClient) closeParkedClaudeCodeRun() {
+	if run := c.takeParkedClaudeCodeRun(); run != nil {
+		run.kill()
+	}
+}
+
+// claudeCodeRunParked reports whether the agent's claude-code client holds a
+// run parked between calls.
+func (a *Agent) claudeCodeRunParked() bool {
+	gc, ok := a.client.(*GenericClient)
+	return ok && gc.hasParkedClaudeCodeRun()
+}
+
+// closeParkedClaudeCodeRun kills the agent's parked claude-code run, if any.
+// Step defers it, so Stop, an error or a limit ends the background tasks too.
+func (a *Agent) closeParkedClaudeCodeRun() {
+	if gc, ok := a.client.(*GenericClient); ok {
+		gc.closeParkedClaudeCodeRun()
+	}
+}
+
+// addClaudeCodeUsage sums the usage of two results of one run. Token counts
+// add up; the context fields describe the latest call, so the newest wins.
+func addClaudeCodeUsage(a, b *TokenUsage) *TokenUsage {
+	if a == nil && b == nil {
+		return nil
+	}
+	sum := &TokenUsage{}
+	for _, u := range []*TokenUsage{a, b} {
+		if u == nil {
+			continue
+		}
+		sum.PromptTokens = addInt64Ptr(sum.PromptTokens, u.PromptTokens)
+		sum.CompletionTokens = addInt64Ptr(sum.CompletionTokens, u.CompletionTokens)
+		sum.TotalTokens = addInt64Ptr(sum.TotalTokens, u.TotalTokens)
+		sum.CacheReadTokens = addInt64Ptr(sum.CacheReadTokens, u.CacheReadTokens)
+		sum.CacheWriteTokens = addInt64Ptr(sum.CacheWriteTokens, u.CacheWriteTokens)
+		sum.PromptIncludesCacheRead = u.PromptIncludesCacheRead
+		if u.ContextOccupancy != nil {
+			sum.ContextOccupancy = u.ContextOccupancy
+		}
+		if u.ContextWindow != nil {
+			sum.ContextWindow = u.ContextWindow
+		}
+	}
+	return sum
+}
+
+// addInt64Ptr adds two optional counts. The sum is nil only when both are nil.
+func addInt64Ptr(x, y *int64) *int64 {
+	if x == nil && y == nil {
+		return nil
+	}
+	var total int64
+	if x != nil {
+		total += *x
+	}
+	if y != nil {
+		total += *y
+	}
+	return &total
 }
 
 // appendClaudeToolNotice bounds the display-only activity row. A long agent run
@@ -460,6 +871,45 @@ func claudeCodeUsage(raw any) *TokenUsage {
 		return nil
 	}
 	return usage
+}
+
+// claudeCodeContextWindow reads the window the CLI reports for the requested
+// model. The result event's modelUsage can carry several models (Claude Code
+// uses Haiku for side work), so an unmatched key must not win.
+func claudeCodeContextWindow(raw any, model string) int64 {
+	entries, ok := raw.(map[string]any)
+	if !ok {
+		return 0
+	}
+	entry, ok := entries[model].(map[string]any)
+	if !ok {
+		return 0
+	}
+	window, _ := entry["contextWindow"].(float64)
+	if window <= 0 {
+		return 0
+	}
+	return int64(window)
+}
+
+// claudeCodeEffort maps ocode's reasoning budget to the CLI's --effort levels.
+// An empty string means "off": the flag is omitted so the CLI uses its own
+// default. The CLI accepts low|medium|high|xhigh|max.
+func claudeCodeEffort(budget int) string {
+	switch {
+	case budget >= 65536:
+		return "max"
+	case budget >= 32000:
+		return "xhigh"
+	case budget >= 16000:
+		return "high"
+	case budget >= 8000:
+		return "medium"
+	case budget > 0:
+		return "low"
+	default:
+		return ""
+	}
 }
 
 // claudeCodePermissionMode maps ocode's permission mode to the CLI's mode.

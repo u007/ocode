@@ -146,3 +146,43 @@ func TestCompactedContextTokensNilAgentSafe(t *testing.T) {
 		t.Fatalf("nil agent CompactedContextTokens = %d, want 0", got)
 	}
 }
+
+type occupancyClient struct {
+	occupancy int64
+	window    int64
+}
+
+func (c *occupancyClient) Chat([]Message, []map[string]interface{}) (*Message, error) {
+	prompt := int64(10)
+	u := &TokenUsage{PromptTokens: &prompt}
+	if c.occupancy > 0 {
+		u.ContextOccupancy = &c.occupancy
+	}
+	if c.window > 0 {
+		u.ContextWindow = &c.window
+	}
+	return &Message{Role: "assistant", Content: "ok", Usage: u}, nil
+}
+
+func (c *occupancyClient) GetProvider() string { return "mock" }
+func (c *occupancyClient) GetModel() string    { return "mock-model" }
+
+func TestLastInputTokensPrefersReportedOccupancy(t *testing.T) {
+	ag := newTestAgent(&occupancyClient{occupancy: 37498, window: 200000}, nil, nil, nil)
+	if _, err := ag.Step([]Message{{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	if got := ag.LastInputTokens(); got != 37498 {
+		t.Fatalf("LastInputTokens = %d, want reported occupancy 37498", got)
+	}
+	if got := ag.ContextWindow(); got != 200000 {
+		t.Fatalf("ContextWindow = %d, want 200000", got)
+	}
+}
+
+func TestContextWindowNilAgentSafe(t *testing.T) {
+	var ag *Agent
+	if got := ag.ContextWindow(); got != 0 {
+		t.Fatalf("nil agent ContextWindow = %d, want 0", got)
+	}
+}

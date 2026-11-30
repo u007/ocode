@@ -908,6 +908,13 @@ func ModelDisplayName(modelID string) string {
 // "provider/model" format (e.g. "openai/gpt-4o") or bare model name.
 // It checks the models.dev registry first, then falls back to 0.
 func ModelWindow(modelID string) int64 {
+	if IsClaudeCodeModel(modelID) {
+		// shortcut: the CLI reports its real window in result.modelUsage after
+		// turn one (observed 200k for sonnet-4-6); before that the models.dev
+		// fallback for the bare name can claim 1M. Upgrade to the reported
+		// value when an Agent has one.
+		return 200000
+	}
 	if m, ok := modelEntryFor(modelID); ok {
 		return m.Limit.Context
 	}

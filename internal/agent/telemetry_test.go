@@ -184,6 +184,20 @@ func TestParseAnthropicUsageCacheWrite(t *testing.T) {
 	}
 }
 
+func TestParseAnthropicUsageContextOccupancy(t *testing.T) {
+	u, err := parseAnthropicUsage(json.RawMessage(`{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}`))
+	if err != nil {
+		t.Fatalf("parseAnthropicUsage failed: %v", err)
+	}
+	if u.ContextOccupancy == nil || *u.ContextOccupancy != 22 {
+		t.Fatalf("ContextOccupancy = %#v, want 22 (10+5+7)", u.ContextOccupancy)
+	}
+	// Spend must still bill PromptTokens as the uncached input only.
+	if u.PromptTokens == nil || *u.PromptTokens != 10 {
+		t.Fatalf("PromptTokens = %#v, want 10", u.PromptTokens)
+	}
+}
+
 func TestTokenUsageSpendUnknownModelReturnsNil(t *testing.T) {
 	usage := &TokenUsage{
 		PromptTokens:     int64Ptr(1000),

@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/u007/ocode/internal/changes"
+	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/snapshot"
 )
 
@@ -563,5 +566,352 @@ func TestChatClaudeCodeSetsMaintainProjectWorkingDir(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 missing from the CLI environment")
+	}
+}
+
+func TestClaudeCodeEffortMapping(t *testing.T) {
+	cases := []struct {
+		budget int
+		want   string
+	}{
+		{0, ""},
+		{1024, "low"},
+		{8000, "medium"},
+		{16000, "high"},
+		{32000, "xhigh"},
+		{65536, "max"},
+	}
+	for _, tc := range cases {
+		if got := claudeCodeEffort(tc.budget); got != tc.want {
+			t.Errorf("claudeCodeEffort(%d) = %q, want %q", tc.budget, got, tc.want)
+		}
+	}
+}
+
+func TestChatClaudeCodePassesEffortFlag(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	path := fakeClaude(t, "printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n")
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "claude-sonnet-4-6",
+		ThinkingBudget:        16000,
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeYOLO },
+	}
+	if _, err := runFakeClaude(t, c, []Message{{Role: "user", Content: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := argValue(readFakeArgs(t), "--effort"); got != "high" {
+		t.Fatalf("--effort = %q, want high", got)
+	}
+}
+
+// A real stream-json turn can make several API calls. The result event's usage
+// is the SUM across those calls, so the cached prefix is counted once per
+// iteration. The gauge must use the LAST assistant message's usage instead.
+func TestChatClaudeCodeContextOccupancyUsesLastCall(t *testing.T) {
+	path := fakeClaude(t, strings.Join([]string{
+		`printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"one"}],"usage":{"input_tokens":10,"cache_creation_input_tokens":37312,"cache_read_input_tokens":0,"output_tokens":8}}}'`,
+		`printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}'`,
+		`printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"two"}],"usage":{"input_tokens":8,"cache_creation_input_tokens":178,"cache_read_input_tokens":37312,"output_tokens":8}}}'`,
+		`printf '%s\n' '{"type":"result","result":"two","usage":{"input_tokens":18,"cache_creation_input_tokens":37490,"cache_read_input_tokens":37312,"output_tokens":166},"modelUsage":{"claude-sonnet-4-6":{"contextWindow":200000},"claude-haiku-4-5":{"contextWindow":200000}}}'`,
+	}, "\n")+"\n")
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "claude-sonnet-4-6",
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeYOLO },
+	}
+	msg, err := runFakeClaude(t, c, []Message{{Role: "user", Content: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Usage == nil {
+		t.Fatal("no usage on result")
+	}
+	if msg.Usage.ContextOccupancy == nil || *msg.Usage.ContextOccupancy != 37498 {
+		t.Fatalf("ContextOccupancy = %#v, want 37498 (8+178+37312), not the turn total", msg.Usage.ContextOccupancy)
+	}
+	if msg.Usage.PromptTokens == nil || *msg.Usage.PromptTokens != 18 {
+		t.Fatalf("PromptTokens = %#v, want the turn total 18 for spend", msg.Usage.PromptTokens)
+	}
+	if msg.Usage.ContextWindow == nil || *msg.Usage.ContextWindow != 200000 {
+		t.Fatalf("ContextWindow = %#v, want 200000", msg.Usage.ContextWindow)
+	}
+}
+
+func TestClaudeCodeContextWindowMatchesRequestedModel(t *testing.T) {
+	raw := map[string]any{
+		"claude-sonnet-4-6": map[string]any{"contextWindow": float64(1000000)},
+		"claude-haiku-4-5":  map[string]any{"contextWindow": float64(200000)},
+	}
+	if got := claudeCodeContextWindow(raw, "claude-haiku-4-5"); got != 200000 {
+		t.Fatalf("window for haiku = %d, want 200000", got)
+	}
+	if got := claudeCodeContextWindow(raw, "not-listed"); got != 0 {
+		t.Fatalf("window for unlisted model = %d, want 0", got)
+	}
+}
+
+// stdinUserLine is one stream-json user message written to the CLI's stdin.
+type stdinUserLine struct {
+	Type    string `json:"type"`
+	Message struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	} `json:"message"`
+}
+
+func readStdinUserLine(t *testing.T, path string) stdinUserLine {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line stdinUserLine
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &line); err != nil {
+		t.Fatalf("stdin line is not JSON: %v\n%s", err, data)
+	}
+	return line
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return -1
+	}
+	return *p
+}
+
+func TestChatClaudeCodeSendsPromptOnStdin(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	stdinFile := filepath.Join(t.TempDir(), "stdin")
+	t.Setenv("FAKE_CLAUDE_STDIN", stdinFile)
+	path := fakeClaude(t, `IFS= read -r line
+printf '%s\n' "$line" > "$FAKE_CLAUDE_STDIN"
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+printf '%s\n' '{"type":"result","result":"ok","is_error":false}'
+`)
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := c.chatClaudeCode(ctx, []Message{{Role: "user", Content: "say ok"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	args := readFakeArgs(t)
+	if got := argValue(args, "--input-format"); got != "stream-json" {
+		t.Fatalf("input-format = %q, want stream-json (args=%v)", got, args)
+	}
+	if hasArg(args, "--") {
+		t.Fatalf("prompt must not be a positional argument: %v", args)
+	}
+	line := readStdinUserLine(t, stdinFile)
+	if line.Type != "user" || line.Message.Role != "user" || line.Message.Content != "say ok" {
+		t.Fatalf("stdin line = %+v, want a user message with the prompt", line)
+	}
+}
+
+func TestChatClaudeCodeSumsUsageAcrossResults(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	path := fakeClaude(t, `printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"a"}]}}'
+printf '%s\n' '{"type":"result","result":"a","is_error":false,"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":100}}'
+printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"b5l","status":"completed","summary":"Background command \"Sleep 25 seconds\" completed (exit code 0)"}'
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"b"}]}}'
+printf '%s\n' '{"type":"result","result":"b","is_error":false,"usage":{"input_tokens":3,"output_tokens":2,"cache_read_input_tokens":50}}'
+cat > /dev/null
+`)
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+	}
+	// The trailing `cat` only returns once stdin is closed, so a missing close
+	// fails here at the deadline instead of hanging the suite.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	msg, err := c.chatClaudeCode(ctx, []Message{{Role: "user", Content: "sleep"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Content != "a\n\nb" {
+		t.Fatalf("content = %q, want both segments joined", msg.Content)
+	}
+	if msg.Usage == nil {
+		t.Fatal("usage is nil")
+	}
+	if got := derefInt64(msg.Usage.PromptTokens); got != 13 {
+		t.Fatalf("prompt tokens = %d, want 13 (10+3)", got)
+	}
+	if got := derefInt64(msg.Usage.CompletionTokens); got != 7 {
+		t.Fatalf("completion tokens = %d, want 7 (5+2)", got)
+	}
+	if got := derefInt64(msg.Usage.CacheWriteTokens); got != 100 {
+		t.Fatalf("cache write tokens = %d, want 100", got)
+	}
+	if got := derefInt64(msg.Usage.CacheReadTokens); got != 50 {
+		t.Fatalf("cache read tokens = %d, want 50", got)
+	}
+	if !strings.Contains(msg.Notice, "background") || !strings.Contains(msg.Notice, "completed") {
+		t.Fatalf("notice lacks the background task rows: %q", msg.Notice)
+	}
+}
+
+// TestChatClaudeCodeParksForQueuedMessageDuringBackgroundWait checks the whole
+// park cycle: a queued message returns the first call early, and the next call
+// delivers it to the same CLI process while the background task still runs.
+func TestChatClaudeCodeParksForQueuedMessageDuringBackgroundWait(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	stdinFile := filepath.Join(t.TempDir(), "stdin")
+	t.Setenv("FAKE_CLAUDE_STDIN", stdinFile)
+	path := fakeClaude(t, `IFS= read -r first
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
+printf '%s\n' '{"type":"result","result":"started","is_error":false}'
+IFS= read -r second
+printf '%s\n' "$second" > "$FAKE_CLAUDE_STDIN"
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"42"}]}}'
+printf '%s\n' '{"type":"result","result":"42","is_error":false}'
+printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"b5l","status":"completed","summary":"done"}'
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"result","result":"done","is_error":false}'
+cat > /dev/null
+`)
+	var pending atomic.Bool
+	pending.Store(true)
+	c := &GenericClient{
+		Provider:                   "claude-code",
+		Model:                      "sonnet",
+		WorkDir:                    t.TempDir(),
+		claudeCLIPathOverride:      path,
+		PermissionModeFn:           func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:        allowAllClaudeApprove,
+		ClaudeCodeInjectionPending: pending.Load,
+		ClaudeCodeInjectionSignal:  make(chan struct{}, 1),
+	}
+	t.Cleanup(c.closeParkedClaudeCodeRun)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	first, err := c.chatClaudeCode(ctx, []Message{{Role: "user", Content: "start the sleep"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Content != "started" {
+		t.Fatalf("first call content = %q, want the text before the park", first.Content)
+	}
+	if !c.hasParkedClaudeCodeRun() {
+		t.Fatal("first call did not park its run while a message was queued")
+	}
+
+	pending.Store(false)
+	second, err := c.chatClaudeCode(ctx, []Message{
+		{Role: "user", Content: "start the sleep"},
+		{Role: "assistant", Content: "started"},
+		{Role: "user", Content: "what is 6*7"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readStdinUserLine(t, stdinFile).Message.Content; got != "what is 6*7" {
+		t.Fatalf("CLI received %q on stdin, want the queued message", got)
+	}
+	if second.Content != "42\n\ndone" {
+		t.Fatalf("second call content = %q, want \"42\" then \"done\"", second.Content)
+	}
+	if c.hasParkedClaudeCodeRun() {
+		t.Fatal("run is still parked after the background task finished")
+	}
+}
+
+// TestChatClaudeCodeKillParkedRun checks that a parked run is killed promptly,
+// the way Step does when it ends while a background task is still running.
+func TestChatClaudeCodeKillParkedRun(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	path := fakeClaude(t, `IFS= read -r first
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
+printf '%s\n' '{"type":"result","result":"started","is_error":false}'
+IFS= read -r second
+cat > /dev/null
+`)
+	var pending atomic.Bool
+	pending.Store(true)
+	c := &GenericClient{
+		Provider:                   "claude-code",
+		Model:                      "sonnet",
+		WorkDir:                    t.TempDir(),
+		claudeCLIPathOverride:      path,
+		PermissionModeFn:           func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:        allowAllClaudeApprove,
+		ClaudeCodeInjectionPending: pending.Load,
+		ClaudeCodeInjectionSignal:  make(chan struct{}, 1),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := c.chatClaudeCode(ctx, []Message{{Role: "user", Content: "start the sleep"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !c.hasParkedClaudeCodeRun() {
+		t.Fatal("call did not park its run")
+	}
+
+	done := make(chan struct{})
+	crashguard.Go(func() {
+		c.closeParkedClaudeCodeRun()
+		close(done)
+	})
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("killing the parked run did not return")
+	}
+	if c.hasParkedClaudeCodeRun() {
+		t.Fatal("run is still parked after it was killed")
+	}
+}
+
+func TestInjectionQueueSignalChan(t *testing.T) {
+	var q injectionQueue
+	// A push before anyone asked for the signal creates none.
+	q.push(Message{Role: "user", Content: "early"})
+	early := q.signalChan()
+	select {
+	case <-early:
+		t.Fatal("a push made before signalChan was called must not signal")
+	default:
+	}
+
+	// Pushes never block, even with nobody reading, and one token is pending.
+	q.push(Message{Role: "user", Content: "one"})
+	q.push(Message{Role: "user", Content: "two"})
+	select {
+	case <-early:
+	default:
+		t.Fatal("push after signalChan did not signal")
+	}
+	select {
+	case <-early:
+		t.Fatal("pending signals must coalesce into one")
+	default:
+	}
+	if got := len(q.drain()); got != 3 {
+		t.Fatalf("drained %d messages, want 3", got)
 	}
 }

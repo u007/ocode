@@ -369,6 +369,13 @@ func (h *Handler) applySessionContext(snap *TUIStatus, id string) {
 		model = h.effectiveSessionModel(id)
 	}
 	if maxTokens == 0 {
+		// A provider-reported window (Claude Code) beats the registry. The
+		// bridged TUI's live value above still wins when present.
+		if as := h.lookupAgentSession(id); as != nil && as.agent != nil {
+			maxTokens = int(as.agent.ContextWindow())
+		}
+	}
+	if maxTokens == 0 {
 		maxTokens = int(agent.ModelWindow(model))
 	}
 	snap.ContextCurrentTokens = int(current)
