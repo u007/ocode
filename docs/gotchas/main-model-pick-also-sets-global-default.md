@@ -22,20 +22,20 @@ A main-model pick (`ModelDialog` `handleSelect` `case "main"`, `internal/server/
 
 ## Resolution order
 
-`effectiveSessionModel` (`internal/server/handler_session_state.go:617`):
+`effectiveSessionModel` (`internal/server/handler_session_state.go:636`):
 
-1. Non-empty `metadata["model"]` (`session.ReadMetadataForDir`) -> that pinned value (`handler_session_state.go:625`).
-2. Key present but EMPTY (`""`) (`handler_session_state.go:625-629`) -> `followDefault = true`; must NOT fall through to step 3 or 4 (`internal/server/handler_session_state.go:634` skips both when `followDefault` is set).
-3. Key absent and not Pulse and `id != ""` -> newest usage-ledger row for this session (`usage.LastModelForSession` at `internal/usage/usage.go:386`; skip for Pulse sessions at `handler_session_state.go:634`).
-4. Otherwise the process-wide config model (`h.cfg.Model`, `handler_session_state.go:646`); Pulse uses `h.cfg.Ocode.PulseModel` when set (`handler_session_state.go:650`).
+1. Non-empty `metadata["model"]` (`session.ReadMetadataForDir`) -> that pinned value (`handler_session_state.go:646`).
+2. Key present but EMPTY (`""`) (`handler_session_state.go:644-648`) -> `followDefault = true`; must NOT fall through to step 3 or 4 (`internal/server/handler_session_state.go:653` skips both when `followDefault` is set).
+3. Key absent and not Pulse and `id != ""` -> newest usage-ledger row for this session (`usage.LastModelForSession` at `internal/usage/usage.go:386`; skip for Pulse sessions at `handler_session_state.go:653`).
+4. Otherwise the process-wide config model (`h.cfg.Model`, `handler_session_state.go:666`); Pulse uses `h.cfg.Ocode.PulseModel` when set (`handler_session_state.go:670`).
 
 `HandleChat` (`internal/server/handler.go:1306`) writes `meta["model"] = model` at creation for every new chat (even with no explicit pick), so a later default change does NOT move existing chats.
 
-`setSessionModelOverride` (`internal/server/handler_session_state.go:697`) writes the `""` sentinel for a clear; deleting the key is avoided so the chat does not silently recover the model from the ledger. `pinSessionModel` (`internal/server/handler_session_state.go:666`) only writes when the key is absent.
+`setSessionModelOverride` (`internal/server/handler_session_state.go:716`) writes the `""` sentinel for a clear; deleting the key is avoided so the chat does not silently recover the model from the ledger. `pinSessionModel` (`internal/server/handler_session_state.go:685`) only writes when the key is absent.
 
 ## Caveats
 
-- Per-session override wins over the global default; clearing (`""`) means "follow the current default" (`handler_session_state.go:706`).
+- Per-session override wins over the global default; clearing (`""`) means "follow the current default" (`handler_session_state.go:725`).
 - A remote session's model picks route to its own host (`hostArgs`); new chats on that host start from the host's config (`ModelDialog` `main` case line:528).
 - The `main` pick does NOT auto-promote to the global default; only a draft or no-session pick does (`commands.ts:2031-2036`).
 
