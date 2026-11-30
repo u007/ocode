@@ -94,7 +94,7 @@ describe("buildPrintDocument: mermaid", () => {
   });
 
   it("propagates a diagram that fails to render, so the button shows it", async () => {
-    mermaid.render.mockRejectedValue(new Error("Parse error on line 1"));
+    mermaid.render.mockRejectedValueOnce(new Error("Parse error on line 1"));
 
     await expect(
       buildPrintDocument("mermaid", { origin: "editor", path: "f.mmd", content: "graph" }, "f.mmd"),
