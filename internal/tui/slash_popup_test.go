@@ -8,6 +8,7 @@ import (
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"github.com/u007/ocode/internal/ide"
 	"github.com/u007/ocode/internal/tui/fastviewport"
 )
 
@@ -657,5 +658,184 @@ func TestUniqueFileShortcodeReusesIfSamePath(t *testing.T) {
 	// Should return the same shortcode.
 	if shortcode1 != shortcode2 {
 		t.Fatalf("expected same shortcode for same path, got %q and %q", shortcode1, shortcode2)
+	}
+}
+
+func setInputCursor(m *model, value string, line, col int) {
+	m.input.SetValue(value)
+	for m.input.Line() > line {
+		m.input.CursorUp()
+	}
+	for m.input.Line() < line {
+		m.input.CursorDown()
+	}
+	m.input.SetCursorColumn(col)
+}
+
+func TestActiveAtTokenUsesCursorNotEndOfInput(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		line  int
+		col   int
+		want  string
+		ok    bool
+	}{
+		{"bare @", "@", 0, 1, "", true},
+		{"mid text", "describe @scr more", 0, 13, "scr", true},
+		{"cursor at end misses token", "describe @scr more", 0, 18, "", false},
+		{"email a@b", "mail a@b", 0, 8, "", false},
+		{"non-ascii before @", "café @scr", 0, 9, "scr", true},
+		{"second line", "line one\n@scr", 1, 4, "scr", true},
+		{"earlier @ while later exists", "@one @two", 0, 4, "one", true},
+		{"whitespace before @", "describe\t@scr", 0, 17, "scr", true},
+		{"whitespace after token", "describe @scr ", 0, 14, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := model{input: newTestTextarea()}
+			setInputCursor(&m, tt.value, tt.line, tt.col)
+			token, _, _, ok := activeAtTokenSpan(m)
+			if ok != tt.ok || token != tt.want {
+				t.Fatalf("activeAtTokenSpan(%q, %d:%d) = (%q, %v), want (%q, %v)", tt.value, tt.line, tt.col, token, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestAtFilePopupOpensMidTextAndOnSecondLine(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value string
+		line  int
+		col   int
+	}{
+		{"mid text", "describe @scr more", 0, 13},
+		{"second line", "line one\n@scr", 1, 4},
+		{"non-ascii", "café @scr", 0, 9},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := model{input: newTestTextarea(), fileListCache: []slashSuggestion{{name: "@assets/screen.png"}}}
+			setInputCursor(&m, tt.value, tt.line, tt.col)
+			m, _ = m.updateSlashPopupState()
+			if !m.showSlashPopup || len(m.slashPopupItems) != 1 || m.slashPopupItems[0].name != "@assets/screen.png" {
+				t.Fatalf("expected @ popup with file hit, got show=%v items=%#v", m.showSlashPopup, m.slashPopupItems)
+			}
+		})
+	}
+}
+
+func TestAtFilePopupDoesNotOpenForEmail(t *testing.T) {
+	m := model{input: newTestTextarea(), fileListCache: []slashSuggestion{{name: "@example.com"}}}
+	setInputCursor(&m, "mail a@b", 0, 8)
+	m, _ = m.updateSlashPopupState()
+	if m.showSlashPopup {
+		t.Fatal("expected no @ popup for email-like a@b")
+	}
+}
+
+func TestAtFilePopupEnterKeepsTextAfterTokenAndCursor(t *testing.T) {
+	m := model{
+		input:           newTestTextarea(),
+		showSlashPopup:  true,
+		slashPopupItems: []slashSuggestion{{name: "@assets/screen.png", desc: "image"}},
+	}
+	setInputCursor(&m, "describe @scr more", 0, 13)
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got := derefTestModel(t, updated)
+	want := "describe @assets/screen.png more"
+	if got.input.Value() != want {
+		t.Fatalf("value = %q, want %q", got.input.Value(), want)
+	}
+	if got.input.Line() != 0 || got.input.Column() != len([]rune("describe @assets/screen.png")) {
+		t.Fatalf("cursor = %d:%d, want 0:%d", got.input.Line(), got.input.Column(), len([]rune("describe @assets/screen.png")))
+	}
+}
+
+func TestAtFilePopupEnterOnSecondLineKeepsCursor(t *testing.T) {
+	m := model{
+		input:           newTestTextarea(),
+		showSlashPopup:  true,
+		slashPopupItems: []slashSuggestion{{name: "@assets/screen.png", desc: "image"}},
+	}
+	setInputCursor(&m, "first line\n@scr", 1, 4)
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got := derefTestModel(t, updated)
+	want := "first line\n@assets/screen.png "
+	if got.input.Value() != want {
+		t.Fatalf("value = %q, want %q", got.input.Value(), want)
+	}
+	if got.input.Line() != 1 || got.input.Column() != len([]rune("@assets/screen.png ")) {
+		t.Fatalf("cursor = %d:%d, want 1:%d", got.input.Line(), got.input.Column(), len([]rune("@assets/screen.png ")))
+	}
+}
+
+func TestAtFilePopupEmptyTokenListsOpenEditorsFirst(t *testing.T) {
+	m := model{
+		input:   newTestTextarea(),
+		workDir: "/project",
+		ideOpenEditors: []ide.Editor{
+			{FilePath: "/project/notes.txt", Active: true},
+			{FilePath: "/project/assets/screen.png"},
+			{FilePath: "/other/outside.txt"},
+		},
+		fileListCache: []slashSuggestion{
+			{name: "@assets/screen.png"},
+			{name: "@notes.txt"},
+			{name: "@readme.md"},
+		},
+	}
+	setInputCursor(&m, "describe @", 0, 10)
+	m, _ = m.updateSlashPopupState()
+	want := []string{"@notes.txt", "@assets/screen.png", "@readme.md"}
+	if len(m.slashPopupItems) != len(want) {
+		t.Fatalf("got %d items, want %d: %#v", len(m.slashPopupItems), len(want), m.slashPopupItems)
+	}
+	for i, name := range want {
+		if m.slashPopupItems[i].name != name {
+			t.Errorf("item %d = %q, want %q", i, m.slashPopupItems[i].name, name)
+		}
+	}
+}
+
+func TestAtFilePopupEmptyTokenFallsBackToFileCache(t *testing.T) {
+	m := model{input: newTestTextarea(), fileListCache: []slashSuggestion{{name: "@readme.md"}}}
+	setInputCursor(&m, "@", 0, 1)
+	m, _ = m.updateSlashPopupState()
+	if len(m.slashPopupItems) != 1 || m.slashPopupItems[0].name != "@readme.md" {
+		t.Fatalf("expected file cache fallback, got %#v", m.slashPopupItems)
+	}
+}
+
+func TestAtFilePopupQuerySearchesAllFilesNotOnlyOpenEditors(t *testing.T) {
+	m := model{
+		input:          newTestTextarea(),
+		workDir:        "/project",
+		ideOpenEditors: []ide.Editor{{FilePath: "/project/notes.txt"}},
+		fileListCache:  []slashSuggestion{{name: "@readme.md"}},
+	}
+	setInputCursor(&m, "@readme", 0, 7)
+	m, _ = m.updateSlashPopupState()
+	if len(m.slashPopupItems) != 1 || m.slashPopupItems[0].name != "@readme.md" {
+		t.Fatalf("expected query to search all files, got %#v", m.slashPopupItems)
+	}
+}
+
+func TestAtFilePopupEnterCursorWithWrappedLines(t *testing.T) {
+	m := model{
+		input:           newTestTextarea(),
+		showSlashPopup:  true,
+		slashPopupItems: []slashSuggestion{{name: "@assets/screen.png", desc: "image"}},
+	}
+	m.input.SetWidth(20)
+	setInputCursor(&m, "@scr "+strings.Repeat("x", 40)+"\nsecond", 0, 4)
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got := derefTestModel(t, updated)
+	want := "@assets/screen.png " + strings.Repeat("x", 40) + "\nsecond"
+	if got.input.Value() != want {
+		t.Fatalf("value = %q, want %q", got.input.Value(), want)
+	}
+	if got.input.Line() != 0 || got.input.Column() != len([]rune("@assets/screen.png")) {
+		t.Fatalf("cursor = %d:%d, want 0:%d", got.input.Line(), got.input.Column(), len([]rune("@assets/screen.png")))
 	}
 }

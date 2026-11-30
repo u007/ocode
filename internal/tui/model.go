@@ -17230,7 +17230,9 @@ func (m *model) buildTUIStatusSnapshot() server.TUIStatus {
 		}
 		if m.agent != nil {
 			snap.Mode = strings.ToUpper(string(m.agent.Mode()))
-			if t := m.agent.EffectiveTemperature(); t != nil {
+			// The Claude Code CLI has no temperature flag; reporting one makes
+			// the sidebar show a setting that has no effect.
+			if t := m.agent.EffectiveTemperature(); t != nil && !agent.IsClaudeCodeModel(m.config.Model) {
 				snap.Temperature = *t
 			}
 		}
@@ -17321,7 +17323,15 @@ func (m *model) buildTUIStatusSnapshot() server.TUIStatus {
 	modelName := m.currentModelName()
 	snap.ContextModel = modelName
 	snap.ContextMaxTokens = int(agent.ModelWindow(modelName))
-	if m.lastInputTokens > 0 {
+	if m.agent != nil {
+		if window := m.agent.ContextWindow(); window > 0 {
+			snap.ContextMaxTokens = int(window)
+		}
+		if reported := m.agent.LastInputTokens(); reported > 0 {
+			snap.ContextCurrentTokens = int(reported)
+		}
+	}
+	if snap.ContextCurrentTokens == 0 && m.lastInputTokens > 0 {
 		snap.ContextCurrentTokens = int(m.lastInputTokens)
 	}
 	// Telemetry — mirror the TUI sidebar telemetry (sidebarTelemetry) so the
@@ -22738,7 +22748,7 @@ func (m model) buildSidebarRenderData() sidebarRenderData {
 	}
 	// ── Line 2: temperature + reasoning level ──
 	detailsParts := make([]string, 0, 2)
-	if m.agent != nil {
+	if m.agent != nil && !agent.IsClaudeCodeModel(m.currentModelName()) {
 		if temp := m.agent.EffectiveTemperature(); temp != nil {
 			detailsParts = append(detailsParts, fmt.Sprintf("temp: %g", *temp))
 		}

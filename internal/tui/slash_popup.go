@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/u007/ocode/internal/agent"
 
@@ -294,12 +295,18 @@ func (m model) updateSlashPopupState() (model, tea.Cmd) {
 		m.closeSlashPopup()
 		return m, nil
 	}
-	if token, ok := activeAtToken(value); ok {
+	if token, _, _, ok := activeAtTokenSpan(m); ok {
 		var cmd tea.Cmd
 		if m.fileListCache == nil {
 			cmd = buildFileListCache()
 		}
-		m.slashPopupItems = filterFileCache(m.fileListCache, strings.ToLower(token))
+		if token == "" {
+			items := m.openedFileSuggestions()
+			items = append(items, filterFileCache(m.fileListCache, "")...)
+			m.slashPopupItems = dedupeSlashSuggestions(items)
+		} else {
+			m.slashPopupItems = filterFileCache(m.fileListCache, strings.ToLower(token))
+		}
 		m.showSlashPopup = true
 		m.pushSlashPopupModal()
 		if m.slashPopupIndex >= len(m.slashPopupItems) {
@@ -373,22 +380,75 @@ func filterFileCache(cache []slashSuggestion, query string) []slashSuggestion {
 	return out
 }
 
-func activeAtToken(value string) (string, bool) {
-	idx := strings.LastIndex(value, "@")
-	if idx == -1 {
-		return "", false
+// activeAtTokenSpan returns the @ token ending at the cursor, the byte offset
+// of its @ in the full input, and the cursor's byte offset. The @ must start a
+// line or follow whitespace, so an email like a@b never opens the file popup.
+// All three callers share this one parse; Column() is a rune index.
+func activeAtTokenSpan(m model) (token string, at, cursor int, ok bool) {
+	value := m.input.Value()
+	lines := strings.Split(value, "\n")
+	row := m.input.Line()
+	if row >= len(lines) {
+		return "", 0, 0, false
 	}
-	if idx > 0 {
-		prev := value[idx-1]
-		if prev != ' ' && prev != '\n' && prev != '\t' {
-			return "", false
+	lineRunes := []rune(lines[row])
+	col := m.input.Column()
+	if col > len(lineRunes) {
+		col = len(lineRunes)
+	}
+	start := -1
+	for i := col - 1; i >= 0; i-- {
+		if lineRunes[i] == '@' {
+			start = i
+			break
+		}
+		if unicode.IsSpace(lineRunes[i]) {
+			break
 		}
 	}
-	token := value[idx+1:]
-	if strings.ContainsAny(token, " \n\t") {
-		return "", false
+	if start < 0 || (start > 0 && !unicode.IsSpace(lineRunes[start-1])) {
+		return "", 0, 0, false
 	}
-	return token, true
+	lineStart := 0
+	for i := 0; i < row; i++ {
+		lineStart += len(lines[i]) + 1
+	}
+	return string(lineRunes[start+1 : col]),
+		lineStart + len(string(lineRunes[:start])),
+		lineStart + len(string(lineRunes[:col])),
+		true
+}
+
+// openedFileSuggestions lists the IDE's open tabs, the TUI's opened files,
+// as project-relative @file completions. Tabs outside workDir are dropped.
+func (m model) openedFileSuggestions() []slashSuggestion {
+	out := make([]slashSuggestion, 0, len(m.ideOpenEditors))
+	for _, ed := range m.ideOpenEditors {
+		rel := relPath(ed.FilePath, m.workDir)
+		if filepath.IsAbs(rel) || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		clean := filepath.ToSlash(rel)
+		desc := "file"
+		if agent.IsImageFile(clean) {
+			desc = "image"
+		}
+		out = append(out, slashSuggestion{name: "@" + escapeAtPath(clean), display: "@" + clean, desc: desc})
+	}
+	return out
+}
+
+func dedupeSlashSuggestions(items []slashSuggestion) []slashSuggestion {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]slashSuggestion, 0, len(items))
+	for _, item := range items {
+		if _, dup := seen[item.name]; dup {
+			continue
+		}
+		seen[item.name] = struct{}{}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (m model) slashPopupRowForY(y int) (int, bool) {
@@ -431,13 +491,26 @@ func (m model) inputIsExactSlashCommand() bool {
 func (m *model) acceptPopupSuggestion(selected slashSuggestion) tea.Cmd {
 	m.closeSlashPopup()
 	if strings.HasPrefix(selected.name, "@") {
-		value := m.input.Value()
-		idx := strings.LastIndex(value, "@")
-		if idx == -1 {
-			m.input.SetValue(selected.name + " ")
+		_, at, cursor, ok := activeAtTokenSpan(*m)
+		if !ok {
 			return nil
 		}
-		m.input.SetValue(value[:idx] + selected.name + " ")
+		value := m.input.Value()
+		tail := value[cursor:]
+		insert := selected.name
+		if tail == "" || !unicode.IsSpace([]rune(tail)[0]) {
+			insert += " "
+		}
+		m.input.SetValue(value[:at] + insert + tail)
+		beforeCursor := value[:at] + insert
+		row := strings.Count(beforeCursor, "\n")
+		col := len([]rune(beforeCursor[strings.LastIndex(beforeCursor, "\n")+1:]))
+		// CursorUp moves one visual row, which may be a wrapped segment of
+		// the same logical line, so loop until the real line is reached.
+		for m.input.Line() > row {
+			m.input.CursorUp()
+		}
+		m.input.SetCursorColumn(col)
 		return nil
 	}
 	m.input.SetValue(selected.name + " ")
@@ -469,7 +542,7 @@ func (m model) renderSlashPopup() string {
 	var body strings.Builder
 
 	// Show the active @query so the user can see what they're filtering by.
-	if token, ok := activeAtToken(m.input.Value()); ok {
+	if token, _, _, ok := activeAtTokenSpan(m); ok {
 		query := token
 		if query == "" {
 			query = "…"
