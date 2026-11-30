@@ -887,6 +887,108 @@ cat > /dev/null
 	}
 }
 
+// TestChatClaudeCodeParksOnWakeSignal covers the park branch reached when a
+// message is queued AFTER the result, while the CLI already waits on a
+// background task. The result handler sees no pending message; only the wake
+// signal can hand the call back to Step.
+func TestChatClaudeCodeParksOnWakeSignal(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	stdinFile := filepath.Join(t.TempDir(), "stdin")
+	t.Setenv("FAKE_CLAUDE_STDIN", stdinFile)
+	path := fakeClaude(t, `IFS= read -r first
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
+printf '%s\n' '{"type":"result","result":"started","is_error":false}'
+IFS= read -r second
+printf '%s\n' "$second" > "$FAKE_CLAUDE_STDIN"
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"42"}]}}'
+printf '%s\n' '{"type":"result","result":"42","is_error":false}'
+printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"b5l","status":"completed","summary":"done"}'
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"result","result":"done","is_error":false}'
+cat > /dev/null
+`)
+	var pending atomic.Bool
+	// First pending check is the result handler's; it must see false so the
+	// park can only happen through the wake select branch.
+	resultChecked := make(chan struct{}, 1)
+	var firstCheck atomic.Bool
+	signal := make(chan struct{}, 1)
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+		ClaudeCodeInjectionPending: func() bool {
+			if !firstCheck.Swap(true) {
+				resultChecked <- struct{}{}
+				return false
+			}
+			return pending.Load()
+		},
+		ClaudeCodeInjectionSignal: signal,
+	}
+	t.Cleanup(c.closeParkedClaudeCodeRun)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	type callResult struct {
+		msg *Message
+		err error
+	}
+	firstCh := make(chan callResult, 1)
+	crashguard.Go(func() {
+		msg, err := c.chatClaudeCode(ctx, []Message{{Role: "user", Content: "start the sleep"}}, nil)
+		firstCh <- callResult{msg: msg, err: err}
+	})
+
+	select {
+	case <-resultChecked:
+	case <-ctx.Done():
+		t.Fatal("result handler did not check for a queued message")
+	}
+	pending.Store(true)
+	signal <- struct{}{}
+
+	select {
+	case got := <-firstCh:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.msg.Content != "started" {
+			t.Fatalf("first call content = %q, want \"started\"", got.msg.Content)
+		}
+	case <-ctx.Done():
+		t.Fatal("wake signal did not park the waiting run")
+	}
+	if !c.hasParkedClaudeCodeRun() {
+		t.Fatal("first call did not park its run after the wake signal")
+	}
+
+	pending.Store(false)
+	second, err := c.chatClaudeCode(ctx, []Message{
+		{Role: "user", Content: "start the sleep"},
+		{Role: "assistant", Content: "started"},
+		{Role: "user", Content: "what is 6*7"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readStdinUserLine(t, stdinFile).Message.Content; got != "what is 6*7" {
+		t.Fatalf("CLI received %q on stdin, want the queued message", got)
+	}
+	if second.Content != "42\n\ndone" {
+		t.Fatalf("second call content = %q, want \"42\" then \"done\"", second.Content)
+	}
+	if c.hasParkedClaudeCodeRun() {
+		t.Fatal("run is still parked after the background task finished")
+	}
+}
+
 func TestInjectionQueueSignalChan(t *testing.T) {
 	var q injectionQueue
 	// A push before anyone asked for the signal creates none.

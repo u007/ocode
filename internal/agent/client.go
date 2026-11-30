@@ -329,10 +329,13 @@ type GenericClient struct {
 	// this client is backed by the "claude-code" provider. Empty on the first
 	// turn; chatClaudeCode populates it from the stream-json init event.
 	// Guarded by sessionMu.
-	claudeSessionID    string
-	sessionMu          sync.RWMutex
-	opencodeFallbackMu sync.Mutex
-	opencodeFallback   func() string
+	claudeSessionID string
+	// claudeRewindPending marks that a committed rewind must start a fresh CLI
+	// conversation and seed it with the kept prefix. Guarded by sessionMu.
+	claudeRewindPending bool
+	sessionMu           sync.RWMutex
+	opencodeFallbackMu  sync.Mutex
+	opencodeFallback    func() string
 }
 
 // emitDebug appends a debug-log entry tagged with the owning agent's

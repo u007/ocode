@@ -4014,6 +4014,47 @@ func (a *Agent) SetClaudeCodeSessionID(id string) {
 	}
 }
 
+// ResetClaudeCodeConversation drops the CLI session so the next turn starts a
+// fresh conversation seeded with the kept transcript. It returns whether this
+// agent is on the Claude Code path. Callers persist the rewind marker so a
+// restart before the next send still starts fresh.
+func (a *Agent) ResetClaudeCodeConversation() bool {
+	if a == nil {
+		return false
+	}
+	gc, ok := a.client.(*GenericClient)
+	if !ok || gc.Provider != "claude-code" {
+		return false
+	}
+	// A parked run would keep the abandoned CLI conversation alive and take the
+	// next message in place of a fresh session.
+	gc.closeParkedClaudeCodeRun()
+	gc.setClaudeSessionID("")
+	gc.setClaudeRewindPending(true)
+	return true
+}
+
+// SetClaudeCodeRewindPending reinstates the persisted rewind marker on load.
+func (a *Agent) SetClaudeCodeRewindPending(pending bool) {
+	if a == nil {
+		return
+	}
+	if gc, ok := a.client.(*GenericClient); ok {
+		gc.setClaudeRewindPending(pending)
+	}
+}
+
+// ClaudeCodeRewindPending reports whether a rewind awaits its next turn.
+func (a *Agent) ClaudeCodeRewindPending() bool {
+	if a == nil {
+		return false
+	}
+	if gc, ok := a.client.(*GenericClient); ok {
+		return gc.claudeRewindPendingPeek()
+	}
+	return false
+}
+
 // SetWorkDir sets the working directory override for the environment prompt.
 // When set, this directory is used instead of os.Getwd() in the <env> block.
 func (a *Agent) SetWorkDir(dir string) {

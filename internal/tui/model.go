@@ -17150,6 +17150,15 @@ func (m *model) broadcastRC(event string, data interface{}) {
 // normal rc path (and echoes it as `user_message`), so broadcasting the row
 // here too would double it in the browser, which has no user_seq to dedupe on.
 func (m *model) commitRCRequestRewind(req server.RCRequest) (int, error) {
+	// Persist the fresh-start marker before the durable truncation: a metadata
+	// failure must abort with the transcript intact (the server's
+	// commitPendingRewindTurn does the same).
+	if err := session.UpdateMetadataForDir(m.workDir, m.sessionID, func(md map[string]any) {
+		delete(md, agent.ClaudeCodeSessionMetadataKey)
+		md[agent.ClaudeCodeRewindMetadataKey] = true
+	}); err != nil {
+		return 0, fmt.Errorf("tui: mark Claude Code rewind for %s: %w", m.sessionID, err)
+	}
 	result, err := session.CommitPendingRewindForDir(m.workDir, m.sessionID, req.RewindToken, req.Content)
 	if err != nil {
 		return 0, err
@@ -17177,6 +17186,12 @@ func (m *model) commitRCRequestRewind(req server.RCRequest) (int, error) {
 	kept := append([]agent.Message(nil), result.KeptPrefix...)
 	if m.rcBridge != nil {
 		m.rcBridge.SetMessages(kept)
+	}
+	// Claude Code owns its own history under a persisted CLI session id. Clear
+	// it here so the turn after a rewind starts fresh with the kept prefix,
+	// instead of resuming the abandoned conversation inside the CLI.
+	if m.agent != nil {
+		m.agent.ResetClaudeCodeConversation()
 	}
 	m.broadcastRC("messages", kept)
 	return result.Rewind.CommittedUserSeq, nil
@@ -22356,6 +22371,7 @@ var sessionOwnedMetadataKeys = map[string]bool{
 	"completion_tokens":                true,
 	"total_tokens":                     true,
 	agent.ClaudeCodeSessionMetadataKey: true,
+	agent.ClaudeCodeRewindMetadataKey:  true,
 }
 
 // sessionBaseFromLoaded copies a loaded session's metadata without the keys
@@ -22392,6 +22408,8 @@ func (m model) sessionSidebarMetadata() map[string]any {
 		}
 		if id := m.agent.ClaudeCodeSessionID(); id != "" {
 			meta[agent.ClaudeCodeSessionMetadataKey] = id
+		} else if m.agent.ClaudeCodeRewindPending() {
+			meta[agent.ClaudeCodeRewindMetadataKey] = true
 		}
 	}
 	return meta
@@ -22416,6 +22434,8 @@ func (m *model) restoreSessionMetadata(meta map[string]any) {
 	if m.agent != nil {
 		id, _ := meta[agent.ClaudeCodeSessionMetadataKey].(string)
 		m.agent.SetClaudeCodeSessionID(id)
+		pending, _ := meta[agent.ClaudeCodeRewindMetadataKey].(bool)
+		m.agent.SetClaudeCodeRewindPending(pending)
 	}
 }
 

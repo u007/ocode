@@ -23,6 +23,12 @@ import (
 // loses the conversation inside Claude Code.
 const ClaudeCodeSessionMetadataKey = "claude_code_session_id"
 
+// ClaudeCodeRewindMetadataKey marks a committed rewind whose next turn must
+// start a fresh CLI conversation. It is set with the transcript shrink and
+// cleared when the new CLI session id is captured, so a restart between the
+// two still starts fresh instead of resuming the abandoned session.
+const ClaudeCodeRewindMetadataKey = "claude_code_rewind_pending"
+
 // ClaudeCodeModelAliases are the model aliases the installed CLI accepts.
 // Shared by the TUI advisor section and the main-model picker so the two lists
 // cannot drift.
@@ -73,6 +79,9 @@ func ClaudeCodeMainModelIDs() []string {
 type ClaudeCodeSessionStore struct {
 	Load func(projectRoot, sessionID string) (string, error)
 	Save func(projectRoot, sessionID, claudeSessionID string) error
+	// RewindPending reports whether a committed rewind awaits its next turn.
+	// A nil function means no persisted rewind marker.
+	RewindPending func(projectRoot, sessionID string) (bool, error)
 }
 
 var claudeCodeSessionStore atomic.Pointer[ClaudeCodeSessionStore]
@@ -112,11 +121,13 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	// synthetic tail block ([ocode:todo], [ocode:discovery], ...) cannot be
 	// mistaken for the human prompt.
 	var userParts []string
+	lastUserStart := len(messages)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "assistant" {
 			break
 		}
 		if messages[i].Role == "user" && strings.TrimSpace(messages[i].Content) != "" {
+			lastUserStart = i
 			userParts = append([]string{messages[i].Content}, userParts...)
 		}
 	}
@@ -137,9 +148,27 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	if run != nil {
 		run.turn.setMessages(messages)
 	} else {
-		c.hydrateClaudeSessionID()
-		if c.claudeSessionIDValue() == "" && hasPriorClaudeConversation(messages) {
+		// Resolve the rewind marker BEFORE hydrating the stored id: a failed
+		// metadata write at rewind time leaves the old id persisted, and
+		// hydrating it first would clear the marker and resume the conversation
+		// the rewind truncated away.
+		rewind := c.takeClaudeRewindPending()
+		if !rewind && c.claudeSessionIDValue() == "" {
+			rewind = c.hydrateClaudeRewindPending()
+		}
+		if rewind {
+			c.setClaudeSessionID("")
+		} else {
+			c.hydrateClaudeSessionID()
+		}
+		// A committed rewind intentionally drops CLI history: start fresh and
+		// replay the kept turns. Without the marker a missing id with earlier
+		// turns stays a hard error, so history is never lost silently.
+		if c.claudeSessionIDValue() == "" && hasPriorClaudeConversation(messages) && !rewind {
 			return nil, fmt.Errorf("claude-code: the stored Claude session id is missing, so earlier turns cannot be resumed; start a new chat")
+		}
+		if rewind && lastUserStart > 0 {
+			lastUser = claudeCodeRewindContext(messages[:lastUserStart]) + "\n\n" + lastUser
 		}
 		run, err = c.startClaudeCodeRun(claudeMode, messages)
 		if err != nil {
@@ -931,6 +960,40 @@ func claudeCodePermissionMode(mode PermissionMode) (string, error) {
 	}
 }
 
+// claudeCodeRewindContext renders kept ocode turns as text for the first prompt
+// of a fresh CLI session after a rewind. Claude Code owns its own history and
+// the CLI has no resume-at-message flag, so a new session otherwise starts blind.
+// shortcut: tool calls and non-text blocks are dropped; upgrade to a native
+// resume-at-uuid cut if the CLI exposes one.
+func claudeCodeRewindContext(messages []Message) string {
+	var b strings.Builder
+	b.WriteString("[ocode:rewind-context] Kept turns before the restored message; context only, do not re-run them.\n")
+	for _, m := range messages {
+		var label string
+		switch m.Role {
+		case "user":
+			if !isHumanPromptMessage(m) {
+				continue
+			}
+			label = "User"
+		case "assistant":
+			label = "Assistant"
+		default:
+			continue
+		}
+		text := strings.TrimSpace(m.Content)
+		if text == "" {
+			continue
+		}
+		b.WriteString(label)
+		b.WriteString(": ")
+		b.WriteString(text)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("[/ocode:rewind-context]")
+	return b.String()
+}
+
 // hasPriorClaudeConversation reports whether earlier turns exist. Synthetic
 // user-role tail blocks ([ocode:todo], [ocode:discovery], ...) are not human
 // turns: counting them made a brand-new chat look like a resumed one.
@@ -994,6 +1057,48 @@ func (c *GenericClient) setClaudeSessionID(id string) {
 	c.sessionMu.Unlock()
 }
 
+// takeClaudeRewindPending consumes the in-memory rewind marker.
+func (c *GenericClient) takeClaudeRewindPending() bool {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	pending := c.claudeRewindPending
+	c.claudeRewindPending = false
+	return pending
+}
+
+func (c *GenericClient) setClaudeRewindPending(pending bool) {
+	c.sessionMu.Lock()
+	c.claudeRewindPending = pending
+	c.sessionMu.Unlock()
+}
+
+// claudeRewindPendingPeek reports the marker without consuming it.
+func (c *GenericClient) claudeRewindPendingPeek() bool {
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
+	return c.claudeRewindPending
+}
+
+// hydrateClaudeRewindPending reads the persisted marker. It is consulted only
+// when no live marker exists, so a restart between rewind commit and the next
+// send still starts a fresh CLI conversation.
+func (c *GenericClient) hydrateClaudeRewindPending() bool {
+	store := currentClaudeCodeSessionStore()
+	if store == nil || store.RewindPending == nil {
+		return false
+	}
+	sessionID := c.claudeConversationID()
+	if sessionID == "" || c.WorkDir == "" {
+		return false
+	}
+	pending, err := store.RewindPending(c.WorkDir, sessionID)
+	if err != nil {
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("load rewind marker for %s: %v", sessionID, err))
+		return false
+	}
+	return pending
+}
+
 func (c *GenericClient) hydrateClaudeSessionID() {
 	if c.claudeSessionIDValue() != "" {
 		return
@@ -1021,6 +1126,8 @@ func (c *GenericClient) persistClaudeSessionID(id string) {
 		return
 	}
 	c.setClaudeSessionID(id)
+	// A captured id proves the fresh session started: the rewind is consumed.
+	c.setClaudeRewindPending(false)
 	store := currentClaudeCodeSessionStore()
 	if store == nil || store.Save == nil {
 		return

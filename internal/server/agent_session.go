@@ -2339,6 +2339,21 @@ func (h *Handler) dispatchTurnWithRewind(id, model, content string, opts turnOpt
 // while executeTurnJob owns the session turn lock. The ordinary append path
 // must not run for this job: the replacement user row is already in the store.
 func (h *Handler) commitPendingRewindTurn(id string, entry *sessionEntry, job *turnJob) bool {
+	// Persist the fresh-start marker BEFORE the durable truncation: a metadata
+	// failure must abort with the transcript intact. The reverse order leaves
+	// the old CLI session id on disk after the shrink, so the next turn resumes
+	// the conversation the rewind just removed. If the truncation then fails,
+	// the transcript is unchanged and the next turn replays it: nothing lost.
+	if err := session.UpdateMetadataForDir(entry.ProjectRoot, id, func(md map[string]any) {
+		delete(md, agent.ClaudeCodeSessionMetadataKey)
+		md[agent.ClaudeCodeRewindMetadataKey] = true
+	}); err != nil {
+		log.Printf("serve error: mark Claude Code rewind for %s: %v", id, err)
+		job.err = err
+		close(job.persistAck)
+		return false
+	}
+
 	result, err := commitPendingRewindForDir(entry.ProjectRoot, id, job.rewindToken, job.content)
 	if err != nil {
 		if errors.Is(err, session.ErrPendingRewindAlreadyCommitted) {
@@ -2369,6 +2384,9 @@ func (h *Handler) commitPendingRewindTurn(id string, entry *sessionEntry, job *t
 		as.mu.Lock()
 		as.messages = append([]agent.Message(nil), result.KeptPrefix...)
 		as.mu.Unlock()
+		// Kill a parked CLI run and clear its session id; otherwise Claude Code
+		// resumes the abandoned history and the rewind has no effect on the LLM.
+		as.agent.ResetClaudeCodeConversation()
 	}
 	h.sessions.ReplacePending(id, []string{job.content})
 
@@ -3083,6 +3101,7 @@ func (h *Handler) persistClaudeCodeSessionID(sessionID string) {
 	}
 	if err := session.UpdateMetadataForDir(e.ProjectRoot, sessionID, func(md map[string]any) {
 		md[agent.ClaudeCodeSessionMetadataKey] = id
+		delete(md, agent.ClaudeCodeRewindMetadataKey)
 	}); err != nil {
 		log.Printf("serve: persist Claude Code session id for %s: %v", sessionID, err)
 	}
