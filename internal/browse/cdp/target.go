@@ -196,10 +196,6 @@ type Target struct {
 	proxyUser string
 	proxyPass string
 
-	// request timing for Network telemetry
-	reqStart map[string]time.Time
-	reqMu    sync.Mutex
-
 	// pending requests for correlation: requestID → in-flight details
 	pendingReqs map[string]*pendingReq
 	pendingMu   sync.Mutex
@@ -281,16 +277,28 @@ type pendingReq struct {
 	ResponseHeaders map[string]string
 	ContentType     string
 	Blocked         string
-	// Finished is set by loadingFinished. A terminal event can be handled
-	// before responseReceived (the two are separate goroutines), so the row is
-	// emitted only once both are known, whichever arrives first.
-	// Sent and Responded join with Finished: any of the three events can be
-	// processed first, so no single handler can emit a complete row alone.
+	// Finished is set by loadingFinished or loadingFailed. Events run on
+	// separate goroutines, so the row is emitted once Sent, Finished and
+	// Responded (or Failed) are all known, whichever arrived first.
 	Sent      bool
 	Responded bool
 	Finished  bool
-	Size      int64
-	finishAt  time.Time
+	Failed    bool
+	// FailBlocked is the block reason from loadingFailed.
+	FailBlocked string
+	Size        int64
+	// startTS and finishTS are CDP MonotonicTime seconds, for DurationMs.
+	startTS  float64
+	finishTS float64
+}
+
+// durationMs is the CDP-timed duration in ms, or 0 when a timestamp is
+// missing or out of order. The caller holds pendingMu.
+func (pr *pendingReq) durationMs() int64 {
+	if pr.startTS <= 0 || pr.finishTS <= 0 || pr.finishTS < pr.startTS {
+		return 0
+	}
+	return int64((pr.finishTS - pr.startTS) * 1000)
 }
 
 // pendingForLocked returns the tracked request for id, creating a placeholder
@@ -336,11 +344,11 @@ func (t *Target) recentlyEmittedLocked(requestID string) bool {
 	return ok
 }
 
-// takeIfReadyLocked deletes and returns the request when all three events are
-// known. Deleting under the same lock that decides to emit prevents two
-// handlers from emitting the same row.
+// takeIfReadyLocked deletes and returns the request once it is sent, finished,
+// and has a response or a failure. Deleting under the same lock that decides to
+// emit prevents two handlers from emitting the same row.
 func (t *Target) takeIfReadyLocked(requestID string, pr *pendingReq) bool {
-	if !pr.Sent || !pr.Responded || !pr.Finished || t.pendingReqs[requestID] != pr {
+	if !pr.Sent || !pr.Finished || !(pr.Responded || pr.Failed) || t.pendingReqs[requestID] != pr {
 		return false
 	}
 	delete(t.pendingReqs, requestID)
@@ -542,7 +550,6 @@ func (t *Target) startHandlers() error {
 	t.titleStop = stop
 	t.mu.Unlock()
 	go t.watchTitle(stop, titlePollInterval)
-	t.reqStart = make(map[string]time.Time)
 	t.networkJoinWait = networkResponseJoinWait
 	t.pendingReqs = make(map[string]*pendingReq)
 	t.completedReqs = make(map[string]*completedReq)
@@ -694,7 +701,8 @@ func (t *Target) handleResponseReceived(ch <-chan json.RawMessage) {
 }
 
 // onResponseReceived stores the response on the tracked request, creating a
-// placeholder if the response was processed before requestWillBeSent.
+// placeholder if the response was processed before requestWillBeSent. The
+// recording and main-frame nav run even for an already emitted id.
 func (t *Target) onResponseReceived(raw json.RawMessage) {
 	var ev struct {
 		RequestID string `json:"requestId"`
@@ -707,12 +715,6 @@ func (t *Target) onResponseReceived(raw json.RawMessage) {
 		} `json:"response"`
 	}
 	_ = json.Unmarshal(raw, &ev)
-	t.pendingMu.Lock()
-	late := t.recentlyEmittedLocked(ev.RequestID)
-	t.pendingMu.Unlock()
-	if late {
-		return
-	}
 	t.recordResponseReceived(raw)
 	t.mu.Lock()
 	mainID := t.mainFrameID
@@ -733,6 +735,10 @@ func (t *Target) onResponseReceived(raw json.RawMessage) {
 		}
 	}
 	t.pendingMu.Lock()
+	if t.recentlyEmittedLocked(ev.RequestID) {
+		t.pendingMu.Unlock()
+		return
+	}
 	pr := t.pendingForLocked(ev.RequestID)
 	pr.ResponseStatus = ev.Response.Status
 	pr.ResponseHeaders = redactHeaders(ev.Response.Headers)
@@ -745,30 +751,25 @@ func (t *Target) onResponseReceived(raw json.RawMessage) {
 	}
 	pr.Responded = true
 	ready := t.takeIfReadyLocked(ev.RequestID, pr)
-	finishAt, size := pr.finishAt, pr.Size
+	durMs := pr.durationMs()
 	t.pendingMu.Unlock()
 	if ready {
-		t.emitNetworkRow(ev.RequestID, pr, size, finishAt)
+		t.emitNetworkRow(ev.RequestID, pr, durMs)
 	}
 }
 
-func (t *Target) handleLoadingFailed(ch <-chan json.RawMessage) {
-	for raw := range ch {
-		t.onLoadingFailed(raw)
-	}
-}
-
-// onLoadingFailed emits a failed request once and marks the id as emitted, so
-// a request or response event processed later cannot leave an orphan row.
+// onLoadingFailed joins the failure like loadingFinished, so the row waits for
+// requestWillBeSent and a late response cannot leave an orphan.
 func (t *Target) onLoadingFailed(raw json.RawMessage) {
 	t.recordLoadingFailed(raw)
 	var ev struct {
-		RequestID     string `json:"requestId"`
-		Type          string `json:"type"`
-		FrameID       string `json:"frameId"`
-		ErrorText     string `json:"errorText"`
-		BlockedReason string `json:"blockedReason"`
-		Canceled      bool   `json:"canceled"`
+		RequestID     string  `json:"requestId"`
+		Timestamp     float64 `json:"timestamp"`
+		Type          string  `json:"type"`
+		FrameID       string  `json:"frameId"`
+		ErrorText     string  `json:"errorText"`
+		BlockedReason string  `json:"blockedReason"`
+		Canceled      bool    `json:"canceled"`
 	}
 	_ = json.Unmarshal(raw, &ev)
 	t.mu.Lock()
@@ -800,31 +801,24 @@ func (t *Target) onLoadingFailed(raw json.RawMessage) {
 	}
 	pr := t.pendingForLocked(ev.RequestID)
 	pr.Finished = true
-	pr.finishAt = time.Now()
-	delete(t.pendingReqs, ev.RequestID)
-	t.markEmittedLocked(ev.RequestID, time.Now())
+	pr.Failed = true
+	pr.FailBlocked = blocked
+	pr.finishTS = ev.Timestamp
+	ready := t.takeIfReadyLocked(ev.RequestID, pr)
+	durMs := pr.durationMs()
 	t.pendingMu.Unlock()
-	t.reqMu.Lock()
-	start := t.reqStart[ev.RequestID]
-	delete(t.reqStart, ev.RequestID)
-	t.reqMu.Unlock()
-	var dur int64
-	if !start.IsZero() {
-		dur = time.Since(start).Milliseconds()
+	if ready {
+		t.emitNetworkRow(ev.RequestID, pr, durMs)
+		return
 	}
-	t.mu.Lock()
-	sink := t.sink
-	t.mu.Unlock()
-	if sink != nil {
-		ne := NetworkEvent{Status: 0, TS: time.Now().UnixMilli(), Blocked: blocked}
-		if pr != nil {
-			ne.RequestID = ev.RequestID
-			ne.Method = pr.Method
-			ne.URL = pr.URL
-			ne.DurationMs = dur
-			ne.RequestHeaders = pr.RequestHeaders
-		}
-		sink.Network(ne)
+	time.AfterFunc(t.networkJoinWait, func() {
+		t.emitPendingWithoutResponse(ev.RequestID, pr)
+	})
+}
+
+func (t *Target) handleLoadingFailed(ch <-chan json.RawMessage) {
+	for raw := range ch {
+		t.onLoadingFailed(raw)
 	}
 }
 
@@ -834,13 +828,14 @@ func (t *Target) handleRequestWillBeSent(ch <-chan json.RawMessage) {
 	}
 }
 
-// onRequestWillBeSent merges request details into a placeholder left by an
-// earlier terminal or response event. A second request with the same id is a
-// redirect: replace the entry, since the earlier hop's flags belong to it.
+// onRequestWillBeSent merges request details into the entry for the id. A
+// redirect reuses the id, so the merge also covers an entry whose final-hop
+// response and finish already arrived.
 func (t *Target) onRequestWillBeSent(raw json.RawMessage) {
 	t.recordRequestWillBeSent(raw)
 	var ev struct {
-		RequestID string `json:"requestId"`
+		RequestID string  `json:"requestId"`
+		Timestamp float64 `json:"timestamp"`
 		Request   struct {
 			URL      string            `json:"url"`
 			Method   string            `json:"method"`
@@ -849,37 +844,29 @@ func (t *Target) onRequestWillBeSent(raw json.RawMessage) {
 		} `json:"request"`
 	}
 	_ = json.Unmarshal(raw, &ev)
-	t.pendingMu.Lock()
-	late := t.recentlyEmittedLocked(ev.RequestID)
-	t.pendingMu.Unlock()
-	if late {
-		return
-	}
 	now := time.Now()
-	t.reqMu.Lock()
-	t.reqStart[ev.RequestID] = now
-	t.reqMu.Unlock()
 	postData := ev.Request.PostData
 	if len(postData) > maxPostDataLen {
 		postData = postData[:maxPostDataLen] + "…"
 	}
 	t.pendingMu.Lock()
-	pr := t.pendingReqs[ev.RequestID]
-	if pr == nil || pr.Sent {
-		pr = &pendingReq{StartTime: now}
-		t.pendingReqs[ev.RequestID] = pr
+	if t.recentlyEmittedLocked(ev.RequestID) {
+		t.pendingMu.Unlock()
+		return
 	}
+	pr := t.pendingForLocked(ev.RequestID)
 	pr.Method = ev.Request.Method
 	pr.URL = ev.Request.URL
 	pr.RequestHeaders = redactHeaders(ev.Request.Headers)
 	pr.PostData = postData
 	pr.StartTime = now
+	pr.startTS = ev.Timestamp
 	pr.Sent = true
 	ready := t.takeIfReadyLocked(ev.RequestID, pr)
-	finishAt, size := pr.finishAt, pr.Size
+	durMs := pr.durationMs()
 	t.pendingMu.Unlock()
 	if ready {
-		t.emitNetworkRow(ev.RequestID, pr, size, finishAt)
+		t.emitNetworkRow(ev.RequestID, pr, durMs)
 	}
 }
 
@@ -907,13 +894,13 @@ func (t *Target) onLoadingFinished(raw json.RawMessage) {
 	}
 	pr := t.pendingForLocked(ev.RequestID)
 	pr.Finished = true
-	pr.finishAt = time.Now()
+	pr.finishTS = ev.Timestamp
 	pr.Size = ev.EncodedDataLength
 	ready := t.takeIfReadyLocked(ev.RequestID, pr)
-	finishAt := pr.finishAt
+	durMs := pr.durationMs()
 	t.pendingMu.Unlock()
 	if ready {
-		t.emitNetworkRow(ev.RequestID, pr, ev.EncodedDataLength, finishAt)
+		t.emitNetworkRow(ev.RequestID, pr, durMs)
 		return
 	}
 	time.AfterFunc(t.networkJoinWait, func() {
@@ -928,9 +915,9 @@ func (t *Target) onLoadingFinished(raw json.RawMessage) {
 // status 0; upgrade to a per-request wait when CDP event order is guaranteed.
 var networkResponseJoinWait = 100 * time.Millisecond
 
-// emitPendingWithoutResponse emits a finished row whose response event was
-// lost. The source pointer guards against a redirect reusing the request id:
-// a new requestWillBeSent replaces the entry, so this callback is a no-op then.
+// emitPendingWithoutResponse is the bounded fallback for a finished request
+// whose response event was lost. The pointer check stops it from acting on an
+// entry that was already emitted and recreated under the same id.
 func (t *Target) emitPendingWithoutResponse(requestID string, pr *pendingReq) {
 	t.pendingMu.Lock()
 	current, ok := t.pendingReqs[requestID]
@@ -940,40 +927,34 @@ func (t *Target) emitPendingWithoutResponse(requestID string, pr *pendingReq) {
 	}
 	delete(t.pendingReqs, requestID)
 	t.markEmittedLocked(requestID, time.Now())
-	finishAt, size := pr.finishAt, pr.Size
+	durMs := pr.durationMs()
 	t.pendingMu.Unlock()
-	t.emitNetworkRow(requestID, pr, size, finishAt)
+	t.emitNetworkRow(requestID, pr, durMs)
 }
 
-// emitNetworkRow sends one completed-request row and records it for on-demand
-// body lookup. Duration is measured to the terminal event, not to whichever
-// handler happened to emit last.
-func (t *Target) emitNetworkRow(requestID string, pr *pendingReq, size int64, finishAt time.Time) {
-	t.reqMu.Lock()
-	start := t.reqStart[requestID]
-	delete(t.reqStart, requestID)
-	t.reqMu.Unlock()
-	var dur int64
-	if !start.IsZero() && !finishAt.IsZero() {
-		dur = finishAt.Sub(start).Milliseconds()
-	}
+// emitNetworkRow sends one completed-request row. A failed request keeps the
+// failed shape (status 0, no response fields) and is not kept for body lookup.
+func (t *Target) emitNetworkRow(requestID string, pr *pendingReq, durMs int64) {
 	t.mu.Lock()
 	sink := t.sink
 	t.mu.Unlock()
 	if sink == nil {
 		return
 	}
-	ne := NetworkEvent{TS: time.Now().UnixMilli(), Size: size}
-	if pr == nil {
-		ne.RequestID = requestID
+	ne := NetworkEvent{
+		RequestID:      requestID,
+		TS:             time.Now().UnixMilli(),
+		Method:         pr.Method,
+		URL:            pr.URL,
+		DurationMs:     durMs,
+		RequestHeaders: pr.RequestHeaders,
+	}
+	if pr.Failed {
+		ne.Blocked = pr.FailBlocked
 		sink.Network(ne)
 		return
 	}
-	ne.RequestID = requestID
-	ne.Method = pr.Method
-	ne.URL = pr.URL
-	ne.DurationMs = dur
-	ne.RequestHeaders = pr.RequestHeaders
+	ne.Size = pr.Size
 	ne.Status = pr.ResponseStatus
 	ne.ResponseHeaders = pr.ResponseHeaders
 	ne.ContentType = pr.ContentType
@@ -988,7 +969,7 @@ func (t *Target) emitNetworkRow(requestID string, pr *pendingReq, size int64, fi
 		ResponseStatus:  pr.ResponseStatus,
 		ResponseHeaders: pr.ResponseHeaders,
 		ContentType:     pr.ContentType,
-		Size:            size,
+		Size:            pr.Size,
 	}
 	if len(t.completedReqs) > maxCompletedReqs {
 		for id := range t.completedReqs {
