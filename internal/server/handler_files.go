@@ -679,6 +679,20 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 				return filepath.SkipAll
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			f.Close()
+			// bufio.Scanner cannot resume, so an over-long line (a minified
+			// bundle at the 1 MiB cap) or a read error ends this file's scan and
+			// the rest of it goes unsearched. Skip the file and keep walking,
+			// like the open/seek paths above: aborting would cut off the whole
+			// project search, and neither caller reports a scan error.
+			if errors.Is(err, bufio.ErrTooLong) {
+				slog.Debug("file search: skipping rest of file after over-long line", "file", rel)
+			} else {
+				slog.Warn("file search: skipping file after read error", "file", rel, "err", err)
+			}
+			return nil
+		}
 		f.Close()
 		return nil
 	})

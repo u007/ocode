@@ -289,6 +289,9 @@ func TestHandleDBQueryRejectsAttachEscape(t *testing.T) {
 		}
 		got = append(got, v)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate victim rows: %v", err)
+	}
 	if len(got) != 1 || got[0] != "MY PRIVATE SESSION TITLE" {
 		t.Fatalf("out-of-root file was read from or written to: %#v", got)
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,10 @@ func mcpAppFakeServe(in io.Reader, out io.Writer) {
 		default:
 			mcpAppFakeWriteError(out, req.ID, -32601, "Method not found")
 		}
+	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "mcp app: read fake client requests:", err)
+		os.Exit(3)
 	}
 }
 

@@ -435,6 +435,9 @@ func TestReadHistoryGenLegacyFileNoSchemaUpgrade(t *testing.T) {
 			hasCol = true
 		}
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate pragma rows: %v", err)
+	}
 	rows.Close()
 	if hasCol {
 		t.Fatal("readHistoryGen must not add history_gen on the read path")

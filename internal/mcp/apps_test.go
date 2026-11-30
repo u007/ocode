@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -112,6 +113,10 @@ func serveFakeMCP(in io.Reader, out io.Writer, mode, logPath string) {
 		default:
 			writeError(out, req.ID, -32601, "Method not found")
 		}
+	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "mcp: read fake client requests:", err)
+		os.Exit(3)
 	}
 }
 
