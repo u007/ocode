@@ -100,6 +100,31 @@ int ocode_printWindow(void *nativeWindow) {
 	return status;
 }
 
+// ocode_enableWebInspector makes View → Open Developer Tools (and the tray's
+// Open DevTools) work. Wails v3.1.0 only sets webView.inspectable on macOS 13.3+,
+// but WebKit's private _inspector show is a silent no-op until the
+// developerExtrasEnabled preference is also on (verified on macOS 27.2).
+// Runs async on the main thread, so it is safe from any goroutine.
+void ocode_enableWebInspector(void *nativeWindow) {
+	NSWindow *window = (NSWindow *)nativeWindow;
+	// The block runs later on the main thread; keep the window alive until it has run.
+	[window retain];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		WKWebView *webView = ocode_findWebView(window.contentView, nil);
+		if (webView == nil) {
+			NSLog(@"[ocode] enable web inspector: window has no visible WKWebView");
+			[window release];
+			return;
+		}
+		@try {
+			[webView.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+		} @catch (NSException *exception) {
+			NSLog(@"[ocode] enable web inspector failed: %@", exception.reason);
+		}
+		[window release];
+	});
+}
+
 // WebKit asks "localhost would like to use your microphone" per origin before
 // macOS shows its own system prompt, so dictation prompted twice. Wails v3.1.0
 // implements requestMediaCapturePermissionForOrigin:... on its

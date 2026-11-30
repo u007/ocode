@@ -552,6 +552,7 @@ func main() {
 	// thread because each request can block on an OS consent dialog.
 	var sysPermReconcileOnce sync.Once
 	window.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		enableWebInspector(window)
 		sysPermReconcileOnce.Do(func() {
 			crashguard.Go(func() {
 				results := handle.Srv.ReconcileSystemPermissions(context.Background())
@@ -606,7 +607,8 @@ func main() {
 		// builds; the tray entry makes it discoverable. On macOS this only works
 		// when Wails' private-API bridge is compiled in — the desktop build
 		// targets pass -tags private_mac_apis (see DESKTOP_TAGS in the Makefile),
-		// otherwise OpenDevTools is a silent no-op.
+		// and when enableWebInspector has run (WindowRuntimeReady); otherwise
+		// OpenDevTools is a silent no-op.
 		application.NewMenuItem("Open DevTools").OnClick(func(ctx *application.Context) {
 			window.OpenDevTools()
 		}),
@@ -1071,7 +1073,7 @@ func buildAppMenu(app *application.App, window *application.WebviewWindow, handl
 	// View menu (reload, devtools, zoom, fullscreen). Wails adds "Open Developer
 	// Tools" (⌥⌘I) here in non-production builds, but on macOS its handler is a
 	// no-op unless the binary was built with -tags private_mac_apis
-	// (DESKTOP_TAGS in the Makefile).
+	// (DESKTOP_TAGS in the Makefile) and enableWebInspector has run.
 	menu.AddRole(application.ViewMenu)
 
 	// Share menu — native entry points for remote-control / desktop sharing.
