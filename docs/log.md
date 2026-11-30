@@ -2,6 +2,11 @@
 
 ## 2026-11-30
 
+* **Update**: Claude Code main model: added the background-task and queued-message section (one CLI process parked across calls, stdin prompts, usage summing, kill on Stop), re-derived code anchors, and shortened the description to 200 characters. ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+* **Update**: Fix modelUsage window phrase: matched to requested bare alias, not claude-code/<alias>. ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+* **Update**: Claude Code main model: reasoning budget maps to --effort; context occupancy from last assistant event; context window from result.modelUsage[requested model] with 200k default; temperature hidden/omitted via IsClaudeCodeModel. ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+* **Update**: Add Acceptance note: cursor restore loops on real logical line because CursorUp moves a visual row (bubbles textarea v2.1.0); TestAtFilePopupEnterCursorWithWrappedLines covers wrapped case. ([concepts/tui-at-file-autocomplete.md](/concepts/tui-at-file-autocomplete.md))
+* **Creation**: TUI @ file autocomplete: cursor-aware token span, trailing-text/cursor preservation on accept, open-editors-first default with dedup and cache fallback; documents buildFileListCache cwd bug. ([concepts/tui-at-file-autocomplete.md](/concepts/tui-at-file-autocomplete.md))
 * **Update**: Re-derived target.go anchors after the session's change: GetResponseBody :937→:1006 and redactHeaders :324→:386, each matched to its cited symbol. ([concepts/browser-dev-console-network-capture.md](/concepts/browser-dev-console-network-capture.md))
 * **Update**: Re-derived target.go anchors after the session's target.go change: GetResponseBody :864→:937 and redactHeaders :314→:324, each matched to its cited symbol. ([concepts/browser-dev-console-network-capture.md](/concepts/browser-dev-console-network-capture.md))
 * **Update**: scroll_to reclassified from ask to observe/read: added to browserObserveActions and browserReadOnlyActions; auto-allowed on any tab like scroll; lazy-load consequence noted ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))

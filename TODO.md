@@ -16,7 +16,6 @@ From a `/code-review` of the uncommitted DB env-file and SSH-tunnel `${VAR}` wor
 - Web: `SET_MESSAGES` and the mirror-snapshot reducer in `web/src/stores/chatStore.tsx` recompute `pendingQuestion` from the transcript only, so a `messages` frame that lands while a Claude Code question is parked (`as.childQuestions`) would close the dialog while the server still waits. No mid-park `messages` emit exists in the normal claude-code flow; keep a live, non-reopened `pendingQuestion` there.
 - Pulse board (`pulseTailAsk`, `internal/server/handler_pulse.go`) and the permission badge count (`PendingPermissionAsks`, `internal/server/run_states.go`) read the transcript only, so they do not show a parked Claude Code question.
 - `sudo` through the bridge: a decide-only approval of a `sudo` command can stage an elevation password that Claude Code never uses (it runs sudo itself, with no TTY). Decide whether the bridge should refuse elevation asks outright.
-- Unmapped Claude Code tools (WebSearch, `mcp__*`, Agent) go to the human with `claude-code:<tool>` as the tool name; an "always allow" answer acts as allow-once because no ocode rule matches that name. Hide the always options for these asks or persist a matching rule.
 - RC-bridged TUI sessions: `answerClaudeCodeQuestion` (agent layer) offers Claude Code questions to the auto-continue question judge without seeing RC state, while CLAUDE.md says RC-bridged prompts are never auto-answered (the TUI's own path checks `m.rcPendingQuestion`). Unverified risk; gate the judge on a host-provided "RC-bridged" signal.
 - Read-only Bash (`date`, `ls`) and Read never reach the bridge: the CLI allows them itself in `manual` mode, so ocode's rules and `/ban` do not see them.
 
@@ -7471,3 +7470,8 @@ Goal: every htrcli browser capability reachable from ocode's `browser` / `browse
 ## Open: browser_run drag_refs v1 limit (2026-11-29)
 
 - `drag_refs` in `browser_run` can only drop onto a control that appears in the page's controls listing. Plain `<div>` drop zones are not controls, so they cannot be chosen by Jev. Upgrade when the controls action can expose arbitrary drop targets with refs without flooding the decision state.
+
+## Open: TUI @ autocomplete file cache walks cwd, not project root (2026-11-30)
+
+- `internal/tui/slash_popup.go::buildFileListCache` calls `filepath.WalkDir(".", ...)`, so the `@` file completion list is built from the process working directory, not `m.workDir`. A desktop app launched with cwd `/` (or a session whose project differs from cwd) lists the wrong tree.
+- Out of scope for the cursor-aware `@` popup change; fix by threading the session's project root into the cache builder and refreshing on session switch. Not yet reproduced in a live desktop session.
