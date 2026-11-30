@@ -1,3 +1,18 @@
+## Open: Claude Code rewind context fidelity (2026-11-30)
+
+- A committed rewind now starts a fresh Claude Code CLI session and replays the kept ocode turns as text (`claudeCodeRewindContext`, `internal/agent/claude_code_client.go`). Tool calls and non-text tool-result blocks are not replayed, and a long kept prefix inflates the first prompt. `claude --help` exposes `--fork-session` but no resume-at-message/uuid cut, so an exact native fork is unavailable via the CLI. Revisit if the CLI/SDK exposes a resume-at-uuid option.
+- Cap the replay: `claudeCodeRewindContext` has no char/token bound, so a long session can exceed the fresh CLI session's context window on the first post-rewind turn.
+
+## Open: rewind review follow-ups (2026-11-30)
+
+Deferred from the `/review-changes` pass that fixed the rewind lifecycle. None is a live bug; each is a drift risk.
+
+1. **Marker rule is written inline in five places** (`internal/server/agent_session.go`, `internal/tui/model.go`, `internal/session/claude_code_bridge.go`, and the id-capture path). Extract `agent.MarkClaudeCodeRewind(md)` / `agent.ClearClaudeCodeRewind(md)` so they change together.
+2. **Store-key guard preamble repeated 3x** in `internal/agent/claude_code_client.go` (`hydrateClaudeRewindPending`, `hydrateClaudeSessionID`, `persistClaudeSessionID`). Extract `claudeStoreKey()`.
+3. **Parked-run fake-CLI prologue copied 5x** across `internal/agent/claude_code_client_test.go` and `claude_code_rewind_test.go`. Use one helper with the post-park body as an argument.
+4. **Rewind documented twice** (`docs/concepts/claude-code-main-model.md` and spec item 9 in `docs/superpowers/specs/2026-09-25-deferred-session-rewind-design.md`) with drifting anchors. Keep the concept page authoritative and link the spec.
+5. **README duplicates SETUP's claude-si install block** (`README.md` step 5 vs `SETUP.md` step 4, already numbered differently). Keep one block and link the other.
+
 ## Open: DB env-file / tunnel review findings (2026-11-27)
 
 From a `/code-review` of the uncommitted DB env-file and SSH-tunnel `${VAR}` work (owning session ended before handoff). Items 1, 2 and 5 were re-checked against the current files the same day and still hold.
