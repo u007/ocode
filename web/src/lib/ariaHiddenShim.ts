@@ -6,6 +6,7 @@
 // A dialog gets aria-modal instead, which hides the background without that walk.
 // shortcut: menus, popovers and selects no longer hide the background from assistive
 // tech; restore the package once WebKit makes the aria-hidden recompute incremental.
+// intentional: the reported bug was React hanging on that WebKit main-thread stall.
 
 type Undo = () => void;
 
