@@ -5791,6 +5791,28 @@ func TestDisplayTextForAgentMessageStripsCompactionMarker(t *testing.T) {
 	}
 }
 
+func TestAppendAgentMessageKeepsNoticeWithText(t *testing.T) {
+	m := model{
+		viewport:             fastviewport.New(60, 10),
+		styles:               ApplyThemeColors("tokyonight"),
+		streamingThinkingIdx: -1,
+	}
+	m.appendAgentMessage(agent.Message{
+		Role:    "assistant",
+		Content: "done",
+		Notice:  "Claude Code tools:\n→ Read",
+	})
+	if len(m.messages) == 0 {
+		t.Fatal("expected an assistant message")
+	}
+	got := m.messages[len(m.messages)-1].text
+	for _, want := range []string{"done", "→ Read"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in displayed text, got %q", want, got)
+		}
+	}
+}
+
 func TestConnectMouseSelectsProviderAndMethodRows(t *testing.T) {
 	if len(auth.Providers) < 2 {
 		t.Fatal("expected at least two auth providers")

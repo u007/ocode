@@ -12040,13 +12040,22 @@ func displayTextForAgentMessage(msg agent.Message) string {
 		}
 		return b.String()
 	}
-	if msg.Notice != "" && msg.Role != "tool" {
-		if text != "" {
-			text += "\n\n"
-		}
-		text += "⚠ " + msg.Notice
+	if msg.Role != "tool" {
+		text = appendNoticeText(text, msg.Notice)
 	}
 	return text
+}
+
+// appendNoticeText adds a message's UI-only notice below its text. Live and
+// reloaded transcripts both go through it, so they render the same row.
+func appendNoticeText(text, notice string) string {
+	if notice == "" {
+		return text
+	}
+	if text != "" {
+		text += "\n\n"
+	}
+	return text + "⚠ " + notice
 }
 
 func (m *model) handleCompactCmd(args []string) {
@@ -15404,8 +15413,8 @@ func (m *model) appendAgentMessage(am agent.Message) {
 				b.WriteString(formatToolCallHint(tc))
 			}
 			m.messages = append(m.messages, message{role: roleAssistant, text: b.String(), raw: &copyMsg})
-		} else if content != "" {
-			m.messages = append(m.messages, message{role: roleAssistant, text: content, raw: &copyMsg})
+		} else if content != "" || am.Notice != "" {
+			m.messages = append(m.messages, message{role: roleAssistant, text: appendNoticeText(content, am.Notice), raw: &copyMsg})
 		}
 		m.maybeGenerateTitle(content)
 	} else if am.Role == "tool" {

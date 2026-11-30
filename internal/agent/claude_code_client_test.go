@@ -90,7 +90,7 @@ func TestChatClaudeCodePermissionModes(t *testing.T) {
 			t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
 			mcpCopy := filepath.Join(t.TempDir(), "mcp.json")
 			t.Setenv("FAKE_CLAUDE_MCP", mcpCopy)
-			path := fakeClaude(t, copyMCPConfigBody+"printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n")
+			path := fakeClaude(t, copyMCPConfigBody+"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'\n"+"printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n")
 			mode := tc.mode
 			c := &GenericClient{
 				Provider:              "claude-code",
@@ -144,7 +144,7 @@ func TestChatClaudeCodeManualModeWiresApprovalBridge(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
 	mcpCopy := filepath.Join(t.TempDir(), "mcp.json")
 	t.Setenv("FAKE_CLAUDE_MCP", mcpCopy)
-	path := fakeClaude(t, copyMCPConfigBody+"printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n")
+	path := fakeClaude(t, copyMCPConfigBody+"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'\n"+"printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n")
 	c := &GenericClient{
 		Provider:              "claude-code",
 		Model:                 "sonnet",
@@ -288,6 +288,7 @@ func TestChatClaudeCodeStreamsOnceAndPersistsSessionID(t *testing.T) {
 		"printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"new-id\"}'",
 		"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"},{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"Bash\",\"input\":{\"command\":\"echo hi\"}}]}}'",
 		"printf '%s\\n' '{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tool-1\",\"content\":\"hi\"}]}}'",
+		"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hello final\"}]}}'",
 		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"hello final\",\"session_id\":\"new-id\",\"total_cost_usd\":0.0125,\"usage\":{\"input_tokens\":10,\"output_tokens\":4,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":1}}'",
 	}, "\n")+"\n")
 	var saved string
@@ -316,10 +317,10 @@ func TestChatClaudeCodeStreamsOnceAndPersistsSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg.Content != "hello final" {
+	if msg.Content != "hello\n\nhello final" {
 		t.Fatalf("content = %q", msg.Content)
 	}
-	if len(deltas) != 1 || deltas[0] != "text:hello" {
+	if len(deltas) != 2 || deltas[0] != "text:hello" || deltas[1] != "text:hello final" {
 		t.Fatalf("deltas = %v", deltas)
 	}
 	if len(msg.ToolCalls) != 0 {
@@ -348,6 +349,62 @@ func TestChatClaudeCodeStreamsOnceAndPersistsSessionID(t *testing.T) {
 	args := readFakeArgs(t)
 	if got := argValue(args, "--resume"); got != "stored-id" {
 		t.Fatalf("resume = %q, want stored-id", got)
+	}
+}
+
+func TestChatClaudeCodeSkipsSubAgentText(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_ARGS", filepath.Join(t.TempDir(), "args"))
+	path := fakeClaude(t, strings.Join([]string{
+		"printf '%s\\n' '{\"type\":\"assistant\",\"parent_tool_use_id\":\"toolu_1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"SUBAGENT\"}]}}'",
+		"printf '%s\\n' '{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"MAIN\"}]}}'",
+		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"MAIN\"}'",
+	}, "\n")+"\n")
+	var deltas []string
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+	}
+	c.setSessionID("ses_test")
+	c.SetOnDelta(func(kind, text string) { deltas = append(deltas, kind+":"+text) })
+
+	msg, err := runFakeClaude(t, c, []Message{{Role: "user", Content: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Content != "MAIN" {
+		t.Fatalf("content = %q, want MAIN", msg.Content)
+	}
+	if len(deltas) != 1 || deltas[0] != "text:MAIN" {
+		t.Fatalf("deltas = %v, want only text:MAIN", deltas)
+	}
+}
+
+func TestChatClaudeCodeResultOnlyRun(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_ARGS", filepath.Join(t.TempDir(), "args"))
+	path := fakeClaude(t, strings.Join([]string{
+		"printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"new-id\"}'",
+		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"cost: $0.01\",\"session_id\":\"new-id\"}'",
+	}, "\n")+"\n")
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+	}
+	c.setSessionID("ses_test")
+
+	msg, err := runFakeClaude(t, c, []Message{{Role: "user", Content: "/cost"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Content != "cost: $0.01" {
+		t.Fatalf("content = %q, want the result text", msg.Content)
 	}
 }
 
@@ -411,6 +468,7 @@ func TestChatClaudeCodeRecordsExternalWrites(t *testing.T) {
 	work := t.TempDir()
 	path := fakeClaude(t, strings.Join([]string{
 		"echo changed > out.txt",
+		"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'",
 		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'",
 	}, "\n")+"\n")
 	registry := changes.NewRegistry()
@@ -478,6 +536,7 @@ func TestChatClaudeCodeSetsMaintainProjectWorkingDir(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
 	t.Setenv("FAKE_CLAUDE_ENV", envFile)
 	path := fakeClaude(t, "env > \"$FAKE_CLAUDE_ENV\"\n"+
+		"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'\n"+
 		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\",\"session_id\":\"new-id\"}'\n")
 
 	c := &GenericClient{

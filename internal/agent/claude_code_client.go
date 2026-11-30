@@ -255,6 +255,7 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	})
 
 	var resultText string
+	var textParts []string
 	var resultIsError bool
 	var sessionID string
 	var usage *TokenUsage
@@ -287,11 +288,17 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		case "assistant":
 			msg, _ := ev["message"].(map[string]any)
 			content, _ := msg["content"].([]any)
+			// Task sub-agent messages carry a parent_tool_use_id; their text is internal detail.
+			parentToolUseID, _ := ev["parent_tool_use_id"].(string)
 			for _, cb := range content {
 				b, _ := cb.(map[string]any)
 				switch b["type"] {
 				case "text":
+					if parentToolUseID != "" {
+						break
+					}
 					if t, ok := b["text"].(string); ok && t != "" {
+						textParts = append(textParts, t)
 						if fn := c.onDelta(); fn != nil {
 							fn("text", t)
 						}
@@ -362,18 +369,24 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		}
 		return nil, fmt.Errorf("claude-code: %s", detail)
 	}
-	if strings.TrimSpace(resultText) == "" {
+	// The transcript value is every assistant text block in stream order, not
+	// just the result event's text (which is only the last block). Live text
+	// already went through OnDelta, so it is not streamed a second time here.
+	content := strings.Join(textParts, "\n\n")
+	if len(textParts) == 0 {
+		// Local slash commands (e.g. /cost) emit only a result event, no assistant text.
+		content = resultText
+	}
+	if strings.TrimSpace(content) == "" {
 		exitCode = 1
 		return nil, fmt.Errorf("claude-code: empty result")
 	}
-	// The final result is the transcript value; live text already went through
-	// OnDelta, so it must not be streamed a second time here.
 	modelID := "claude-code/" + c.Model
 	if usage != nil {
 		usage.DebugLog(modelID, c.emitDebug)
 	}
 	toolNotices = c.appendClaudeJudgeNotices(toolNotices, turn)
-	msg := &Message{Role: "assistant", Content: resultText, Model: modelID, Usage: usage}
+	msg := &Message{Role: "assistant", Content: content, Model: modelID, Usage: usage}
 	if len(toolNotices) > 0 {
 		// Notice is UI-only, persisted with the transcript, and never sent to a
 		// model. It gives the web/TUI a tool-activity row without creating
