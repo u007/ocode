@@ -133,3 +133,81 @@ func TestPeerAskReturnsSnapshotWithQuestion(t *testing.T) {
 		t.Fatalf("last message = %+v", last)
 	}
 }
+
+// drainDispatchedText drains one batch and returns the text it sends to the
+// agent. processFileReferences returns a closure that reports the text as a
+// fileSearchFinishedMsg; with no @-references in it, the closure does not scan
+// the filesystem.
+func drainDispatchedText(t *testing.T, m *model) string {
+	t.Helper()
+	cmd, drained := m.drainQueuedItems()
+	if !drained || cmd == nil {
+		t.Fatalf("expected a dispatched batch, drained=%v cmd=%v", drained, cmd)
+	}
+	msg := cmd()
+	got, ok := msg.(fileSearchFinishedMsg)
+	if !ok {
+		t.Fatalf("expected fileSearchFinishedMsg from dispatch, got %T", msg)
+	}
+	return got.processedText
+}
+
+func TestPeerQueuedItemIsDispatchedAlone(t *testing.T) {
+	m := peerTestModel(t)
+	peer := peerctl.ExternalMessage("cc", "do x")
+	m.queuedItems = []queuedItem{
+		{kind: queueItemInput, text: peer},
+		{kind: queueItemInput, text: "human question"},
+	}
+	if got := drainDispatchedText(t, m); got != peer {
+		t.Fatalf("peer batch = %q, want the peer text alone as its own turn %q", got, peer)
+	}
+	if len(m.queuedItems) != 1 || m.queuedItems[0].text != "human question" {
+		t.Fatalf("human item must stay queued for its own turn, got %#v", m.queuedItems)
+	}
+	if got := drainDispatchedText(t, m); got != "human question" {
+		t.Fatalf("human batch = %q, want %q with no peer marker", got, "human question")
+	}
+}
+
+func TestPeerQueuedItemIsNotMergedIntoHumanBatch(t *testing.T) {
+	m := peerTestModel(t)
+	peer := peerctl.ExternalMessage("cc", "do x")
+	m.queuedItems = []queuedItem{
+		{kind: queueItemInput, text: "first human"},
+		{kind: queueItemInput, text: peer},
+		{kind: queueItemInput, text: "second human"},
+	}
+	if got := drainDispatchedText(t, m); got != "first human" {
+		t.Fatalf("first batch = %q, want %q; a peer item must not be merged behind a human item", got, "first human")
+	}
+	if got := drainDispatchedText(t, m); got != peer {
+		t.Fatalf("peer batch = %q, want %q alone", got, peer)
+	}
+	if got := drainDispatchedText(t, m); got != "second human" {
+		t.Fatalf("last batch = %q, want %q", got, "second human")
+	}
+}
+
+func TestDrainPlainHumanInputsStillCoalesce(t *testing.T) {
+	m := peerTestModel(t)
+	m.queuedItems = []queuedItem{
+		{kind: queueItemInput, text: "alpha"},
+		{kind: queueItemInput, text: "beta"},
+	}
+	if got, want := drainDispatchedText(t, m), "alpha\n---\nbeta"; got != want {
+		t.Fatalf("plain human batch = %q, want coalesced %q", got, want)
+	}
+	if len(m.queuedItems) != 0 {
+		t.Fatalf("expected both plain items coalesced into one turn, got %#v", m.queuedItems)
+	}
+}
+
+func TestPeerQueuedPrefixMatchesPeerctl(t *testing.T) {
+	if !isPeerQueuedText(peerctl.ExternalMessage("cc", "hi")) {
+		t.Fatal("isPeerQueuedText does not recognise peerctl.ExternalMessage output; peerQueuedPrefix is out of sync")
+	}
+	if isPeerQueuedText("please check [external-agent:cc] in the log") {
+		t.Fatal("a marker that is not the first line must not count as a peer message")
+	}
+}

@@ -163,3 +163,73 @@ func TestAmbiguousPrefixRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestLsMarksOwnSessionFromEnv: a bash command run by ocode session ses_wt22
+// sees OCODE_SESSION_ID=ses_wt22; its own line gets the "(you)" suffix and no
+// other line does.
+func TestLsMarksOwnSessionFromEnv(t *testing.T) {
+	setupPeers(t)
+	t.Setenv("OCODE_SESSION_ID", "ses_wt22")
+	var out bytes.Buffer
+	if err := peerCmd("ls", []string{"--all"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var marked []string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if strings.HasSuffix(line, "  (you)") {
+			marked = append(marked, line)
+		}
+	}
+	if len(marked) != 1 || !strings.HasPrefix(marked[0], "ses_wt22  ") {
+		t.Fatalf("marked lines = %q, want exactly the ses_wt22 line; full output:\n%s", marked, out.String())
+	}
+}
+
+// TestLsJSONUnchangedByOwnSessionEnv: --json keeps the same shape and keeps
+// the caller's own entry; the env var adds no field and no text.
+func TestLsJSONUnchangedByOwnSessionEnv(t *testing.T) {
+	_, main, _ := setupPeers(t)
+	t.Setenv("OCODE_SESSION_ID", "ses_main1")
+	var out bytes.Buffer
+	if err := peerCmd("ls", []string{"--json", "--dir", main}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "(you)") {
+		t.Fatalf("json output carries the text marker: %s", out.String())
+	}
+	var raw []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 2 || raw[0]["id"] != "ses_main1" {
+		t.Fatalf("json entries = %v, want ses_main1 kept", raw)
+	}
+	for k := range raw[0] {
+		switch k {
+		case "id", "title", "cwd", "project", "kind", "pid", "model", "turn_active", "paused", "paused_by", "pending_ask":
+		default:
+			t.Fatalf("unexpected json key %q added", k)
+		}
+	}
+}
+
+// TestFormatSessionLineMarkOnlyMatchingID: the suffix follows the id match
+// exactly, and an unset or empty OCODE_SESSION_ID marks nothing.
+func TestFormatSessionLineMarkOnlyMatchingID(t *testing.T) {
+	s := peerctl.SessionInfo{ID: "ses_abc", Kind: "tui", CWD: "/p"}
+
+	t.Setenv("OCODE_SESSION_ID", "ses_abc")
+	if got := formatSessionLine(s); !strings.HasSuffix(got, "  (you)") {
+		t.Fatalf("matching id: %q lacks (you)", got)
+	}
+	other := s
+	other.ID = "ses_abcd"
+	if got := formatSessionLine(other); strings.Contains(got, "(you)") {
+		t.Fatalf("non-matching id marked: %q", got)
+	}
+
+	t.Setenv("OCODE_SESSION_ID", "")
+	if got := formatSessionLine(s); strings.Contains(got, "(you)") {
+		t.Fatalf("empty env marked a session: %q", got)
+	}
+}

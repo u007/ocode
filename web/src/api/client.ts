@@ -3249,6 +3249,9 @@ export const api = {
       compaction_started_at?: string;
       compaction_generation?: number;
       compaction_error?: string;
+      // Name of the external agent that paused this session (peer control
+      // socket). Absent when the session is not paused.
+      peer_paused_by?: string;
     }>(`/api/sessions/${id}/state`, undefined, host),
   // Per-session status snapshot (Part 03): superset of /api/tui-status with
   // session_id populated and context_* included, so each tab renders its own
@@ -4923,6 +4926,16 @@ export const api = {
   closeSession: (sessionId: string, host?: string) =>
     fetchJSON<{ cancelled: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/close`,
+      {
+        method: "POST",
+      },
+      host,
+    ),
+  /** Human Resume of a session an external agent paused. Clears the pause
+   *  server-side; the resulting `peer_pause` event clears the chat banner. */
+  resumePeerSession: (sessionId: string, host?: string) =>
+    fetchJSON<{ resumed: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/peer-resume`,
       {
         method: "POST",
       },

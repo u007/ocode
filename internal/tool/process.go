@@ -397,7 +397,7 @@ func (r *ProcessRegistry) onDoneCallback() func(*Process) {
 
 // StartBackground launches command detached and returns its Process record.
 func (r *ProcessRegistry) StartBackground(command string) *Process {
-	p, _ := r.startBackground(command, command, "", nil, sandbox.RootSet{}, false)
+	p, _ := r.startBackground(command, command, "", "", nil, sandbox.RootSet{}, false)
 	return p
 }
 
@@ -412,7 +412,7 @@ func (r *ProcessRegistry) StartBackground(command string) *Process {
 // nothing may mutate Command after this point. The background cmd inherits
 // the process cwd.
 func (r *ProcessRegistry) StartBackgroundDisplay(command, displayCommand string) *Process {
-	p, _ := r.startBackground(command, displayCommand, "", nil, sandbox.RootSet{}, false)
+	p, _ := r.startBackground(command, displayCommand, "", "", nil, sandbox.RootSet{}, false)
 	return p
 }
 
@@ -423,7 +423,7 @@ func (r *ProcessRegistry) StartBackgroundDisplay(command, displayCommand string)
 // background commands run in the project even when the process cwd differs
 // (desktop/.app launches with cwd "/").
 func (r *ProcessRegistry) StartBackgroundDisplayDir(command, displayCommand, dir string) *Process {
-	p, _ := r.startBackground(command, displayCommand, dir, nil, sandbox.RootSet{}, false)
+	p, _ := r.startBackground(command, displayCommand, dir, "", nil, sandbox.RootSet{}, false)
 	return p
 }
 
@@ -433,14 +433,17 @@ func (r *ProcessRegistry) StartBackgroundDisplayDir(command, displayCommand, dir
 // error and leaves no phantom process. dir is the session workdir; w/roots are
 // the confinement backend and compiled write boundary; active selects whether
 // confinement is required at all.
-func (r *ProcessRegistry) StartBackgroundSandbox(command, displayCommand, dir string, w sandbox.Wrapper, roots sandbox.RootSet, active bool) (*Process, error) {
-	return r.startBackground(command, displayCommand, dir, w, roots, active)
+//
+// sessionID is the calling session's id, exported to the command as
+// OCODE_SESSION_ID; "" exports nothing.
+func (r *ProcessRegistry) StartBackgroundSandbox(command, displayCommand, dir, sessionID string, w sandbox.Wrapper, roots sandbox.RootSet, active bool) (*Process, error) {
+	return r.startBackground(command, displayCommand, dir, sessionID, w, roots, active)
 }
 
 // startBackground builds the command (and, when active, sandbox-wraps it)
 // BEFORE publishing any ProcessRegistry record, so a wrap failure can never
 // leave a phantom process. Inactive builds never consult the backend.
-func (r *ProcessRegistry) startBackground(command, displayCommand, dir string, w sandbox.Wrapper, roots sandbox.RootSet, active bool) (*Process, error) {
+func (r *ProcessRegistry) startBackground(command, displayCommand, dir, sessionID string, w sandbox.Wrapper, roots sandbox.RootSet, active bool) (*Process, error) {
 	cwd := dir
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -475,6 +478,8 @@ func (r *ProcessRegistry) startBackground(command, displayCommand, dir string, w
 		}
 	}
 	p.mu.Lock()
+	// After the hook block, so it appends to whatever env the hooks set.
+	withSessionEnv(cmd, sessionID)
 	p.cmd = cmd
 	p.mu.Unlock()
 

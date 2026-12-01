@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -66,6 +67,19 @@ func (h *Handler) clearPeerPause(id string) bool {
 		}
 	}
 	return was
+}
+
+// HandlePeerResume backs POST /api/sessions/{id}/peer-resume, the human's
+// Resume on a session an external agent paused. It clears the pause the same
+// way peerHost.Resume does, but a session that is not paused is a no-op
+// success, not an error: a banner clicked after the pause already cleared
+// should not fail.
+func (h *Handler) HandlePeerResume(w http.ResponseWriter, r *http.Request, id string) {
+	if _, err := h.sessions.Resolve(id); err != nil {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resumed": h.clearPeerPause(id)})
 }
 
 // rekeyPeerPause moves a pause to the session's new id (/reset-id).

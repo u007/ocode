@@ -198,5 +198,17 @@ func formatSessionLine(s peerctl.SessionInfo) string {
 	if s.Title != "" {
 		line += "  " + fmt.Sprintf("%q", s.Title)
 	}
+	if isOwnSession(s.ID) {
+		line += "  (you)"
+	}
 	return line
+}
+
+// isOwnSession reports whether id is the session the calling bash command runs
+// on behalf of. The bash tool exports OCODE_SESSION_ID per command (see
+// internal/tool/bash_build.go); outside an ocode agent it is unset, so nothing
+// is marked.
+func isOwnSession(id string) bool {
+	self := os.Getenv("OCODE_SESSION_ID")
+	return self != "" && id == self
 }

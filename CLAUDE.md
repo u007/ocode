@@ -427,11 +427,11 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
   system-role, the same cache rule as the tail injectors in "Prompt Cache Stability".
 - **While a goal is evaluable (active or paused), the goal judge owns the post-turn
   verdict.** The auto-continue judge is not dispatched alongside it: server
-  `autoContinueShouldResume` (`internal/server/agent_session.go:1833`, the `GoalEvaluable`
-  stand-aside inside the function), TUI `streamDoneMsg` (`internal/tui/model.go:5742`, the
-  `goalEvaluable` branch; the RC branches at `:5501` and `:5578` use the same gate).
+  `autoContinueShouldResume` (`internal/server/agent_session.go:1842`, the `GoalEvaluable`
+  stand-aside inside the function), TUI `streamDoneMsg` (`internal/tui/model.go:5736`, the
+  `goalEvaluable` branch; the RC branches at `:5495` and `:5572` use the same gate).
 - **A pending permission or question ask never auto-resumes a goal.** Server
-  `agent_session.go:1656` (`!h.sessionHasOutstandingAsk(as)` in `runTurn`); TUI post-turn
+  `agent_session.go:1665` (`!h.sessionHasOutstandingAsk(as)` in `runTurn`); TUI post-turn
   decisions sit behind `queueDrainBlocked()`. The one thing that may run on a pending
   `question` ask is the auto-continue QUESTION judge (below), and it runs under a goal
   too: it either rewrites the ask into an answered tool result (after which the loop
@@ -456,7 +456,7 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
 - **Pause never clears.** A paused goal keeps its condition, and `GoalMarkHumanTurn`
   reactivates it. Only `ClearGoal` removes it: `/goal clear`, `/new`, `/clear`, or a
   session switch. Human turns never reactivate `met` or `impossible`.
-- **`/new` and `/clear` clear the goal** (`handleNewCmd`, `internal/tui/model.go:12339`).
+- **`/new` and `/clear` clear the goal** (`handleNewCmd`, `internal/tui/model.go:12371`).
 - **The 50-turn cap is sticky.** Only `SetGoal` (a new `/goal <text>`) resets `Turns`;
   a human turn does not. The judge still runs on a capped turn: a `not_met` pauses as
   `capped`, but `met` and `impossible` still close the goal.
@@ -466,7 +466,7 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
 - **Every agent-side goal mutation bumps `goalGen`.** `GoalJudgeSync` writes its verdict
   back only when the generation is unchanged; otherwise the verdict is `stale` and dropped.
 - **`goal` is a session-owned metadata key** (`sessionOwnedMetadataKeys`,
-  `internal/tui/model.go:22371`), so the TUI's carry-forward copy cannot overwrite it.
+  `internal/tui/model.go:22406`), so the TUI's carry-forward copy cannot overwrite it.
 
 ## Advisor reviews are decided by the advisor gate (`advisor_gate`)
 
@@ -659,6 +659,15 @@ Plan and rationale: `PLAN-peer-control/`.
   `maybeDispatchGoalJudge`. A new path that starts a turn without a human must
   check the pause too. A human send clears it (`humanSendResumes`, `markHumanTurn`);
   `[ocode:` rows do not. `/reset-id` moves it (`rekeyPeerPause`).
+- **A peer `tell` is its own turn in the TUI drainer.** `drainQueuedItems` never joins an
+  `[external-agent:` item to a neighbour, so the human text is never credited to the peer.
+  The server queue persists each message separately, so it needs no such rule.
+- **`OCODE_SESSION_ID` is per bash call, never process-wide.** `withSessionEnv` sets it from
+  `SessionIDFromContext` when the command runs, so `/reset-id` is followed and a `serve`
+  process does not hand one id to every session. `ls` marks that session `(you)`.
+- **The web resumes a peer pause through `POST /api/sessions/{id}/peer-resume`**
+  (`clearPeerPause`). `peer_pause` is a `sessionScopedEvents` entry only: a pause can be set
+  on an idle session, so the turn-scoped replay buffer cannot carry it; a reload reads `/state`.
 
 ## Web/Desktop Server: `Handler.mu` is a map lock, never a work lock
 `Handler.mu` guards the `h.agents` map and small config fields and is taken by every

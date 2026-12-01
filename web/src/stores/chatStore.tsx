@@ -405,6 +405,10 @@ export interface SessionSlice {
   // The server is authoritative: the client sets it from each state payload
   // and clears it optimistically only when the user clicks Continue.
   interrupted: boolean;
+  // Who an external agent paused this session for (peer control socket), or ""
+  // when it is not paused. Server-derived: set from the `peer_pause` bus event
+  // and from each /state payload's `peer_paused_by`, never cleared client-side.
+  peerPausedBy: string;
   // Main model picked for a draft ("new-*") tab before the session exists
   // server-side. The sidebar shows it optimistically and the first message
   // sends it so the session starts with the chosen model; once the real
@@ -491,6 +495,7 @@ export const emptySessionSlice: SessionSlice = {
   statusLoading: false,
   wasInterrupted: false,
   interrupted: false,
+  peerPausedBy: "",
   transcriptScrolledUp: false,
   model: undefined,
 };
@@ -641,6 +646,7 @@ export type ChatAction =
   | { type: "SET_TUI_STATUS_READY"; ready: boolean }
   | { type: "SET_WAS_INTERRUPTED"; sessionId: string; wasInterrupted: boolean }
   | { type: "SET_INTERRUPTED"; sessionId: string; interrupted: boolean }
+  | { type: "SET_PEER_PAUSED_BY"; sessionId: string; by: string }
   | { type: "INTERRUPT"; sessionId: string }
   | { type: "REKEY_SESSION"; oldId: string; newId: string }
   | { type: "TOGGLE_RUN_COLLAPSED"; sessionId: string; runId: string }
@@ -1460,6 +1466,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // from each /state payload; the client has no other clearing logic.
       return updateSession(state, action.sessionId, (s) =>
         s.interrupted === action.interrupted ? s : { ...s, interrupted: action.interrupted },
+      );
+    case "SET_PEER_PAUSED_BY":
+      return updateSession(state, action.sessionId, (s) =>
+        s.peerPausedBy === action.by ? s : { ...s, peerPausedBy: action.by },
       );
     case "INTERRUPT":
       return updateSession(state, action.sessionId, (s) => ({

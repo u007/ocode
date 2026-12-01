@@ -1721,48 +1721,48 @@ type model struct {
 	// peerPausedBy names the external agent that paused this session over the
 	// peer control socket (peer_host.go); "" when not paused. While set, queued
 	// items, auto-continue and goal resumes are held. A human send clears it.
-	peerPausedBy string
-	pendingJobMsgs           []message
-	expandedToolOutputs      map[int]bool
-	toolOutputRegions        []toolOutputRegion
-	expandedThinking         map[int]bool // manual click choices only; absent = follow chatDisplay
-	thinkingRegions          []toolOutputRegion
-	chatVerbosity            config.ChatVerbosityConfig // shared display intent, shown by /display
-	chatDisplay              config.ChatDisplayPolicy   // effective renderer policy for thinking blocks
-	expandedCompaction       map[int]bool
-	compactionRegions        []toolOutputRegion
-	dotFrame                 int
-	sel                      selectionState
-	detail                   detailStack
-	agentStripBlocks         []agentStripBlock
-	agentStripRow0           int
-	pendingPluginInstall     *pluginInstallPendingMsg
-	pendingIntentPackage     skill.IntentPackage                 // set while the @tanstack/intent skill picker is open
-	pluginSyncStates         map[string]plugins.SyncStatusResult // cached sync status per plugin name
-	streamStartedAt          time.Time
-	streamEndedAt            time.Time
-	streamTokenEstimate      int       // live character count during streaming for token estimation
-	streamThinkingChars      int       // live thinking/reasoning character count
-	streamOutputChars        int       // live output (non-thinking) character count
-	streamLastEventAt        time.Time // last streamMsgEvent/deltaMsg arrival; drives the stream-stall watchdog (dotTickMsg)
-	streamStallLogged        bool      // the 30s no-event WARN fires at most once per stream
-	streamStaleDrops         uint64    // stream events silently dropped for a stale epoch; surfaced by logStaleStreamDrop
-	tokenBlinkUntil          time.Time // when the token-count blink effect expires (2s after last token)
-	streamWasInterrupted     bool
-	transcriptLines          []string
-	rawTranscriptLines       []string
-	rawTranscriptCont        []bool                      // parallel to rawTranscriptLines: true when the line is a hard-wrap continuation of the previous one (see wrapViewMarked)
-	urlLinkRegions           []urlLinkRegion             // clickable [text](url) markdown-link targets, indexed by absolute transcript line. Markdown links drop the URL during rendering (so rawTranscriptLines can't detect them); these regions restore clickability.
-	transcriptMsgStartLine   []int                       // for each message index, the first wrapped line of its block in transcriptLines (parallel to m.messages; -1 for hidden messages outside the window). Used to scroll to a chat-search match.
-	transcriptWindowStart    int                         // first message index rendered in the transcript window; always >= 0 once initialized (0 = show all). Never -1: -1 is reserved for transcriptMsgStartLine entries meaning "hidden".
-	transcriptWindowInit     bool                        // true once the window has been computed; false until the first render. New models and zero-value test models start uninitialized and compute the window on first render.
-	transcriptRenderedLen    int                         // len(m.messages) at the last render; eviction only trims when the tail grew since then, so explicitly expanded history is never discarded by a mere re-render.
-	userJumpCursor           int                         // position within the countable user messages for the alt+up/alt+down walk; -1 = no walk in progress. See user_jump.go.
-	userJumpTotal            int                         // len(userMessageIndices(m.messages)) captured at the last jump, so the status readout stays stable while walking.
-	msgRenderCache           map[int]msgRenderCacheEntry // per-message rendered-block cache keyed by message index; avoids re-running lipgloss/markdown render for unchanged messages on every streamed delta
-	themeGen                 int                         // bumped on every applyTheme so the render cache invalidates when colors change
-	pipboyArtLines           []string                    // current pipboy art lines, randomized per session when pipboy theme is active
-	lcarsArtLines            []string                    // current LCARS art lines, randomized per session when lcars theme is active
+	peerPausedBy           string
+	pendingJobMsgs         []message
+	expandedToolOutputs    map[int]bool
+	toolOutputRegions      []toolOutputRegion
+	expandedThinking       map[int]bool // manual click choices only; absent = follow chatDisplay
+	thinkingRegions        []toolOutputRegion
+	chatVerbosity          config.ChatVerbosityConfig // shared display intent, shown by /display
+	chatDisplay            config.ChatDisplayPolicy   // effective renderer policy for thinking blocks
+	expandedCompaction     map[int]bool
+	compactionRegions      []toolOutputRegion
+	dotFrame               int
+	sel                    selectionState
+	detail                 detailStack
+	agentStripBlocks       []agentStripBlock
+	agentStripRow0         int
+	pendingPluginInstall   *pluginInstallPendingMsg
+	pendingIntentPackage   skill.IntentPackage                 // set while the @tanstack/intent skill picker is open
+	pluginSyncStates       map[string]plugins.SyncStatusResult // cached sync status per plugin name
+	streamStartedAt        time.Time
+	streamEndedAt          time.Time
+	streamTokenEstimate    int       // live character count during streaming for token estimation
+	streamThinkingChars    int       // live thinking/reasoning character count
+	streamOutputChars      int       // live output (non-thinking) character count
+	streamLastEventAt      time.Time // last streamMsgEvent/deltaMsg arrival; drives the stream-stall watchdog (dotTickMsg)
+	streamStallLogged      bool      // the 30s no-event WARN fires at most once per stream
+	streamStaleDrops       uint64    // stream events silently dropped for a stale epoch; surfaced by logStaleStreamDrop
+	tokenBlinkUntil        time.Time // when the token-count blink effect expires (2s after last token)
+	streamWasInterrupted   bool
+	transcriptLines        []string
+	rawTranscriptLines     []string
+	rawTranscriptCont      []bool                      // parallel to rawTranscriptLines: true when the line is a hard-wrap continuation of the previous one (see wrapViewMarked)
+	urlLinkRegions         []urlLinkRegion             // clickable [text](url) markdown-link targets, indexed by absolute transcript line. Markdown links drop the URL during rendering (so rawTranscriptLines can't detect them); these regions restore clickability.
+	transcriptMsgStartLine []int                       // for each message index, the first wrapped line of its block in transcriptLines (parallel to m.messages; -1 for hidden messages outside the window). Used to scroll to a chat-search match.
+	transcriptWindowStart  int                         // first message index rendered in the transcript window; always >= 0 once initialized (0 = show all). Never -1: -1 is reserved for transcriptMsgStartLine entries meaning "hidden".
+	transcriptWindowInit   bool                        // true once the window has been computed; false until the first render. New models and zero-value test models start uninitialized and compute the window on first render.
+	transcriptRenderedLen  int                         // len(m.messages) at the last render; eviction only trims when the tail grew since then, so explicitly expanded history is never discarded by a mere re-render.
+	userJumpCursor         int                         // position within the countable user messages for the alt+up/alt+down walk; -1 = no walk in progress. See user_jump.go.
+	userJumpTotal          int                         // len(userMessageIndices(m.messages)) captured at the last jump, so the status readout stays stable while walking.
+	msgRenderCache         map[int]msgRenderCacheEntry // per-message rendered-block cache keyed by message index; avoids re-running lipgloss/markdown render for unchanged messages on every streamed delta
+	themeGen               int                         // bumped on every applyTheme so the render cache invalidates when colors change
+	pipboyArtLines         []string                    // current pipboy art lines, randomized per session when pipboy theme is active
+	lcarsArtLines          []string                    // current LCARS art lines, randomized per session when lcars theme is active
 
 	// In-chat find (the bar that appears above the input when ctrl+f is pressed
 	// on the chat tab). Mirrors the log tab's logSearch fields: a focused
@@ -9724,6 +9724,16 @@ func (m *model) discardPickedUpInjections(parts []string) {
 	}
 }
 
+// peerQueuedPrefix is the marker peerctl.ExternalMessage puts on a peer `tell`.
+// peerctl exports no constant for it, so it is duplicated here; the test
+// TestPeerQueuedPrefixMatchesPeerctl pins the two together.
+const peerQueuedPrefix = "[external-agent:"
+
+// isPeerQueuedText reports whether a queued input item came from a peer agent.
+func isPeerQueuedText(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), peerQueuedPrefix)
+}
+
 func (m *model) drainQueuedItems() (tea.Cmd, bool) {
 	drained := false
 	for len(m.queuedItems) > 0 {
@@ -9767,11 +9777,19 @@ func (m *model) drainQueuedItems() (tea.Cmd, bool) {
 		if firstKind == queueItemInput || firstKind == queueItemCompactInput {
 			var parts []string
 			count := 0
-			for _, item := range m.queuedItems {
-				if item.kind == firstKind {
-					parts = append(parts, strings.TrimSpace(item.text))
-					count++
-				} else {
+			for i, item := range m.queuedItems {
+				if item.kind != firstKind {
+					break
+				}
+				// A peer message is its own turn: it never joins a group as a
+				// follower (i > 0), and nothing after it joins its group.
+				peer := isPeerQueuedText(item.text)
+				if i > 0 && peer {
+					break
+				}
+				parts = append(parts, strings.TrimSpace(item.text))
+				count++
+				if peer {
 					break
 				}
 			}

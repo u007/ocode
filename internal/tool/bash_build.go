@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -10,6 +11,29 @@ import (
 	"github.com/u007/ocode/internal/shell"
 	"github.com/u007/ocode/internal/shell/sandbox"
 )
+
+// SessionIDEnv names the variable that tells a bash command which ocode session
+// runs it, so `ocode session ls` can mark the caller's own line.
+const SessionIDEnv = "OCODE_SESSION_ID"
+
+// withSessionEnv sets SessionIDEnv on cmd to the calling session's id. The id
+// comes from the call's context (tool.SessionIDFromContext), never from the
+// process environment, so each session's commands see their own id. An empty
+// id sets nothing. It appends to cmd.Env (or to os.Environ when cmd.Env is nil,
+// which is the same inherited environment), so existing variables are kept;
+// exec keeps the last value for a duplicated key, so this one wins over any
+// inherited copy. Call it after the sandbox wrap and any RunShellEnv hook, so
+// it never drops what they set.
+func withSessionEnv(cmd *exec.Cmd, sessionID string) {
+	if cmd == nil || sessionID == "" {
+		return
+	}
+	base := cmd.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	cmd.Env = append(base, SessionIDEnv+"="+sessionID)
+}
 
 // loginShellOverride pins the shell the bash tool runs commands through, as a
 // login shell. Empty means the default non-login `bash -c`.

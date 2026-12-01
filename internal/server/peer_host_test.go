@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -117,5 +118,35 @@ func TestSessionStateReportsPeerPause(t *testing.T) {
 	h.HandleSessionState(rec, httptest.NewRequest("GET", "/api/sessions/ses_st/state", nil), "ses_st")
 	if !strings.Contains(rec.Body.String(), `"peer_paused_by":"cc"`) {
 		t.Fatalf("state body = %s", rec.Body.String())
+	}
+}
+
+func TestPeerResumeRouteClearsPause(t *testing.T) {
+	h := pulseTestHandler(t)
+	registerResidentSession(t, h, "ses_pr", t.TempDir(), false, nil)
+	h.setPeerPause("ses_pr", "cc")
+	srv := &Server{mux: http.NewServeMux(), handler: h}
+	srv.registerRoutes()
+
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/sessions/ses_pr/peer-resume", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"resumed":true`) {
+		t.Fatalf("resume = %d %s", rec.Code, rec.Body.String())
+	}
+	if h.peerPausedBy("ses_pr") != "" {
+		t.Fatal("route did not clear the pause")
+	}
+
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/sessions/nope/peer-resume", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if !sessionScopedEvents["peer_pause"] {
+		t.Fatal(`sessionScopedEvents is missing "peer_pause"`)
+	}
+	if liveFrameEvents["peer_pause"] {
+		t.Fatal(`"peer_pause" must NOT be in liveFrameEvents: a pause can be set on an idle session, so a turn-scoped replay buffer cannot carry it`)
 	}
 }

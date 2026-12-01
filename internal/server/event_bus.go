@@ -96,6 +96,12 @@ var sessionScopedEvents = map[string]bool{
 	// agent_activity): a client that reconnects mid-session must still see the
 	// suggestions for the last reply.
 	"suggestions": true,
+	// An external agent paused this session (peer control socket). Session
+	// scoped, and deliberately NOT in liveFrameEvents: appendLiveFrame only
+	// buffers while a turn is active, and a pause can be set on an idle
+	// session. The durable state is /state's peer_paused_by, which a reload
+	// reads through reconcile.
+	"peer_pause": true,
 }
 
 // EventBus is the single server-side broadcaster. Every published event is
