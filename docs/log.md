@@ -2,6 +2,13 @@
 
 ## 2026-12-01
 
+* **Update**: Re-derived stale code anchors (ocodeconfig.go, permission_interpreter.go, permissions.go, agent.go, network_guard_typesafe.go, redaction_helpers.go, content_guard_typesafe.go) to 2026-12-01. ([concepts/webfetch-websearch-guardrails.md](/concepts/webfetch-websearch-guardrails.md))
+* **Update**: Re-derived stale code anchors (agent.go, content_guard_typesafe.go) to 2026-12-01. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
+* **Update**: Re-derived stale code anchors (browser_tool.go, ocodeconfig.go, client.go) to 2026-12-01. ([concepts/prompt-cache-stability.md](/concepts/prompt-cache-stability.md))
+* **Update**: Chrome-mode input: wheel bursts stalled the socket reader, so clicks stopped responding; input now runs on an ordered queue that merges wheel and move events and bounds each call to 2s (unit-tested, not live-verified). ([gotchas/chrome-tab-hang-unbounded-cdp-call.md](/gotchas/chrome-tab-hang-unbounded-cdp-call.md))
+* **Update**: Browser agent tool - select matches the option's value attribute only and errors when it does not stick; pick chooses by visible text; CDP select falls back to visible text; htr fill_form reads select values back; select cannot choose an empty-valued placeholder on htr; corrected content-guard scanning note (top-level errors from executed calls are scanned). ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))
+* **Update**: Inbound content guardrail now judges every Go-quoted run on browser_run's reason: line (page state such as a select read-back or pick option list); the line's unquoted prose and any unquoted URL stay unscanned. ([concepts/inbound-content-guardrail.md](/concepts/inbound-content-guardrail.md))
+* **Update**: Browser agent tool - select carries one value; on a select multiple it replaces the selection with that one option and cannot choose several. ([concepts/browser-agent-tools.md](/concepts/browser-agent-tools.md))
 * **Update**: Web Claude Code tool rows now follow the activity-notices display policy, and a Go test pins the web header literal to ClaudeToolNoticeHeader ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
 * **Update**: Re-derived TurnParts.tsx anchors after the MessageNoticeBlock insertion ([concepts/web-chat-transcript-layout.md](/concepts/web-chat-transcript-layout.md))
 * **Update**: Re-derived model.go streamStep anchor after the noticePrefix insertion, which had pointed at a return statement ([scheduled-jobs.md](/scheduled-jobs.md))
@@ -12,6 +19,8 @@
 * **Update**: Re-derived model.go anchors after the noticePrefix insertion and corrected stale goal resume, judge and sessionOwnedMetadataKeys anchors ([concepts/goal-condition-loop.md](/concepts/goal-condition-loop.md))
 * **Update**: Re-derived model.go anchors after the noticePrefix insertion and corrected stale compaction and queue anchors to the symbols named in the text ([concepts/compaction-config.md](/concepts/compaction-config.md))
 * **Update**: Rewrote Claude Code tool notice rows: tool_use row is marked in place with a check or cross on its tool_result, header Claude Code tools (ClaudeToolNoticeHeader), description-first summaries; re-derived code anchors after claude_code_client.go and model.go line shifts ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+
+* **Update**: Re-derived stale code anchors in inbound-content-guardrail.md (full pass) and updated re-derivation dates. ([concepts/inbound-content-guardrail.md](/concepts/inbound-content-guardrail.md))
 
 ## 2026-11-30
 
