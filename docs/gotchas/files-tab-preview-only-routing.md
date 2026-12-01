@@ -264,7 +264,7 @@ devtools). The local streaming path therefore uses a **short-lived, single-file
 capability** in `?media_token=`:
 
 - **Store** — `internal/server/media_tokens.go`, an in-memory `mediaTokenStore`
-  held on the `Handler` (`internal/server/handler.go:411`, initialized `:769`).
+  held on the `Handler` (`internal/server/handler.go:413`, initialized `:769`).
   `mediaTokenTTL = 6h`, `mediaTokenMaxLen = 128`, and tokens are 32 bytes of
   `crypto/rand` base64url (**256 bits**). A `mediaGrant` is bound to the exact
   `(path, project_root, host)` triple and authorizes nothing else. Pruning is
@@ -280,12 +280,12 @@ capability** in `?media_token=`:
   `..`. Returns `{"token": "..."}`; a 500 (never a predictable token) if the
   system RNG fails.
 - **Grant validation happens at use time, in the middleware**, against the exact
-  triple (`server.go:1140`) — the token is a capability, never a substitute for
+  triple (`server.go:1141`) — the token is a capability, never a substitute for
   the raw handler's own anchoring/containment checks.
 
 ## `mediaAuthMiddleware` — the rejection policy is load-bearing
 
-`mediaAuthMiddleware` (`server.go:1117`) wraps `handleFileRaw` (`GET /api/files/raw`) and enforces
+`mediaAuthMiddleware` (`server.go:1119`) wraps `handleFileRaw` (`GET /api/files/raw`) and enforces
 three constraints that make the capability safe even if leaked:
 
 - **No cross-host reuse.** A token granted for `(path, root, host_A)` fails

@@ -596,6 +596,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.authMiddleware(s.handleCancelSession))
 	s.mux.HandleFunc("POST /api/sessions/{id}/retry", s.authMiddleware(s.handleRetrySession))
 	s.mux.HandleFunc("POST /api/sessions/{id}/close", s.authMiddleware(s.handleCloseSession))
+	s.mux.HandleFunc("POST /api/sessions/{id}/peer-resume", s.authMiddleware(s.handleSessionPeerResume))
 	// Remote project proxy: /api/remote/{host}/api/{rest...} matches all
 	// methods and proxies to the remote server. ServeMux matches this more
 	// specific pattern ahead of the generic /api/ handlers by specificity,
@@ -2515,6 +2516,11 @@ func (s *Server) Serve(ln net.Listener) error {
 	// tell a live owner from a recycled pid. Non-fatal by design.
 	cleanupInstance := registerServeInstance(ln.Addr().String(), s.workDir)
 	defer cleanupInstance()
+	// Local peer control socket (internal/peerctl): lets another agent process
+	// list, ask, queue into, stop and pause this server's live sessions.
+	if s.handler != nil {
+		defer s.handler.registerPeerHost()()
+	}
 	// A server that serves is the only one that needs the config/auth sync
 	// hooks, so they are installed here and stay until Shutdown.
 	s.registerSyncHooks()
@@ -3044,6 +3050,10 @@ func (s *Server) handleRetrySession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleCloseSession(w, r, r.PathValue("id"))
+}
+
+func (s *Server) handleSessionPeerResume(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandlePeerResume(w, r, r.PathValue("id"))
 }
 
 func (s *Server) handleResetSessionID(w http.ResponseWriter, r *http.Request) {

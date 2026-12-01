@@ -25,6 +25,7 @@ import {
 import { useChatVerbosity } from "../../lib/chatVerbosity";
 import ChatSearchBar, { messageMatchesQuery } from "./ChatSearchBar";
 import ModelPromptRow from "./ModelPromptRow";
+import { PeerPauseBanner } from "./PeerPauseBanner";
 import { absoluteRestoreTarget } from "../../lib/inputRestore";
 import { transcriptItemKey } from "../../lib/chatItemKeys";
 import { mcpAppKey } from "./mcpApp/mcpAppHost";
@@ -2254,6 +2255,9 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
           active model's custom prompt source + force-injected Kaizen
           directives. Sits between the transcript and ChatInput like the TUI's
           chrome; renders nothing for untuned models. */}
+      {!!slice.peerPausedBy && (
+        <PeerPauseBanner sessionId={sessionId} host={host} pausedBy={slice.peerPausedBy} />
+      )}
       <ModelPromptRow prompt={slice.tuiStatus?.model_prompt} model={slice.tuiStatus?.main_model} />
 
       {showJumpToBottom && (

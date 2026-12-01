@@ -427,11 +427,11 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
   system-role, the same cache rule as the tail injectors in "Prompt Cache Stability".
 - **While a goal is evaluable (active or paused), the goal judge owns the post-turn
   verdict.** The auto-continue judge is not dispatched alongside it: server
-  `autoContinueShouldResume` (`internal/server/agent_session.go:1833`, the `GoalEvaluable`
-  stand-aside inside the function), TUI `streamDoneMsg` (`internal/tui/model.go:5742`, the
-  `goalEvaluable` branch; the RC branches at `:5501` and `:5578` use the same gate).
+  `autoContinueShouldResume` (`internal/server/agent_session.go:1842`, the `GoalEvaluable`
+  stand-aside inside the function), TUI `streamDoneMsg` (`internal/tui/model.go:5736`, the
+  `goalEvaluable` branch; the RC branches at `:5495` and `:5572` use the same gate).
 - **A pending permission or question ask never auto-resumes a goal.** Server
-  `agent_session.go:1656` (`!h.sessionHasOutstandingAsk(as)` in `runTurn`); TUI post-turn
+  `agent_session.go:1665` (`!h.sessionHasOutstandingAsk(as)` in `runTurn`); TUI post-turn
   decisions sit behind `queueDrainBlocked()`. The one thing that may run on a pending
   `question` ask is the auto-continue QUESTION judge (below), and it runs under a goal
   too: it either rewrites the ask into an answered tool result (after which the loop
@@ -456,7 +456,7 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
 - **Pause never clears.** A paused goal keeps its condition, and `GoalMarkHumanTurn`
   reactivates it. Only `ClearGoal` removes it: `/goal clear`, `/new`, `/clear`, or a
   session switch. Human turns never reactivate `met` or `impossible`.
-- **`/new` and `/clear` clear the goal** (`handleNewCmd`, `internal/tui/model.go:12339`).
+- **`/new` and `/clear` clear the goal** (`handleNewCmd`, `internal/tui/model.go:12371`).
 - **The 50-turn cap is sticky.** Only `SetGoal` (a new `/goal <text>`) resets `Turns`;
   a human turn does not. The judge still runs on a capped turn: a `not_met` pauses as
   `capped`, but `met` and `impossible` still close the goal.
@@ -466,7 +466,7 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
 - **Every agent-side goal mutation bumps `goalGen`.** `GoalJudgeSync` writes its verdict
   back only when the generation is unchanged; otherwise the verdict is `stale` and dropped.
 - **`goal` is a session-owned metadata key** (`sessionOwnedMetadataKeys`,
-  `internal/tui/model.go:22371`), so the TUI's carry-forward copy cannot overwrite it.
+  `internal/tui/model.go:22406`), so the TUI's carry-forward copy cannot overwrite it.
 
 ## Advisor reviews are decided by the advisor gate (`advisor_gate`)
 
@@ -627,6 +627,47 @@ flat fan-out exactly. Scheduler: `internal/agent/task_dag.go`. Spec and semantic
 - The group bus brackets the WHOLE DAG; bus agent ids are assigned in batch order.
 - `id`/`depends_on` are static schema props: never enumerate live ids in a tool
   description (busts the cached prefix). v1 is in-batch only, no nested DAGs.
+
+## Peer control socket (`internal/peerctl`)
+
+Another local agent (Claude Code through the claude-si `ocode-peers` plugin, or a
+second ocode) drives live sessions through `ocode session ls|info|wait|ask|tell|stop|pause|resume`.
+Plan and rationale: `PLAN-peer-control/`.
+
+- **One Unix socket per process**, `<GlobalDataDir>/peers/<pid>.sock` (dir 0700,
+  socket 0600). Same-uid trust, no token. Never add an HTTP route for this: default
+  `serve` has no auth. Hosts register with `peerctl.Register`; a TUI running `/rc`
+  has two hosts (TUI + embedded server) on one socket, and the server host skips
+  the bridged session so the TUI owns it.
+- **Same project = `peerctl.ProjectKey`**: the git common dir, so linked worktrees
+  match their main checkout. Never compare project slugs (they hash the toplevel,
+  which differs per worktree).
+- **TUI ops go through `Update`** (`peerRequestMsg`). A peer `tell` uses
+  `queuePeerInput` → `submitOrQueueInput`, never `askAgent`, so it cannot start a
+  second concurrent turn. `ask` snapshots in `Update` and runs the side query on
+  the socket goroutine.
+- **`ask` is read-only by allowlist**: `Agent.AskPeer` sets
+  `AskLoopOptions.AllowedTools = PeerAskToolNames` on the FINAL tool map. Never
+  widen it to bash or a write tool, and never switch it to an exclusion list.
+- **`tell` is a user turn** marked `[external-agent:<name>]` (`peerctl.ExternalMessage`),
+  deliberately not `[ocode:`, so hooks and auto-continue treat it as human input.
+- **Peers never answer asks.** No op resolves a permission or question; `info`
+  only reports `pending_ask`.
+- **Pause holds after the current turn.** Server gates: `queueWorkRemains`, the
+  `executeTurnJob` pending loop (after the first item), and the auto-continue/goal
+  branch of `runTurn`. TUI gates: `queueDrainBlocked`, `autoContinueLive`,
+  `maybeDispatchGoalJudge`. A new path that starts a turn without a human must
+  check the pause too. A human send clears it (`humanSendResumes`, `markHumanTurn`);
+  `[ocode:` rows do not. `/reset-id` moves it (`rekeyPeerPause`).
+- **A peer `tell` is its own turn in the TUI drainer.** `drainQueuedItems` never joins an
+  `[external-agent:` item to a neighbour, so the human text is never credited to the peer.
+  The server queue persists each message separately, so it needs no such rule.
+- **`OCODE_SESSION_ID` is per bash call, never process-wide.** `withSessionEnv` sets it from
+  `SessionIDFromContext` when the command runs, so `/reset-id` is followed and a `serve`
+  process does not hand one id to every session. `ls` marks that session `(you)`.
+- **The web resumes a peer pause through `POST /api/sessions/{id}/peer-resume`**
+  (`clearPeerPause`). `peer_pause` is a `sessionScopedEvents` entry only: a pause can be set
+  on an idle session, so the turn-scoped replay buffer cannot carry it; a reload reads `/state`.
 
 ## Web/Desktop Server: `Handler.mu` is a map lock, never a work lock
 `Handler.mu` guards the `h.agents` map and small config fields and is taken by every

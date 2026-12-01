@@ -67,6 +67,7 @@ func (h *Handler) HandleSessionState(w http.ResponseWriter, r *http.Request, id 
 	// "The previous reply was interrupted" notice. Fail-open (see
 	// sessionInterrupted).
 	resp.Interrupted = h.sessionInterrupted(id, entry.ProjectRoot)
+	resp.PeerPausedBy = h.peerPausedBy(id)
 	// Persisted title, so a tab the client has never opened can relabel from
 	// this cheap poll instead of fetching its transcript (the web client
 	// hydrates never-visited tabs from state only — see reconcileOpenSessions).
@@ -86,6 +87,10 @@ func (h *Handler) HandleSessionState(w http.ResponseWriter, r *http.Request, id 
 type sessionStateResponse struct {
 	SessionState
 	PendingAsks *PendingAsks `json:"pending_asks,omitempty"`
+	// PeerPausedBy names the external agent that paused this session over the
+	// peer control socket (peer_host.go); absent when not paused. The
+	// `peer_pause` bus event carries changes live.
+	PeerPausedBy string `json:"peer_paused_by,omitempty"`
 	// Revision is an opaque token that changes when this session's STORED
 	// transcript changes — by any writer, in any process sharing the project's
 	// session storage (desktop + dev server, TUI, ...). The web client polls

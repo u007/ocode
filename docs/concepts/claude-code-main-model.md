@@ -115,8 +115,8 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   `claude_code_rewind_pending = true` through `session.UpdateMetadataForDir`
   BEFORE the durable transcript truncation, so a metadata failure aborts
   with the transcript intact: `Handler.commitPendingRewindTurn`
-  (`internal/server/agent_session.go:2341`, reset at `:2389`),
-  `model.commitRCRequestRewind` (`internal/tui/model.go:17161`, reset at
+  (`internal/server/agent_session.go:2352`, reset at `:2400`),
+  `model.commitRCRequestRewind` (`internal/tui/model.go:17193`, reset at
   `:17203`), and the TUI message-picker restore (`internal/tui/picker.go:969`,
   which also arms the marker on a non-Claude model). A restart between
   commit and the next send therefore cannot resume the old CLI session.
@@ -133,7 +133,7 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   resume-at-message/uuid cut. Shortcut: tool calls and non-text blocks are not
   replayed (`claude_code_client.go:989-990`).
 - The marker is cleared when a new CLI session id is captured:
-  `Handler.persistClaudeCodeSessionID` (`internal/server/agent_session.go:3089`)
+  `Handler.persistClaudeCodeSessionID` (`internal/server/agent_session.go:3105`)
   and the bridge `Save` (`internal/session/claude_code_bridge.go`) both
   delete `claude_code_rewind_pending`. `/reset-id`
   (`session.RekeyForDir`, `internal/session/session.go:1776`) deletes the CLI
@@ -142,7 +142,7 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   fresh CLI conversation and replays the kept prefix.
 - Restart safety: the TUI carries the marker across saves in
   `sessionSidebarMetadata`/`restoreSessionMetadata`
-  (`internal/tui/model.go:22401`/`:22440`), and `hydrateClaudeRewindPending`
+  (`internal/tui/model.go:22436`/`:22475`), and `hydrateClaudeRewindPending`
   reads the persisted marker (`internal/agent/claude_code_client.go:1108-1123`),
   so a restart between commit and send still starts fresh. `Agent.SetClaudeCodeRewindPending`
   and `Agent.ClaudeCodeRewindPending` (`internal/agent/agent.go:4038`/`:4048`)
@@ -283,7 +283,7 @@ Before the first turn, `ModelWindow
 while models.dev's fallback for the bare name can claim 1M); it is upgraded to
 the CLI-reported value after turn one. `Agent.ContextWindow()` exposes the
 reported value (0 = unreported; callers fall back to `ModelWindow`), and is
-nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:396-411`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2063-2064`; `LastInputTokens` `internal/agent/agent.go:3893`; `result` usage `internal/agent/claude_code_client.go:472-480`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:931`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3903`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:381` (bridged-TUI value 382-384, live-agent window 385-387, `ModelWindow` fallback 389); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:343` (call at 371) and `Handler.HandleSessionContext` `internal/server/handler.go:2667` (call at 2720); `buildTUIStatusSnapshot` `internal/tui/model.go:17349-17359`.
+nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:396-411`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2063-2064`; `LastInputTokens` `internal/agent/agent.go:3893`; `result` usage `internal/agent/claude_code_client.go:472-480`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:931`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3903`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:386` (bridged-TUI value 382-384, live-agent window 385-387, `ModelWindow` fallback 389); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:348` (call at 371) and `Handler.HandleSessionContext` `internal/server/handler.go:2673` (call at 2720); `buildTUIStatusSnapshot` `internal/tui/model.go:17381-17391`.
 
 ### Reasoning effort (--effort)
 
@@ -300,7 +300,7 @@ Temperature is not supported by the Claude Code CLI (verified `claude --help`
 and omitted from `TUIStatus` when the main model is `claude-code/*`, via the
 shared predicate `agent.IsClaudeCodeModel`. Other model slots
 (permission/small/recap/advisor/OCR/image/video/audio) remain enabled; the
-advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:57`; TUI sidebar `internal/tui/model.go:22781`; TUIStatus omission `internal/tui/model.go:17259`.
+advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:57`; TUI sidebar `internal/tui/model.go:22816`; TUIStatus omission `internal/tui/model.go:17291`.
 
 ## Write tracking
 

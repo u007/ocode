@@ -76,7 +76,7 @@ deadlocks the session.
 
 ### Shutdown admission mirrors `dispatchTurn`
 
-`dispatchTurn` (`internal/server/agent_session.go:2238`) is the pattern;
+`dispatchTurn` (`internal/server/agent_session.go:2247`) is the pattern;
 `dispatchAskContinuation` mirrors it exactly:
 
 - Under `shutdownMu`, if `shutdownStarted`: unlock and run `fn` INLINE on the
@@ -93,7 +93,7 @@ deadlocks the session.
   as `serve error: ask continuation panic`) → decrement `turnInFlight` →
   `turnJobsWG.Done()` (`handler_ask_continuation.go:52-69`).
 
-The flush in that chain (`handler_ask_continuation.go:66`) is one of two ways a deferred memory pass runs. A job event that finds `as.mu` busy is deferred by `queueJobMemoryMaintenance` (`internal/server/agent_session.go:2751`), which keeps only the latest event and starts `awaitDeferredMemoryMaintenance` (`agent_session.go:2773`) on its own goroutine. That waiter blocks for `as.mu` off the job loop and takes the marker once the lock is released, so a holder that never flushes (an HTTP compaction, recap or stream) still gets the pass. Lock order is `as.mu` then `memoryMaintMu`; `h.mu` is not taken.
+The flush in that chain (`handler_ask_continuation.go:66`) is one of two ways a deferred memory pass runs. A job event that finds `as.mu` busy is deferred by `queueJobMemoryMaintenance` (`internal/server/agent_session.go:2767`), which keeps only the latest event and starts `awaitDeferredMemoryMaintenance` (`agent_session.go:2789`) on its own goroutine. That waiter blocks for `as.mu` off the job loop and takes the marker once the lock is released, so a holder that never flushes (an HTTP compaction, recap or stream) still gets the pass. Lock order is `as.mu` then `memoryMaintMu`; `h.mu` is not taken.
 
 The continuation keeps the full `turnActive`/heartbeat contract from the
 original fix below: `setTurnActive(true)` + `startTurnHeartbeat` +

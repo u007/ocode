@@ -126,6 +126,7 @@ func (h *Handler) HandleResetSessionID(w http.ResponseWriter, r *http.Request, i
 	// it by the new id, and the SPA pushes only on change, so a record left under
 	// the old id would read "no preview open" until the user next scrolls.
 	h.rekeyViewerState(id, newID)
+	h.rekeyPeerPause(id, newID)
 
 	// Move the session's Upstash box. The box manager is keyed by session id, so a
 	// box left under the old id could not be reached and would idle-reap. Best

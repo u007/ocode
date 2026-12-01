@@ -572,7 +572,7 @@ for the assistant. There is no separate comm permission mode.
 (`internal/server/pulse_tools_write.go:478`). Before delegating to
 `HandleResolvePermission` (`internal/server/handler_permissions_resolve.go:180`), the
 Pulse caller reads `h.livePendingAsks(session_id)`
-(`internal/server/handler_session_state.go:143`) and runs the human-only guards
+(`internal/server/handler_session_state.go:148`) and runs the human-only guards
 (elevation, browser box start, browser escape hatch, login-state) only over that
 live view (`internal/server/pulse_tools_write.go:513-531`). An `allow` is now
 refused unless the exact requested `request_id` is present in that view

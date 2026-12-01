@@ -53,7 +53,7 @@ A tool whose visibility lacks `"model"` is not registered for the model at all
    none when the result is a pending ask (`internal/agent/mcp_app.go:54`). The
    tool message takes the ref at `internal/agent/agent.go:2332`.
 4. **Stream.** The live path broadcasts a `tool_result` event carrying the ref
-   (`internal/server/handler.go:1269`). Stream replay sends the same
+   (`internal/server/handler.go:1271`). Stream replay sends the same
    `ToolResultEvent` (`internal/server/handler_sse.go:289`; the type is at
    `internal/server/handler_sse.go:40`).
 5. **Web card.** `ToolBlock` renders `McpAppView` under the block when the tool
@@ -149,7 +149,7 @@ Other providers were not checked against this list.
 - **requiresAny.** Checked at merge time (`internal/plugins/mcp_servers.go:331`). A
   server whose requirement fails does not claim its name.
 - **Web and desktop server.** The process-wide config merges only shared plugins:
-  `internal/server/handler.go:793` at startup and `internal/server/handler.go:1051` on
+  `internal/server/handler.go:795` at startup and `internal/server/handler.go:1053` on
   reload. The MCP tool cache is built from that config (`internal/server/mcp_cache.go:34`).
   Each session merges its own project's plugins (`internal/server/agent_session.go:551`).
   When the merge adds a server the shared config lacks, the session enumerates its own

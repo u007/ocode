@@ -64,7 +64,7 @@ exclude it from the free-text field without duplicating it
 ## Endpoints
 
 All three routes are registered behind `authMiddleware`
-(`internal/server/server.go:688-690`):
+(`internal/server/server.go:689-691`):
 
 | Route | Handler | Contract |
 |---|---|---|

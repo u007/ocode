@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/u007/ocode/internal/hooks"
 	"github.com/u007/ocode/internal/shell/sandbox"
@@ -183,7 +184,7 @@ func TestBuildBashCmdFailsClosedForeground(t *testing.T) {
 func TestBuildBashCmdFailsClosedBackgroundNoRecord(t *testing.T) {
 	reg := NewProcessRegistry()
 	w := &stubSandboxWrapper{available: false}
-	p, err := reg.StartBackgroundSandbox("echo hi", "echo hi", "", w, sandbox.RootSet{}, true)
+	p, err := reg.StartBackgroundSandbox("echo hi", "echo hi", "", "", w, sandbox.RootSet{}, true)
 	if err == nil {
 		t.Fatal("background wrap failure must error")
 	}
@@ -335,4 +336,88 @@ func TestBashInvocationLoginShellOverrideMissingShell(t *testing.T) {
 	if shell, _ := bashInvocation("echo hi"); shell == plain {
 		t.Fatalf("non-executable override %q was handed to exec", plain)
 	}
+}
+
+// TestWithSessionEnvAppendsAndSkipsEmpty: an id appends OCODE_SESSION_ID after
+// the existing env (keeping it), and an empty id leaves cmd.Env untouched.
+func TestWithSessionEnvAppendsAndSkipsEmpty(t *testing.T) {
+	cmd := exec.Command("true")
+	withSessionEnv(cmd, "")
+	if cmd.Env != nil {
+		t.Fatalf("empty id changed Env to %v, want nil (inherit)", cmd.Env)
+	}
+
+	cmd.Env = []string{"KEEP_ME=1"}
+	withSessionEnv(cmd, "ses_x")
+	if len(cmd.Env) != 2 || cmd.Env[0] != "KEEP_ME=1" || cmd.Env[1] != SessionIDEnv+"=ses_x" {
+		t.Fatalf("Env = %v, want [KEEP_ME=1 OCODE_SESSION_ID=ses_x]", cmd.Env)
+	}
+}
+
+// TestBashExportsSessionIDPerCall: the foreground bash tool exports the id of
+// the session that made each call, read from that call's context. A second
+// call with a different id (what a /reset-id re-key looks like) sees the new
+// id, and a call with no id sees none.
+func TestBashExportsSessionIDPerCall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell expansion")
+	}
+	t.Setenv(SessionIDEnv, "")
+	bt := BashTool{}
+	const cmd = `printf '[%s]' "$OCODE_SESSION_ID"`
+
+	ctxA := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_a"})
+	got, err := bt.ExecuteStreamCtx(ctxA, jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
+	if err != nil || strings.TrimSpace(got) != "[ses_a]" {
+		t.Fatalf("first call = %q, %v; want ses_a", got, err)
+	}
+
+	ctxB := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_b"})
+	got, err = bt.ExecuteStreamCtx(ctxB, jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
+	if err != nil || strings.TrimSpace(got) != "[ses_b]" {
+		t.Fatalf("second call = %q, %v; want ses_b (per-call id, not cached)", got, err)
+	}
+
+	got, err = bt.ExecuteStreamCtx(context.Background(), jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
+	if err != nil || strings.TrimSpace(got) != "[]" {
+		t.Fatalf("no-session call = %q, %v; want [] (nothing set)", got, err)
+	}
+}
+
+// TestBashBackgroundExportsSessionID: the background launch path carries the
+// same id. The command writes its env to a file, which the test polls for.
+func TestBashBackgroundExportsSessionID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell expansion")
+	}
+	t.Setenv(SessionIDEnv, "")
+	out := filepath.Join(t.TempDir(), "sid")
+	reg := NewProcessRegistry()
+	t.Cleanup(reg.KillAll)
+	bt := BashTool{Procs: reg}
+	ctx := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_bg"})
+	cmd := `printf '%s' "$OCODE_SESSION_ID" > ` + out
+	if _, err := bt.ExecuteStreamCtx(ctx, jsonRaw(`{"command":`+jsonQuote(cmd)+`,"run_in_background":true}`), nil); err != nil {
+		t.Fatalf("background launch failed: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, err := os.ReadFile(out)
+		if err == nil && len(b) > 0 {
+			if string(b) != "ses_bg" {
+				t.Fatalf("background OCODE_SESSION_ID = %q, want ses_bg", b)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background command never wrote %s (err %v)", out, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// jsonQuote returns s as a JSON string literal for inline tool arguments.
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

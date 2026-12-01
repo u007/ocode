@@ -26,7 +26,7 @@ The TUI sidebar and the web sidebar (`CoworkSidebar`) should present equivalent 
 
 ## TUI sidebar layout
 
-The TUI sidebar (`buildSidebarRenderData` in `internal/tui/model.go:22670`) has three zones:
+The TUI sidebar (`buildSidebarRenderData` in `internal/tui/model.go:22705`) has three zones:
 
 ### Pinned top (rendered in `topLines`)
 - Mode badge (`[CODE]`/`[PLAN]`) + model name

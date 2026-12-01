@@ -71,6 +71,10 @@ func Run(opts RunOptions) error {
 	crashLogf("start pid=%d %s", os.Getpid(), ttyStateLine())
 
 	p := tea.NewProgram(m, tea.WithFilter(newInputFilter()))
+	// Peer control socket: other local agents can list, ask, queue into, stop
+	// and pause this session (peer_host.go).
+	stopPeer := startPeerHost(p)
+	defer stopPeer()
 	var finalModel tea.Model
 	defer func() {
 		if finalModel == nil {

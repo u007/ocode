@@ -24,7 +24,7 @@ search and send. Three providers share one interface — Telegram, WhatsApp and 
 Messenger.
 
 It is **server-mode only**. `messaging.DefaultManager` is set at server boot
-(`internal/server/handler.go:822`); a TUI or headless process never sets it, so every
+(`internal/server/handler.go:824`); a TUI or headless process never sets it, so every
 `chat_*` tool fails with `chat connectors not initialized` outside the web/desktop
 server.
 
@@ -57,7 +57,7 @@ connector subsystem.
 
 ## Storage and SQLite schema
 
-`Store` opens `<GlobalDataDir>/messaging.sqlite` (`internal/server/handler.go:816`),
+`Store` opens `<GlobalDataDir>/messaging.sqlite` (`internal/server/handler.go:818`),
 creating the parent directory with mode `0700` and chmodding the database file to
 `0600`. The driver is `modernc.org/sqlite` (pure Go).
 
@@ -356,7 +356,7 @@ Two sync-facing behaviours live here:
 ## Inbound event bus
 
 At boot the server wires `msgMgr.OnInbound` to publish a non-session-scoped event
-(`internal/server/handler.go:904`):
+(`internal/server/handler.go:906`):
 
 ```go
 h.bus.Publish("messaging_message", "", "", m)

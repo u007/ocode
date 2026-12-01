@@ -215,6 +215,11 @@ const SESSION_SCOPED_EVENTS = new Set([
   // scoped, so the row is bound to the session that produced it. Mirrors
   // sessionScopedEvents in internal/server/event_bus.go.
   "suggestions",
+  // An external agent paused or resumed this session (peer control socket).
+  // Mirrors sessionScopedEvents in internal/server/event_bus.go. Not replayed
+  // mid-turn: the pause outlives a turn, and reconcile reads /state's
+  // peer_paused_by.
+  "peer_pause",
 ]);
 
 /** Every event name `routeBusEnvelope` handles — the two process-global ones
@@ -708,6 +713,14 @@ export function routeBusEnvelope(env: BusEnvelope, r: SessionEventRouter): void 
           r.dispatch({ type: "SET_STREAMING", sessionId, isStreaming: true });
         }
         return;
+      case "peer_pause": {
+        // An external agent paused (paused: true, by: name) or resumed this
+        // session. "" means not paused, matching the server's own rule that an
+        // empty name is no pause.
+        const d = data as { paused?: boolean; by?: string };
+        r.dispatch({ type: "SET_PEER_PAUSED_BY", sessionId, by: d.paused ? (d.by ?? "") : "" });
+        return;
+      }
       case "suggestions": {
         // The follow-up options the agent proposed at the end of its reply.
         // The server strips the raw block from the message content, so only
@@ -1182,6 +1195,7 @@ export function applyReconcileState(
     turn_active: boolean;
     last_seq: number;
     interrupted?: boolean;
+    peer_paused_by?: string;
     compacting?: boolean;
     compaction_started_at?: string;
     compaction_generation?: number;
@@ -1192,6 +1206,9 @@ export function applyReconcileState(
   compactionVersionAtStart?: number,
 ): void {
   applyServerCompactionState(sessionId, state, compactionVersionAtStart);
+  // Peer pause: /state is the durable source, so a reload shows a pause set
+  // while the session was idle (no live event would replay it).
+  dispatch({ type: "SET_PEER_PAUSED_BY", sessionId, by: state.peer_paused_by ?? "" });
   // Server-derived interrupted flag: assigned verbatim from EVERY state
   // payload (idle or active) so it also clears when a turn starts or the tail
   // becomes a reply. The optimistic hide on Continue is the only client-side
@@ -1258,6 +1275,12 @@ export async function revalidateSession(
   const hasLivePending =
     (livePending?.permissions?.length ?? 0) > 0 ||
     (livePending?.questions?.length ?? 0) > 0;
+  // Converge a missed peer_pause event. Compared first: the reducer always
+  // returns a new state object, so an unchanged poll must not dispatch.
+  const pausedBy = state.peer_paused_by ?? "";
+  if (pausedBy !== slice.peerPausedBy) {
+    router.dispatch({ type: "SET_PEER_PAUSED_BY", sessionId, by: pausedBy });
+  }
 
   if (!moved) {
     // Revalidation is also the recovery path for a client that missed a

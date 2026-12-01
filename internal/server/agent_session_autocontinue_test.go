@@ -730,3 +730,52 @@ func TestRunTurnAutoContinueAnswerBroadcastsRewrittenRow(t *testing.T) {
 		t.Fatalf("messages frame tail = %q, want the answered row", tail.Content)
 	}
 }
+
+// TestRunTurnPeerPauseHoldsAutoContinue: a step-limited turn that would
+// auto-resume does not while a peer pause is set, and says so in the transcript.
+func TestRunTurnPeerPauseHoldsAutoContinue(t *testing.T) {
+	h, id, cl := autoContinueTestServer(t, "")
+	cl.toolCallsUntil = 1
+	cl.handler = func(call int) string { return "summary of round" }
+	h.setPeerPause(id, "cc")
+
+	if _, err := h.runTurn(id, h.lookupAgentSession(id), "do the work", turnOptions{}); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+	as := h.lookupAgentSession(id)
+	sawNotice := false
+	for _, m := range as.messages {
+		if m.Role == "user" && m.Content == agent.AutoContinueStepLimitPrompt {
+			t.Fatalf("auto-continue fired while paused: %+v", as.messages)
+		}
+		if strings.Contains(m.Notice, "paused by cc") {
+			sawNotice = true
+		}
+	}
+	if !sawNotice {
+		t.Fatalf("no pause notice in transcript: %+v", as.messages)
+	}
+}
+
+// TestRunTurnPeerPauseNoNoticeAfterOpenAsk: when the paused turn ends on an
+// open ask, no notice row may follow it, or the pending-ask scan loses the dialog.
+func TestRunTurnPeerPauseNoNoticeAfterOpenAsk(t *testing.T) {
+	h, id, cl := autoContinueTestServer(t, "")
+	cl.toolCallsUntil = 1
+	cl.handler = func(call int) string { return "summary of round" }
+	h.setPeerPause(id, "cc")
+	as := h.lookupAgentSession(id)
+	as.childAsks = newChildPermAsks()
+	if !as.childAsks.add("ask_1", &childPermAsk{}) {
+		t.Fatal("register child ask")
+	}
+
+	if _, err := h.runTurn(id, as, "do the work", turnOptions{}); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+	for _, m := range as.messages {
+		if strings.Contains(m.Notice, "paused by") {
+			t.Fatalf("pause notice written after an open ask: %+v", as.messages)
+		}
+	}
+}

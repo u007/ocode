@@ -393,6 +393,8 @@ type Handler struct {
 	// (e.g. during bootstrap) is held here so executeTurnJob can observe it.
 	cancelMu      sync.Mutex
 	pendingCancel map[string]bool
+	// peerPause holds sessions an external agent paused (peer_host.go).
+	peerPause peerPauses
 	// turnInFlight counts dispatched turn jobs that have not finished yet
 	// (registered by dispatchTurn before the job goroutine starts, released
 	// by the job's deferred completion). A cancel arriving between dispatch
@@ -1993,6 +1995,10 @@ func (h *Handler) HandleSendMessage(w http.ResponseWriter, r *http.Request, id s
 	// A turn already running on this session slots the message into the live
 	// Step loop at the next tool-call boundary instead of waiting for the
 	// whole turn to finish and queuing a brand new one behind it.
+	if !pulse {
+		// A mid-turn send never reaches dispatchTurn, so resume a peer pause here.
+		h.humanSendResumes(id, req.Content)
+	}
 	if !pulse && h.tryEnqueueInjection(id, req.Content) {
 		writeJSON(w, http.StatusAccepted, ChatResponse{SessionID: id, Model: as.model})
 		return
