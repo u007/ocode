@@ -2,6 +2,15 @@
 
 ## 2026-12-01
 
+* **Update**: Re-derived stale model.go streamStep anchor after peer-control merge (16781). ([scheduled-jobs.md](/scheduled-jobs.md))
+* **Update**: Re-derived stale agent_session.go adoption anchor after peer-control merge (2057). ([gotchas/session-writers-conflict-recovery.md](/gotchas/session-writers-conflict-recovery.md))
+* **Update**: Re-derived stale server.go port-map route anchors after peer-control merge (871-879). ([gotchas/port-forwards-url-composition-and-supervisor-restart.md](/gotchas/port-forwards-url-composition-and-supervisor-restart.md))
+* **Update**: Re-derived stale server.go anchors after peer-control merge (1141, mediaAuthMiddleware at 1119). ([gotchas/files-tab-preview-only-routing.md](/gotchas/files-tab-preview-only-routing.md))
+* **Update**: Re-derived stale handler.go model-list anchor after peer-control merge (2176). ([concepts/antigravity-acp-connector.md](/concepts/antigravity-acp-connector.md))
+* **Update**: Re-derived stale agent_session.go and model.go anchors after peer-control merge (2400, 22475). ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+* **Update**: Re-derived stale server.go wrapper anchor after peer-control merge (handleSyncSync at server.go:2231). ([concepts/config-auth-sync-now.md](/concepts/config-auth-sync-now.md))
+* **Update**: Re-derived stale server.go and handler.go anchors after peer-control merge (server.go:572, handler.go:2434 for the 504 timeout message). ([concepts/compaction-config.md](/concepts/compaction-config.md))
+* **Update**: Re-derived stale server.go anchors after peer-control merge: route and wrapper lines (573, 572, 3041). ([concepts/compaction-cancellation.md](/concepts/compaction-cancellation.md))
 * **Update**: Re-derived stale code anchors (ocodeconfig.go, permission_interpreter.go, permissions.go, agent.go, network_guard_typesafe.go, redaction_helpers.go, content_guard_typesafe.go) to 2026-12-01. ([concepts/webfetch-websearch-guardrails.md](/concepts/webfetch-websearch-guardrails.md))
 * **Update**: Re-derived stale code anchors (agent.go, content_guard_typesafe.go) to 2026-12-01. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
 * **Update**: Re-derived stale code anchors (browser_tool.go, ocodeconfig.go, client.go) to 2026-12-01. ([concepts/prompt-cache-stability.md](/concepts/prompt-cache-stability.md))

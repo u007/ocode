@@ -42,9 +42,9 @@ if !hasRealContent { ...m.viewport.SetContent("") or pipboy/LCARS art...; return
 | Site | File:Line |
 |------|-----------|
 | `runFakeAgentCmd` replies | `internal/tui/commands.go:1123,1122,1126,1130,1133` |
-| Cron deliveries | `model.go:5075` |
-| LLM transport errors | `model.go:5278` |
-| User slash-echo (×2) | `model.go:8789,8779` |
+| Cron deliveries | `model.go:5067` |
+| LLM transport errors | `model.go:5272` |
+| User slash-echo (×2) | `model.go:8797,8779` |
 
 On a fresh session every message is either transient ("Started new session.") or the user's own `/x` echo, so the gate evaluated `hasRealContent = false`, blanked the viewport, and returned — hiding the assistant reply (and any other `skipLLM` assistant output). LLM errors escaped only because a preceding non-`skipLLM` user message happened to exist.
 

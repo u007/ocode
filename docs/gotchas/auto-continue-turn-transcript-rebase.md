@@ -55,9 +55,9 @@ This pattern generalises to **any bounded loop that mutates the message slice be
 | Area | Path |
 |------|------|
 | turnBaseLen capture | `internal/server/agent_session.go:1416-1422` |
-| Auto-continue loop | `internal/server/agent_session.go:1518-1648` |
-| persistTurnTranscript | `internal/server/agent_session.go:2008` |
-| reconcileTurnSave | `internal/server/agent_session.go:2058` |
+| Auto-continue loop | `internal/server/agent_session.go:1518-1657` |
+| persistTurnTranscript | `internal/server/agent_session.go:2017` |
+| reconcileTurnSave | `internal/server/agent_session.go:2067` |
 
 ## The Rule
 

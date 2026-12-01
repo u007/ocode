@@ -43,13 +43,13 @@ to a provider reading.
   web and TUI agree rather than diverging.
 - **Context window (`max_tokens`) is now resolved by one shared helper:**
   `Handler.contextWindowMaxTokens(id, model, maxTokens)` in
-  `internal/server/handler_session_state.go:344`. Precedence: (1) an
+  `internal/server/handler_session_state.go:349`. Precedence: (1) an
   already-resolved bridged-TUI value (`maxTokens > 0`); (2) the live agent's
   provider-reported window via `as.agent.ContextWindow()` (e.g. the Claude
   Code CLI's `result.modelUsage[model].contextWindow`); (3) the registry
   fallback `agent.ModelWindow(model)`. Both `Handler.applySessionContext`
-  (status gauge; call at `handler_session_state.go:387`) and
-  `Handler.HandleSessionContext` (`/context`; call at `handler.go:2720`) now
+  (status gauge; call at `handler_session_state.go:392`) and
+  `Handler.HandleSessionContext` (`/context`; call at `handler.go:2726`) now
   call this helper, so the gauge and `/context` cannot drift. Previously
   `/context` used only `agent.ModelWindow(model)` and reported 200000 for
   `claude-code/*` even when the CLI reported e.g. 1M — a violation of the

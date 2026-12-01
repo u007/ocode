@@ -154,7 +154,7 @@ about 2 ms in the live test. Tests: `TestAntigravityCancelSendsSessionCancelAndR
 - Key-optional provider: `client.go:4598`. Providers table entry:
   `client.go:4671` (`{"", "antigravity://local"}`).
 - Picker rows: `internal/tui/picker.go:62` (TUI `/models`) and
-  `internal/server/handler.go:2085-2086` and `:2170` (server model list).
+  `internal/server/handler.go:2091-2092` and `:2176` (server model list).
 - Gate: `AntigravityMainModelIDs` (`antigravity_client.go:31`) returns nothing unless
   `geminiCLIPath` resolves the `gemini` binary (`antigravity_launch.go:56`, login-shell
   PATH). Empty when absent, so a picker never offers a model that cannot run.

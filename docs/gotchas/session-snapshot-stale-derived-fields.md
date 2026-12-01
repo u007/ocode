@@ -26,7 +26,7 @@ Affected builders:
 
 The web main-model pick is a per-session override: `ModelDialog.tsx:520` → `setSessionModel` (`web/src/api/client.ts`, `PUT /api/sessions/{id}/model`) → `HandleSetSessionModel` → `pushSessionStatusSnapshot`.
 
-**NOT a logical bug:** the next turn rebuilds the agent from `desiredModel := h.effectiveSessionModel(id)` (`internal/server/handler.go:1772` → `reconcileProfileAgent` defined at `agent_session.go:869`, called at `handler.go:1787`) and the prompt loads `LoadModelContextWithSourceAt(a.modelContextRoot(), a.client.GetModel())` (`internal/agent/agent.go:6895`). Kaizen gating uses the live client model (`internal/agent/discovery_glue.go:332`, `discoveryModelRoot`). Agent model-context cache is invalidated on `applySpecModel`/`SetWorkDir` (`agent.go:6838/3961`). The TUI-bridged path was already correct (`internal/tui/model.go:17301` memoizes `computeModelPromptInfo` keyed on (agent client model, workDir, briefing file)).
+**NOT a logical bug:** the next turn rebuilds the agent from `desiredModel := h.effectiveSessionModel(id)` (`internal/server/handler.go:1774` → `reconcileProfileAgent` defined at `agent_session.go:869`, called at `handler.go:1789`) and the prompt loads `LoadModelContextWithSourceAt(a.modelContextRoot(), a.client.GetModel())` (`internal/agent/agent.go:6895`). Kaizen gating uses the live client model (`internal/agent/discovery_glue.go:332`, `discoveryModelRoot`). Agent model-context cache is invalidated on `applySpecModel`/`SetWorkDir` (`agent.go:6838/3961`). The TUI-bridged path was already correct (`internal/tui/model.go:17333` memoizes `computeModelPromptInfo` keyed on (agent client model, workDir, briefing file)).
 
 ## Durable rule
 
@@ -40,7 +40,7 @@ The web main-model pick is a per-session override: `ModelDialog.tsx:520` → `se
 
 `applySessionModelPrompt(snap, baseModel, baseCWD)` (`internal/server/model_context.go`) recomputes the banner **only when `MainModel`/`CWD` changed**, guarded to avoid a second disk scan (resolving a `.OCODE.md` shells out to git for tracked files via `agent.readContextFileAt`). When neither changed, the existing `buildStatusSnapshot` value is kept.
 
-Wired into all four session-tagged builders at `handler_session_state.go:208` (`HandleSessionStatus`), `:557` (`publishTurnStatusSnapshot`), `:729` (`pushSessionStatusSnapshot`) and `title_gen.go:100` (`finishSessionTitle`).
+Wired into all four session-tagged builders at `handler_session_state.go:213` (`HandleSessionStatus`), `:557` (`publishTurnStatusSnapshot`), `:729` (`pushSessionStatusSnapshot`) and `title_gen.go:100` (`finishSessionTitle`).
 
 ## Tests
 
