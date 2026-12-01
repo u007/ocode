@@ -1455,6 +1455,28 @@ func (s htrSurface) checkedState(ctx context.Context, frame, daemonRef string) (
 	return *out.Checked, nil
 }
 
+// valueOf reads the value of the element a ref names in frame, with the daemon's
+// getValue action. find does not report a select's value, so this is the only
+// read-back one has.
+//
+// A select's value setter replaces the selection, including on a <select multiple>
+// (verified live 2026-12-01), so the exact comparison is right for a multiple
+// select too.
+//
+// shortcut: select carries one value, so a <select multiple> cannot have several
+// options chosen; add a multi-value form if a task needs it.
+func (s htrSurface) valueOf(ctx context.Context, frame, daemonRef string) (string, error) {
+	res, err := s.command(ctx, htrCommand{Action: "getValue", Target: &htrTarget{Ref: daemonRef}, Options: htrWithFrame(nil, frame)})
+	if err != nil {
+		return "", err
+	}
+	var out string
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		return "", fmt.Errorf("decode value of %s on client tab %d: %w", daemonRef, s.tab, err)
+	}
+	return out, nil
+}
+
 // SetChecked checks or unchecks an element and reads its checked state back.
 func (s htrSurface) SetChecked(ctx context.Context, frame, target string, checked bool, refs *cdp.RefTable) (string, error) {
 	ref, err := s.elementRef(ctx, frame, refs, target)
@@ -1478,9 +1500,11 @@ func (s htrSurface) SetChecked(ctx context.Context, frame, target string, checke
 	return fmt.Sprintf("%s %s (checked=%t)", verb, target, got), nil
 }
 
-// SelectElement chooses an option of a native select and reads the element back.
-// The daemon's select matches the option's value; the read-back is reported as it
-// stands, so an option chosen by its text shows the value the page holds.
+// SelectElement chooses an option of a native select by its value attribute and
+// reads the value back with the daemon's getValue action (find does not report a
+// select's value). The daemon's select sets the value only, so a want that is not
+// an option value leaves the element holding something else; that is an error, not
+// a success. Choosing by visible text is Pick's job.
 func (s htrSurface) SelectElement(ctx context.Context, frame, target, want string, refs *cdp.RefTable) (string, error) {
 	ref, err := s.elementRef(ctx, frame, refs, target)
 	if err != nil {
@@ -1489,11 +1513,19 @@ func (s htrSurface) SelectElement(ctx context.Context, frame, target, want strin
 	if _, err := s.command(ctx, htrCommand{Action: "select", Target: &htrTarget{Ref: ref}, Value: want, Options: htrWithFrame(nil, frame)}); err != nil {
 		return "", err
 	}
-	el, err := s.findRefOrGone(ctx, frame, ref)
+	// The select can navigate or drop the element; keep the gone error, then read
+	// the value only while the element still exists.
+	if _, err := s.findRefOrGone(ctx, frame, ref); err != nil {
+		return "", err
+	}
+	got, err := s.valueOf(ctx, frame, ref)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("selected %q in %s (the element reads %q)", want, target, el.Value), nil
+	if got != want {
+		return "", fmt.Errorf("select %s did not stick: the element holds a different value than %q; select matches the option's value attribute, and choose by visible text with action=pick", target, want)
+	}
+	return fmt.Sprintf("selected %q in %s (the element reads %q)", want, target, got), nil
 }
 
 // Pick chooses the option of the element in frame whose text is text. The daemon
@@ -1644,8 +1676,17 @@ func (s htrSurface) FillForm(ctx context.Context, frame string, fields []cdp.For
 			r.Status, r.Error = cdp.FieldFailed, "read-back: "+err.Error()
 			continue
 		}
-		r.Actual = el.Value
-		if el.Value == r.Requested {
+		got := el.Value
+		if r.Kind == "select" {
+			// find does not report a select's value; read it with getValue.
+			got, err = s.valueOf(ctx, frame, refsWritten[i])
+			if err != nil {
+				r.Status, r.Error = cdp.FieldFailed, "read-back: "+err.Error()
+				continue
+			}
+		}
+		r.Actual = got
+		if got == r.Requested {
 			r.Status = cdp.FieldOK
 		} else {
 			r.Status = cdp.FieldMismatch

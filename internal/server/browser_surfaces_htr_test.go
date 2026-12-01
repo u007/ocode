@@ -1218,6 +1218,118 @@ func TestHTRSurface_SetCheckedReadsBackWithIsChecked(t *testing.T) {
 	}
 }
 
+func TestHTRSurface_SelectReadsBackTheValueOrFails(t *testing.T) {
+	cases := []struct {
+		name     string
+		want     string
+		readBack string
+		wantMsg  string
+	}{
+		{name: "reads back as chosen", want: "5y", readBack: "5y", wantMsg: `selected "5y" in @e1 (the element reads "5y")`},
+		{name: "text is not a value", want: "More than 5 years", readBack: ""},
+		{name: "page resets the value", want: "5y", readBack: "1y"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &htrStub{tabs: []htrTab{{ID: 7, Browser: "firefox"}}}
+			stub.answer = func(cmd htrCommand) (any, string) {
+				switch cmd.Action {
+				case "findAll":
+					return []any{htrElementJSON("@e1", "select", "/html/body/select")}, ""
+				case "find":
+					// The daemon's find omits value for a <select>; getValue is the read-back.
+					return htrElementJSON("@e1", "select", "/html/body/select"), ""
+				case "select":
+					return nil, ""
+				case "getValue":
+					return tc.readBack, ""
+				}
+				return nil, "unexpected action " + cmd.Action
+			}
+			surf := htrSurface{h: newHTRTestSurfaces(t, stub), tab: 7, browser: "firefox"}
+			ctx := context.Background()
+			table := &cdp.RefTable{}
+			found, err := surf.FindElements(ctx, "", "select", 5, table)
+			if err != nil || len(found.Elements) != 1 {
+				t.Fatalf("FindElements = %+v, %v", found, err)
+			}
+			msg, err := surf.SelectElement(ctx, "", found.Elements[0].Ref, tc.want, table)
+			if tc.wantMsg != "" {
+				if err != nil || msg != tc.wantMsg {
+					t.Fatalf("SelectElement = (%q, %v); want %q", msg, err, tc.wantMsg)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "did not stick") || !strings.Contains(err.Error(), "action=pick") {
+					t.Fatalf("SelectElement = (%q, %v); want a did-not-stick error naming the pick hint", msg, err)
+				}
+				// The page's own value must not reach the result the model sees.
+				if tc.readBack != "" && strings.Contains(err.Error(), tc.readBack) {
+					t.Fatalf("error %q echoes the page value %q", err, tc.readBack)
+				}
+			}
+			var sent, read htrCommand
+			for _, rec := range stub.recorded() {
+				switch rec.Command.Action {
+				case "select":
+					sent = rec.Command
+				case "getValue":
+					read = rec.Command
+				}
+			}
+			if sent.Action != "select" || sent.Target == nil || sent.Target.Ref != "@e1" || sent.Value != tc.want {
+				t.Fatalf("select request = %+v; want select on @e1 with value %q", sent, tc.want)
+			}
+			if read.Action != "getValue" || read.Target == nil || read.Target.Ref != "@e1" {
+				t.Fatalf("read-back request = %+v; want getValue on @e1", read)
+			}
+		})
+	}
+}
+
+func TestHTRSurface_FillFormReadsSelectValueBack(t *testing.T) {
+	cases := []struct {
+		name     string
+		readBack string
+		status   string
+	}{
+		{name: "value applied", readBack: "1y", status: cdp.FieldOK},
+		{name: "value ignored", readBack: "", status: cdp.FieldMismatch},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &htrStub{tabs: []htrTab{{ID: 7, Browser: "firefox"}}}
+			stub.answer = func(cmd htrCommand) (any, string) {
+				switch cmd.Action {
+				case "findAll":
+					return []any{htrElementJSON("@e1", "select", "/html/body/select")}, ""
+				case "find":
+					return htrElementJSON("@e1", "select", "/html/body/select"), ""
+				case "select":
+					return nil, ""
+				case "getValue":
+					return tc.readBack, ""
+				}
+				return nil, "unexpected action " + cmd.Action
+			}
+			surf := htrSurface{h: newHTRTestSurfaces(t, stub), tab: 7, browser: "firefox"}
+			ctx := context.Background()
+			table := &cdp.RefTable{}
+			found, err := surf.FindElements(ctx, "", "select", 5, table)
+			if err != nil || len(found.Elements) != 1 {
+				t.Fatalf("FindElements = %+v, %v", found, err)
+			}
+			fields := []cdp.FormField{{Selector: found.Elements[0].Ref, Value: json.RawMessage(`"1y"`)}}
+			reports, err := surf.FillForm(ctx, "", fields, table, func(string) error { return nil })
+			if err != nil {
+				t.Fatalf("FillForm: %v", err)
+			}
+			if reports[0].Kind != "select" || reports[0].Status != tc.status || reports[0].Actual != tc.readBack {
+				t.Fatalf("select report = %+v; want %s reading %q", reports[0], tc.status, tc.readBack)
+			}
+		})
+	}
+}
+
 func TestHTRSurface_SurfaceArmsNetworkCaptureOncePerTab(t *testing.T) {
 	stub := &htrStub{tabs: []htrTab{{ID: 7, Browser: "firefox"}}}
 	stub.answer = func(cmd htrCommand) (any, string) {
