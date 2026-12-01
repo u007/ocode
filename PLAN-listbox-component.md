@@ -1,5 +1,12 @@
 # PLAN: Reusable ListBox component for TUI list surfaces
 
+## Status (2026-11-30)
+
+- ListBox exists at `internal/tui/component_listbox.go` (package `tui`).
+- Done: files tree (`files_model.go`, `m.tree`) and the changes tab list (`changes_model.go`). The git tab lists (`git_model.go`) also use ListBox, which is beyond the v1 scope below.
+- Pending: sidebar. `sidebarFileForClick` (`model.go:23531`) and `sidebarAllowedHeaderForClick` (`model.go:23600`) still hand-compute offsets.
+- Not marked done: content search. The `headerLines := 5` literal is gone, but `previewBodyTop` in `model.go` (around `:7931`, `:8056`, `:9082`) still computes its offset by hand.
+
 ## Motivation
 
 Every scrollable list surface in the TUI re-implements the same three concerns by
@@ -40,7 +47,7 @@ and so a new surface gets correct mouse mapping for free.
 
 ## Component contract (described, not coded)
 
-Location: new package `internal/tui/listbox` (sibling to `fastviewport`).
+Location: `internal/tui/component_listbox.go`, package `tui` (no separate package was created).
 
 State the component holds:
 - Geometry: width, height.
@@ -77,7 +84,7 @@ contract proves a clean fit.
 
 ## Tasks
 
-1. Create `internal/tui/listbox` package with the geometry + render + hit-test
+1. Create ListBox in `internal/tui/component_listbox.go` with the geometry + render + hit-test
    contract above. → verify: package builds; unit test asserts render line count ==
    hit-test offset for 0/1/2 top rows and with bottom rows, at wide and narrow width.
 2. Add selection-surface accessors (visible rows + contentTopY). → verify: unit test

@@ -1054,6 +1054,9 @@ func (s *Store) ListTokens(artifactID string) ([]AccessToken, error) {
 			t.RevokedAt = parseTime(revoked)
 			out = append(out, t)
 		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("artifacts: list tokens rows: %w", err)
+		}
 		return nil
 	})
 	if err != nil {
@@ -1110,6 +1113,9 @@ func (s *Store) ListAllowlist(artifactID string) ([]AllowEntry, error) {
 			e.AcceptedAt = parseTime(accepted)
 			out = append(out, e)
 		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("artifacts: list allow entries rows: %w", err)
+		}
 		return nil
 	})
 	if err != nil {
@@ -1143,6 +1149,9 @@ func (s *Store) GetAccessLog(artifactID string, limit, offset int) ([]AccessLogE
 			}
 			e.TS = parseTime(ts)
 			out = append(out, e)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("artifacts: list access log rows: %w", err)
 		}
 		return nil
 	})

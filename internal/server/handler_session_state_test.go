@@ -202,14 +202,18 @@ func TestPublishTurnStatusSnapshotBroadcastsContext(t *testing.T) {
 
 // usageReportingClient is a fake LLM client that reports a fixed prompt-token
 // count, so a Step records it as the agent's LastInputTokens.
-type usageReportingClient struct{ prompt int64 }
+type usageReportingClient struct{ prompt, window int64 }
 
 func (c usageReportingClient) Chat([]agent.Message, []map[string]interface{}) (*agent.Message, error) {
 	pt := c.prompt
+	u := &agent.TokenUsage{PromptTokens: &pt}
+	if c.window > 0 {
+		u.ContextWindow = &c.window
+	}
 	return &agent.Message{
 		Role:    "assistant",
 		Content: "hi",
-		Usage:   &agent.TokenUsage{PromptTokens: &pt},
+		Usage:   u,
 	}, nil
 }
 func (usageReportingClient) GetProvider() string { return "fake" }

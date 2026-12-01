@@ -195,14 +195,24 @@ func (a *Agent) bridgeAsker(ctx context.Context) func(PermissionRequest) Permiss
 }
 
 // askClaudeCodeUnmapped asks the human for a Claude Code tool that has no ocode
-// counterpart (WebSearch, mcp__*, Agent, ...). No judge and no rules apply, and
-// an allow is not persisted: the request names a Claude Code tool, which no
-// ocode rule matches.
+// counterpart (WebSearch, mcp__*, Agent, ...). No judge applies. A tool-level
+// rule for the name `claude-code:<tool>` (allow or deny) is honored before
+// asking, and an always-allow answer persists that rule so the next call is not
+// asked again.
 func (a *Agent) askClaudeCodeUnmapped(ctx context.Context, toolName string, input json.RawMessage) (bool, string) {
+	label := claudeCodeAskLabel + ":" + toolName
+	if a.permissions != nil {
+		switch a.permissions.Check(label) {
+		case PermissionAllow:
+			a.emitDebug("CLAUDE-CODE", "unmapped tool allowed by an ocode rule: "+label)
+			return true, ""
+		case PermissionDeny:
+			return false, fmt.Sprintf("denied: %s is denied by an ocode permission rule", toolName)
+		}
+	}
 	if a.bridgePermAsker == nil {
 		return false, claudeCodeNoSurfaceMessage
 	}
-	label := claudeCodeAskLabel + ":" + toolName
 	req := PermissionRequest{
 		ToolName: label,
 		Args:     input,
@@ -211,6 +221,7 @@ func (a *Agent) askClaudeCodeUnmapped(ctx context.Context, toolName string, inpu
 	}
 	resp := attributePermAsker(a.bridgeAsker(ctx), claudeCodeAskLabel)(req)
 	if resp.Level == PermissionAllow {
+		a.applyPermissionResponse(req, resp)
 		return true, ""
 	}
 	return false, fmt.Sprintf("denied: %s denied by user", toolName)
@@ -322,6 +333,21 @@ func newClaudeCodeTurn(messages []Message) *claudeCodeTurn {
 	return &claudeCodeTurn{messages: messages}
 }
 
+// setMessages replaces the transcript a parked run continues over, so the
+// approval bridge judges against the latest turn.
+func (t *claudeCodeTurn) setMessages(messages []Message) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.messages = messages
+}
+
+// transcript returns the transcript the run is currently judged against.
+func (t *claudeCodeTurn) transcript() []Message {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.messages
+}
+
 // withClaudeCodeTurn returns ctx carrying the run's state.
 func withClaudeCodeTurn(ctx context.Context, turn *claudeCodeTurn) context.Context {
 	return context.WithValue(ctx, claudeCodeTurnKey{}, turn)
@@ -414,7 +440,7 @@ func (a *Agent) judgeClaudeCodeQuestion(ctx context.Context, prompts []tool.Ques
 		a.emitDebug("CLAUDE-CODE", fmt.Sprintf("question judge skipped: this run already has %d judge answers, asking the user", AutoContinueChainCap))
 		return nil, false
 	}
-	dec, err := a.AutoContinueQuestionJudgeSync(turn.messages, prompts, nil)
+	dec, err := a.AutoContinueQuestionJudgeSync(turn.transcript(), prompts, nil)
 	if err != nil {
 		turn.releaseJudge()
 		a.emitDebug("CLAUDE-CODE", fmt.Sprintf("question judge failed, asking the user: %v", err))

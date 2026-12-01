@@ -14,7 +14,10 @@ const MOTION = 32;
 const X10_RELEASE = 3;
 const X10_MAX_COORD = 223; // 32 + 223 = 255, the last byte value X10 can carry
 
-type Reportable = Pick<Terminal, "cols" | "rows" | "element" | "input" | "getMode" | "hasMouseTracking">;
+type Reportable = Pick<
+  Terminal,
+  "cols" | "rows" | "element" | "input" | "getMode" | "hasMouseTracking" | "hasSelection" | "clearSelection"
+>;
 
 function canvasOf(host: HTMLElement): HTMLCanvasElement {
   const canvas = host.querySelector("canvas");
@@ -85,9 +88,12 @@ export function attachMouseReporting(
     lastCell = { x, y };
     term.input(encode(term, ev.button + modifierBits(ev), x, y, false), true);
     if (ev.button === 0) {
+      // The press never reaches SelectionManager, so it cannot clear a Select All
+      // highlight itself: clear it here. The click is still reported to the program.
       // Keep SelectionManager (canvas listener) from starting a selection. That also skips
       // ghostty-web's own focus-on-mousedown, so focus here. Other buttons must still reach
       // the panel's onContextMenu, so they propagate.
+      if (term.hasSelection()) term.clearSelection();
       ev.preventDefault();
       ev.stopImmediatePropagation();
       textarea.focus();

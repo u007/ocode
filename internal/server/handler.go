@@ -2723,9 +2723,7 @@ func (h *Handler) HandleSessionContext(w http.ResponseWriter, r *http.Request, i
 	if model == "" {
 		model = h.effectiveSessionModel(id)
 	}
-	if maxTokens == 0 {
-		maxTokens = int(agent.ModelWindow(model))
-	}
+	maxTokens = h.contextWindowMaxTokens(id, model, maxTokens)
 
 	// Full token-budget breakdown: the same Report the TUI renders locally, so
 	// the web/desktop `/context` shows identical sections and numbers. Only

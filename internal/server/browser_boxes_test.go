@@ -99,7 +99,7 @@ func boxSetup(t *testing.T, box *fakeBoxes) (*browserTool, *fakeSurfaces, *fakeS
 // tool's Definition and Description as they stood before the box backend existed.
 // With no boxes attached the tools array must still hash to them.
 const (
-	browserDefinitionSHA  = "25992a05ad3dbde506949cf6eed1df02a51ac9be1a4276a38d7552c419178eb6"
+	browserDefinitionSHA  = "b830bc08d8a906c61b28db53f080b5ec9667e82c3e35a08510294b97464ff2a1"
 	browserDescriptionSHA = "3ad88013b11382b531f54e40bb1ef7448cdb69ef862f46e88c3d16a87c8d99f6"
 )
 

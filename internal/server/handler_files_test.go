@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -519,5 +520,40 @@ func TestHandleSaveFileContentRejectsDotDotEscape(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for .. escape, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// An over-long line stops bufio.Scanner for that file only. The search must
+// skip that file and keep walking: aborting would silently cut off the whole
+// project search, which neither caller reports.
+func TestSearchFilesSkipsOverLongLineAndContinues(t *testing.T) {
+	root := t.TempDir()
+	// Exactly 1 MiB of one unterminated line: it passes the size filter
+	// (maxSearchFileSize is 1 MiB and the check is `>`) and trips ErrTooLong.
+	longLine := bytes.Repeat([]byte("y"), maxSearchFileSize)
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), longLine, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("needle later\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []FileSearchResult
+	total, capped, err := searchFiles(context.Background(), fileSearchParams{
+		query:    "needle",
+		anchor:   root,
+		keywords: []string{"needle"},
+	}, 100, func(res FileSearchResult) error {
+		got = append(got, res)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("searchFiles aborted on an over-long line: %v", err)
+	}
+	if capped {
+		t.Fatal("unexpected cap")
+	}
+	if total != 1 || len(got) != 1 || got[0].Path != "b.txt" {
+		t.Fatalf("walk did not continue past the over-long line: total=%d results=%+v", total, got)
 	}
 }

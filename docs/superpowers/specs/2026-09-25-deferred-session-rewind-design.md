@@ -9,7 +9,7 @@ tags:
   - web
   - tui
   - sqlite
-timestamp: 2026-11-09T09:50:46Z
+timestamp: 2026-11-30T15:00:00Z
 ---
 # Deferred, durable message rewind for ocode Web/Desktop
 
@@ -23,14 +23,16 @@ timestamp: 2026-11-09T09:50:46Z
 
 What the code does now, in the order the design specifies it:
 
-1. **Server capability.** `POST|GET|DELETE /api/sessions/{id}/rewinds[/{token}]` are registered at `internal/server/server.go:367-369` and handled by `HandlePreparePendingRewind` / `HandlePendingRewindStatus` / `HandleCancelPendingRewind` (`internal/server/handler_rewind.go:143`, `:179`, `:202`). Prepare and cancel take the per-session turn lock and answer **409 while a turn is active**; status is deliberately lock-free so it never blocks a running turn. The store is `internal/session/pending_rewind.go`: one row per session in the session's own SQLite file, `pendingRewindTTL = 24 * time.Hour` (`:40`), SHA-256 transcript fingerprint computed server-side, `armed | committed | stale`, lazy expiry prune, `ErrPendingRewindAlreadyCommitted` (`:56`), and the rekey move `movePendingRewindForRekey` (`:726`, invoked from `internal/session/session.go:1667`). Cancel of a committed row answers **410**.
+1. **Server capability.** `POST|GET|DELETE /api/sessions/{id}/rewinds[/{token}]` are registered at `internal/server/server.go:416-418` and handled by `HandlePreparePendingRewind` / `HandlePendingRewindStatus` / `HandleCancelPendingRewind` (`internal/server/handler_rewind.go:143`, `:179`, `:202`). Prepare and cancel take the per-session turn lock and answer **409 while a turn is active**; status is deliberately lock-free so it never blocks a running turn. The store is `internal/session/pending_rewind.go`: one row per session in the session's own SQLite file, `pendingRewindTTL = 24 * time.Hour` (`:40`), SHA-256 transcript fingerprint computed server-side, `armed | committed | stale`, lazy expiry prune, `ErrPendingRewindAlreadyCommitted` (`:56`), and the rekey move `movePendingRewindForRekey` (`:744`, invoked from `internal/session/session.go:1832`). Cancel of a committed row answers **410**.
 2. **localStorage recovery and cancel.** `web/src/lib/pendingRewindStore.ts` persists versioned `v1` records under `ocode.ui.pendingRewind.v1:<host>::<sessionId>` (load/save/clear/subscribe/rekey). `ChatInput` hydrates on session change (`loadPendingRewind`, `web/src/components/Chat/ChatInput.tsx:371`, live subscription at `:419`), keeps the draft synced back into the record (`:748`), renders the compact **Pending rewind** banner with a **Cancel restore** button (`:1116-1140`) that calls `DELETE …/rewinds/{token}` and restores the exact pre-Restore draft, and issues the cancel itself if the `localStorage` write fails after prepare (fail-closed). Restore shows the §2.10 confirmation dialog (`web/src/components/Chat/MessageBubble.tsx:363-…`). Rekey rewrites the record (`web/src/App.tsx:1146`, `web/src/lib/sessionEvents.ts:315`, `:362`).
-3. **Commit before 202.** `dispatchTurnWithRewind` (`internal/server/agent_session.go:1725`) queues the job; `executeTurnJob` runs `commitPendingRewindTurn` (`:1680`) **before** `close(job.persistAck)` — the 202 gate. That single transaction deletes transcript rows from the target onward, inserts the replacement user row with the next `UserSeq`, marks the resource `committed` + `committed_user_seq`, and bumps `history_gen`; afterwards it reconciles a resident agent (`as.messages = result.KeptPrefix`, `:1690`), reseeds the pending queue (`h.sessions.ReplacePending`, `:1693`), broadcasts the authoritative shortened transcript, and only then acks.
+3. **Commit before 202.** `dispatchTurnWithRewind` (`internal/server/agent_session.go:2307`) queues the job; `executeTurnJob` runs `commitPendingRewindTurn` (`:2341`) **before** `close(job.persistAck)` — the 202 gate. That single transaction deletes transcript rows from the target onward, inserts the replacement user row with the next `UserSeq`, marks the resource `committed` + `committed_user_seq`, and bumps `history_gen`; afterwards it reconciles a resident agent (`as.messages = result.KeptPrefix`, `:2385`), reseeds the pending queue (`h.sessions.ReplacePending`, `:2391`), broadcasts the authoritative shortened transcript, and only then acks.
 4. **No-resident path.** With no resident `agentSession` the same durable transaction runs; the ordinary bootstrap appends the already-persisted user row exactly once (`TestRewindTokenizedAsyncSendWithoutResidentKeepsOneDurableRow`). A commit failure closes `persistAck` with an error and **no turn starts**.
-5. **TUI `/rc` bridge.** `RCRequest.RewindToken` plus the `AckCh` ready/error channel (`internal/server/rc_bridge.go:40-45`). The TUI commits through `commitRCRequestRewind` (`internal/tui/model.go:16358`) before rendering or starting `askAgent`, acks on success, and treats `ErrPendingRewindAlreadyCommitted` as an acknowledgment without a second turn (`internal/tui/model.go:4846-4854`); a bridge failure never starts a turn.
-6. **Lost-response probe.** After a failed tokenized send the client probes `GET /rewinds/{token}` (`web/src/hooks/useChat.ts:198-231`): `committed` → treated as acceptance (clear the record, keep the transcript, **do not resend**), `stale` → clear + prompt to restore again, 404/409/410 → clear the unusable capability but keep the draft. The server side of the same contract is `ErrPendingRewindAlreadyCommitted` handling in `commitPendingRewindTurn` (`internal/server/agent_session.go:1763-1769`): a duplicate token is accepted without appending or starting another turn.
+5. **TUI `/rc` bridge.** `RCRequest.RewindToken` plus the `AckCh` ready/error channel (`internal/server/rc_bridge.go:40-45`). The TUI commits through `commitRCRequestRewind` (`internal/tui/model.go:17152`) before rendering or starting `askAgent`, acks on success, and treats `ErrPendingRewindAlreadyCommitted` as an acknowledgment without a second turn (`internal/tui/model.go:5183-5195`); a bridge failure never starts a turn.
+6. **Lost-response probe.** After a failed tokenized send the client probes `GET /rewinds/{token}` (`web/src/hooks/useChat.ts:198-231`): `committed` → treated as acceptance (clear the record, keep the transcript, **do not resend**), `stale` → clear + prompt to restore again, 404/409/410 → clear the unusable capability but keep the draft. The server side of the same contract is `ErrPendingRewindAlreadyCommitted` handling in `commitPendingRewindTurn` (`internal/server/agent_session.go:2359-2366`): a duplicate token is accepted without appending or starting another turn.
 7. **Regressions held.** Slash commands and `!shell` sends still omit the token; `truncateSession` survives in `web/src/api/client.ts:639` for compatibility but no web Restore path calls it.
 8. **Tests.** `internal/session/pending_rewind_test.go`, `internal/server/handler_rewind_test.go` (prepare/status/cancel, commit-before-ack, no-resident, failures-don't-append, duplicate-token, RC ack), `internal/tui/rc_rewind_test.go` + `rc_rewind_update_test.go`, `web/src/lib/pendingRewindStore.test.ts`, `web/src/hooks/useChat.rewind.test.tsx`, `web/src/api/client.rewind.test.ts`, `web/src/components/Chat/ChatInput.restore.test.tsx`.
+
+9. **Claude Code main model.** The CLI keeps its own conversation under a persisted session id and resumes it with `--resume`, so truncating only ocode's transcript left the abandoned turns in the LLM context. Commit paths now call `Agent.ResetClaudeCodeConversation()` (kills any parked run, clears the in-memory CLI session id, arms `ClaudeCodeRewindMetadataKey` = `claude_code_rewind_pending`) and persist `delete(claude_code_session_id)` + `claude_code_rewind_pending=true` via `session.UpdateMetadataForDir`: `Handler.commitPendingRewindTurn` (`internal/server/agent_session.go:2341`), `model.commitRCRequestRewind` (`internal/tui/model.go:17152`), and the TUI message-picker restore (`internal/tui/picker.go:969`). On the next turn `chatClaudeCode` starts a fresh CLI session (no `--resume`), bypassing only the `hasPriorClaudeConversation` guard when the marker is set, and replays the kept prefix as `[ocode:rewind-context] … [/ocode:rewind-context]` via `claudeCodeRewindContext` (`internal/agent/claude_code_client.go:968`); tool calls and non-text blocks are not replayed. The marker is cleared when a new CLI session id is captured (`Handler.persistClaudeCodeSessionID`, `internal/server/agent_session.go:3089`; the bridge `Save`, `internal/session/claude_code_bridge.go`), and `/reset-id` (`session.RekeyForDir`, `internal/session/session.go:1776`) deletes the CLI session id and arms `claude_code_rewind_pending` (the rekeyed session keeps its transcript, so the next Claude Code turn starts fresh and replays it). TUI metadata carry-forward (`sessionSidebarMetadata`/`restoreSessionMetadata`, `internal/tui/model.go:22392`/`:22431`) keeps a restart between commit and send on the fresh path. Tests: `internal/agent/claude_code_rewind_test.go`, `internal/server/handler_rewind_claude_test.go`, `internal/tui/claude_rewind_test.go`.
 
 Design sections below are retained as approved; line references in §1 are the pre-implementation evidence they were written against.
 
@@ -68,7 +70,7 @@ The existing "Restore to input" feature is immediate, lossy, and silent:
 - Web and Desktop share the same SPA bundle, so every fix below lands once for
   both surfaces. `windowStartServerIndex` is the server index of loaded
   `messages[0]` (−1 = unanchored), and `Message.user_seq`
-  (`internal/agent/client.go:120-127`) is a durable per-session monotonic
+  (`internal/agent/client.go:155-162`) is a durable per-session monotonic
   sequence when present — this is the preferred durable target identifier.
 
 ### User-confirmed semantics (approved)
@@ -139,7 +141,7 @@ The existing "Restore to input" feature is immediate, lossy, and silent:
   without any meta rewrite.
 - **Legacy transcripts** (`.json` / `.ojsonl` / schema-less) must first go
   through the existing verified raw-preserving SQLite migration
-  (`session.migrateToSqlite`, `internal/session/session.go:726` — writes the
+  (`session.migrateToSqlite`, `internal/session/session.go:745` — writes the
   new file, verifies it row-for-row, and only then deletes the original)
   **before** a resource can be created. Prepare fails closed if migration
   fails.
@@ -191,10 +193,10 @@ proxy):
 - `DELETE /api/sessions/{id}/rewinds/{token}` — **cancel.** Removes the
   resource; no history change; no revision movement.
 - `POST /api/sessions/{id}/message` (existing `handleSendMessage`,
-  `internal/server/server.go:366`) — the request body gains an optional
+  `internal/server/server.go:2155`) — the request body gains an optional
   `rewindToken`. Present ⇒ rewind send (§2.5); absent ⇒ normal send.
 - The existing immediate `POST /api/sessions/{id}/truncate`
-  (`server.go:534`, `handler_truncate.go`) **may remain** for compatibility,
+  (`server.go:592`, `handler_truncate.go`) **may remain** for compatibility,
   but **Web Restore must stop using it** (the `ChatPanel.tsx` RESTORE_EVENT
   truncation listener and its `api.truncateSession` call are replaced by the
   deferred flow).
@@ -202,8 +204,8 @@ proxy):
 ### 2.5 Commit (headless, atomic, before 202)
 
 Commit runs inside the queued turn job, **under the existing per-session
-`sessionTurnLock`** (`internal/server/agent_session.go:1630`) and **before
-`persistAck` is closed** (the 202 gate, `agent_session.go:1618-1673`).
+`sessionTurnLock`** (`internal/server/agent_session.go:2228`) and **before
+`persistAck` is closed** (the 202 gate, `agent_session.go:2397`).
 
 **Lock ordering (explicit):** the turn job acquires `sessionTurnLock` first
 (as today) and holds it across the rewind transaction; the transaction takes
@@ -228,18 +230,18 @@ One SQLite transaction, in this order:
 2. Delete raw transcript rows **from the target onward**.
 3. Insert the new user row with the proper `UserSeq` (one more than the
    highest surviving `user_seq` — `session.NextUserSeq`,
-   `internal/session/session.go:343`; matches the `appendUserMessageTail`
-   stamping in `internal/session/sqlitestore.go:682-690`).
+   `internal/session/session.go:356`; matches the `appendUserMessageTail`
+   stamping in `internal/session/sqlitestore.go:696-704`).
 4. Mark the resource `committed`, store `committed_user_seq`.
 5. Bump `meta.history_gen` in the same transaction (the documented contract
-   for synchronous shrinks, `internal/session/sqlitestore.go:389`).
+   for synchronous shrinks, `internal/session/sqlitestore.go:397`).
 
 On success, before closing `persistAck`:
 
 - Reconcile the resident agent (`as.messages`) to the authoritative prefix.
   The disk already holds the new user row, so the job **skips the normal
   `persistUserMessage` disk append** (no duplicate — same append-once contract
-  as `agent_session.go:1720`) while the existing in-memory append adds the
+  as `agent_session.go:2664`) while the existing in-memory append adds the
   user message **once**.
 - Clear the stale pending message queue, then push this content into it.
 - Broadcast the authoritative shortened transcript event so **all** in-process

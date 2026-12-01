@@ -12054,13 +12054,31 @@ func displayTextForAgentMessage(msg agent.Message) string {
 		}
 		return b.String()
 	}
-	if msg.Notice != "" && msg.Role != "tool" {
-		if text != "" {
-			text += "\n\n"
-		}
-		text += "⚠ " + msg.Notice
+	if msg.Role != "tool" {
+		text = appendNoticeText(text, msg.Notice)
 	}
 	return text
+}
+
+// appendNoticeText adds a message's UI-only notice below its text. Live and
+// reloaded transcripts both go through it, so they render the same row.
+func appendNoticeText(text, notice string) string {
+	if notice == "" {
+		return text
+	}
+	if text != "" {
+		text += "\n\n"
+	}
+	return text + noticePrefix(notice) + notice
+}
+
+// noticePrefix is the mark before a transcript notice. Claude Code tool rows
+// are routine activity, so they get no warning mark.
+func noticePrefix(notice string) string {
+	if strings.HasPrefix(notice, agent.ClaudeToolNoticeHeader) {
+		return ""
+	}
+	return "⚠ "
 }
 
 func (m *model) handleCompactCmd(args []string) {
@@ -15418,8 +15436,8 @@ func (m *model) appendAgentMessage(am agent.Message) {
 				b.WriteString(formatToolCallHint(tc))
 			}
 			m.messages = append(m.messages, message{role: roleAssistant, text: b.String(), raw: &copyMsg})
-		} else if content != "" {
-			m.messages = append(m.messages, message{role: roleAssistant, text: content, raw: &copyMsg})
+		} else if content != "" || am.Notice != "" {
+			m.messages = append(m.messages, message{role: roleAssistant, text: appendNoticeText(content, am.Notice), raw: &copyMsg})
 		}
 		m.maybeGenerateTitle(content)
 	} else if am.Role == "tool" {
@@ -15522,7 +15540,7 @@ func (m *model) appendAgentMessage(am agent.Message) {
 				noticeStyle := thinkingHeaderStyle
 				m.messages = append(m.messages, message{
 					role:      roleAssistant,
-					text:      noticeStyle.Render("\u26a0 ") + am.Notice,
+					text:      noticeStyle.Render(noticePrefix(am.Notice)) + am.Notice,
 					transient: true,
 				})
 			}
@@ -17155,6 +17173,15 @@ func (m *model) broadcastRC(event string, data interface{}) {
 // normal rc path (and echoes it as `user_message`), so broadcasting the row
 // here too would double it in the browser, which has no user_seq to dedupe on.
 func (m *model) commitRCRequestRewind(req server.RCRequest) (int, error) {
+	// Persist the fresh-start marker before the durable truncation: a metadata
+	// failure must abort with the transcript intact (the server's
+	// commitPendingRewindTurn does the same).
+	if err := session.UpdateMetadataForDir(m.workDir, m.sessionID, func(md map[string]any) {
+		delete(md, agent.ClaudeCodeSessionMetadataKey)
+		md[agent.ClaudeCodeRewindMetadataKey] = true
+	}); err != nil {
+		return 0, fmt.Errorf("tui: mark Claude Code rewind for %s: %w", m.sessionID, err)
+	}
 	result, err := session.CommitPendingRewindForDir(m.workDir, m.sessionID, req.RewindToken, req.Content)
 	if err != nil {
 		return 0, err
@@ -17182,6 +17209,12 @@ func (m *model) commitRCRequestRewind(req server.RCRequest) (int, error) {
 	kept := append([]agent.Message(nil), result.KeptPrefix...)
 	if m.rcBridge != nil {
 		m.rcBridge.SetMessages(kept)
+	}
+	// Claude Code owns its own history under a persisted CLI session id. Clear
+	// it here so the turn after a rewind starts fresh with the kept prefix,
+	// instead of resuming the abandoned conversation inside the CLI.
+	if m.agent != nil {
+		m.agent.ResetClaudeCodeConversation()
 	}
 	m.broadcastRC("messages", kept)
 	return result.Rewind.CommittedUserSeq, nil
@@ -17235,7 +17268,9 @@ func (m *model) buildTUIStatusSnapshot() server.TUIStatus {
 		}
 		if m.agent != nil {
 			snap.Mode = strings.ToUpper(string(m.agent.Mode()))
-			if t := m.agent.EffectiveTemperature(); t != nil {
+			// The Claude Code CLI has no temperature flag; reporting one makes
+			// the sidebar show a setting that has no effect.
+			if t := m.agent.EffectiveTemperature(); t != nil && !agent.IsClaudeCodeModel(m.config.Model) {
 				snap.Temperature = *t
 			}
 		}
@@ -17326,7 +17361,15 @@ func (m *model) buildTUIStatusSnapshot() server.TUIStatus {
 	modelName := m.currentModelName()
 	snap.ContextModel = modelName
 	snap.ContextMaxTokens = int(agent.ModelWindow(modelName))
-	if m.lastInputTokens > 0 {
+	if m.agent != nil {
+		if window := m.agent.ContextWindow(); window > 0 {
+			snap.ContextMaxTokens = int(window)
+		}
+		if reported := m.agent.LastInputTokens(); reported > 0 {
+			snap.ContextCurrentTokens = int(reported)
+		}
+	}
+	if snap.ContextCurrentTokens == 0 && m.lastInputTokens > 0 {
 		snap.ContextCurrentTokens = int(m.lastInputTokens)
 	}
 	// Telemetry — mirror the TUI sidebar telemetry (sidebarTelemetry) so the
@@ -22354,6 +22397,7 @@ var sessionOwnedMetadataKeys = map[string]bool{
 	"completion_tokens":                true,
 	"total_tokens":                     true,
 	agent.ClaudeCodeSessionMetadataKey: true,
+	agent.ClaudeCodeRewindMetadataKey:  true,
 }
 
 // sessionBaseFromLoaded copies a loaded session's metadata without the keys
@@ -22390,6 +22434,8 @@ func (m model) sessionSidebarMetadata() map[string]any {
 		}
 		if id := m.agent.ClaudeCodeSessionID(); id != "" {
 			meta[agent.ClaudeCodeSessionMetadataKey] = id
+		} else if m.agent.ClaudeCodeRewindPending() {
+			meta[agent.ClaudeCodeRewindMetadataKey] = true
 		}
 	}
 	return meta
@@ -22414,6 +22460,8 @@ func (m *model) restoreSessionMetadata(meta map[string]any) {
 	if m.agent != nil {
 		id, _ := meta[agent.ClaudeCodeSessionMetadataKey].(string)
 		m.agent.SetClaudeCodeSessionID(id)
+		pending, _ := meta[agent.ClaudeCodeRewindMetadataKey].(bool)
+		m.agent.SetClaudeCodeRewindPending(pending)
 	}
 }
 
@@ -22746,7 +22794,7 @@ func (m model) buildSidebarRenderData() sidebarRenderData {
 	}
 	// ── Line 2: temperature + reasoning level ──
 	detailsParts := make([]string, 0, 2)
-	if m.agent != nil {
+	if m.agent != nil && !agent.IsClaudeCodeModel(m.currentModelName()) {
 		if temp := m.agent.EffectiveTemperature(); temp != nil {
 			detailsParts = append(detailsParts, fmt.Sprintf("temp: %g", *temp))
 		}

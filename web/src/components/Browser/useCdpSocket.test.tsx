@@ -270,6 +270,34 @@ describe("useCdpSocket", () => {
     expect(blob.size).toBe(4);
   });
 
+  it("keeps only the newest frame waiting while a decode is in flight", async () => {
+    // A slow decoder must not queue every frame: that backlog grew the desktop
+    // webview by ~1 GB per 20 s on a live remote screencast.
+    const resolvers: ((b: ImageBitmap) => void)[] = [];
+    const create = vi.fn((_blob: Blob) => new Promise<ImageBitmap>((r) => resolvers.push(r)));
+    (globalThis as unknown as { createImageBitmap: typeof create }).createImageBitmap = create;
+    render(<Harness stateKey="tab:abc" host="" base="http://127.0.0.1:54321" enabled />);
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
+    const ws = lastSocket();
+    const seen: number[] = [];
+    act(() => lastApi!.onFrame((_b, w) => seen.push(w)));
+    act(() => ws.serverOpen());
+    const frame = (w: number) => {
+      const buf = new ArrayBuffer(12);
+      new DataView(buf).setUint32(0, w);
+      new DataView(buf).setUint32(4, 1);
+      return buf;
+    };
+    for (const w of [1, 2, 3, 4, 5]) act(() => ws.serverMessage(frame(w)));
+    expect(create).toHaveBeenCalledTimes(1); // frame 1 decoding; 2-4 dropped, 5 waits
+    const bitmap = { close: vi.fn() } as unknown as ImageBitmap;
+    await act(async () => resolvers[0](bitmap));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    await act(async () => resolvers[1](bitmap));
+    await waitFor(() => expect(seen).toEqual([1, 5]));
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("does not decode background frames while keeping the socket connected", async () => {
     const create = vi.fn(async (_blob: Blob) => ({ close: vi.fn() } as unknown as ImageBitmap));
     (globalThis as unknown as { createImageBitmap: typeof create }).createImageBitmap = create;

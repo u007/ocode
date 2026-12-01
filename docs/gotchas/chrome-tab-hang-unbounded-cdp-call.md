@@ -9,7 +9,9 @@ tags:
   - chrome
   - hang
   - popup
-timestamp: 2026-09-09T00:00:00Z
+  - input
+  - wheel
+timestamp: 2026-12-01T05:58:02Z
 ---
 ## Problem
 
@@ -60,6 +62,36 @@ address bar stuck on loading, websocket still "connected". Separately,
 - Popup/middle-click tabs are flagged `sharedContext`; `Revoke` and the
   crash handler no longer dispose the opener's browser context for them.
 - `Server.setBypassed` releases `bypassMu` before calling `TrustHost`.
+
+## Wheel bursts stalled input (Chrome mode)
+
+Symptom: after scrolling up and down several times, clicks and scrolls stopped
+responding in the embedded Chrome tab while the picture kept rendering.
+
+Cause: `ChromeViewport.tsx` `onWheel` sends one `mouse` `wheel` message per wheel
+tick, uncoalesced. The socket reader in `internal/browse/cdpsocket.go` dispatched
+each input message synchronously as `Input.dispatchMouseEvent`. Chrome acks that
+only after the renderer handles it, so a burst queued hundreds of events on the
+reader, and every later click waited behind them until the 30 s
+`defaultCallTimeout` in `internal/browse/cdp/conn.go`.
+
+Fix: `internal/browse/cdpinput.go` `inputQueue` dispatches user input (mouse, key,
+touch, insertText) in order on one goroutine, off the reader.
+
+- Back-to-back queued wheel events merge: deltas are summed and the latest x/y is kept.
+- Back-to-back moves keep only the newest position when Button, Buttons and
+  Modifiers match, so drag state is preserved.
+- Each dispatched input call is bounded by `inputCallTimeout` (2 s). A failure is
+  logged with the state key.
+
+Invariants:
+
+- Never dispatch user input inline on the cdp socket reader.
+- Never send unmerged wheel bursts to Chrome.
+
+Verification: unit tests only, `internal/browse/cdpinput_test.go`
+(`TestInputQueue_WheelBurstCollapsesAndClickFollows`,
+`TestInputQueue_MoveMergeKeepsDragButtons`). Not yet reproduced live.
 
 ## Still open
 

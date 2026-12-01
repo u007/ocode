@@ -368,6 +368,13 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 		entry.trySend(wsOut{data: b})
 	}
 
+	// User input runs on its own ordered queue so a slow renderer ack never
+	// blocks the reader (and every later click) behind a wheel burst.
+	input := newInputQueue(func(what string, err error) {
+		s.log.Printf("browse cdp: %s for %s: %v", what, stateKey, err)
+	})
+	defer input.close()
+
 	// Reader loop (this goroutine).
 	// Ensure Detach on exit, not Revoke.
 	defer func() {
@@ -435,7 +442,7 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 			_ = target.Resize(context.Background(), cm.W, cm.H, dpr)
 		case "mouse":
 			scale := socketInputScale(target)
-			_ = target.Mouse(context.Background(), cdp.MouseEvent{
+			input.pushMouse(target, cdp.MouseEvent{
 				Kind:       cm.Kind,
 				X:          cm.X * scale,
 				Y:          cm.Y * scale,
@@ -447,14 +454,15 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 				Modifiers:  cm.Modifiers,
 			})
 		case "key":
-			_ = target.Key(context.Background(), cdp.KeyEvent{
+			ev := cdp.KeyEvent{
 				Kind:       cm.Kind,
 				Key:        cm.Key,
 				Code:       cm.Code,
 				Text:       cm.Text,
 				Modifiers:  cm.Modifiers,
 				AutoRepeat: cm.AutoRepeat,
-			})
+			}
+			input.push("key "+cm.Kind, func(ctx context.Context) error { return target.Key(ctx, ev) })
 		case "zoom":
 			if zt, ok := target.(interface {
 				SetZoom(context.Context, float64) error
@@ -472,9 +480,7 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 				for _, p := range cm.Points {
 					ev.Points = append(ev.Points, cdp.TouchPoint{ID: p.ID, X: p.X * scale, Y: p.Y * scale})
 				}
-				if err := tt.Touch(context.Background(), ev); err != nil {
-					s.log.Printf("browse cdp: touch for %s: %v", stateKey, err)
-				}
+				input.push("touch "+cm.Kind, func(ctx context.Context) error { return tt.Touch(ctx, ev) })
 			}
 		case "insertText":
 			// Host clipboard paste / IME commit → caret insertion. Optional
@@ -482,9 +488,8 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 			if it, ok := target.(interface {
 				InsertText(context.Context, string) error
 			}); ok {
-				if err := it.InsertText(context.Background(), cm.Text); err != nil {
-					s.log.Printf("browse cdp: insertText for %s: %v", stateKey, err)
-				}
+				text := cm.Text
+				input.push("insertText", func(ctx context.Context) error { return it.InsertText(ctx, text) })
 			}
 		case "getSelection":
 			// Copy bridge: report the page's selected text so the SPA can

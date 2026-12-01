@@ -12,6 +12,8 @@
 
 > 📚 **Full documentation at [u007.github.io/ocode-docs](https://u007.github.io/ocode-docs/)** — TUI/web guides, config, tools, slash commands, screenshots. Source at [u007/ocode-docs](https://github.com/u007/ocode-docs).
 
+> 🧩 **Companion marketplace — [claude-si](https://github.com/u007/claude-si).** Required for ocode's full feature set. This complementary mate adds live peer sessions, the decision council and the rule packs. Install it with the `claude` CLI: `claude plugin marketplace add u007/claude-si`. ocode discovers plugins that Claude Code installs. See [step 5](#5-install-the-companion-marketplace-claude-si) and the [claude-si README](https://github.com/u007/claude-si#readme).
+
 ---
 
 ## Highlights
@@ -143,6 +145,28 @@ git-ignored `ocodeconfig.json`/`auth.json` store.
 ./ocode run "fix tests" # headless / CI
 ./ocode acp             # Zed editor integration
 ```
+
+### 5. Install the companion marketplace (claude-si)
+
+ocode's bundled skills and plugins work out of the box. The full feature set requires the [claude-si](https://github.com/u007/claude-si) plugin marketplace — a complementary mate that adds live peer sessions (`ocode-peers`), the decision council (`decisions`), the OKF knowledge workflow (`okf`), the rule packs, and `/review-changes`.
+
+Install the marketplace with the `claude` CLI. ocode has no marketplace-install command; it discovers plugins that Claude Code installs under `~/.claude/plugins/installed_plugins.json`.
+
+```sh
+claude plugin marketplace add u007/claude-si
+```
+
+Then install the plugins you need:
+
+```sh
+claude plugin install ocode-peers@claude-si
+claude plugin install okf@claude-si
+claude plugin install decisions@claude-si
+```
+
+`context-status` writes a Claude Code `statusLine` setting, so it may do nothing in ocode. `migration-guard` uses PreToolUse hooks, which ocode does not run; only its rules text loads. Check each plugin README before relying on those plugins in ocode.
+
+See the [claude-si README](https://github.com/u007/claude-si#readme) for the full plugin list and per-plugin setup.
 
 ### Setup & configuration reference
 

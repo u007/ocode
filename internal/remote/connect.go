@@ -446,6 +446,9 @@ func superviseTunnel(sup *tool.ProcessSupervisor, tunnelCmd *exec.Cmd, fm *Forwa
 			for scanner.Scan() {
 				lineCh <- scanner.Text()
 			}
+			if err := scanner.Err(); err != nil {
+				log.Printf("remote: reading /port commands from stdin: %v", err)
+			}
 		}()
 	}
 

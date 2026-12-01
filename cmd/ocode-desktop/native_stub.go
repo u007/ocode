@@ -12,3 +12,6 @@ func disablePressAndHold() {}
 // printWindow uses Wails' own print everywhere except a cgo-enabled macOS build,
 // where native_darwin.go uses the user's print settings instead of Wails' landscape.
 func printWindow(w application.Window) error { return w.Print() }
+
+// enableWebInspector is macOS-only: Wails' own devtools work on the other platforms.
+func enableWebInspector(application.Window) {}

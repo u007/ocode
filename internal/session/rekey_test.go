@@ -82,6 +82,11 @@ func TestRekeyForDirPreservesTranscriptAndCreatedAt(t *testing.T) {
 	if _, ok := moved.Metadata[agent.ClaudeCodeSessionMetadataKey]; ok {
 		t.Fatalf("provider conversation id survived reset-id: %#v", moved.Metadata)
 	}
+	// The rekeyed session keeps its transcript, so the next Claude Code turn
+	// must start fresh and replay it, not fail with a missing session id.
+	if pending, _ := moved.Metadata[agent.ClaudeCodeRewindMetadataKey].(bool); !pending {
+		t.Fatalf("reset-id did not arm the fresh-start marker: %#v", moved.Metadata)
+	}
 }
 
 // TestRekeyForDirMissingTranscript checks the no-op case is a typed error the

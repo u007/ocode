@@ -32,7 +32,24 @@ func init() {
 			}
 			return UpdateMetadataForDir(projectRoot, sessionID, func(md map[string]any) {
 				md[agent.ClaudeCodeSessionMetadataKey] = claudeSessionID
+				// The fresh session id proves the rewind was consumed.
+				delete(md, agent.ClaudeCodeRewindMetadataKey)
 			})
+		},
+		RewindPending: func(projectRoot, sessionID string) (bool, error) {
+			if projectRoot == "" || sessionID == "" {
+				return false, nil
+			}
+			exists, err := ExistsForDir(projectRoot, sessionID)
+			if err != nil || !exists {
+				return false, err
+			}
+			md, err := ReadMetadataForDir(projectRoot, sessionID)
+			if err != nil {
+				return false, err
+			}
+			pending, _ := md[agent.ClaudeCodeRewindMetadataKey].(bool)
+			return pending, nil
 		},
 	})
 }

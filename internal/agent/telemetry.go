@@ -20,6 +20,16 @@ type TokenUsage struct {
 	// CacheWriteTokens counts tokens written to the prompt cache (Anthropic's
 	// cache_creation_input_tokens), billed at the model's cache_write rate.
 	CacheWriteTokens *int64 `json:"cache_write_tokens,omitempty"`
+	// ContextOccupancy is the provider-reported number of tokens occupying the
+	// context window at the end of a call. Anthropic-style usage keeps cache
+	// reads and writes outside input_tokens, so input_tokens alone undercounts
+	// occupancy. Nil when the provider gives no usable full-prompt count.
+	// Not serialized: spend keeps billing PromptTokens separately.
+	ContextOccupancy *int64 `json:"-"`
+	// ContextWindow is the provider-reported context-window size for the model
+	// that produced this response. Only the Claude Code transport currently
+	// reports one (result.modelUsage[model].contextWindow).
+	ContextWindow *int64 `json:"-"`
 }
 
 func parseOpenAIUsage(raw json.RawMessage) (*TokenUsage, error) {
@@ -85,13 +95,35 @@ func parseAnthropicUsage(raw json.RawMessage) (*TokenUsage, error) {
 		return nil, err
 	}
 
-	return &TokenUsage{
+	usage := &TokenUsage{
 		PromptTokens:            payload.InputTokens,
 		CompletionTokens:        payload.OutputTokens,
 		CacheReadTokens:         payload.CacheReadInputTokens,
 		PromptIncludesCacheRead: false,
 		CacheWriteTokens:        payload.CacheCreationInputTokens,
-	}, nil
+	}
+	if occupancy := anthropicContextOccupancy(usage); occupancy > 0 {
+		usage.ContextOccupancy = &occupancy
+	}
+	return usage, nil
+}
+
+// anthropicContextOccupancy sums the three mutually exclusive parts of an
+// Anthropic prompt: uncached input, cache reads and cache writes. Callers must
+// use the LAST message's usage, not a turn-total that sums repeated reads of
+// the same cached prefix across tool-loop iterations.
+func anthropicContextOccupancy(u *TokenUsage) int64 {
+	if u == nil || u.PromptTokens == nil {
+		return 0
+	}
+	total := *u.PromptTokens
+	if u.CacheReadTokens != nil {
+		total += *u.CacheReadTokens
+	}
+	if u.CacheWriteTokens != nil {
+		total += *u.CacheWriteTokens
+	}
+	return total
 }
 
 // parseOpenAIResponsesUsage parses usage from the OpenAI Responses API,

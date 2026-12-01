@@ -961,6 +961,18 @@ func (m model) selectPickerIndex(index int) (tea.Model, tea.Cmd) {
 		m.input.SetValue(input)
 		m.renderTranscript()
 		m.viewport.GotoBottom()
+		// Claude Code keeps its own history under a CLI session id. Drop it so
+		// the restored message starts a fresh CLI conversation seeded with the
+		// kept turns instead of resuming the ones just truncated. replaceSession
+		// below persists the fresh-start marker from the agent's state.
+		if m.agent != nil {
+			m.agent.ResetClaudeCodeConversation()
+			// The rewind is session-level: arm the marker even when the active
+			// model is not Claude Code, so switching to it later starts fresh
+			// and replays the kept turns instead of hard-erroring on the
+			// missing CLI session id.
+			m.agent.SetClaudeCodeRewindPending(true)
+		}
 		// Rewind (partial or to-empty) is an explicit transcript truncation:
 		// it must go through the replace path — an ordinary save would now
 		// conflict against the longer stored history instead of truncating.

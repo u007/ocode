@@ -6,11 +6,13 @@ package main
 #cgo LDFLAGS: -framework Foundation -framework WebKit
 void ocode_disablePressAndHold(void);
 int ocode_printWindow(void *nativeWindow);
+void ocode_enableWebInspector(void *nativeWindow);
 */
 import "C"
 
 import (
 	"errors"
+	"log"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -36,4 +38,15 @@ func printWindow(w application.Window) error {
 		return errors.New("print window has no visible WKWebView to print")
 	}
 	return nil
+}
+
+// enableWebInspector turns on WebKit's developer extras for w's webview so
+// Wails' OpenDevTools actually shows the inspector. See ocode_enableWebInspector.
+func enableWebInspector(w application.Window) {
+	native := w.NativeWindow()
+	if native == nil {
+		log.Printf("ocode-desktop: enable web inspector: window has no native window")
+		return
+	}
+	C.ocode_enableWebInspector(native)
 }

@@ -453,7 +453,7 @@ func browserBaseDefinition() map[string]interface{} {
 				},
 				"value": map[string]interface{}{
 					"type":        "string",
-					"description": "Value to write (fill) or option to choose (select).",
+					"description": "Value to write (fill), or the option's value attribute to choose (select). Some backends also accept the option's visible text; action=pick with text always chooses by visible text.",
 				},
 				"fields": map[string]interface{}{
 					"type":        "array",
@@ -1989,12 +1989,12 @@ func (b *browserTool) setChecked(ctx context.Context, tabID string, surf browser
 }
 
 // selectOption chooses an option of a native <select>. The returned message
-// quotes the option's text, which is page content. The trailing "(tab <id> at
-// <url>)" group is load-bearing: the agent package's contentGuardSelectTabURL
-// matches it (end-anchored) to exempt loopback-page selects from the content
-// guard. Keep it last in the format, and keep the CDP surface's SelectElement
-// wrapper as the final text too — the htr surface's "(the element reads ...)"
-// suffix does NOT match, so htr selects stay judged (safe direction).
+// quotes the option's value (htr) or text (CDP), which is page content. The
+// trailing "(tab <id> at <url>)" group is load-bearing: the agent package's
+// contentGuardSelectTabURL matches it (end-anchored) to exempt loopback-page
+// selects from the content guard. Keep it last in the format on every surface;
+// when the URL could not be read the group carries no URL, so the result stays
+// judged (safe direction).
 func (b *browserTool) selectOption(ctx context.Context, tabID string, surf browserSurface, p browserArgs) (string, error) {
 	b.dropShot()
 	before := readPageURL(ctx, surf)

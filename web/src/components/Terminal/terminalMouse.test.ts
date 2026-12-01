@@ -18,6 +18,7 @@ function makeFake() {
   const modes = new Set<number>();
   let wheelHandler: ((ev: WheelEvent) => boolean) | undefined;
   const sent: string[] = [];
+  let selected = false;
   const fake = {
     cols: COLS,
     rows: ROWS,
@@ -30,12 +31,28 @@ function makeFake() {
     getMode: vi.fn((m: number) => modes.has(m)),
     hasMouseTracking: vi.fn(() => [9, 1000, 1002, 1003].some((m) => modes.has(m))),
     hasFocusEvents: vi.fn(() => modes.has(1004)),
+    hasSelection: vi.fn(() => selected),
+    clearSelection: vi.fn(() => {
+      selected = false;
+    }),
     attachCustomWheelEventHandler: vi.fn((fn?: (ev: WheelEvent) => boolean) => {
       wheelHandler = fn;
     }),
   };
   const term = fake as unknown as Terminal;
-  return { host, canvas, textarea, modes, fake, term, sent, wheel: () => wheelHandler };
+  return {
+    host,
+    canvas,
+    textarea,
+    modes,
+    fake,
+    term,
+    sent,
+    wheel: () => wheelHandler,
+    select: () => {
+      selected = true;
+    },
+  };
 }
 
 // Pointer at the centre of cell (col, row), both 1-based.
@@ -134,6 +151,35 @@ describe("attachMouseReporting presses", () => {
     expect(below).not.toHaveBeenCalled();
     expect(ev.defaultPrevented).toBe(true);
     expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the selection when a mouse-tracking program owns the left press", () => {
+    t.modes.add(1000).add(1006);
+    attachMouseReporting(t.term, t.host);
+    t.select();
+    t.canvas.dispatchEvent(mouse("mousedown", 2, 2));
+    expect(t.fake.clearSelection).toHaveBeenCalledTimes(1);
+    expect(t.fake.hasSelection()).toBe(false);
+    // The click still reaches the program (vim/tmux/ocode TUI).
+    expect(t.sent).toEqual(["\x1b[<0;2;2M"]);
+  });
+
+  it("keeps the selection on shift/alt presses and on the right button", () => {
+    t.modes.add(1000).add(1006);
+    attachMouseReporting(t.term, t.host);
+    t.select();
+    t.canvas.dispatchEvent(mouse("mousedown", 2, 2, { shiftKey: true }));
+    t.canvas.dispatchEvent(mouse("mousedown", 2, 2, { altKey: true }));
+    t.canvas.dispatchEvent(mouse("mousedown", 2, 2, { button: 2 }));
+    expect(t.fake.clearSelection).not.toHaveBeenCalled();
+    expect(t.fake.hasSelection()).toBe(true);
+  });
+
+  it("does not clear when nothing is selected", () => {
+    t.modes.add(1000).add(1006);
+    attachMouseReporting(t.term, t.host);
+    t.canvas.dispatchEvent(mouse("mousedown", 2, 2));
+    expect(t.fake.clearSelection).not.toHaveBeenCalled();
   });
 
   it("reports but does not stop propagation for the right button", () => {

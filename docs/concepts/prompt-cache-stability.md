@@ -29,8 +29,8 @@ so it is cache-safe and re-cached the prefix once when it shipped.
 - **The `browser` tool's schema text changed.** `browserTool.Definition`'s
   `description` went from `"Drive browser tabs (Chrome, on the machine running
   this session). …"` to the backend-neutral `"Drive browser tabs on the machine
-  running this session. …"` (`internal/server/browser_tool.go:273`).
-  `Description()` (`browser_tool.go:266`) is already neutral. This is a tools
+  running this session. …"` (`internal/server/browser_tool.go:421`).
+  `Description()` (`browser_tool.go:370`) is already neutral. This is a tools
   array change, so it invalidated the **whole** cached prefix once — `tools`,
   then `system`, then `messages` — for every session that carries the tool. It is
   a one-time re-cache, not a per-turn cost. Leaving a backend name in the schema
@@ -42,7 +42,7 @@ so it is cache-safe and re-cached the prefix once when it shipped.
   after `[ocode:browser_routing]` in `BasePromptMessages`
   (`prompt.go:317-319`). It is a `const` and its gate is the config flag
   `browser.htr_enabled` (default true,
-  `internal/config/ocodeconfig.go:1730`), never daemon health — the text itself
+  `internal/config/ocodeconfig.go:1624`), never daemon health — the text itself
   tells the model to verify with `command -v htrcli` and `htrcli health` — so the
   prefix stays byte-stable while the daemon starts and stops. It re-cached the
   `system` block once for sessions with the flag on; flipping the setting
@@ -208,7 +208,7 @@ the description: that is the rule the neutral rewrite above relies on.
 ## Wire-only dedup of trailing duplicate user messages
 
 `dedupeTrailingUserMessages` (`internal/agent/message_tail_dedup.go`, called at
-the top of `GenericClient.ChatWithContext`, `client.go:799`) collapses duplicate
+the top of `GenericClient.ChatWithContext`, `client.go:870`) collapses duplicate
 sends in the trailing user-run of the transcript **in the outgoing provider
 payload only** — the UI and the persisted transcript keep every message the user
 sent.

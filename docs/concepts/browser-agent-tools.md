@@ -339,8 +339,8 @@ ask is what gates that network access, as it does for bash.
 | `type` | `text`, optional `target` (and `frame`); optional `frames` or `then_text` | `Input.insertText` into the focused field, or focus the named field and insert there; then the views, as for `click` | ask |
 | `fill` | `target`, `value`, `frame`; optional `frames` or `then_text` | set a text field's value, then read it back; then the views, as for `click` | ask |
 | `check`, `uncheck` | `target`, `frame` | set a checkbox, radio or `role=checkbox`, then read it back | ask |
-| `select` | `target`, `value`, `frame` | choose an option of a native `<select>` | ask |
-| `pick` | `target`, `text`, `frame` | choose an option by its text, from a `<select>` or a combobox | ask |
+| `select` | `target`, `value`, `frame` | choose an option of a native `<select>` by its value attribute (identical to the visible text when the option has no value attribute); a value that does not stick is an error | ask |
+| `pick` | `target`, `text`, `frame` | choose an option by its visible text, from a `<select>` or a combobox | ask |
 | `fill_form` | `fields`, `frame` | fill fields in order, then read every field back into a report; an `@eN` selector resolves in the snapshot's ref table | ask |
 | `upload` | `target`, `files`, `frame` | set files on an `<input type=file>` | ask |
 | `key` | `key`; optional `frames` or `then_text` | a named key, down then up; then the views, as for `click` | ask |
@@ -679,10 +679,10 @@ successful results, as it scans `webfetch`:
 | `controls` | the JSON index rendered as plain lines: control labels, values and context names, and the viewport text, unless its page is loopback and the read names no `frame` | `browser controls index` |
 | `tabs` | the `- ` entry lines: each tab's quoted title and URL (the empty-strip host line yields no view) | `browser tabs list` |
 | `pick` | the Go-quoted selected option label only, unless the tab's page is loopback and the read names no `frame` | `browser pick result` |
-| `select` | the Go-quoted option text only (the target is excluded), unless the tab's page is loopback and the read names no `frame` | `browser select result` |
+| `select` | the Go-quoted option value (htr) or text (CDP) only (the target is excluded), unless the tab's page is loopback and the read names no `frame` | `browser select result` |
 | `fill_form` | the report body after the host wrapper header, unless the tab's page is loopback and the read names no `frame` | `browser fill_form report` |
 
-Not scanned: `screenshot` (an image the text judge cannot read), and every `frames` contact sheet for the same reason; `close`, `scroll`, `wait` and the element writes (`click`, `fill`, `type`, `check`, `uncheck`, `upload`, `key`), whose results are host status text; the typed input primitives (`clear`, `dblclick`, `drag`, `drag_refs`, `hover`, `keydown`, `keyup`, `mousedown`, `mousemove`, `mouseup`, `scroll_to`) are in the same exempt class and are pinned by `TestBrowserInputActionsAreExplicitlyUnguarded`; the load actions `open` (with a URL), `navigate`, `back`, `forward` and `reload`, whose results end with one location sentence naming only the scheme and host of the tab's current URL (see Limits, "Where the tab is"); and browser errors (an error is not a tool result). The empty tabs listing is guarded but yields an empty view, so the host's own empty-strip line never reaches the judge. A frame's `snapshot` and `find` are guarded like the top document, but a frame read is never exempt as a loopback page. The rules are in [inbound-content-guardrail](inbound-content-guardrail.md#browser-results-what-is-and-is-not-judged-2026-11-09).
+Not scanned: `screenshot` (an image the text judge cannot read), and every `frames` contact sheet for the same reason; `close`, `scroll`, `wait` and the element writes (`click`, `fill`, `type`, `check`, `uncheck`, `upload`, `key`), whose results are host status text; the typed input primitives (`clear`, `dblclick`, `drag`, `drag_refs`, `hover`, `keydown`, `keyup`, `mousedown`, `mousemove`, `mouseup`, `scroll_to`) are in the same exempt class and are pinned by `TestBrowserInputActionsAreExplicitlyUnguarded`; the load actions `open` (with a URL), `navigate`, `back`, `forward` and `reload`, whose results end with one location sentence naming only the scheme and host of the tab's current URL (see Limits, "Where the tab is"). The empty tabs listing is guarded but yields an empty view, so the host's own empty-strip line never reaches the judge. A frame's `snapshot` and `find` are guarded like the top document, but a frame read is never exempt as a loopback page. The rules are in [inbound-content-guardrail](inbound-content-guardrail.md#browser-results-what-is-and-is-not-judged-2026-11-09).
 
 The judge does not read a browser result raw. The host's wrapper line is removed, and a
 `controls` result is judged as plain lines (title, url, text, then one line per control). The
@@ -704,10 +704,11 @@ pixels. Wiring the guard to images would need a vision judge, which the decision
 slots do not have. This is a stated limit, tracked in `TODO.md`. A contact sheet is the same kind of
 image: several frames of the page in one PNG, with the time labels drawn on it.
 
-Known gap: the guard reads a tool's successful result. A browser error comes back as
-an error, not a result, so it is not scanned. An error that quotes page text is
-therefore unscanned. Examples: a `pick` that lists the page's options, and a `fill`
-that reads back a value it did not set. Tracked in TODO.md.
+Known gap: a top-level browser error from an executed call goes through the content
+guard (`guardExecutedToolResult` scans the `Error: …` result). The quoted runs on
+`browser_run`'s `reason:` line ARE judged (page state such as a select read-back or a
+pick option list); what stays unscanned is that line's unquoted prose and any unquoted
+URL it names, plus `action=tabs` titles. Tracked in TODO.md.
 
 ## browser_run
 
@@ -765,9 +766,16 @@ open.
   daemon evicted. Each action re-arms the client's network capture when it is due
   (see Limits), and a failed read is an error the model sees.
 - **Writes.** `fill` and `check` read the value back from the page. A `select`
-  reports what the element then reads, without failing on a text match.
-  `fill_form` reads back after all writes, and a checkbox reads back with `isChecked`,
-  as `check` does. A file list is refused.
+  matches the option's value attribute only and reports an error when the value does
+  not stick; use `pick` to choose by visible text. CDP's `select` additionally
+  accepts the visible text as a fallback. `fill_form` reads back after all writes,
+  and a checkbox reads back with `isChecked`, as `check` does. A file list is refused.
+- **Empty placeholder option.** `select` cannot choose an `<option value="">`
+  placeholder on htr, because the daemon requires a non-empty value; use `pick`
+  with its visible text.
+- **Multiple selection.** `select` carries one value; on a `<select multiple>` it
+  replaces the selection with that one option, and it cannot choose several. A
+  multi-value form would be needed for that.
 - **Every action is wired.** `pick` maps to the daemon's pick action, and the mode
   reads as `select` or `combobox` from the element. `upload` reads the files on the
   host, checks each path through the file tools' confinement first, and sends their

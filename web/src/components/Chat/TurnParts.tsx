@@ -229,6 +229,36 @@ export function NoticeGroupBlock({ notices, groupKey }: { notices: string[]; gro
   );
 }
 
+// Mirrors agent.ClaudeToolNoticeHeader (internal/agent/claude_code_client.go);
+// a cross-language test pins the two literals together.
+const CLAUDE_TOOL_NOTICE_HEADER = "Claude Code tools:";
+
+// MessageNoticeBlock shows a message's notice. A Claude Code tool-activity
+// notice holds one row per line; any other notice stays a single line.
+export function MessageNoticeBlock({ text, groupKey }: { text: string; groupKey: string }) {
+  const lines = text.split("\n");
+  if (lines[0] !== CLAUDE_TOOL_NOTICE_HEADER) return <NoticeBlock text={text} />;
+  const rows = lines.slice(1).filter((row) => row !== "");
+  if (rows.length === 0) return null;
+  return <ToolNoticeRun notices={rows} groupKey={groupKey} />;
+}
+
+// ToolNoticeRun renders a Claude Code tool-activity notice under the same
+// activity-notices display policy ChatPanel applies to live notices.
+function ToolNoticeRun({ notices, groupKey }: { notices: string[]; groupKey: string }) {
+  const { policy } = useChatDisplay();
+  if (policy.notices === "expanded") {
+    return (
+      <>
+        {notices.map((row, index) => (
+          <NoticeBlock key={`${groupKey}:${index}`} text={row} />
+        ))}
+      </>
+    );
+  }
+  return <NoticeGroupBlock notices={notices} groupKey={groupKey} />;
+}
+
 // Parses an answered `question` tool result. The server replaces the pending
 // QUESTION_PROMPT sentinel in place with the shape-compatible payload parsed
 // from the browser's answers (handler_questions.go questionAnswerPayload — the

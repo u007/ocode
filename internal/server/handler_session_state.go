@@ -373,12 +373,26 @@ func (h *Handler) applySessionContext(snap *TUIStatus, id string) {
 	if model == "" && h.cfg != nil {
 		model = h.effectiveSessionModel(id)
 	}
-	if maxTokens == 0 {
-		maxTokens = int(agent.ModelWindow(model))
-	}
+	maxTokens = h.contextWindowMaxTokens(id, model, maxTokens)
 	snap.ContextCurrentTokens = int(current)
 	snap.ContextMaxTokens = maxTokens
 	snap.ContextModel = model
+}
+
+// contextWindowMaxTokens resolves the context window identically for the
+// status gauge and /context: a bridged TUI value (maxTokens > 0), then the live
+// agent's provider-reported window, then the registry. Both entry points MUST
+// walk this same chain.
+func (h *Handler) contextWindowMaxTokens(id, model string, maxTokens int) int {
+	if maxTokens > 0 {
+		return maxTokens
+	}
+	if as := h.lookupAgentSession(id); as != nil && as.agent != nil {
+		if window := int(as.agent.ContextWindow()); window > 0 {
+			return window
+		}
+	}
+	return int(agent.ModelWindow(model))
 }
 
 // applySessionUsage sets snap's per-session spend (spending_usd) and token

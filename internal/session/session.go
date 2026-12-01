@@ -1808,10 +1808,15 @@ func RekeyForDir(projectRoot, oldID string) (string, error) {
 	// than through persistToDir) so created_at survives instead of being
 	// reset to now and the title is not re-derived from the first message.
 	// The Claude Code conversation id is the exception: /reset-id starts a new
-	// provider conversation, so the old CLI session must not be resumed.
-	if old.Metadata != nil {
-		delete(old.Metadata, agent.ClaudeCodeSessionMetadataKey)
+	// provider conversation, so the old CLI session must not be resumed. Arm
+	// the rewind marker instead of dropping it: the rekeyed session keeps its
+	// transcript, so the next Claude Code turn must start fresh and replay the
+	// kept turns, not fail with a missing session id.
+	if old.Metadata == nil {
+		old.Metadata = make(map[string]any)
 	}
+	delete(old.Metadata, agent.ClaudeCodeSessionMetadataKey)
+	old.Metadata[agent.ClaudeCodeRewindMetadataKey] = true
 	moved := Session{
 		ID:             newID,
 		Title:          old.Title,

@@ -400,6 +400,9 @@ func TestQueryRejectsAttachWriteToOutsideFile(t *testing.T) {
 		}
 		got = append(got, s)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate victim rows: %v", err)
+	}
 	if len(got) != 1 || got[0] != "original" {
 		t.Fatalf("outside file was modified: %#v", got)
 	}

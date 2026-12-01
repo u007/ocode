@@ -621,11 +621,14 @@ func contentGuardQuotedSpans(content string) string {
 // page URL in the result header can exempt a console read.
 
 // contentGuardBrowserRunView builds the judged view of a browser_run result after
-// its notice line is dropped. The status line, the step lines and the "next:"
-// block are host or decision-model text, quoted only where a page supplies the
-// string. So the judge sees the page URL, the Go-quoted title and every quoted
-// label, and nothing else. A result whose status line does not parse is returned
-// with only its notice dropped, which is how it was judged before this view.
+// its notice line is dropped. The status line, the step lines, the reason line and
+// the "next:" block are host or decision-model text, quoted only where a page
+// supplies the string. So the judge sees the page URL, the Go-quoted title and
+// every quoted label, and nothing else. The reason line is judged the same way: a
+// failed sub-step can quote page state (a select read-back, a pick option list),
+// so its quoted runs are judged while its prose stays out of the view. A result
+// whose status line does not parse is returned with only its notice dropped, which
+// is how it was judged before this view.
 //
 // The final-page exemption below is safe: the reads that produced the labels here
 // are sub-step controls reads. Each went through the content guard when it ran
@@ -651,9 +654,6 @@ func contentGuardBrowserRunView(pm *PermissionManager, body string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "title: %s\nurl: %s\nlabels:", title, pageURL)
 	for _, line := range strings.Split(rest, "\n") {
-		if strings.HasPrefix(line, "reason:") {
-			continue
-		}
 		for _, q := range contentGuardQuotedString.FindAllString(line, -1) {
 			label, err := strconv.Unquote(q)
 			if err != nil {

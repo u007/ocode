@@ -8,7 +8,7 @@ tags:
   - gauge
   - web
   - tokens
-timestamp: 2026-09-30T07:37:09Z
+timestamp: 2026-11-30T13:00:00Z
 ---
 # Web/Desktop Context Gauge Resolution
 
@@ -41,6 +41,19 @@ to a provider reading.
   tab switch. Provider numbers still always win, and the fallback is the same
   `CurrentContextEstimate` heuristic the TUI already uses for compaction, so the
   web and TUI agree rather than diverging.
+- **Context window (`max_tokens`) is now resolved by one shared helper:**
+  `Handler.contextWindowMaxTokens(id, model, maxTokens)` in
+  `internal/server/handler_session_state.go:344`. Precedence: (1) an
+  already-resolved bridged-TUI value (`maxTokens > 0`); (2) the live agent's
+  provider-reported window via `as.agent.ContextWindow()` (e.g. the Claude
+  Code CLI's `result.modelUsage[model].contextWindow`); (3) the registry
+  fallback `agent.ModelWindow(model)`. Both `Handler.applySessionContext`
+  (status gauge; call at `handler_session_state.go:387`) and
+  `Handler.HandleSessionContext` (`/context`; call at `handler.go:2720`) now
+  call this helper, so the gauge and `/context` cannot drift. Previously
+  `/context` used only `agent.ModelWindow(model)` and reported 200000 for
+  `claude-code/*` even when the CLI reported e.g. 1M — a violation of the
+  same-chain rule.
 - **API shape:** `GET /api/sessions/:id/context` returns `current_tokens`
   (renamed from `estimated_tokens`), alongside `max_tokens` / `model` / the
   optional `report`.

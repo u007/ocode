@@ -380,6 +380,12 @@ func appendHistory(e HistoryEntry) {
 	for sc.Scan() {
 		lines = append(lines, append([]byte(nil), sc.Bytes()...))
 	}
+	if err := sc.Err(); err != nil {
+		// Never truncate on a partial read: that would discard every line
+		// scanned before the error instead of preserving the sidecar.
+		emitDebug("AGENT", fmt.Sprintf("models history scan: %v", err))
+		return
+	}
 	lines = append(lines, line)
 	if len(lines) > modelsHistoryMaxLines {
 		lines = lines[len(lines)-modelsHistoryMaxLines:]
@@ -421,6 +427,12 @@ func RegistryHistory(limit int) []HistoryEntry {
 			continue // skip torn/malformed lines
 		}
 		entries = append(entries, e)
+	}
+	if err := sc.Err(); err != nil {
+		emitDebug("AGENT", fmt.Sprintf("models history read: %v", err))
+		// Best-effort reader with no error return: a failed scan must not be
+		// reported as a complete history, so return unknown (nil), not a prefix.
+		return nil
 	}
 	if limit > 0 && len(entries) > limit {
 		entries = entries[len(entries)-limit:]
@@ -908,6 +920,13 @@ func ModelDisplayName(modelID string) string {
 // "provider/model" format (e.g. "openai/gpt-4o") or bare model name.
 // It checks the models.dev registry first, then falls back to 0.
 func ModelWindow(modelID string) int64 {
+	if IsClaudeCodeModel(modelID) {
+		// shortcut: the CLI reports its real window in result.modelUsage after
+		// turn one (observed 200k for sonnet-4-6); before that the models.dev
+		// fallback for the bare name can claim 1M. Upgrade to the reported
+		// value when an Agent has one.
+		return 200000
+	}
 	if m, ok := modelEntryFor(modelID); ok {
 		return m.Limit.Context
 	}

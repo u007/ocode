@@ -58,11 +58,32 @@ func DebugAppendf(kind, format string, args ...interface{}) {
 type injectionQueue struct {
 	mu    sync.Mutex
 	items []Message
+	// signal is pinged (non-blocking, buffered 1) on every push once a consumer
+	// asked for it through signalChan. Created lazily under mu.
+	signal chan struct{}
+}
+
+// signalChan returns the channel pinged on every push. A consumer waiting on
+// something other than the Step loop (a claude-code run parked on a background
+// task) selects on it to notice a queued message while it waits.
+func (q *injectionQueue) signalChan() <-chan struct{} {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.signal == nil {
+		q.signal = make(chan struct{}, 1)
+	}
+	return q.signal
 }
 
 func (q *injectionQueue) push(m Message) {
 	q.mu.Lock()
 	q.items = append(q.items, m)
+	if q.signal != nil {
+		select {
+		case q.signal <- struct{}{}:
+		default:
+		}
+	}
 	q.mu.Unlock()
 }
 
@@ -921,6 +942,10 @@ type Agent struct {
 	// of estimating token counts from message text. atomic because the server
 	// reads it from an HTTP/SSE goroutine while the turn goroutine writes it.
 	lastInputTokens atomic.Int64
+	// reportedContextWindow is the context-window size the provider reported
+	// for the active model (currently only Claude Code). 0 means unreported;
+	// callers fall back to ModelWindow for the model id.
+	reportedContextWindow atomic.Int64
 	// compactedContextTokens is the estimated context-window occupancy of the
 	// transcript produced by the most recent compaction. The provider-reported
 	// lastInputTokens is cleared on compaction (it described the pre-compaction
@@ -1826,6 +1851,9 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 			return false
 		}
 	}
+	// A claude-code run parked on a background task outlives its call. Stop,
+	// an error or a limit must kill the CLI and its background tasks.
+	defer a.closeParkedClaudeCodeRun()
 
 	preLen := len(messages)
 	// Capture the user's goal before tail injectors run. The last human message
@@ -2028,13 +2056,23 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 			if resp.Usage.CompletionTokens != nil {
 				out = *resp.Usage.CompletionTokens
 			}
+			// Anthropic-style usage keeps cache reads/writes outside
+			// input_tokens. When the transport reports the full prompt size,
+			// use it for context occupancy; spend still bills PromptTokens.
+			occupancy := in
+			if resp.Usage.ContextOccupancy != nil && *resp.Usage.ContextOccupancy > 0 {
+				occupancy = *resp.Usage.ContextOccupancy
+			}
 			a.emitDebug("LLM", fmt.Sprintf("← tokens in=%d out=%d", in, out))
-			a.warnIfNearWindow(in)
+			a.warnIfNearWindow(occupancy)
 			// Record the provider-reported input tokens as the current context
 			// occupancy. Only overwrite on a positive value: a provider that
 			// omits/zeroes prompt_tokens must not erase the last real reading.
-			if in > 0 {
-				a.lastInputTokens.Store(in)
+			if occupancy > 0 {
+				a.lastInputTokens.Store(occupancy)
+			}
+			if resp.Usage.ContextWindow != nil && *resp.Usage.ContextWindow > 0 {
+				a.reportedContextWindow.Store(*resp.Usage.ContextWindow)
 			}
 		}
 
@@ -2094,6 +2132,12 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 		}
 
 		if len(resp.ToolCalls) == 0 {
+			// The claude-code CLI returned early because a user message was queued
+			// while it waited on a background task. The loop top drains that
+			// message, and the next call sends it to the same process.
+			if a.claudeCodeRunParked() {
+				continue
+			}
 			// "done" checkpoint: on non-trivial turns, have the advisor verify
 			// the completion claim before the turn ends. The injected user
 			// message sends the loop around once more with the review.
@@ -3853,6 +3897,16 @@ func (a *Agent) LastInputTokens() int64 {
 	return a.lastInputTokens.Load()
 }
 
+// ContextWindow returns the provider-reported context-window size for the
+// active model, or 0 when the provider has not reported one. Callers fall back
+// to ModelWindow(model) in that case. Safe for concurrent use.
+func (a *Agent) ContextWindow() int64 {
+	if a == nil {
+		return 0
+	}
+	return a.reportedContextWindow.Load()
+}
+
 // CompactedContextTokens returns the estimated context-window occupancy of the
 // transcript produced by the most recent compaction, or 0 when no compaction
 // has run on this agent. It is a fallback for callers that would otherwise
@@ -3934,6 +3988,8 @@ func (a *Agent) bindClaudeCodeClientHooks(gc *GenericClient) {
 	gc.ProjectHost = a.ProjectHost()
 	gc.Changes = a.changes
 	gc.SnapshotStore = a.snapshotStore
+	gc.ClaudeCodeInjectionPending = a.HasPendingInjections
+	gc.ClaudeCodeInjectionSignal = a.injectQueue.signalChan()
 }
 
 // ClaudeCodeSessionID returns the Claude Code CLI session id held by the
@@ -3956,6 +4012,47 @@ func (a *Agent) SetClaudeCodeSessionID(id string) {
 	if gc, ok := a.client.(*GenericClient); ok {
 		gc.setClaudeSessionID(id)
 	}
+}
+
+// ResetClaudeCodeConversation drops the CLI session so the next turn starts a
+// fresh conversation seeded with the kept transcript. It returns whether this
+// agent is on the Claude Code path. Callers persist the rewind marker so a
+// restart before the next send still starts fresh.
+func (a *Agent) ResetClaudeCodeConversation() bool {
+	if a == nil {
+		return false
+	}
+	gc, ok := a.client.(*GenericClient)
+	if !ok || gc.Provider != "claude-code" {
+		return false
+	}
+	// A parked run would keep the abandoned CLI conversation alive and take the
+	// next message in place of a fresh session.
+	gc.closeParkedClaudeCodeRun()
+	gc.setClaudeSessionID("")
+	gc.setClaudeRewindPending(true)
+	return true
+}
+
+// SetClaudeCodeRewindPending reinstates the persisted rewind marker on load.
+func (a *Agent) SetClaudeCodeRewindPending(pending bool) {
+	if a == nil {
+		return
+	}
+	if gc, ok := a.client.(*GenericClient); ok {
+		gc.setClaudeRewindPending(pending)
+	}
+}
+
+// ClaudeCodeRewindPending reports whether a rewind awaits its next turn.
+func (a *Agent) ClaudeCodeRewindPending() bool {
+	if a == nil {
+		return false
+	}
+	if gc, ok := a.client.(*GenericClient); ok {
+		return gc.claudeRewindPendingPeek()
+	}
+	return false
 }
 
 // SetWorkDir sets the working directory override for the environment prompt.
