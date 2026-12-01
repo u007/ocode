@@ -111,8 +111,11 @@ export function useCdpSocket(
   // can reject or ignore them instead of leaking or double-resolving.
   const pendingRef = useRef<Map<string, PendingRequest>>(new Map());
   const requestSeqRef = useRef(0);
-  // Serializes async JPEG decodes so onFrame fires in wire order.
-  const decodeChainRef = useRef<Promise<void>>(Promise.resolve());
+  // One JPEG decode at a time, and at most ONE frame waiting behind it (newest
+  // wins). An unbounded decode chain held every frame whenever decoding fell
+  // behind the stream, which grew the WKWebView by ~1 GB per 20 s.
+  const decodingRef = useRef(false);
+  const nextFrameRef = useRef<{ jpeg: Uint8Array<ArrayBuffer>; width: number; height: number } | null>(null);
   const attemptRef = useRef(0);
   const connectionGenerationRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -184,27 +187,33 @@ export function useCdpSocket(
             const decoded = decodeFrame(ev.data);
             if (!decoded) return; // malformed: smaller than the 8-byte header
             const { width, height } = decoded.header;
-            // JPEG bytes → ImageBitmap (drawImage rejects raw bytes). Chain
-            // decodes so frames reach callbacks in wire order.
-            decodeChainRef.current = decodeChainRef.current
-              .then(() => createImageBitmap(new Blob([decoded.jpeg], { type: "image/jpeg" })))
-              .then(
-                (bitmap) => {
-                  if (wsRef.current !== ws || !cfgRef.current.acceptFrames) {
-                    bitmap.close();
-                    return; // socket superseded or surface backgrounded while decoding
-                  }
-                  const callbacks = [...frameCbsRef.current];
-                  if (callbacks.length === 0) {
-                    bitmap.close();
-                    return;
-                  }
-                  for (const cb of callbacks) cb(bitmap, width, height);
-                },
-                (err: unknown) => {
-                  console.error("cdp: failed to decode screencast frame", { width, height, bytes: decoded.jpeg.byteLength }, err);
-                },
-              );
+            // A frame still waiting is stale once a newer one arrives: drop it.
+            nextFrameRef.current = { jpeg: decoded.jpeg, width, height };
+            if (decodingRef.current) return;
+            decodingRef.current = true;
+            // JPEG bytes → ImageBitmap (drawImage rejects raw bytes). Frames
+            // are decoded one at a time, so callbacks still see wire order.
+            const pump = async () => {
+              for (let f = nextFrameRef.current; f; f = nextFrameRef.current) {
+                nextFrameRef.current = null;
+                let bitmap: ImageBitmap;
+                try {
+                  bitmap = await createImageBitmap(new Blob([f.jpeg], { type: "image/jpeg" }));
+                } catch (err) {
+                  console.error("cdp: failed to decode screencast frame", { width: f.width, height: f.height, bytes: f.jpeg.byteLength }, err);
+                  continue;
+                }
+                const callbacks = [...frameCbsRef.current];
+                if (wsRef.current !== ws || !cfgRef.current.acceptFrames || callbacks.length === 0) {
+                  bitmap.close(); // socket superseded, surface backgrounded, or no viewer
+                  continue;
+                }
+                for (const cb of callbacks) cb(bitmap, f.width, f.height);
+              }
+            };
+            void pump().finally(() => {
+              decodingRef.current = false;
+            });
             return;
           }
           if (typeof ev.data !== "string") return;
