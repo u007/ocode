@@ -449,6 +449,9 @@ func (h *Handler) HandleDBConnectList(w http.ResponseWriter, r *http.Request) {
 		// EnvFile names the dotenv file this connection reads. It is a
 		// filename, not a secret, so the panel can show it.
 		EnvFile string `json:"env_file,omitempty"`
+		// Tunnel describes the SSH tunnel, without its password. It is present
+		// only when the connection has one.
+		Tunnel *dbTunnelView `json:"tunnel,omitempty"`
 	}
 	conns := cfg.DB.Connections
 	if pp := r.URL.Query().Get("project_path"); pp != "" {
@@ -462,15 +465,53 @@ func (h *Handler) HandleDBConnectList(w http.ResponseWriter, r *http.Request) {
 	out := make([]entry, 0, len(conns))
 	for _, c := range conns {
 		_, unlocked := h.dbGrantURL(surface, c.Name)
-		out = append(out, entry{
+		e := entry{
 			Name:     c.Name,
 			Driver:   c.Driver,
 			Unlocked: unlocked,
 			FromEnv:  c.EnvTemplate != "",
 			EnvFile:  c.EnvFile,
-		})
+		}
+		if c.Tunnel != nil {
+			e.Tunnel = newDBTunnelView(c.Tunnel)
+		}
+		out = append(out, e)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connections": out})
+}
+
+// dbTunnelView is the non-secret part of a connection's SSH tunnel, as the
+// connection list returns it. Its JSON names match config.DBTunnel. The tunnel
+// password is never part of it: only whether one is stored.
+type dbTunnelView struct {
+	Host          string `json:"host"`
+	Port          int    `json:"port,omitempty"`
+	PortEnv       string `json:"port_env,omitempty"`
+	LocalPort     int    `json:"local_port,omitempty"`
+	LocalPortEnv  string `json:"local_port_env,omitempty"`
+	RemoteHost    string `json:"remote_host"`
+	RemotePort    int    `json:"remote_port"`
+	RemotePortEnv string `json:"remote_port_env,omitempty"`
+	IdentityFile  string `json:"identity_file,omitempty"`
+	AuthMethod    string `json:"auth_method,omitempty"`
+	PasswordSet   bool   `json:"password_set"`
+}
+
+// newDBTunnelView copies a tunnel's non-secret fields for the connection list.
+func newDBTunnelView(t *config.DBTunnel) *dbTunnelView {
+	return &dbTunnelView{
+		Host:          t.Host,
+		Port:          t.Port,
+		PortEnv:       t.PortEnv,
+		LocalPort:     t.LocalPort,
+		LocalPortEnv:  t.LocalPortEnv,
+		RemoteHost:    t.RemoteHost,
+		RemotePort:    t.RemotePort,
+		RemotePortEnv: t.RemotePortEnv,
+		IdentityFile:  t.IdentityFile,
+		AuthMethod:    t.AuthMethod,
+		PasswordSet:   t.Password != "",
+	}
 }
 
 // HandleDBConnectEnvFiles lists the dotenv files in a project root, so the
@@ -507,15 +548,7 @@ func (h *Handler) HandleDBConnectEnvFiles(w http.ResponseWriter, r *http.Request
 // is the "read the value from .env" flow, so it needs NO master password —
 // there is nothing to encrypt.
 func (h *Handler) HandleDBConnectAdd(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name        string           `json:"name"`
-		URL         string           `json:"url"`
-		Password    string           `json:"password"`
-		ProjectPath string           `json:"project_path"`
-		Driver      string           `json:"driver"`
-		Tunnel      *config.DBTunnel `json:"tunnel"`
-		EnvFile     string           `json:"env_file"`
-	}
+	var req dbConnectRequest
 	if err := readBodyJSON(r, &req); err != nil {
 		log.Printf("dbconnect: add: decode request: %v", err)
 		writeError(w, http.StatusBadRequest, "bad request")
@@ -525,138 +558,12 @@ func (h *Handler) HandleDBConnectAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name and url are required")
 		return
 	}
-	envFile, err := envfile.NormalizeName(req.EnvFile)
+	draft, status, err := h.dbBuildConnection("add", req, dbLoadSavedGlobal)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, status, err.Error())
 		return
 	}
-	if req.Driver != "" && req.Driver != config.DBDriverPostgres && req.Driver != config.DBDriverMySQL {
-		writeError(w, http.StatusBadRequest, "unsupported db driver "+req.Driver)
-		return
-	}
-	// A template names variables instead of carrying a credential, so there is
-	// nothing to encrypt and no master password is involved. A literal URL is a
-	// secret and still requires the password that seals it.
-	isTemplate := dbconnect.IsTemplate(req.URL)
-	tunnelEnv := dbTunnelHasEnv(req.Tunnel)
-	// A tunnel's env references resolve through the env file of a template
-	// connection only: a literal URL has no project to read them from.
-	if !isTemplate && tunnelEnv {
-		writeError(w, http.StatusBadRequest,
-			"SSH tunnel fields that use ${VAR} need a template URL (with an env file); use literal tunnel values with a literal URL")
-		return
-	}
-	// env_file is read only by a template URL or an env-referencing tunnel. On
-	// a literal connection it would be silently ignored, so refuse it.
-	if envFile != "" && !isTemplate && !tunnelEnv {
-		writeError(w, http.StatusBadRequest,
-			"env_file only applies to a template URL or a tunnel that uses ${VAR}; leave it empty for a literal URL")
-		return
-	}
-	if isTemplate && dbconnect.TemplateHasLiteralSecret(req.URL) {
-		// A template is stored in the clear. One that also carries a literal
-		// password would write that password to ocodeconfig.json unencrypted.
-		writeError(w, http.StatusBadRequest,
-			"an environment-backed connection must not contain a literal password; use ${VAR} for the password instead")
-		return
-	}
-	if !isTemplate && req.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required to encrypt a connection URL")
-		return
-	}
-	// Every saved envelope must open with the same master password, or unlock
-	// would reject all of them. The check runs outside the config lock; the save
-	// then fails if the saved set changed in between.
-	cfg, err := config.LoadOcodeConfigCopy()
-	if err != nil {
-		log.Printf("dbconnect: add %q: load config: %v", req.Name, err)
-		writeError(w, http.StatusInternalServerError, "could not load saved connections")
-		return
-	}
-	// A tunnel password stored in the global config is sealed under the master
-	// password. It is verified against the saved set like a sealed URL, so a new
-	// seal can never drift from the rest. A project connection never stores one.
-	storesTunnelPassword := req.Tunnel != nil && req.Tunnel.AuthMethod == "password" &&
-		req.Tunnel.Password != "" && req.ProjectPath == ""
-	if storesTunnelPassword && req.Password == "" {
-		writeError(w, http.StatusBadRequest,
-			"the master password is required to store a tunnel password; leave the tunnel password empty to enter it at unlock")
-		return
-	}
-	verified := cfg.DB.Connections
-	if !isTemplate || storesTunnelPassword {
-		if err := dbCheckMasterPassword(verified, req.Password); err != nil {
-			log.Printf("dbconnect: add %q: %v", req.Name, err)
-			writeError(w, http.StatusUnauthorized, err.Error())
-			return
-		}
-	}
-	// The explicit driver (validated above) wins. The URL scheme is only a guess
-	// for a caller that did not name one: an environment template such as
-	// "${DATABASE_URL}" does not parse, and must not silently become postgres.
-	driver := req.Driver
-	if driver == "" {
-		driver = config.DBDriverPostgres
-		if u, perr := dbconnect.ParseURL(req.URL); perr == nil && u.Scheme == "mysql" {
-			driver = config.DBDriverMySQL
-		}
-	}
-	// Validate + normalize the optional tunnel descriptor.
-	if req.Tunnel != nil {
-		if tunnelEnv {
-			root, ok := h.dbProjectRootFor(req.ProjectPath)
-			if envFile == "" || !ok {
-				writeError(w, http.StatusBadRequest,
-					"a tunnel with environment references needs an env file and an allowed project")
-				return
-			}
-			lookup, envErr := dbTunnelEnvLookup(root, envFile)
-			if _, err := dbResolveTunnel(req.Tunnel, lookup, envErr); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-		} else {
-			// A literal tunnel has no env reference, but its companion port
-			// fields may still hold a literal number. Resolving it here reads
-			// that number before the descriptor check; no lookup is consulted.
-			noEnv := func(string) (string, bool) { return "", false }
-			if _, err := dbResolveTunnel(req.Tunnel, noEnv, func() error { return nil }); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-		}
-		if req.Tunnel.AuthMethod == "" {
-			req.Tunnel.AuthMethod = "key"
-		}
-	}
-	conn := config.DBConnection{
-		Name:    req.Name,
-		Driver:  driver,
-		Tunnel:  req.Tunnel,
-		EnvFile: envFile,
-	}
-	// Seal the tunnel password (if password auth) under the master password.
-	if storesTunnelPassword {
-		sealed, err := dbconnect.SealPassword(req.Tunnel.Password, req.Password)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		conn.Tunnel.Password = sealed
-	}
-	if isTemplate {
-		// A template is not a secret, so it is stored in the clear. It is
-		// resolved — and validated — when the connection is unlocked.
-		conn.EnvTemplate = req.URL
-	} else {
-		sealed, err := dbconnect.SealURL(req.URL, req.Password)
-		if err != nil {
-			log.Printf("dbconnect: add %q: seal: %v", req.Name, err)
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		conn.EncryptedURL = sealed
-	}
+	conn := draft.conn
 	// Per-project config path: store the connection in .ocode/db.json instead of
 	// the global ocodeconfig.json. Only templates (no secrets) are allowed there.
 	if req.ProjectPath != "" {
@@ -665,7 +572,7 @@ func (h *Handler) HandleDBConnectAdd(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "project_path is not an allowed project root")
 			return
 		}
-		if !isTemplate {
+		if !draft.isTemplate {
 			writeError(w, http.StatusBadRequest, "only environment-backed connections can be saved per project")
 			return
 		}
@@ -692,7 +599,7 @@ func (h *Handler) HandleDBConnectAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name})
 		return
 	}
-	if err := config.AddDBConnection(conn, verified); err != nil {
+	if err := config.AddDBConnection(conn, draft.verified); err != nil {
 		log.Printf("dbconnect: add %q: save: %v", req.Name, err)
 		if errors.Is(err, config.ErrDBConnectionsChanged) {
 			writeError(w, http.StatusConflict, err.Error())
@@ -702,6 +609,330 @@ func (h *Handler) HandleDBConnectAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name})
+}
+
+// dbConnectRequest is the body of a connection save (Add) or edit (Update). The
+// name is read from the path by Update, so its Name field is ignored there.
+type dbConnectRequest struct {
+	Name        string           `json:"name"`
+	URL         string           `json:"url"`
+	Password    string           `json:"password"`
+	ProjectPath string           `json:"project_path"`
+	Driver      string           `json:"driver"`
+	Tunnel      *config.DBTunnel `json:"tunnel"`
+	EnvFile     string           `json:"env_file"`
+}
+
+// dbConnDraft is a connection that passed dbBuildConnection, ready to save.
+type dbConnDraft struct {
+	conn       config.DBConnection
+	isTemplate bool
+	// verified is the saved global set the master password was checked against.
+	// The save is refused if that set changed since.
+	verified []config.DBConnection
+}
+
+// dbLoadSavedGlobal returns the saved global connection set.
+func dbLoadSavedGlobal() ([]config.DBConnection, error) {
+	cfg, err := config.LoadOcodeConfigCopy()
+	if err != nil {
+		return nil, err
+	}
+	return cfg.DB.Connections, nil
+}
+
+// dbBuildConnection validates a connection request and builds its saved form,
+// sealing the URL and a stored tunnel password. Add and Update both call it, so
+// the rules live in one place. On failure it returns the HTTP status and a
+// client-safe error. loadSaved yields the saved global set; it runs after the
+// request-only checks, so their error takes precedence over a config read error.
+//
+// The caller decides the scope: a project connection is written to .ocode/db.json
+// and must be a template, and the caller applies that rule after this returns.
+func (h *Handler) dbBuildConnection(op string, req dbConnectRequest, loadSaved func() ([]config.DBConnection, error)) (dbConnDraft, int, error) {
+	envFile, err := envfile.NormalizeName(req.EnvFile)
+	if err != nil {
+		return dbConnDraft{}, http.StatusBadRequest, err
+	}
+	if req.Driver != "" && req.Driver != config.DBDriverPostgres && req.Driver != config.DBDriverMySQL {
+		return dbConnDraft{}, http.StatusBadRequest, errors.New("unsupported db driver " + req.Driver)
+	}
+	// A template names variables instead of carrying a credential, so there is
+	// nothing to encrypt and no master password is involved. A literal URL is a
+	// secret and still requires the password that seals it.
+	isTemplate := dbconnect.IsTemplate(req.URL)
+	tunnelEnv := dbTunnelHasEnv(req.Tunnel)
+	// A tunnel's env references resolve through the env file of a template
+	// connection only: a literal URL has no project to read them from.
+	if !isTemplate && tunnelEnv {
+		return dbConnDraft{}, http.StatusBadRequest, errors.New(
+			"SSH tunnel fields that use ${VAR} need a template URL (with an env file); use literal tunnel values with a literal URL")
+	}
+	// env_file is read only by a template URL or an env-referencing tunnel. On
+	// a literal connection it would be silently ignored, so refuse it.
+	if envFile != "" && !isTemplate && !tunnelEnv {
+		return dbConnDraft{}, http.StatusBadRequest, errors.New(
+			"env_file only applies to a template URL or a tunnel that uses ${VAR}; leave it empty for a literal URL")
+	}
+	if isTemplate && dbconnect.TemplateHasLiteralSecret(req.URL) {
+		// A template is stored in the clear. One that also carries a literal
+		// password would write that password to ocodeconfig.json unencrypted.
+		return dbConnDraft{}, http.StatusBadRequest, errors.New(
+			"an environment-backed connection must not contain a literal password; use ${VAR} for the password instead")
+	}
+	if !isTemplate && req.Password == "" {
+		return dbConnDraft{}, http.StatusBadRequest, errors.New("password is required to encrypt a connection URL")
+	}
+	// Every saved envelope must open with the same master password, or unlock
+	// would reject all of them. The check runs outside the config lock; the save
+	// then fails if the saved set changed in between.
+	saved, err := loadSaved()
+	if err != nil {
+		log.Printf("dbconnect: %s %q: load config: %v", op, req.Name, err)
+		return dbConnDraft{}, http.StatusInternalServerError, errors.New("could not load saved connections")
+	}
+	// A tunnel password stored in the global config is sealed under the master
+	// password. It is verified against the saved set like a sealed URL, so a new
+	// seal can never drift from the rest. A project connection never stores one.
+	storesTunnelPassword := req.Tunnel != nil && req.Tunnel.AuthMethod == "password" &&
+		req.Tunnel.Password != "" && req.ProjectPath == ""
+	if storesTunnelPassword && req.Password == "" {
+		return dbConnDraft{}, http.StatusBadRequest, errors.New(
+			"the master password is required to store a tunnel password; leave the tunnel password empty to enter it at unlock")
+	}
+	verified := saved
+	if !isTemplate || storesTunnelPassword {
+		if err := dbCheckMasterPassword(verified, req.Password); err != nil {
+			log.Printf("dbconnect: %s %q: %v", op, req.Name, err)
+			return dbConnDraft{}, http.StatusUnauthorized, err
+		}
+	}
+	// The explicit driver (validated above) wins. The URL scheme is only a guess
+	// for a caller that did not name one: an environment template such as
+	// "${DATABASE_URL}" does not parse, and must not silently become postgres.
+	driver := req.Driver
+	if driver == "" {
+		driver = config.DBDriverPostgres
+		if u, perr := dbconnect.ParseURL(req.URL); perr == nil && u.Scheme == "mysql" {
+			driver = config.DBDriverMySQL
+		}
+	}
+	// Validate + normalize the optional tunnel descriptor.
+	if req.Tunnel != nil {
+		if tunnelEnv {
+			root, ok := h.dbProjectRootFor(req.ProjectPath)
+			if envFile == "" || !ok {
+				return dbConnDraft{}, http.StatusBadRequest, errors.New(
+					"a tunnel with environment references needs an env file and an allowed project")
+			}
+			lookup, envErr := dbTunnelEnvLookup(root, envFile)
+			if _, err := dbResolveTunnel(req.Tunnel, lookup, envErr); err != nil {
+				return dbConnDraft{}, http.StatusBadRequest, err
+			}
+		} else {
+			// A literal tunnel has no env reference, but its companion port
+			// fields may still hold a literal number. Resolving it here reads
+			// that number before the descriptor check; no lookup is consulted.
+			noEnv := func(string) (string, bool) { return "", false }
+			if _, err := dbResolveTunnel(req.Tunnel, noEnv, func() error { return nil }); err != nil {
+				return dbConnDraft{}, http.StatusBadRequest, err
+			}
+		}
+		if req.Tunnel.AuthMethod == "" {
+			req.Tunnel.AuthMethod = "key"
+		}
+	}
+	conn := config.DBConnection{
+		Name:    req.Name,
+		Driver:  driver,
+		Tunnel:  req.Tunnel,
+		EnvFile: envFile,
+	}
+	// Seal the tunnel password (if password auth) under the master password.
+	if storesTunnelPassword {
+		sealed, err := dbconnect.SealPassword(req.Tunnel.Password, req.Password)
+		if err != nil {
+			return dbConnDraft{}, http.StatusBadRequest, err
+		}
+		conn.Tunnel.Password = sealed
+	}
+	if isTemplate {
+		// A template is not a secret, so it is stored in the clear. It is
+		// resolved — and validated — when the connection is unlocked.
+		conn.EnvTemplate = req.URL
+	} else {
+		sealed, err := dbconnect.SealURL(req.URL, req.Password)
+		if err != nil {
+			log.Printf("dbconnect: %s %q: seal: %v", op, req.Name, err)
+			return dbConnDraft{}, http.StatusBadRequest, err
+		}
+		conn.EncryptedURL = sealed
+	}
+	return dbConnDraft{conn: conn, isTemplate: isTemplate, verified: verified}, http.StatusOK, nil
+}
+
+// HandleDBConnectUpdate edits a saved connection in place. The body takes the
+// same fields as Add; the name comes from the path. The driver is fixed: changing
+// it means removing the connection and adding it again.
+//
+// The scope is the one being edited: the project's .ocode/db.json when
+// project_path is set, otherwise the global config. A name not in that scope is
+// 404. A successful edit drops the connection's grant and pool on every surface
+// and stops its SSH tunnel, as a removal does, so it must be unlocked again.
+func (h *Handler) HandleDBConnectUpdate(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var req dbConnectRequest
+	if err := readBodyJSON(r, &req); err != nil {
+		log.Printf("dbconnect: update %q: decode request: %v", name, err)
+		writeError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if req.URL == "" {
+		writeError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	cfg, err := config.LoadOcodeConfigCopy()
+	if err != nil {
+		log.Printf("dbconnect: update %q: load config: %v", name, err)
+		writeError(w, http.StatusInternalServerError, "could not load saved connections")
+		return
+	}
+	var (
+		root     string
+		existing []config.DBConnection // the project's set, project scope only
+		stored   config.DBConnection
+		found    bool
+	)
+	if req.ProjectPath != "" {
+		var ok bool
+		root, ok = h.dbProjectRootFor(req.ProjectPath)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "project_path is not an allowed project root")
+			return
+		}
+		existing, err = config.LoadProjectDBConnections(root)
+		if err != nil {
+			log.Printf("dbconnect: update %q: load project config: %v", name, err)
+			writeError(w, http.StatusInternalServerError, "could not load project connections")
+			return
+		}
+		stored, found = dbFindConnection(existing, name)
+	} else {
+		stored, found = dbFindConnection(cfg.DB.Connections, name)
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("db connection %q not found", name))
+		return
+	}
+	envFile, err := envfile.NormalizeName(req.EnvFile)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Driver != "" && req.Driver != stored.Driver {
+		writeError(w, http.StatusBadRequest, "driver cannot be changed; remove the connection and add it again")
+		return
+	}
+	// The stored driver is the connection's own. The shared rules see it as given.
+	req.Name = name
+	req.Driver = stored.Driver
+	req.EnvFile = envFile
+	draft, status, err := h.dbBuildConnection("update", req, func() ([]config.DBConnection, error) {
+		return cfg.DB.Connections, nil
+	})
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	if req.ProjectPath != "" {
+		if !draft.isTemplate {
+			writeError(w, http.StatusBadRequest, "only environment-backed connections can be saved per project")
+			return
+		}
+		if draft.conn.Tunnel != nil {
+			draft.conn.Tunnel.Password = ""
+		}
+		replaced := make([]config.DBConnection, 0, len(existing))
+		for _, c := range existing {
+			if c.Name == name {
+				replaced = append(replaced, draft.conn)
+			} else {
+				replaced = append(replaced, c)
+			}
+		}
+		if err := config.SaveProjectDBConnections(root, replaced); err != nil {
+			log.Printf("dbconnect: update %q: save project config: %v", name, err)
+			writeError(w, http.StatusInternalServerError, "could not save project connection")
+			return
+		}
+	} else if err := config.ReplaceDBConnection(draft.conn, draft.verified); err != nil {
+		log.Printf("dbconnect: update %q: save: %v", name, err)
+		if errors.Is(err, config.ErrDBConnectionsChanged) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Same cleanup as a removal: the old grant, pools and tunnel no longer match
+	// the saved connection.
+	h.dbDropConnection(name)
+	remote.DefaultDBTunnelManager().StopConnection(name)
+	writeJSON(w, http.StatusOK, map[string]string{"name": name})
+}
+
+// dbFindConnection returns the connection named name, if conns holds it.
+func dbFindConnection(conns []config.DBConnection, name string) (config.DBConnection, bool) {
+	for _, c := range conns {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return config.DBConnection{}, false
+}
+
+// HandleDBConnectTest opens an unlocked connection and pings it, so the panel can
+// show whether a saved connection works. A failed test is an answer, not a server
+// fault: it is 200 with ok=false. The error text is scrubbed of the URL and its
+// password before it is returned or logged.
+func (h *Handler) HandleDBConnectTest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Surface    string `json:"surface"`
+		Connection string `json:"connection"`
+	}
+	if err := readBodyJSON(r, &req); err != nil {
+		log.Printf("dbconnect: test: decode request: %v", err)
+		writeError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if req.Surface == "" || req.Connection == "" {
+		writeError(w, http.StatusBadRequest, "surface and connection are required")
+		return
+	}
+	if len(req.Surface) > dbSurfaceMaxLen {
+		writeError(w, http.StatusBadRequest, "surface is too long")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), dbConnectOpenTimeout)
+	defer cancel()
+	before, _ := h.dbGrantURL(req.Surface, req.Connection)
+	start := time.Now()
+	db, granted, err := h.dbGrantDB(ctx, req.Surface, req.Connection)
+	if !granted {
+		writeError(w, http.StatusForbidden, "connection is locked; unlock it first")
+		return
+	}
+	if err == nil {
+		err = db.PingContext(ctx)
+	}
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		msg := h.dbScrubGrantError(err, req.Surface, req.Connection, before)
+		log.Printf("dbconnect: test %q: %s", req.Connection, msg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": msg, "elapsed_ms": elapsed})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "elapsed_ms": elapsed})
 }
 
 // dbCheckMasterPassword verifies that the master password opens every saved
@@ -1248,4 +1479,56 @@ func rewriteURLForTunnel(raw string, port int) (string, error) {
 		return "", errTunnelURL
 	}
 	return raw[:start] + userinfo + fmt.Sprintf("127.0.0.1:%d", port) + raw[end:], nil
+}
+
+// dbRedacted stands in for a secret in any error text a client or the log sees.
+const dbRedacted = "[redacted]"
+
+// dbScrubError returns err's text with each given plaintext URL, and the password
+// inside it, replaced by dbRedacted. Driver and parse errors can echo a URL, and
+// net/url quotes its password, so the raw text is never returned or logged.
+func dbScrubError(err error, urls ...string) string {
+	msg := err.Error()
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		secrets := append([]string{raw}, dbURLPasswordForms(raw)...)
+		for _, s := range secrets {
+			if s != "" {
+				msg = strings.ReplaceAll(msg, s, dbRedacted)
+			}
+		}
+	}
+	return msg
+}
+
+// dbURLPasswordForms returns the password of a URL's userinfo as written
+// (escaped) and decoded. It splits the URL the way net/url does, but it does not
+// parse, so it still works on a URL the parser rejects. Nil when there is no
+// password.
+func dbURLPasswordForms(raw string) []string {
+	start := strings.Index(raw, "://")
+	if start < 0 {
+		return nil
+	}
+	authority := raw[start+len("://"):]
+	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+		authority = authority[:i]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return nil
+	}
+	userinfo := authority[:at]
+	colon := strings.Index(userinfo, ":")
+	if colon < 0 {
+		return nil
+	}
+	escaped := userinfo[colon+1:]
+	forms := []string{escaped}
+	if decoded, err := url.PathUnescape(escaped); err == nil {
+		forms = append(forms, decoded)
+	}
+	return forms
 }

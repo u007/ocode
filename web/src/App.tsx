@@ -2201,6 +2201,7 @@ function HomeApp() {
                       key={dbProjectKey}
                       projectPath={projectState.activeProject.path}
                       projectHost={projectState.activeProject.host}
+                      onClose={() => selectView("sessions")}
                     />
                   ) : (
                     <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">

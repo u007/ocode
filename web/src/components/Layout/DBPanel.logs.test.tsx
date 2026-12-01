@@ -68,7 +68,7 @@ function Harness() {
       <button type="button" onClick={() => setTab("db")}>DB tab</button>
       <button type="button" onClick={() => setTab("logs")}>Logs tab</button>
       <div style={{ display: tab === "db" ? undefined : "none" }}>
-        <DBPanel projectPath="/proj" />
+        <DBPanel projectPath="/proj" onClose={() => {}} />
       </div>
       <div style={{ display: tab === "logs" ? undefined : "none" }}>
         <LogPanel active={tab === "logs"} sessionId="ses_1" />

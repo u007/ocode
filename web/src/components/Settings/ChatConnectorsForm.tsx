@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { api } from "../../api/client";
+import { api, apiPath, authHeaders } from "../../api/client";
 import { eventBus } from "../../lib/eventBus";
 
 interface Account {
@@ -33,13 +33,13 @@ export default function ChatConnectorsForm() {
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
 
   const load = async () => {
-    const res = await fetch("/api/messaging/accounts");
+    const res = await fetch(apiPath("/api/messaging/accounts"), { headers: authHeaders() });
     if (res.ok) {
       const accs = await res.json();
       setAccounts(accs);
       for (const a of accs) {
         if (String(a.status || "").startsWith("awaiting_qr")) {
-          fetch(`/api/messaging/accounts/${a.id}/qr`)
+          fetch(apiPath(`/api/messaging/accounts/${a.id}/qr`), { headers: authHeaders() })
             .then((r) => r.json())
             .then((d) => { if (d.qr) setQrMap((m) => ({ ...m, [a.id]: d.qr })); })
             .catch(() => {});
@@ -77,9 +77,9 @@ export default function ChatConnectorsForm() {
       if (provider === "facebook") {
         creds = JSON.stringify({ page_token: fbPageToken, verify_token: fbVerifyToken, app_secret: fbAppSecret, allowed_senders: fbAllowed.split(",").map((x) => x.trim()).filter(Boolean) });
       }
-      const res = await fetch("/api/messaging/accounts", {
+      const res = await fetch(apiPath("/api/messaging/accounts"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ provider, label, credentials: creds }),
       });
       if (!res.ok) {
@@ -100,15 +100,15 @@ export default function ChatConnectorsForm() {
   };
 
   const start = async (id: string) => {
-    await fetch(`/api/messaging/accounts/${id}/start`, { method: "POST" });
+    await fetch(apiPath(`/api/messaging/accounts/${id}/start`), { method: "POST", headers: authHeaders() });
     await load();
   };
   const stop = async (id: string) => {
-    await fetch(`/api/messaging/accounts/${id}/stop`, { method: "POST" });
+    await fetch(apiPath(`/api/messaging/accounts/${id}/stop`), { method: "POST", headers: authHeaders() });
     await load();
   };
   const remove = async (id: string) => {
-    await fetch(`/api/messaging/accounts/${id}`, { method: "DELETE" });
+    await fetch(apiPath(`/api/messaging/accounts/${id}`), { method: "DELETE", headers: authHeaders() });
     await load();
   };
 
@@ -116,7 +116,7 @@ export default function ChatConnectorsForm() {
     setTestingId(id);
     setTestResult(null);
     try {
-      const res = await fetch(`/api/messaging/accounts/${id}/test`, { method: "POST" });
+      const res = await fetch(apiPath(`/api/messaging/accounts/${id}/test`), { method: "POST", headers: authHeaders() });
       let body: { ok?: boolean; error?: string } = {};
       try {
         body = await res.json();
@@ -210,7 +210,7 @@ export default function ChatConnectorsForm() {
         <Button onClick={add} disabled={busy}>Add account</Button>
         <div className="space-y-1">
           <Button size="sm" onClick={async () => {
-            const res = await fetch("/api/messaging/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "push" }) });
+            const res = await fetch(apiPath("/api/messaging/sync"), { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ dir: "push" }) });
             if (!res.ok) { const t = await res.text(); alert("Sync failed: " + t); }
           }}>Sync push</Button>
           <p className="text-xs text-muted-foreground">

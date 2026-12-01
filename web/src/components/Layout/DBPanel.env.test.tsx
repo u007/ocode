@@ -81,7 +81,7 @@ describe("DBPanel environment-backed connections", () => {
     mockList.mockResolvedValue({
       connections: [{ name: "prod", driver: "postgres", unlocked: true, fromEnv: true }],
     });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     const badge = await screen.findByTitle(/read from this project's \.env/);
     expect(badge.textContent).toBe("env");
@@ -91,7 +91,7 @@ describe("DBPanel environment-backed connections", () => {
     mockList.mockResolvedValue({
       connections: [{ name: "prod", driver: "postgres", unlocked: true, fromEnv: false }],
     });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("prod", { selector: "span" });
     expect(screen.queryByTitle(/read from this project's \.env/)).toBeNull();
@@ -102,7 +102,7 @@ describe("DBPanel environment-backed connections", () => {
       connections: [{ name: "env", driver: "postgres", unlocked: false, fromEnv: true }],
     });
     mockUnlock.mockResolvedValue({ unlocked: ["env"], failed: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     const load = await screen.findByRole("button", { name: /Load from \.env/ });
     expect(screen.queryByLabelText("Master password")).toBeNull();
@@ -126,7 +126,7 @@ describe("DBPanel environment-backed connections", () => {
       return { name: "env" };
     });
     mockUnlock.mockResolvedValue({ unlocked: ["env"], failed: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("Add a PostgreSQL connection");
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "env" } });
@@ -152,7 +152,7 @@ describe("DBPanel environment-backed connections", () => {
   it("sends a selected env file and templated tunnel ports", async () => {
     mockList.mockResolvedValue({ connections: [] });
     mockAdd.mockResolvedValue({ name: "staging" });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await fillTemplateForm("staging");
     await pickEnvFile(".env.staging");
@@ -193,14 +193,14 @@ describe("DBPanel environment-backed connections", () => {
         { name: "staging", driver: "postgres", unlocked: false, fromEnv: true, envFile: ".env.staging" },
       ],
     });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     expect(await screen.findByText(/reads its URL from the/)).toHaveTextContent(".env.staging");
   });
 
   it("explains that the URL may come from the environment", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("Add a PostgreSQL connection");
     const hint = screen.getByText(/read the URL from the/);
@@ -214,7 +214,7 @@ describe("DBPanel environment-backed connections", () => {
     mockList.mockResolvedValue({ connections: [] });
     mockAdd.mockResolvedValue({ name: "stage" });
     mockUnlock.mockResolvedValue({ unlocked: [], failed: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await fillTemplateForm("stage");
     await pickEnvFile(".env.staging");
@@ -239,7 +239,7 @@ describe("DBPanel environment-backed connections", () => {
     mockList.mockResolvedValue({ connections: [] });
     mockAdd.mockResolvedValue({ name: "stage" });
     mockUnlock.mockResolvedValue({ unlocked: [], failed: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("Add a PostgreSQL connection");
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "stage" } });
@@ -263,7 +263,7 @@ describe("DBPanel environment-backed connections", () => {
     const needsFile = "SSH tunnel fields that use ${VAR} need an env file";
     mockList.mockResolvedValue({ connections: [] });
     mockAdd.mockResolvedValue({ name: "staging" });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("Add a PostgreSQL connection");
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "staging" } });
@@ -281,7 +281,7 @@ describe("DBPanel environment-backed connections", () => {
 
   it("does not require an env file for a template URL whose tunnel holds only literal values", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("Add a PostgreSQL connection");
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "staging" } });
@@ -295,7 +295,7 @@ describe("DBPanel environment-backed connections", () => {
 
   it("also blocks a literal URL when only a tunnel port is a ${VAR} reference", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await screen.findByText("Add a PostgreSQL connection");
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "stage" } });
@@ -315,7 +315,7 @@ describe("DBPanel environment-backed connections", () => {
 describe("DBPanel env file picker", () => {
   it("lists the project's env files, with the default option first", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await fillTemplateForm("env");
     fireEvent.keyDown(screen.getByLabelText("Env file (optional)"), { key: "Enter" });
@@ -328,7 +328,7 @@ describe("DBPanel env file picker", () => {
   it("sends the chosen env file on add", async () => {
     mockList.mockResolvedValue({ connections: [] });
     mockAdd.mockResolvedValue({ name: "prod" });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await fillTemplateForm("prod");
     await pickEnvFile(".env.production");
@@ -342,7 +342,7 @@ describe("DBPanel env file picker", () => {
   it("sends no env file when the default option is chosen", async () => {
     mockList.mockResolvedValue({ connections: [] });
     mockAdd.mockResolvedValue({ name: "env" });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await fillTemplateForm("env");
     await pickEnvFile(".env.local");
@@ -358,7 +358,7 @@ describe("DBPanel env file picker", () => {
   it("shows a load failure inline and offers no free-text fallback", async () => {
     mockList.mockResolvedValue({ connections: [] });
     mockEnvFiles.mockRejectedValue(new Error("project has no readable env files"));
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     await fillTemplateForm("env");
     const error = await screen.findByText(/Could not load env files: project has no readable env files/);
@@ -369,7 +369,7 @@ describe("DBPanel env file picker", () => {
 
   it("asks for a project and does not query the server when there is none", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel />);
+    render(<DBPanel onClose={() => {}} />);
 
     await fillTemplateForm("env");
     expect(await screen.findByText("Open a project to pick an env file")).toBeTruthy();

@@ -238,25 +238,9 @@ func reconcileDBEnvTemplates(conns []DBConnection, templates map[string]string) 
 // set no longer matches verified, nothing is written and ErrDBConnectionsChanged
 // is returned.
 func AddDBConnection(conn DBConnection, verified []DBConnection) error {
-	if conn.Name == "" {
-		return fmt.Errorf("db connection name is required")
-	}
-	normalized, err := normalizeDBEnvFile(conn.EnvFile)
+	conn, err := validateDBConnection(conn)
 	if err != nil {
 		return err
-	}
-	conn.EnvFile = normalized
-	if conn.Driver != DBDriverPostgres && conn.Driver != DBDriverMySQL {
-		return fmt.Errorf("unsupported db driver %q", conn.Driver)
-	}
-	// Exactly one of the two URL forms must be present. A connection with
-	// neither has nothing to open; one with both is ambiguous about which
-	// one wins at unlock time.
-	switch {
-	case conn.EncryptedURL == "" && conn.EnvTemplate == "":
-		return fmt.Errorf("db connection %q has no url", conn.Name)
-	case conn.EncryptedURL != "" && conn.EnvTemplate != "":
-		return fmt.Errorf("db connection %q has both a url and an env template", conn.Name)
 	}
 	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
 		if !sameDBConnections(cfg.DB.Connections, verified) {
@@ -270,6 +254,61 @@ func AddDBConnection(conn DBConnection, verified []DBConnection) error {
 		cfg.DB.Connections = append(cfg.DB.Connections, conn)
 		return nil
 	})
+}
+
+// ReplaceDBConnection overwrites the saved connection that shares conn's name,
+// under the ocodeconfig lock. It is the edit counterpart of AddDBConnection and
+// uses the same optimistic check: verified is the saved set the caller checked
+// the master password against, and a set that changed since then is refused
+// with ErrDBConnectionsChanged.
+//
+// The env-template and env-file side maps are not written here. They are
+// derived from cfg.DB.Connections on every save (see writeOcodeConfigFile), so
+// replacing the entry in the list keeps them in step.
+func ReplaceDBConnection(conn DBConnection, verified []DBConnection) error {
+	conn, err := validateDBConnection(conn)
+	if err != nil {
+		return err
+	}
+	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
+		if !sameDBConnections(cfg.DB.Connections, verified) {
+			return ErrDBConnectionsChanged
+		}
+		for i := range cfg.DB.Connections {
+			if cfg.DB.Connections[i].Name == conn.Name {
+				cfg.DB.Connections[i] = conn
+				return nil
+			}
+		}
+		return fmt.Errorf("db connection %q not found", conn.Name)
+	})
+}
+
+// validateDBConnection checks a connection before it is saved and returns it
+// with its env file normalized. Both AddDBConnection and ReplaceDBConnection
+// apply it, so the rules cannot drift between them.
+func validateDBConnection(conn DBConnection) (DBConnection, error) {
+	if conn.Name == "" {
+		return conn, fmt.Errorf("db connection name is required")
+	}
+	normalized, err := normalizeDBEnvFile(conn.EnvFile)
+	if err != nil {
+		return conn, err
+	}
+	conn.EnvFile = normalized
+	if conn.Driver != DBDriverPostgres && conn.Driver != DBDriverMySQL {
+		return conn, fmt.Errorf("unsupported db driver %q", conn.Driver)
+	}
+	// Exactly one of the two URL forms must be present. A connection with
+	// neither has nothing to open; one with both is ambiguous about which
+	// one wins at unlock time.
+	switch {
+	case conn.EncryptedURL == "" && conn.EnvTemplate == "":
+		return conn, fmt.Errorf("db connection %q has no url", conn.Name)
+	case conn.EncryptedURL != "" && conn.EnvTemplate != "":
+		return conn, fmt.Errorf("db connection %q has both a url and an env template", conn.Name)
+	}
+	return conn, nil
 }
 
 // normalizeDBEnvFile validates a selected env file before it is saved, so a
@@ -288,11 +327,25 @@ func sameDBConnections(a, b []DBConnection) bool {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] {
+		if !sameDBConnection(a[i], b[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// sameDBConnection compares two entries by value. DBConnection.Tunnel is a
+// pointer, so a plain == would compare addresses: two loads of the same file
+// never match, and every save of a set holding a tunnel would be refused as changed.
+func sameDBConnection(a, b DBConnection) bool {
+	if (a.Tunnel == nil) != (b.Tunnel == nil) {
+		return false
+	}
+	if a.Tunnel != nil && *a.Tunnel != *b.Tunnel {
+		return false
+	}
+	a.Tunnel, b.Tunnel = nil, nil
+	return a == b
 }
 
 // RemoveDBConnection deletes a saved connection by name under the ocodeconfig lock.

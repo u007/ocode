@@ -21,17 +21,28 @@ import (
 // only write their own success path. The grant store owns the handle; callers
 // must not close it.
 func (h *Handler) dbOpenGranted(ctx context.Context, w http.ResponseWriter, surface, name string) (*sql.DB, bool) {
+	before, _ := h.dbGrantURL(surface, name)
 	db, granted, err := h.dbGrantDB(ctx, surface, name)
 	if !granted {
 		writeError(w, http.StatusForbidden, "connection is locked; unlock it first")
 		return nil, false
 	}
 	if err != nil {
-		log.Printf("dbconnect: %q: open: %v", name, err)
-		writeError(w, http.StatusBadGateway, "could not connect")
+		msg := h.dbScrubGrantError(err, surface, name, before)
+		log.Printf("dbconnect: %q: open: %s", name, msg)
+		writeError(w, http.StatusBadGateway, msg)
 		return nil, false
 	}
 	return db, true
+}
+
+// dbScrubGrantError returns err's text with the plaintext URL and password of
+// the surface's grant removed. It is scrubbed against the URL the grant held
+// before the attempt and the one it holds now, so a re-grant during the attempt
+// cannot leak either.
+func (h *Handler) dbScrubGrantError(err error, surface, name, before string) string {
+	after, _ := h.dbGrantURL(surface, name)
+	return dbScrubError(err, before, after)
 }
 
 // HandleDBConnectRows returns one page of a table: its columns, the rows, and

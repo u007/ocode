@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ChatConnectorsForm from "./ChatConnectorsForm";
-import { api } from "../../api/client";
+import { api, authHeaders } from "../../api/client";
 
 vi.mock("../../api/client", () => ({
   api: { getSyncURLConfig: vi.fn() },
+  apiPath: (path: string) => path,
+  authHeaders: vi.fn(() => ({})),
 }));
 
 // The bus auto-starts a long-lived SSE fetch on first subscribe; the form only
@@ -105,6 +107,24 @@ describe("ChatConnectorsForm — add and test", () => {
       credentials: "123456:ABC",
     });
     await waitFor(() => expect(screen.getByText(/Account added./)).toBeTruthy());
+  });
+
+  it("sends the session bearer token on add", async () => {
+    vi.mocked(authHeaders).mockReturnValue({ Authorization: "Bearer tok" });
+    render(<ChatConnectorsForm />);
+    await waitFor(() => expect(screen.getByText(/hub\.mercstudio\.com/)).toBeTruthy());
+
+    fireEvent.change(screen.getByPlaceholderText("Bot token"), {
+      target: { value: "123456:ABC" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /add account/i }));
+
+    await waitFor(() => expect(lastPostBody).not.toBeNull());
+    const post = fetchMock.mock.calls.find(
+      (c) => String(c[0]) === "/api/messaging/accounts" && c[1]?.method === "POST",
+    );
+    expect(post![1].headers).toMatchObject({ Authorization: "Bearer tok" });
+    vi.mocked(authHeaders).mockReturnValue({});
   });
 
   it("shows an error when add fails", async () => {

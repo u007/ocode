@@ -529,6 +529,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/dbconnect/connections", s.authMiddleware(s.handler.HandleDBConnectAdd))
 	s.mux.HandleFunc("GET /api/dbconnect/env-files", s.authMiddleware(s.handler.HandleDBConnectEnvFiles))
 	s.mux.HandleFunc("DELETE /api/dbconnect/connections/{name}", s.authMiddleware(s.handler.HandleDBConnectRemove))
+	s.mux.HandleFunc("PUT /api/dbconnect/connections/{name}", s.authMiddleware(s.handler.HandleDBConnectUpdate))
+	s.mux.HandleFunc("POST /api/dbconnect/test", s.authMiddleware(s.handler.HandleDBConnectTest))
 	s.mux.HandleFunc("POST /api/dbconnect/unlock", s.authMiddleware(s.handler.HandleDBConnectUnlock))
 	s.mux.HandleFunc("POST /api/dbconnect/lock", s.authMiddleware(s.handler.HandleDBConnectLock))
 	s.mux.HandleFunc("GET /api/dbconnect/tables", s.authMiddleware(s.handler.HandleDBConnectTables))
@@ -790,7 +792,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/permissions/resolve", s.authMiddleware(s.handleResolvePermission))
 	s.mux.HandleFunc("GET /api/permissions/yolo", s.authMiddleware(s.handleGetYolo))
 	s.mux.HandleFunc("PUT /api/permissions/yolo", s.authMiddleware(s.handleSetYolo))
-	s.mux.HandleFunc("PUT /api/permissions/mode", s.authMiddleware(s.handleSetPermissionMode))  
+	s.mux.HandleFunc("PUT /api/permissions/mode", s.authMiddleware(s.handleSetPermissionMode))
 	// Whitelisted interpreter scripts (auto-permission grants).
 	s.mux.HandleFunc("GET /api/permissions/grants", s.authMiddleware(s.handleListAutoGrants))
 	s.mux.HandleFunc("DELETE /api/permissions/grants", s.authMiddleware(s.handleRevokeAutoGrant))

@@ -1011,14 +1011,40 @@ export interface DBConnectConnection {
   fromEnv: boolean;
   /** The dotenv file this connection reads, when one was selected. */
   envFile?: string;
+  /** The saved SSH tunnel, when the connection has one. */
+  tunnel?: DBConnectTunnelInfo;
 }
+
+/** A saved tunnel as the server reports it. The SSH password is never sent:
+ *  `passwordSet` says whether one is stored, and an edit must re-enter it. */
+export interface DBConnectTunnelInfo extends Omit<DBConnectTunnel, "password" | "auth_method"> {
+  auth_method: "key" | "password" | "auto";
+  passwordSet: boolean;
+}
+
+/** The wire shape of a saved tunnel: `password_set` is mapped to `passwordSet`. */
+type DBConnectTunnelWire = Omit<DBConnectTunnelInfo, "passwordSet"> & {
+  password_set: boolean;
+};
 
 /** The wire shape of a saved connection. The server spells the env flag
  *  `from_env`; `dbConnectList` maps it to `fromEnv` exactly once, here. */
-type DBConnectConnectionWire = Omit<DBConnectConnection, "fromEnv" | "envFile"> & {
+type DBConnectConnectionWire = Omit<DBConnectConnection, "fromEnv" | "envFile" | "tunnel"> & {
   from_env?: boolean;
   env_file?: string;
+  tunnel?: DBConnectTunnelWire;
 };
+
+/** The outcome of a connection test. A failure carries the server's message verbatim. */
+export type DBConnectTestResult =
+  | { ok: true; elapsedMs: number }
+  | { ok: false; error: string; elapsedMs: number };
+
+/** Maps a wire tunnel to its client shape, moving `password_set` to `passwordSet`. */
+function mapTunnelInfo(t: DBConnectTunnelWire): DBConnectTunnelInfo {
+  const { password_set, ...fields } = t;
+  return { ...fields, passwordSet: password_set };
+}
 
 /** One connection that could not be unlocked. The message names a variable or
  *  a parameter, never a value. */
@@ -1093,6 +1119,8 @@ export interface DBConnectTunnel {
   /** A "${VAR}" reference for the ssh port; the server resolves it at unlock. */
   port_env?: string;
   local_port?: number;
+  /** A "${VAR}" reference for the local port; the form does not edit it, so an edit carries it through. */
+  local_port_env?: string;
   remote_host: string;
   remote_port?: number;
   /** A "${VAR}" reference for the remote DB port. */
@@ -5032,6 +5060,7 @@ export const api = {
         // made an env connection demand a master password.
         fromEnv: c.from_env === true,
         ...(c.env_file ? { envFile: c.env_file } : {}),
+        ...(c.tunnel ? { tunnel: mapTunnelInfo(c.tunnel) } : {}),
       })),
     })),
   /** `password` is required only for a literal (sealed) URL. An environment
@@ -5069,6 +5098,48 @@ export const api = {
       target?.host,
       target?.projectPath,
     ),
+  /** Replaces a saved connection. Same body as dbConnectAdd, with the name in the
+   *  path. The URL is never returned by the server, so the caller re-enters it.
+   *  `password` seals a literal URL; `envFile` must be the saved value (the server
+   *  refuses a change). The server drops the unlock grant on success. */
+  dbConnectUpdate: (
+    name: string,
+    input: { url: string; password: string; tunnel?: DBConnectTunnel; envFile?: string },
+    target?: DBConnectTarget,
+  ) =>
+    fetchJSON<{ name: string }>(
+      `/api/dbconnect/connections/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          url: input.url,
+          password: input.password,
+          project_path: isEnvTemplateURL(input.url) ? target?.projectPath : undefined,
+          env_file: input.envFile,
+          tunnel: input.tunnel,
+        }),
+      },
+      target?.host,
+      target?.projectPath,
+    ),
+  /** Tests the unlocked connection. A rejected test resolves with `ok: false` and
+   *  the server's message; only a refused call (locked, unknown) throws. */
+  dbConnectTest: (surface: string, connection: string, target?: DBConnectTarget) =>
+    fetchJSON<{ ok: boolean; error?: string; elapsed_ms: number }>(
+      "/api/dbconnect/test",
+      {
+        method: "POST",
+        body: JSON.stringify({ surface, connection }),
+      },
+      target?.host,
+      target?.projectPath,
+    ).then((r): DBConnectTestResult => {
+      if (r.ok) return { ok: true, elapsedMs: r.elapsed_ms };
+      if (typeof r.error !== "string") {
+        throw new Error("dbConnectTest: a failed test came back without an error message");
+      }
+      return { ok: false, error: r.error, elapsedMs: r.elapsed_ms };
+    }),
   dbConnectRemove: (name: string, target?: DBConnectTarget) =>
     fetchEmpty(
       `/api/dbconnect/connections/${encodeURIComponent(name)}${

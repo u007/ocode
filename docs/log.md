@@ -2,6 +2,11 @@
 
 ## 2026-12-01
 
+* **Update**: Project-scope PUT is described separately: a project edit rewrites .ocode/db.json with no verified-set check and no 409; DBPanel test count corrected to 39; anchors re-derived ([concepts/db-connector.md](/concepts/db-connector.md))
+* **Update**: Remove and a saved edit both stop the tunnel (StopConnection, handler_dbconnect.go:881 for edit); re-derived the Add/Remove/Unlock anchors that moved ([concepts/db-connector-ssh-tunnel.md](/concepts/db-connector-ssh-tunnel.md))
+* **Update**: Re-derived every changed-file anchor (handler_dbconnect.go, DBPanel.tsx, db_connections.go, App.tsx, server.go) after this change moved lines; Add-time rules now cited at dbBuildConnection (shared by Add and Update) ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+* **Update**: Connection env file can change on Edit: removed the 'cannot be edited' statement; env-file picker anchors on that line re-derived ([concepts/db-environment-templates.md](/concepts/db-environment-templates.md))
+* **Update**: Edit (PUT /api/dbconnect/connections/{name}, ReplaceDBConnection) and Test (POST /api/dbconnect/test) documented; list gains tunnel object (password never returned); open errors are 502 with URL/password scrubbed; sameDBConnections compares Tunnel by value (fixes false 409); Close table and panel-close UI; the 'env file cannot be edited' statement is removed; anchors re-derived ([concepts/db-connector.md](/concepts/db-connector.md))
 * **Update**: Re-derived stale code anchors (ocodeconfig.go, permission_interpreter.go, permissions.go, agent.go, network_guard_typesafe.go, redaction_helpers.go, content_guard_typesafe.go) to 2026-12-01. ([concepts/webfetch-websearch-guardrails.md](/concepts/webfetch-websearch-guardrails.md))
 * **Update**: Re-derived stale code anchors (agent.go, content_guard_typesafe.go) to 2026-12-01. ([concepts/browser-run-jev-step-loop.md](/concepts/browser-run-jev-step-loop.md))
 * **Update**: Re-derived stale code anchors (browser_tool.go, ocodeconfig.go, client.go) to 2026-12-01. ([concepts/prompt-cache-stability.md](/concepts/prompt-cache-stability.md))

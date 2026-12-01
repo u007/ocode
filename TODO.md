@@ -7495,3 +7495,7 @@ Goal: every htrcli browser capability reachable from ocode's `browser` / `browse
 ## Open: doc anchor checker resolves basenames wrongly (2026-12-01)
 
 - `scripts/check_doc_anchors.py` resolves a bare `.go` basename by walking `internal/`, `web/src/`, `cmd/` and `pkg/` and taking the first hit, so it can pick a same-named file in another package (it resolved `internal/mcp/client.go:1270` to `internal/ide/client.go`). It also only flags blank or out-of-range lines, so it cannot detect an anchor that points at a different symbol. Fix: resolve against the repo's git file list (or require the full path) and fail when the cited line does not contain the symbol the prose names.
+
+## Open: DB panel Test checks only saved connections (2026-12-01)
+
+- The DB panel's Test button pings an unlocked, saved connection through its grant. It cannot test the URL typed into the add or edit form before saving. The tunnel manager is keyed by saved name, so an unsaved test needs a separate path. Upgrade by testing a draft connection on the server without persisting it.

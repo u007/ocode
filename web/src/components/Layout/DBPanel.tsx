@@ -6,7 +6,19 @@
 // An environment-backed connection ("${DATABASE_URL}") carries no secret: its
 // URL is read from the project's .env / .env.local at load time, with no master
 // password. A literal URL stays sealed and needs the password that sealed it.
-import { Database, Loader2, Lock, PanelLeft, PanelLeftClose, Play, Trash2, Unlock } from "lucide-react";
+import {
+  Database,
+  Loader2,
+  Lock,
+  Pencil,
+  PanelLeft,
+  PanelLeftClose,
+  Play,
+  PlugZap,
+  Trash2,
+  Unlock,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
@@ -14,6 +26,7 @@ import {
   type DBConnectConnection,
   type DBConnectQueryResult,
   type DBConnectTarget,
+  type DBConnectTunnel,
   type DBConnectUnlockFailure,
   type DBUnlockScope,
 } from "../../api/client";
@@ -24,6 +37,7 @@ import { ConfirmDialog } from "../Preview/SQLiteDialogs";
 import { ResultGrid } from "../Preview/SQLiteResultGrid";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import DBTableBrowser, { dbCallErrorText } from "./DBTableBrowser";
 import { toResultSet } from "./dbConnectCells";
@@ -64,6 +78,10 @@ const TUNNEL_ENV_LITERAL_URL_MESSAGE =
   "SSH tunnel fields that use ${VAR} need a template URL (with an env file); use literal tunnel values with a literal URL";
 const TUNNEL_ENV_NEEDS_ENV_FILE_MESSAGE = "SSH tunnel fields that use ${VAR} need an env file";
 
+// The outcome of a connection test, shown inline next to the header buttons. A
+// failure carries the server's message verbatim.
+type TestOutcome = { ok: true; elapsedMs: number } | { ok: false; error: string };
+
 interface TunnelFormFields {
   enabled: boolean;
   host: string;
@@ -97,7 +115,15 @@ function tunnelEnvWithoutEnvFile(url: string, envFile: string, tunnel: TunnelFor
   return isEnvTemplate(url.trim()) && envFile.trim() === "" && tunnelUsesEnvRef(tunnel);
 }
 
-export default function DBPanel({ projectPath, projectHost }: { projectPath?: string; projectHost?: string }) {
+export default function DBPanel({
+  projectPath,
+  projectHost,
+  onClose,
+}: {
+  projectPath?: string;
+  projectHost?: string;
+  onClose: () => void;
+}) {
   // A remote project's calls carry its path as X-Ocode-Project. Without it the host
   // would act on its own default project, so refuse to render rather than misroute.
   if (projectHost && !projectPath) {
@@ -189,6 +215,14 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
   const [unlockPassword, setUnlockPassword] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  // The connection being edited, or null. Its edit form reuses the add fields above.
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const editingRef = useRef<string | null>(null);
+  useEffect(() => {
+    editingRef.current = editingName;
+  }, [editingName]);
+  // The last connection test on the selected connection, shown inline (not in the panel banner).
+  const [testOutcome, setTestOutcome] = useState<TestOutcome | null>(null);
 
   const [tables, setTables] = useState<string[]>([]);
   const [tablesHasMore, setTablesHasMore] = useState(false);
@@ -207,6 +241,45 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
   // A template URL needs no master password, so the add form neither asks for
   // one nor blocks Save on it.
   const addIsTemplate = isEnvTemplate(addUrl.trim());
+
+  // Clears every add/edit field. The add form and the edit form share these fields.
+  const resetAddForm = () => {
+    setAddName("");
+    setAddUrl("");
+    setAddPassword("");
+    setAddEnvFile("");
+    setAddConfirm("");
+    setAddTunnelEnabled(false);
+    setAddTunnelHost("");
+    setAddTunnelPort("");
+    setAddTunnelRemoteHost("");
+    setAddTunnelRemotePort("");
+    setAddTunnelIdentity("");
+    setAddTunnelAuthMethod("key");
+    setAddTunnelPassword("");
+  };
+
+  // The tunnel the form describes, or undefined when the tunnel box is off. An edit
+  // passes the saved local port through: the form has no field for it, so without
+  // this an edit would drop it.
+  const tunnelFromForm = (kept?: Pick<DBConnectTunnel, "local_port" | "local_port_env">): DBConnectTunnel | undefined => {
+    if (!addTunnelEnabled) return undefined;
+    const sshPort = addTunnelPort.trim();
+    const dbPort = addTunnelRemotePort.trim();
+    return {
+      host: addTunnelHost.trim(),
+      port: sshPort && !isEnvTemplate(sshPort) ? Number(sshPort) : undefined,
+      port_env: isEnvTemplate(sshPort) ? sshPort : undefined,
+      local_port: kept?.local_port,
+      local_port_env: kept?.local_port_env,
+      remote_host: addTunnelRemoteHost.trim(),
+      remote_port: dbPort && !isEnvTemplate(dbPort) ? Number(dbPort) : undefined,
+      remote_port_env: isEnvTemplate(dbPort) ? dbPort : undefined,
+      identity_file: addTunnelIdentity.trim() || undefined,
+      auth_method: addTunnelAuthMethod,
+      password: addTunnelAuthMethod === "password" ? addTunnelPassword : undefined,
+    };
+  };
 
   const refresh = useCallback(async () => {
     const res = await api.dbConnectList(surface, target);
@@ -253,7 +326,9 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
     };
   }, [surface]);
 
-  // Switching connection clears everything tied to the previous one.
+  // Switching connection clears everything tied to the previous one. An edit in
+  // progress ends here, and its prefilled fields go with it. A plain add form is
+  // left alone, as before.
   useEffect(() => {
     setTables([]);
     setTablesHasMore(false);
@@ -267,6 +342,11 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
     setUnlockPassword("");
     setConfirmRemove(null);
     setUnlockFailures([]);
+    setTestOutcome(null);
+    if (editingRef.current !== null) {
+      setEditingName(null);
+      resetAddForm();
+    }
   }, [selected]);
 
   useEffect(() => {
@@ -378,39 +458,13 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
       // A template URL is saved in the clear and needs no password; a literal
       // URL is sealed under it. The server enforces the same rule.
       const literal = !addIsTemplate;
-      const sshPort = addTunnelPort.trim();
-      const dbPort = addTunnelRemotePort.trim();
-      const tunnel = addTunnelEnabled
-        ? {
-            host: addTunnelHost.trim(),
-            port: sshPort && !isEnvTemplate(sshPort) ? Number(sshPort) : undefined,
-            port_env: isEnvTemplate(sshPort) ? sshPort : undefined,
-            remote_host: addTunnelRemoteHost.trim(),
-            remote_port: dbPort && !isEnvTemplate(dbPort) ? Number(dbPort) : undefined,
-            remote_port_env: isEnvTemplate(dbPort) ? dbPort : undefined,
-            identity_file: addTunnelIdentity.trim() || undefined,
-            auth_method: addTunnelAuthMethod,
-            password: addTunnelAuthMethod === "password" ? addTunnelPassword : undefined,
-          }
-        : undefined;
+      const tunnel = tunnelFromForm();
       // The env file field is shown only for a template URL. Its state survives a
       // switch to a literal URL, so it is gated here too: a literal save must not
       // carry a file the user can no longer see.
       const envFile = addIsTemplate ? addEnvFile.trim() || undefined : undefined;
       await api.dbConnectAdd(name, addUrl.trim(), password, target, tunnel, envFile);
-      setAddUrl("");
-      setAddPassword("");
-      setAddEnvFile("");
-      setAddConfirm("");
-      setAddName("");
-      setAddTunnelEnabled(false);
-      setAddTunnelHost("");
-      setAddTunnelPort("");
-      setAddTunnelRemoteHost("");
-      setAddTunnelRemotePort("");
-      setAddTunnelIdentity("");
-      setAddTunnelAuthMethod("key");
-      setAddTunnelPassword("");
+      resetAddForm();
       // The connection set changed; a failure recorded for a name that was just
       // (re)added no longer describes the saved state.
       setUnlockFailures((prev) => prev.filter((f) => f.name !== name));
@@ -432,6 +486,83 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
       }
     });
 
+  // Opens the edit form for a saved connection. The URL is never returned by the
+  // server, so the URL field starts empty. Everything else is prefilled from the
+  // connection, and the tunnel password is never returned, so it is re-entered.
+  const startEdit = (conn: DBConnectConnection) => {
+    resetAddForm();
+    setPanelError(null);
+    setTestOutcome(null);
+    setEditingName(conn.name);
+    setAddName(conn.name);
+    setAddEnvFile(conn.envFile ?? "");
+    const t = conn.tunnel;
+    if (t) {
+      setAddTunnelEnabled(true);
+      setAddTunnelHost(t.host);
+      setAddTunnelPort(t.port_env ?? (t.port !== undefined ? String(t.port) : ""));
+      setAddTunnelRemoteHost(t.remote_host);
+      setAddTunnelRemotePort(t.remote_port_env ?? (t.remote_port !== undefined ? String(t.remote_port) : ""));
+      setAddTunnelIdentity(t.identity_file ?? "");
+      setAddTunnelAuthMethod(t.auth_method);
+    }
+  };
+
+  const cancelEdit = () => {
+    setEditingName(null);
+    resetAddForm();
+  };
+
+  // Saves the edit. The server drops the unlock grant, so the connection is shown
+  // locked; it is not unlocked again here, unlike a fresh add.
+  const saveEdit = (name: string) =>
+    withBusy("update", async () => {
+      const saved = connections?.find((c) => c.name === name);
+      const envFile = addIsTemplate ? addEnvFile.trim() || undefined : undefined;
+      await api.dbConnectUpdate(
+        name,
+        {
+          url: addUrl.trim(),
+          password: addPassword,
+          tunnel: tunnelFromForm(saved?.tunnel),
+          envFile,
+        },
+        target,
+      );
+      resetAddForm();
+      setEditingName(null);
+      setTestOutcome(null);
+      setTables([]);
+      setTablesHasMore(false);
+      setResult(null);
+      setActiveTable(null);
+      setUnlockFailures((prev) => prev.filter((f) => f.name !== name));
+      setConnections((prev) => (prev ? prev.map((c) => (c.name === name ? { ...c, unlocked: false } : c)) : prev));
+      await refresh();
+    });
+
+  // Runs the connection test. Its result is shown inline, so a thrown refusal
+  // (locked, unknown connection) is shown as its own server message here, and
+  // never goes to the panel banner.
+  const testConnection = async () => {
+    if (!selected) return;
+    setBusy("test");
+    setTestOutcome(null);
+    try {
+      const res = await api.dbConnectTest(surface, selected, target);
+      setTestOutcome(res.ok ? { ok: true, elapsedMs: res.elapsedMs } : { ok: false, error: res.error });
+    } catch (err: unknown) {
+      setTestOutcome({ ok: false, error: dbCallErrorText(err, target) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const closeTable = () => {
+    setActiveTable(null);
+    setView("query");
+  };
+
   const lockConnections = () =>
     withBusy("lock", async () => {
       await api.dbConnectLock(surface, target);
@@ -439,6 +570,7 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
       setTablesHasMore(false);
       setResult(null);
       setUnlockFailures([]);
+      setTestOutcome(null);
       setConnections((prev) => (prev ? prev.map((c) => ({ ...c, unlocked: false })) : prev));
       await refresh();
     });
@@ -497,6 +629,41 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
     (!addIsTemplate && !addPassword) ||
     addPasswordMismatch ||
     addTunnelEnvConflict;
+  // An edit keeps every add rule, and the SSH password is never returned by the
+  // server, so a password-auth tunnel must be typed again before it can be saved.
+  const editTunnelPasswordMissing = addTunnelEnabled && addTunnelAuthMethod === "password" && addTunnelPassword === "";
+  const editSaveDisabled = addSaveDisabled || editTunnelPasswordMissing;
+  // The fields both the add forms and the edit form render. The form owns which
+  // mode it is in (firstSetup, editing).
+  const addFieldProps = {
+    name: addName,
+    url: addUrl,
+    password: addPassword,
+    confirmPassword: addConfirm,
+    envFile: addEnvFile,
+    envFilesTarget,
+    tunnelEnabled: addTunnelEnabled,
+    tunnelHost: addTunnelHost,
+    tunnelPort: addTunnelPort,
+    tunnelRemoteHost: addTunnelRemoteHost,
+    tunnelRemotePort: addTunnelRemotePort,
+    tunnelIdentity: addTunnelIdentity,
+    tunnelAuthMethod: addTunnelAuthMethod,
+    tunnelPassword: addTunnelPassword,
+    onName: setAddName,
+    onUrl: setAddUrl,
+    onPassword: setAddPassword,
+    onConfirmPassword: setAddConfirm,
+    onEnvFile: setAddEnvFile,
+    onTunnelEnabled: setAddTunnelEnabled,
+    onTunnelHost: setAddTunnelHost,
+    onTunnelPort: setAddTunnelPort,
+    onTunnelRemoteHost: setAddTunnelRemoteHost,
+    onTunnelRemotePort: setAddTunnelRemotePort,
+    onTunnelIdentity: setAddTunnelIdentity,
+    onTunnelAuthMethod: setAddTunnelAuthMethod,
+    onTunnelPassword: setAddTunnelPassword,
+  };
 
   return (
     <div
@@ -507,8 +674,8 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
       <div className="flex flex-wrap items-center gap-2">
         <Database className="h-4 w-4" aria-hidden="true" />
         <h2 className="text-sm font-semibold">PostgreSQL</h2>
-        {connections.length > 0 && (
-          <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2">
+          {connections.length > 0 && (
             <Select value={selected ?? undefined} onValueChange={setSelected}>
               <SelectTrigger aria-label="Connection" className="h-8 w-48 text-xs">
                 <SelectValue placeholder="Choose a connection" />
@@ -523,8 +690,9 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
                 ))}
               </SelectContent>
             </Select>
-          </div>
-        )}
+          )}
+          <DBPanelCloseMenu onClose={onClose} />
+        </div>
       </div>
 
       {panelError && (
@@ -558,36 +726,7 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
           }}
         >
           <h3 className="text-sm font-medium">Add a PostgreSQL connection</h3>
-          <AddFields
-            name={addName}
-            url={addUrl}
-            password={addPassword}
-            confirmPassword={addConfirm}
-            envFile={addEnvFile}
-            envFilesTarget={envFilesTarget}
-            firstSetup={true}
-            onName={setAddName}
-            onUrl={setAddUrl}
-            onPassword={setAddPassword}
-            onConfirmPassword={setAddConfirm}
-            onEnvFile={setAddEnvFile}
-            tunnelEnabled={addTunnelEnabled}
-            tunnelHost={addTunnelHost}
-            tunnelPort={addTunnelPort}
-            tunnelRemoteHost={addTunnelRemoteHost}
-            tunnelRemotePort={addTunnelRemotePort}
-            tunnelIdentity={addTunnelIdentity}
-            tunnelAuthMethod={addTunnelAuthMethod}
-            tunnelPassword={addTunnelPassword}
-            onTunnelEnabled={setAddTunnelEnabled}
-            onTunnelHost={setAddTunnelHost}
-            onTunnelPort={setAddTunnelPort}
-            onTunnelRemoteHost={setAddTunnelRemoteHost}
-            onTunnelRemotePort={setAddTunnelRemotePort}
-            onTunnelIdentity={setAddTunnelIdentity}
-            onTunnelAuthMethod={setAddTunnelAuthMethod}
-            onTunnelPassword={setAddTunnelPassword}
-          />
+          <AddFields {...addFieldProps} firstSetup={true} editing={false} />
           <Button type="submit" size="sm" disabled={addSaveDisabled}>
             Save connection
           </Button>
@@ -605,31 +744,88 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
               env
             </span>
           )}
-          {unlocked && (
-            <Button size="sm" variant="outline" className="ml-auto h-7" disabled={busy !== null} onClick={() => void lockConnections()}>
-              <Lock className="mr-1 h-3 w-3" /> Lock
-            </Button>
-          )}
-          {confirmRemove === current.name ? (
-            <Button size="sm" variant="destructive" className="h-7" disabled={busy !== null} onClick={() => void removeConnection(current.name)}>
-              Confirm remove
-            </Button>
-          ) : (
+          <div className="ml-auto flex items-center gap-2">
+            {unlocked && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7"
+                disabled={busy !== null}
+                aria-busy={busy === "test"}
+                onClick={() => void testConnection()}
+              >
+                {busy === "test" ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <PlugZap className="mr-1 h-3 w-3" />}
+                Test
+              </Button>
+            )}
+            {unlocked && (
+              <Button size="sm" variant="outline" className="h-7" disabled={busy !== null} onClick={() => void lockConnections()}>
+                <Lock className="mr-1 h-3 w-3" /> Lock
+              </Button>
+            )}
             <Button
               size="sm"
-              variant="ghost"
-              className={cn("h-7", !unlocked && "ml-auto")}
-              aria-label="Remove connection"
-              disabled={busy !== null}
-              onClick={() => setConfirmRemove(current.name)}
+              variant="outline"
+              className="h-7"
+              disabled={busy !== null || editingName !== null}
+              onClick={() => startEdit(current)}
             >
-              <Trash2 className="h-3 w-3" />
+              <Pencil className="mr-1 h-3 w-3" /> Edit
             </Button>
-          )}
+            {confirmRemove === current.name ? (
+              <Button size="sm" variant="destructive" className="h-7" disabled={busy !== null} onClick={() => void removeConnection(current.name)}>
+                Confirm remove
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7"
+                aria-label="Remove connection"
+                disabled={busy !== null}
+                onClick={() => setConfirmRemove(current.name)}
+              >
+                <Trash2 className="h-3 w-3" />
+              </Button>
+            )}
+          </div>
         </div>
       )}
 
-      {connections.length > 0 && current && !unlocked && (
+      {unlocked && testOutcome?.ok === true && (
+        <p role="status" className="text-xs text-emerald-600">
+          {`Connected in ${testOutcome.elapsedMs} ms`}
+        </p>
+      )}
+      {unlocked && testOutcome?.ok === false && (
+        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+          {testOutcome.error}
+        </div>
+      )}
+
+      {current && editingName === current.name && (
+        <form
+          className="max-w-xl space-y-3 rounded-lg border border-border bg-card p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!editSaveDisabled) void saveEdit(current.name);
+          }}
+        >
+          <h3 className="text-sm font-medium">Edit {current.name}</h3>
+          <AddFields {...addFieldProps} firstSetup={false} editing={true} />
+          <div className="flex items-center gap-2">
+            <Button type="submit" size="sm" disabled={editSaveDisabled} aria-busy={busy === "update"}>
+              Save changes
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={cancelEdit}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {/* Hidden while an edit is open: the edit form above replaces the unlock card. */}
+      {connections.length > 0 && current && !unlocked && editingName === null && (
         <div className="max-w-xl space-y-3 rounded-lg border border-border bg-card p-4">
           {current.fromEnv ? (
             <>
@@ -706,36 +902,7 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
                 void addConnection();
               }}
             >
-              <AddFields
-                name={addName}
-                url={addUrl}
-                password={addPassword}
-                confirmPassword={addConfirm}
-                envFile={addEnvFile}
-                envFilesTarget={envFilesTarget}
-                firstSetup={false}
-                onName={setAddName}
-                onUrl={setAddUrl}
-                onPassword={setAddPassword}
-                onConfirmPassword={setAddConfirm}
-                onEnvFile={setAddEnvFile}
-                tunnelEnabled={addTunnelEnabled}
-                tunnelHost={addTunnelHost}
-                tunnelPort={addTunnelPort}
-                tunnelRemoteHost={addTunnelRemoteHost}
-                tunnelRemotePort={addTunnelRemotePort}
-                tunnelIdentity={addTunnelIdentity}
-                tunnelAuthMethod={addTunnelAuthMethod}
-                tunnelPassword={addTunnelPassword}
-                onTunnelEnabled={setAddTunnelEnabled}
-                onTunnelHost={setAddTunnelHost}
-                onTunnelPort={setAddTunnelPort}
-                onTunnelRemoteHost={setAddTunnelRemoteHost}
-                onTunnelRemotePort={setAddTunnelRemotePort}
-                onTunnelIdentity={setAddTunnelIdentity}
-                onTunnelAuthMethod={setAddTunnelAuthMethod}
-                onTunnelPassword={setAddTunnelPassword}
-              />
+              <AddFields {...addFieldProps} firstSetup={false} editing={false} />
               <Button type="submit" size="sm" variant="outline" disabled={addSaveDisabled}>
                 Save connection
               </Button>
@@ -819,23 +986,28 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
 
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-2">
               {activeTable && (
-                <div role="tablist" aria-label="View" className="flex items-center gap-1 text-xs">
-                  {(["data", "query"] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      role="tab"
-                      aria-selected={view === v}
-                      onClick={() => setView(v)}
-                      className={cn(
-                        "rounded px-2 py-0.5 capitalize",
-                        view === v ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50",
-                      )}
-                    >
-                      {v}
-                    </button>
-                  ))}
-                  <span className="ml-2 truncate font-mono text-muted-foreground">{activeTable}</span>
+                <div className="flex items-center gap-2 text-xs">
+                  <div role="tablist" aria-label="View" className="flex min-w-0 items-center gap-1 text-xs">
+                    {(["data", "query"] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        role="tab"
+                        aria-selected={view === v}
+                        onClick={() => setView(v)}
+                        className={cn(
+                          "rounded px-2 py-0.5 capitalize",
+                          view === v ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50",
+                        )}
+                      >
+                        {v}
+                      </button>
+                    ))}
+                    <span className="ml-2 truncate font-mono text-muted-foreground">{activeTable}</span>
+                  </div>
+                  <Button size="sm" variant="ghost" className="ml-auto h-7" aria-label="Close table" onClick={closeTable}>
+                    <X className="mr-1 h-3 w-3" /> Close
+                  </Button>
                 </div>
               )}
               {activeTable && view === "data" ? (
@@ -911,6 +1083,38 @@ export default function DBPanel({ projectPath, projectHost }: { projectPath?: st
         }}
       />
     </div>
+  );
+}
+
+// Closes the panel in two steps: the icon opens a menu, and its item arms a
+// confirmation. A single stray click never closes the panel.
+function DBPanelCloseMenu({ onClose }: { onClose: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [armed, setArmed] = useState(false);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setArmed(false);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="ghost" className="h-8 w-8 p-0" aria-label="DB panel menu">
+          <X className="h-4 w-4" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-40 p-1">
+        <Button
+          size="sm"
+          variant={armed ? "default" : "ghost"}
+          className="h-7 w-full justify-start text-xs"
+          onClick={() => (armed ? onClose() : setArmed(true))}
+        >
+          {armed ? "Confirm close" : "Close panel"}
+        </Button>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -1006,6 +1210,7 @@ function AddFields({
   envFile,
   envFilesTarget,
   firstSetup,
+  editing,
   tunnelEnabled,
   tunnelHost,
   tunnelPort,
@@ -1036,6 +1241,8 @@ function AddFields({
   /** Where the env file list is read from: the project, and its host if remote. */
   envFilesTarget: DBConnectTarget | undefined;
   firstSetup: boolean;
+  /** Edit mode: the name is fixed, and the URL is re-entered. The env file may change. */
+  editing: boolean;
   tunnelEnabled: boolean;
   tunnelHost: string;
   tunnelPort: string;
@@ -1077,7 +1284,12 @@ function AddFields({
     <div className="space-y-2">
       <label className="block space-y-1 text-xs font-medium text-muted-foreground">
         Name
-        <Input value={name} onChange={(e) => onName(e.target.value)} className="h-8 text-xs" />
+        <Input
+          value={name}
+          readOnly={editing}
+          onChange={(e) => onName(e.target.value)}
+          className="h-8 text-xs"
+        />
       </label>
       <div className="space-y-1">
         <label className="block text-xs font-medium text-muted-foreground">
@@ -1093,9 +1305,12 @@ function AddFields({
             className="h-8 font-mono text-xs"
           />
         </label>
-        {/* The hint sits OUTSIDE the label: text inside a label becomes part
+        {/* The hints sit OUTSIDE the label: text inside a label becomes part
             of the input's accessible name, and the field's name must stay
             "Connection URL". */}
+        {editing && (
+          <p className="text-[11px] text-muted-foreground">Enter the URL again. The saved URL is never shown.</p>
+        )}
         <p className="text-[11px] text-muted-foreground">
           Use <code className="font-mono">{"${DATABASE_URL}"}</code> to read the URL from the
           project&apos;s <code className="font-mono">.env</code> /{" "}
@@ -1107,7 +1322,9 @@ function AddFields({
           because a template is stored unencrypted.
         </p>
       </div>
-      {template && (
+      {/* An edit shows the saved env file even when the URL is re-typed as a literal,
+          so a connection that has one never silently loses the picker. */}
+      {(template || (editing && envFile !== "")) && (
         <EnvFileSelect value={envFile} onChange={onEnvFile} target={envFilesTarget} />
       )}
       {template && tunnelNeedsEnvFile && (
@@ -1193,7 +1410,7 @@ function AddFields({
             </label>
             {tunnelAuthMethod === "password" && (
               <label className="block space-y-1 text-xs font-medium text-muted-foreground">
-                SSH password
+                {editing ? "SSH password (re-enter: the saved one is never shown)" : "SSH password"}
                 <Input type="password" value={tunnelPassword} onChange={(e) => onTunnelPassword(e.target.value)} className="h-8 text-xs" />
               </label>
             )}

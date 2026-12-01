@@ -17,6 +17,8 @@ vi.mock("../../api/client", () => {
     api: {
       dbConnectList: vi.fn(),
       dbConnectAdd: vi.fn(),
+      dbConnectUpdate: vi.fn(),
+      dbConnectTest: vi.fn(),
       dbConnectRemove: vi.fn(),
       dbConnectUnlock: vi.fn(),
       dbConnectLock: vi.fn(),
@@ -36,6 +38,8 @@ const mockTables = vi.mocked(api.dbConnectTables);
 const mockQuery = vi.mocked(api.dbConnectQuery);
 const mockAdd = vi.mocked(api.dbConnectAdd);
 const mockRows = vi.mocked(api.dbConnectRows);
+const mockUpdate = vi.mocked(api.dbConnectUpdate);
+const mockTest = vi.mocked(api.dbConnectTest);
 
 // The per-mount suffix is a document tag plus a counter, so two browser windows
 // (each restarting its counter at 1) cannot collide.
@@ -86,7 +90,7 @@ afterEach(() => {
 describe("DBPanel", () => {
   it("shows only the add form when no connections are saved", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     expect(await screen.findByText("Add a PostgreSQL connection")).toBeTruthy();
     expect(screen.queryByLabelText("Connection")).toBeNull();
@@ -100,7 +104,7 @@ describe("DBPanel", () => {
     mockUnlock.mockResolvedValue({ unlocked: ["prod"], failed: [] });
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const pw = await screen.findByLabelText("Master password");
     fireEvent.change(pw, { target: { value: "hunter2" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock & connect" }));
@@ -116,7 +120,7 @@ describe("DBPanel", () => {
     mockList.mockResolvedValue({ connections: [{ name: "prod", driver: "postgres", unlocked: false, fromEnv: false }] });
     mockUnlock.mockRejectedValue(new Error("master password does not open connection prod"));
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("Master password"), { target: { value: "wrong" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock & connect" }));
 
@@ -130,7 +134,7 @@ describe("DBPanel", () => {
   it("explains that a locked URL is encrypted and needs the master password to connect", async () => {
     mockList.mockResolvedValue({ connections: [{ name: "prod", driver: "postgres", unlocked: false, fromEnv: false }] });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     expect(
       await screen.findByText("The URL is encrypted and never shown again. Enter your master password to connect."),
@@ -151,7 +155,7 @@ describe("DBPanel", () => {
       primaryKey: ["id"],
     });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: 'we"ird' }));
 
     await waitFor(() =>
@@ -180,7 +184,7 @@ describe("DBPanel", () => {
       rowsAffected: null,
     });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("SQL"), { target: { value: "SELECT * FROM big" } });
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
 
@@ -194,7 +198,7 @@ describe("DBPanel", () => {
     mockTables.mockResolvedValue({ tables: [], hasMore: false });
     mockQuery.mockRejectedValue(new Error('query: ERROR: relation "nope" does not exist (SQLSTATE 42P01)'));
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("SQL"), { target: { value: "SELECT * FROM nope" } });
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
 
@@ -209,7 +213,7 @@ describe("DBPanel", () => {
       .mockRejectedValueOnce(new ApiError("this statement writes to the database", 409))
       .mockResolvedValueOnce({ columns: [], rows: [], truncated: false, rowsAffected: 1 });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("SQL"), { target: { value: sql } });
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
 
@@ -231,7 +235,7 @@ describe("DBPanel", () => {
       .mockRejectedValueOnce(new ApiError("this statement writes to the database", 409))
       .mockResolvedValueOnce({ columns: ["id"], rows: [[7]], truncated: false, rowsAffected: 1 });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("SQL"), {
       target: { value: "INSERT INTO users VALUES (7) RETURNING id" },
     });
@@ -248,7 +252,7 @@ describe("DBPanel", () => {
     mockTables.mockResolvedValue({ tables: [], hasMore: false });
     mockQuery.mockRejectedValueOnce(new ApiError("this statement writes to the database", 409));
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("SQL"), { target: { value: "DELETE FROM users" } });
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
 
@@ -266,7 +270,7 @@ describe("DBPanel", () => {
       .mockResolvedValueOnce({ tables: ["alpha"], hasMore: true })
       .mockResolvedValueOnce({ tables: ["beta"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: "Load more tables" }));
 
     expect(await screen.findByRole("button", { name: "beta" })).toBeTruthy();
@@ -279,7 +283,7 @@ describe("DBPanel", () => {
     mockList.mockResolvedValue(UNLOCKED);
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const toggle = await screen.findByRole("button", { name: "Hide table list" });
     fireEvent.click(toggle);
 
@@ -291,7 +295,7 @@ describe("DBPanel", () => {
     mockList.mockResolvedValue(UNLOCKED);
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const pane = await screen.findByTestId("dbconnect-table-pane");
     expect(pane.getAttribute("data-layout")).toBe("side");
 
@@ -310,7 +314,7 @@ describe("DBPanel", () => {
     mockList.mockResolvedValue(UNLOCKED);
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const pane = await screen.findByTestId("dbconnect-table-pane");
     resizePanel(600);
 
@@ -324,7 +328,7 @@ describe("DBPanel", () => {
     mockList.mockResolvedValue(UNLOCKED);
     mockTables.mockResolvedValue({ tables: [], hasMore: false });
 
-    const { unmount } = render(<DBPanel projectPath="/proj" />);
+    const { unmount } = render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     await screen.findByLabelText("SQL");
     unmount();
 
@@ -336,9 +340,9 @@ describe("DBPanel", () => {
     mockList.mockResolvedValue(UNLOCKED);
     mockTables.mockResolvedValue({ tables: [], hasMore: false });
 
-    const { rerender, unmount } = render(<DBPanel projectPath="~/proj" projectHost="me@host" />);
+    const { rerender, unmount } = render(<DBPanel projectPath="~/proj" projectHost="me@host" onClose={() => {}} />);
     await screen.findByLabelText("SQL");
-    rerender(<DBPanel projectPath="~/proj" projectHost="me@host" />);
+    rerender(<DBPanel projectPath="~/proj" projectHost="me@host" onClose={() => {}} />);
     expect(mockLock).not.toHaveBeenCalled();
     unmount();
 
@@ -348,7 +352,7 @@ describe("DBPanel", () => {
 
   it("refuses to render a remote project without its path rather than use the host's default project", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => render(<DBPanel projectHost="me@host" />)).toThrow(
+    expect(() => render(<DBPanel projectHost="me@host" onClose={() => {}} />)).toThrow(
       "db panel: remote project on me@host has no project path",
     );
     consoleError.mockRestore();
@@ -358,7 +362,7 @@ describe("DBPanel", () => {
   it("names the remote host and the HTTP status when the host does not serve the connector", async () => {
     mockList.mockRejectedValue(new ApiError("Not Found", 404));
 
-    render(<DBPanel projectPath="~/proj" projectHost="me@host" />);
+    render(<DBPanel projectPath="~/proj" projectHost="me@host" onClose={() => {}} />);
 
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
@@ -375,7 +379,7 @@ describe("DBPanel", () => {
     mockUnlock.mockResolvedValue({ unlocked: ["stage"], failed: [] });
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "stage" } });
     fireEvent.change(screen.getByLabelText("Connection URL"), {
       target: { value: "postgres://app:pw@db/app" },
@@ -405,7 +409,7 @@ describe("DBPanel", () => {
     mockAdd.mockResolvedValue({ name: "stage" });
     mockUnlock.mockRejectedValue(new Error("master password does not open connection stage"));
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "stage" } });
     fireEvent.change(screen.getByLabelText("Connection URL"), {
       target: { value: "postgres://app:pw@db/app" },
@@ -434,7 +438,7 @@ describe("DBPanel", () => {
     mockAdd.mockResolvedValue({ name: "stage" });
     mockUnlock.mockRejectedValue(new Error("master password does not open connection stage"));
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const addForm = (await screen.findByText("Add another connection")).closest("details") as HTMLElement;
     fireEvent.click(within(addForm).getByText("Add another connection"));
     fireEvent.change(within(addForm).getByLabelText("Name"), { target: { value: "stage" } });
@@ -454,7 +458,7 @@ describe("DBPanel", () => {
   it("disables Save on first setup until the master password is confirmed", async () => {
     mockList.mockResolvedValue({ connections: [] });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "stage" } });
     fireEvent.change(screen.getByLabelText("Connection URL"), {
       target: { value: "postgres://app:pw@db/app" },
@@ -471,7 +475,7 @@ describe("DBPanel", () => {
   it("asks to create and confirm the master password on first setup, with autofill kept out of the URL", async () => {
     mockList.mockResolvedValue({ connections: [] });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const url = await screen.findByLabelText("Connection URL");
     expect(url.getAttribute("data-1p-ignore")).toBe("true");
     expect(url.getAttribute("data-lpignore")).toBe("true");
@@ -486,7 +490,7 @@ describe("DBPanel", () => {
   it("asks for the password that must match the first one when adding another connection", async () => {
     mockList.mockResolvedValue({ connections: [{ name: "prod", driver: "postgres", unlocked: false, fromEnv: false }] });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     const pw = await screen.findByLabelText("Master password (must match the one you created first)");
     expect(pw.getAttribute("autocomplete")).toBe("off");
     expect(screen.queryByLabelText("Create master password")).toBeNull();
@@ -500,7 +504,7 @@ describe("DBPanel", () => {
     mockUnlock.mockResolvedValue({ unlocked: ["env2"], failed: [] });
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     const load = await screen.findByRole("button", { name: /Load from \.env/ });
     // Nothing is encrypted, so the encryption prompt must not appear.
@@ -523,7 +527,7 @@ describe("DBPanel", () => {
     mockUnlock.mockResolvedValue({ unlocked: ["env"], failed: [] });
     mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
 
-    render(<DBPanel projectPath="~/proj" projectHost="me@host" />);
+    render(<DBPanel projectPath="~/proj" projectHost="me@host" onClose={() => {}} />);
 
     // The surface is keyed by the host too, so the regex here includes it.
     const REMOTE_SURFACE_RE = /^db-panel:me@host:~\/proj:[a-z0-9]+-\d+$/;
@@ -561,7 +565,7 @@ describe("DBPanel", () => {
     });
     mockTables.mockResolvedValue({ tables: [], hasMore: false });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: /Load from \.env/ }));
 
     expect(await screen.findByText(/Some connections could not be unlocked/)).toBeTruthy();
@@ -580,9 +584,9 @@ describe("DBPanel", () => {
     // counter alone is per document, which is why the id carries a document tag.
     mockList.mockResolvedValue({ connections: [] });
 
-    const first = render(<DBPanel projectPath="/proj" />);
+    const first = render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
-    const second = render(<DBPanel projectPath="/proj" />);
+    const second = render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
 
     const firstSurface = mockList.mock.calls[0][0];
@@ -600,7 +604,7 @@ describe("DBPanel", () => {
       .mockRejectedValueOnce(new Error("network down"))
       .mockResolvedValueOnce({ connections: [] });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("network down");
     expect(screen.queryByText("Add a PostgreSQL connection")).toBeNull();
@@ -611,7 +615,7 @@ describe("DBPanel", () => {
 
   it("does not treat an invalid reference name as a template", async () => {
     mockList.mockResolvedValue({ connections: [] });
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
 
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "stage" } });
     fireEvent.change(screen.getByLabelText("Connection URL"), { target: { value: "${1BAD}" } });
@@ -627,7 +631,7 @@ describe("DBPanel", () => {
       .mockResolvedValueOnce({ connections: [{ name: "env2", driver: "postgres", unlocked: false, fromEnv: true }] });
     mockAdd.mockResolvedValue({ name: "env2" });
 
-    render(<DBPanel projectPath="/proj" />);
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "env2" } });
     fireEvent.change(screen.getByLabelText("Connection URL"), { target: { value: "${DATABASE_URL}" } });
 
@@ -638,5 +642,203 @@ describe("DBPanel", () => {
     await waitFor(() => expect(mockAdd).toHaveBeenCalledWith("env2", "${DATABASE_URL}", "", undefined, undefined, undefined));
     // An environment URL is loaded from .env, never auto-unlocked on save.
     expect(mockUnlock).not.toHaveBeenCalled();
+  });
+
+  // A saved connection with an SSH tunnel. The server never returns the tunnel
+  // password, only whether one is stored.
+  const TUNNELED_LOCKED = {
+    connections: [
+      {
+        name: "prod",
+        driver: "postgres",
+        unlocked: false,
+        fromEnv: false,
+        tunnel: {
+          host: "bastion.example",
+          port: 2222,
+          remote_host: "db.internal",
+          remote_port: 5432,
+          local_port: 15432,
+          auth_method: "key" as const,
+          passwordSet: false,
+        },
+      },
+    ],
+  };
+
+  it("Edit opens the form prefilled with the name and tunnel, and leaves the URL empty", async () => {
+    mockList.mockResolvedValue(TUNNELED_LOCKED);
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+
+    const name = screen.getByLabelText("Name") as HTMLInputElement;
+    expect(name.value).toBe("prod");
+    expect(name.readOnly).toBe(true);
+    expect((screen.getByLabelText("Connection URL") as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("Enter the URL again. The saved URL is never shown.")).toBeTruthy();
+    expect((screen.getByLabelText("SSH host") as HTMLInputElement).value).toBe("bastion.example");
+    expect((screen.getByLabelText("SSH port (optional)") as HTMLInputElement).value).toBe("2222");
+    expect((screen.getByLabelText("Remote DB host") as HTMLInputElement).value).toBe("db.internal");
+    expect((screen.getByLabelText("Remote DB port") as HTMLInputElement).value).toBe("5432");
+    // The locked card's unlock form is replaced by the edit form while editing.
+    expect(screen.queryByRole("button", { name: "Unlock & connect" })).toBeNull();
+  });
+
+  it("Edit submit re-sends the untouched tunnel and the re-entered URL, then shows the connection locked", async () => {
+    mockList.mockResolvedValue(TUNNELED_LOCKED);
+    mockUpdate.mockResolvedValue({ name: "prod" });
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Connection URL"), { target: { value: "postgres://app:new@db/app" } });
+    fireEvent.change(screen.getByLabelText("Master password (must match the one you created first)"), {
+      target: { value: "master" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith(
+        "prod",
+        {
+          url: "postgres://app:new@db/app",
+          password: "master",
+          tunnel: expect.objectContaining({
+            host: "bastion.example",
+            port: 2222,
+            remote_host: "db.internal",
+            remote_port: 5432,
+            local_port: 15432,
+            auth_method: "key",
+          }),
+          envFile: undefined,
+        },
+        undefined,
+      ),
+    );
+    // The server dropped the grant: the edit form closes and the unlock card is back.
+    expect(await screen.findByRole("button", { name: "Unlock & connect" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    expect(mockUnlock).not.toHaveBeenCalled();
+  });
+
+  it("Edit keeps Save disabled for a password-auth tunnel until the SSH password is re-entered", async () => {
+    mockList.mockResolvedValue({
+      connections: [
+        {
+          name: "prod",
+          driver: "postgres",
+          unlocked: false,
+          fromEnv: false,
+          tunnel: {
+            host: "bastion.example",
+            remote_host: "db.internal",
+            remote_port: 5432,
+            auth_method: "password",
+            passwordSet: true,
+          },
+        },
+      ],
+    });
+    mockUpdate.mockResolvedValue({ name: "prod" });
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Connection URL"), { target: { value: "postgres://app:new@db/app" } });
+    fireEvent.change(screen.getByLabelText("Master password (must match the one you created first)"), {
+      target: { value: "master" },
+    });
+
+    const save = screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("SSH password (re-enter: the saved one is never shown)"), {
+      target: { value: "ssh-secret" },
+    });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith(
+        "prod",
+        expect.objectContaining({
+          tunnel: expect.objectContaining({ auth_method: "password", password: "ssh-secret" }),
+        }),
+        undefined,
+      ),
+    );
+  });
+
+  it("Test shows the connected time inline when the connection answers", async () => {
+    mockList.mockResolvedValue(UNLOCKED);
+    mockTables.mockResolvedValue({ tables: [], hasMore: false });
+    mockTest.mockResolvedValue({ ok: true, elapsedMs: 42 });
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+
+    expect(await screen.findByText("Connected in 42 ms")).toBeTruthy();
+    expect(mockTest).toHaveBeenCalledWith(expect.stringMatching(SURFACE_RE), "prod", undefined);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Test shows the server's failure message verbatim, not in the panel banner", async () => {
+    mockList.mockResolvedValue(UNLOCKED);
+    mockTables.mockResolvedValue({ tables: [], hasMore: false });
+    mockTest.mockResolvedValue({ ok: false, error: 'password authentication failed for user "app"', elapsedMs: 7 });
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      'password authentication failed for user "app"',
+    );
+  });
+
+  it("Test shows a refused call's server message inline too", async () => {
+    mockList.mockResolvedValue(UNLOCKED);
+    mockTables.mockResolvedValue({ tables: [], hasMore: false });
+    mockTest.mockRejectedValue(new ApiError("connection prod is locked", 403));
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "connection prod is locked");
+  });
+
+  it("Close table returns the panel to the query view", async () => {
+    mockList.mockResolvedValue(UNLOCKED);
+    mockTables.mockResolvedValue({ tables: ["users"], hasMore: false });
+    mockRows.mockResolvedValue({
+      columns: [{ name: "id", type: "bigint", pk: 1 }],
+      rows: [],
+      hasMore: false,
+      primaryKey: ["id"],
+    });
+
+    render(<DBPanel projectPath="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "users" }));
+    expect(await screen.findByRole("tablist", { name: "View" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close table" }));
+
+    expect(screen.queryByRole("tablist", { name: "View" })).toBeNull();
+    expect(await screen.findByLabelText("SQL")).toBeTruthy();
+  });
+});
+
+describe("DBPanel close menu", () => {
+  it("closes the panel only after the menu item is confirmed", async () => {
+    mockList.mockResolvedValue({ connections: [] });
+    const onClose = vi.fn();
+    render(<DBPanel projectPath="/proj" onClose={onClose} />);
+    await screen.findByText("Add a PostgreSQL connection");
+
+    fireEvent.click(screen.getByRole("button", { name: "DB panel menu" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close panel" }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

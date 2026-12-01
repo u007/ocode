@@ -232,3 +232,143 @@ describe("lock and remove keep the HTTP status", () => {
     ).rejects.toMatchObject({ status: 405, message: "method not allowed" });
   });
 });
+
+describe("dbConnectList tunnel mapping", () => {
+  it("maps the saved tunnel and its password_set onto passwordSet, and never sends a password", async () => {
+    stubFetch({
+      connections: [
+        {
+          name: "prod",
+          driver: "postgres",
+          unlocked: false,
+          from_env: false,
+          tunnel: {
+            host: "bastion",
+            port: 2222,
+            remote_host: "db.internal",
+            remote_port: 5432,
+            local_port: 15432,
+            identity_file: "~/.ssh/id",
+            auth_method: "password",
+            password_set: true,
+          },
+        },
+        { name: "plain", driver: "postgres", unlocked: false, from_env: false },
+      ],
+    });
+
+    const res = await api.dbConnectList("s1");
+
+    expect(res.connections[0].tunnel).toEqual({
+      host: "bastion",
+      port: 2222,
+      remote_host: "db.internal",
+      remote_port: 5432,
+      local_port: 15432,
+      identity_file: "~/.ssh/id",
+      auth_method: "password",
+      passwordSet: true,
+    });
+    expect(res.connections[0].tunnel).not.toHaveProperty("password_set");
+    expect(res.connections[1]).not.toHaveProperty("tunnel");
+  });
+});
+
+describe("dbConnectUpdate wire shape", () => {
+  it("PUTs the body to the URL-encoded name, without name in the body", async () => {
+    const fetchMock = stubFetch({ name: "my db" });
+
+    await api.dbConnectUpdate(
+      "my db",
+      { url: "postgres://app:pw@db/app", password: "master", envFile: undefined },
+    );
+
+    const [path, init] = fetchMock.mock.calls[0];
+    expect(String(path)).toContain("/api/dbconnect/connections/my%20db");
+    expect(init?.method).toBe("PUT");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toEqual({ url: "postgres://app:pw@db/app", password: "master" });
+    expect(body).not.toHaveProperty("name");
+    expect(body).not.toHaveProperty("project_path");
+  });
+
+  it("sends the tunnel and env_file, and project_path only for a template URL", async () => {
+    const fetchMock = stubFetch({ name: "env" });
+    const tunnel = { host: "bastion", remote_host: "db", auth_method: "key" as const };
+
+    await api.dbConnectUpdate(
+      "env",
+      { url: "${DATABASE_URL}", password: "", tunnel, envFile: ".env.staging" },
+      { projectPath: "/srv/app" },
+    );
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toEqual({
+      url: "${DATABASE_URL}",
+      password: "",
+      project_path: "/srv/app",
+      env_file: ".env.staging",
+      tunnel,
+    });
+  });
+
+  it("omits project_path for a literal URL, even on a remote project, and routes to the host", async () => {
+    const fetchMock = stubFetch({ name: "prod" });
+    const remote = { host: "user@box", projectPath: "/srv/app" };
+
+    await api.dbConnectUpdate("prod", { url: "postgres://app:pw@db/app", password: "master" }, remote);
+
+    const [path, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("project_path");
+    expect(String(path)).toContain("/api/remote/user%40box/api/dbconnect/connections/prod");
+    expect(new Headers(init?.headers).get("X-Ocode-Project")).toBe("/srv/app");
+  });
+
+  it("keeps the ApiError status and the server's message on a refusal", async () => {
+    stubFetch({ error: "env file cannot be changed on a saved connection" }, 409);
+
+    await expect(
+      api.dbConnectUpdate("prod", { url: "postgres://app:pw@db/app", password: "master" }),
+    ).rejects.toMatchObject({ status: 409, message: "env file cannot be changed on a saved connection" });
+  });
+});
+
+describe("dbConnectTest wire shape", () => {
+  it("POSTs the surface and connection, and maps a success to elapsedMs", async () => {
+    const fetchMock = stubFetch({ ok: true, elapsed_ms: 37 });
+
+    const res = await api.dbConnectTest("s1", "prod");
+
+    const [path, init] = fetchMock.mock.calls[0];
+    expect(String(path)).toContain("/api/dbconnect/test");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ surface: "s1", connection: "prod" });
+    expect(res).toEqual({ ok: true, elapsedMs: 37 });
+  });
+
+  it("keeps a failed test's server message verbatim", async () => {
+    stubFetch({ ok: false, error: 'dial tcp: lookup db.internal: no such host', elapsed_ms: 5 });
+
+    await expect(api.dbConnectTest("s1", "prod")).resolves.toEqual({
+      ok: false,
+      error: "dial tcp: lookup db.internal: no such host",
+      elapsedMs: 5,
+    });
+  });
+
+  it("rejects a failed test that carries no message instead of inventing one", async () => {
+    stubFetch({ ok: false, elapsed_ms: 5 });
+
+    await expect(api.dbConnectTest("s1", "prod")).rejects.toThrow("without an error message");
+  });
+
+  it("routes a remote test to its host with the project header", async () => {
+    const fetchMock = stubFetch({ ok: true, elapsed_ms: 1 });
+
+    await api.dbConnectTest("s1", "prod", { host: "me@box", projectPath: "/srv/app" });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/api/remote/me%40box/api/dbconnect/test");
+    expect(new Headers(init?.headers).get("X-Ocode-Project")).toBe("/srv/app");
+  });
+});
