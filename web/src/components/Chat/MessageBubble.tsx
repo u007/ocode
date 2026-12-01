@@ -7,7 +7,7 @@ import {
   FileLinkFromNode,
   linkifyPlainText,
 } from "../../lib/fileLinks";
-import { NoticeBlock, ThinkingBlock, ToolBlock } from "./TurnParts";
+import { MessageNoticeBlock, ThinkingBlock, ToolBlock } from "./TurnParts";
 import CompactionNotice, { isCompactionSummary } from "./CompactionNotice";
 import { renderedSpeechText } from "../Speech/speechUtils";
 import { highlightMatches } from "./ChatSearchBar";
@@ -298,7 +298,7 @@ function MessageBubble({
   ) {
     return (
       <>
-        {message.notice ? <NoticeBlock text={message.notice} /> : null}
+        {message.notice ? <MessageNoticeBlock text={message.notice} groupKey={`${baseKey}:notice`} /> : null}
         {message.reasoning_content ? (
           <ThinkingBlock
             text={message.reasoning_content}
@@ -346,7 +346,7 @@ function MessageBubble({
 
   return (
     <>
-      {message.notice ? <NoticeBlock text={message.notice} /> : null}
+      {message.notice ? <MessageNoticeBlock text={message.notice} groupKey={`${baseKey}:notice`} /> : null}
       {hasRenderableText(message.content) ? (
         <AssistantText content={message.content} onSpeak={requestSpeech} />
       ) : null}

@@ -270,6 +270,72 @@ func TestChatClaudeCodeMissingCLI(t *testing.T) {
 	}
 }
 
+func TestChatClaudeCodeToolRowsMarkResultsInPlace(t *testing.T) {
+	path := fakeClaude(t, strings.Join([]string{
+		"printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"new-id\"}'",
+		"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"go test ./...\\nexit 0\",\"description\":\"Run tests\"}},{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Edit\",\"input\":{\"file_path\":\"a.go\"}}]}}'",
+		"printf '%s\\n' '{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"is_error\":true,\"content\":\"nope\"},{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]}}'",
+		"printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}'",
+		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"done\",\"session_id\":\"new-id\"}'",
+	}, "\n")+"\n")
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+	}
+	msg, err := runFakeClaude(t, c, []Message{{Role: "user", Content: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Claude Code tools:\n" +
+		"✓ Bash description=\"Run tests\" command=\"go test ./... …\"\n" +
+		"✗ Edit file_path=\"a.go\""
+	if msg.Notice != want {
+		t.Fatalf("notice = %q, want %q", msg.Notice, want)
+	}
+}
+
+// A parked run's tool_result arrives in a later segment than its tool_use row,
+// so it cannot be marked in place; it gets its own row instead.
+func TestChatClaudeCodeToolResultWithoutCallRowGetsOwnRow(t *testing.T) {
+	path := fakeClaude(t, strings.Join([]string{
+		"printf '%s\\n' '{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t9\",\"content\":\"ok\"}]}}'",
+		"printf '%s\\n' '{\"type\":\"result\",\"result\":\"done\"}'",
+	}, "\n")+"\n")
+	c := &GenericClient{
+		Provider:              "claude-code",
+		Model:                 "sonnet",
+		WorkDir:               t.TempDir(),
+		claudeCLIPathOverride: path,
+		PermissionModeFn:      func() PermissionMode { return PermissionModeNormal },
+		ClaudeCodeApproveFn:   allowAllClaudeApprove,
+	}
+	msg, err := runFakeClaude(t, c, []Message{{Role: "user", Content: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ClaudeToolNoticeHeader + "\n✓ tool"
+	if msg.Notice != want {
+		t.Fatalf("notice = %q, want %q", msg.Notice, want)
+	}
+}
+
+// The web hardcodes the header literal, so pin it to the Go constant; a drift
+// silently ungroups Claude Code tool rows on the web.
+func TestClaudeToolNoticeHeaderMatchesWeb(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "components", "Chat", "TurnParts.tsx"))
+	if err != nil {
+		t.Fatalf("read TurnParts.tsx: %v", err)
+	}
+	want := `CLAUDE_TOOL_NOTICE_HEADER = "` + ClaudeToolNoticeHeader + `"`
+	if !strings.Contains(string(raw), want) {
+		t.Fatalf("TurnParts.tsx must declare %q", want)
+	}
+}
+
 func TestChatClaudeCodeAuthError(t *testing.T) {
 	path := fakeClaude(t, "echo 'Invalid API key' >&2\nexit 1\n")
 	c := &GenericClient{
@@ -329,7 +395,7 @@ func TestChatClaudeCodeStreamsOnceAndPersistsSessionID(t *testing.T) {
 	if len(msg.ToolCalls) != 0 {
 		t.Fatalf("tool calls must stay display-only, got %#v", msg.ToolCalls)
 	}
-	for _, want := range []string{"→ Bash", "command=\"echo hi\"", "← Bash ok"} {
+	for _, want := range []string{"✓ Bash command=\"echo hi\""} {
 		if !strings.Contains(msg.Notice, want) {
 			t.Fatalf("notice %q missing %q", msg.Notice, want)
 		}

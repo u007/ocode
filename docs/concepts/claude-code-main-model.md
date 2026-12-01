@@ -10,7 +10,7 @@ tags:
   - permissions
   - approval-bridge
   - background-tasks
-timestamp: 2026-11-30T14:41:08Z
+timestamp: 2026-12-01T00:36:30Z
 ---
 
 # Claude Code as a main LLM model and agent backend
@@ -116,8 +116,8 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   BEFORE the durable transcript truncation, so a metadata failure aborts
   with the transcript intact: `Handler.commitPendingRewindTurn`
   (`internal/server/agent_session.go:2341`, reset at `:2389`),
-  `model.commitRCRequestRewind` (`internal/tui/model.go:17152`, reset at
-  `:17194`), and the TUI message-picker restore (`internal/tui/picker.go:969`,
+  `model.commitRCRequestRewind` (`internal/tui/model.go:17161`, reset at
+  `:17203`), and the TUI message-picker restore (`internal/tui/picker.go:969`,
   which also arms the marker on a non-Claude model). A restart between
   commit and the next send therefore cannot resume the old CLI session.
 - On the next turn `chatClaudeCode` (`internal/agent/claude_code_client.go:150-170`)
@@ -128,10 +128,10 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   so history is never lost silently. When `lastUserStart > 0`, the kept
   prefix is replayed into the first prompt as
   `[ocode:rewind-context] … [/ocode:rewind-context]` via
-  `claudeCodeRewindContext` (`internal/agent/claude_code_client.go:968`).
+  `claudeCodeRewindContext` (`internal/agent/claude_code_client.go:991`).
   Native fork is impossible: `claude --help` exposes `--fork-session` but no
   resume-at-message/uuid cut. Shortcut: tool calls and non-text blocks are not
-  replayed (`claude_code_client.go:966-967`).
+  replayed (`claude_code_client.go:989-990`).
 - The marker is cleared when a new CLI session id is captured:
   `Handler.persistClaudeCodeSessionID` (`internal/server/agent_session.go:3089`)
   and the bridge `Save` (`internal/session/claude_code_bridge.go`) both
@@ -142,8 +142,8 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   fresh CLI conversation and replays the kept prefix.
 - Restart safety: the TUI carries the marker across saves in
   `sessionSidebarMetadata`/`restoreSessionMetadata`
-  (`internal/tui/model.go:22392`/`:22431`), and `hydrateClaudeRewindPending`
-  reads the persisted marker (`internal/agent/claude_code_client.go:1085-1100`),
+  (`internal/tui/model.go:22401`/`:22440`), and `hydrateClaudeRewindPending`
+  reads the persisted marker (`internal/agent/claude_code_client.go:1108-1123`),
   so a restart between commit and send still starts fresh. `Agent.SetClaudeCodeRewindPending`
   and `Agent.ClaudeCodeRewindPending` (`internal/agent/agent.go:4038`/`:4048`)
   are the load-facing hooks, fed by `ClaudeCodeSessionStore.RewindPending`
@@ -161,7 +161,7 @@ and another `result`. ocode keeps reading the stream, so the follow-up reply str
 in the same chat turn, which shows as running for the whole wait.
 
 The close rule runs after each `result` in `readClaudeCodeSegment` (the `switch` at
-`claude_code_client.go:481-489`):
+`claude_code_client.go:491-499`):
 
 1. A user message is queued on the agent's injection queue, the segment has content,
    and the result is not an error: **park** the run and return.
@@ -171,13 +171,13 @@ The close rule runs after each `result` in `readClaudeCodeSegment` (the `switch`
 3. Otherwise close stdin. The CLI exits once it is idle with no background task left.
 
 Parking hands the reply so far back to Step as that call's assistant message
-(`parkClaudeCodeSegment`, `claude_code_client.go:673`) and keeps the process on
-`GenericClient.claudeRunParked` (`parkClaudeCodeRun`, `claude_code_client.go:748`). A
+(`parkClaudeCodeSegment`, `claude_code_client.go:686`) and keeps the process on
+`GenericClient.claudeRunParked` (`parkClaudeCodeRun`, `claude_code_client.go:761`). A
 second parked run would orphan the first, so the stale one is killed. Step's
 no-tool-call branch then continues the loop (`if a.claudeCodeRunParked() { continue }`,
 `agent.go:2138`) before the advisor done checkpoint. The loop top drains the injection
 queue like any mid-turn injection (`agent.go:1952`). The next `chatClaudeCode` call takes
-the parked run (`takeParkedClaudeCodeRun`, `claude_code_client.go:760`) and writes the
+the parked run (`takeParkedClaudeCodeRun`, `claude_code_client.go:773`) and writes the
 message to the same process's stdin (`send`). The background task keeps running. The
 transcript reads: assistant reply, user message, next assistant reply.
 
@@ -200,11 +200,11 @@ a turn" rule: a stopped turn leaves no background work running.
 Usage, rows and writes:
 
 - Each `result` reports only its own segment's usage. The results read by one chat call
-  are summed into the returned message (`addClaudeCodeUsage`, `claude_code_client.go:799`).
+  are summed into the returned message (`addClaudeCodeUsage`, `claude_code_client.go:812`).
 - Background rows are display-only Notice lines: `⋯ background: <description>` on
   `task_started`, `← background <summary>` on `task_notification`, and the waiting row.
   They are attached when the call returns, not live.
-- The change recorder re-baselines on park (`rebaseline`, `claude_code_client.go:631-635`), so
+- The change recorder re-baselines on park (`rebaseline`, `claude_code_client.go:644-648`), so
   each segment's writes are recorded.
 
 Known limits:
@@ -215,14 +215,42 @@ Known limits:
 ## Tool and usage reporting
 
 Claude Code owns its internal tool loop, so its `tool_use` / `tool_result`
-events are **display-only**. They are joined into `Message.Notice` (capped at
-40 lines, 400 characters each) and never become `Message.ToolCalls`; creating
-real calls would make ocode execute the tools a second time and trip the
-orphan/cancellation rules. Input summaries pass through the session's
-secrets-only redaction registry before they are persisted. The web and TUI
-render that notice above the answer. Lines recording an auto-continue judge
-answer to an AskUserQuestion (see "Approval bridge") are added to the same
-notice; they are display-only too.
+events are **display-only**. They are joined into `Message.Notice`, which opens with
+the header line `Claude Code tools:` (`ClaudeToolNoticeHeader` in Go; the web mirrors that
+  literal, and a Go test pins the two together), and they never become `Message.ToolCalls`: creating real calls would make ocode
+execute the tools a second time and trip the orphan/cancellation rules. The web and
+TUI render that notice above the answer.
+
+Row format, one row per tool call:
+
+- `tool_use` adds `→ <Name> <summary>`, for example
+  `→ Bash description="List files" command="ls -la"`. The `→` stays while the call
+  is running.
+- The `tool_result` with the same id marks that row **in place**: `✓` on success,
+  `✗` on error. A result whose call row sits in an earlier segment (a parked run)
+  appends its own `✓ <Name>` or `✗ <Name>` row instead.
+- The summary lists `description` first, then `command`, `file_path`, `path`,
+  `pattern`, `query`, `url`. Each value is cut at 120 characters. A multi-line value
+  (a heredoc) shows only its first line, followed by ` …`.
+
+Caps: at most 40 rows per notice and 400 characters per row, applied when a row is
+added. Marking a row in place adds nothing. Judge answer lines share the same list
+and the same 40-row cap.
+
+Redaction: call rows and judge lines pass through `redactClaudeNotice` (the
+secrets-only registry) before they are stored. The in-place mark only replaces the
+leading `→` of an already-redacted row. The notice is never sent to a model and is
+never a `ToolCall`. Transcripts saved before this change keep their old
+`← <Name> ok|error` rows, which render as plain lines; there is no migration.
+
+On the web, the header's rows follow the activity-notices display policy: an inline
+  `NoticeBlock` per row when expanded, otherwise one collapsed `N activity notices` group
+  (`MessageNoticeBlock`/`ToolNoticeRun`, `web/src/components/Chat/TurnParts.tsx`). A header
+  with no rows renders nothing; any other notice stays a single line. The TUI keeps the `⚠` prefix for ordinary notices and omits it
+for the header (`noticePrefix`, `internal/tui/model.go`), one line per row.
+
+Lines recording an auto-continue judge answer to an AskUserQuestion (see "Approval
+bridge") are added to the same notice; they are display-only too.
 
 The `result` event's `usage` is parsed with the same Anthropic-shape parser as
 the API providers (`input_tokens`, `output_tokens`, `cache_read_input_tokens`,
@@ -255,11 +283,11 @@ Before the first turn, `ModelWindow
 while models.dev's fallback for the bare name can claim 1M); it is upgraded to
 the CLI-reported value after turn one. `Agent.ContextWindow()` exposes the
 reported value (0 = unreported; callers fall back to `ModelWindow`), and is
-nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:396-411`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2063-2064`; `LastInputTokens` `internal/agent/agent.go:3893`; `result` usage `internal/agent/claude_code_client.go:462-470`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:908`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3903`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:381` (bridged-TUI value 382-384, live-agent window 385-387, `ModelWindow` fallback 389); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:343` (call at 371) and `Handler.HandleSessionContext` `internal/server/handler.go:2667` (call at 2720); `buildTUIStatusSnapshot` `internal/tui/model.go:17340-17350`.
+nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:396-411`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2063-2064`; `LastInputTokens` `internal/agent/agent.go:3893`; `result` usage `internal/agent/claude_code_client.go:472-480`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:931`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3903`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:381` (bridged-TUI value 382-384, live-agent window 385-387, `ModelWindow` fallback 389); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:343` (call at 371) and `Handler.HandleSessionContext` `internal/server/handler.go:2667` (call at 2720); `buildTUIStatusSnapshot` `internal/tui/model.go:17349-17359`.
 
 ### Reasoning effort (--effort)
 
-`claudeCodeEffort` (`internal/agent/claude_code_client.go:927`) maps ocode's
+`claudeCodeEffort` (`internal/agent/claude_code_client.go:950`) maps ocode's
 reasoning budget to the CLI's `--effort` flag, appended only when non-empty:
 off (0) → flag omitted; low (1024) → `low`; med (8000) → `medium`; high
 (16000) → `high`; xhigh (32000) → `xhigh`; max (65536) → `max`. The CLI
@@ -272,7 +300,7 @@ Temperature is not supported by the Claude Code CLI (verified `claude --help`
 and omitted from `TUIStatus` when the main model is `claude-code/*`, via the
 shared predicate `agent.IsClaudeCodeModel`. Other model slots
 (permission/small/recap/advisor/OCR/image/video/audio) remain enabled; the
-advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:57`; TUI sidebar `internal/tui/model.go:22772`; TUIStatus omission `internal/tui/model.go:17250`.
+advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:57`; TUI sidebar `internal/tui/model.go:22781`; TUIStatus omission `internal/tui/model.go:17259`.
 
 ## Write tracking
 

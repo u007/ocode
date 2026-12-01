@@ -5800,7 +5800,7 @@ func TestAppendAgentMessageKeepsNoticeWithText(t *testing.T) {
 	m.appendAgentMessage(agent.Message{
 		Role:    "assistant",
 		Content: "done",
-		Notice:  "Claude Code tools:\n→ Read",
+		Notice:  agent.ClaudeToolNoticeHeader + "\n→ Read",
 	})
 	if len(m.messages) == 0 {
 		t.Fatal("expected an assistant message")
@@ -5810,6 +5810,26 @@ func TestAppendAgentMessageKeepsNoticeWithText(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in displayed text, got %q", want, got)
 		}
+	}
+}
+
+func TestAppendAgentMessageToolNoticeHasNoWarningMark(t *testing.T) {
+	m := model{
+		viewport:             fastviewport.New(60, 10),
+		styles:               ApplyThemeColors("tokyonight"),
+		streamingThinkingIdx: -1,
+	}
+	m.appendAgentMessage(agent.Message{
+		Role:    "assistant",
+		Content: "done",
+		Notice:  agent.ClaudeToolNoticeHeader + "\n✓ Read file_path=\"a.go\"",
+	})
+	got := m.messages[len(m.messages)-1].text
+	if strings.Contains(got, "⚠") {
+		t.Fatalf("routine tool activity must not carry the warning mark, got %q", got)
+	}
+	if !strings.Contains(got, "\n✓ Read file_path=\"a.go\"") {
+		t.Fatalf("tool row must keep its own line, got %q", got)
 	}
 }
 

@@ -5,7 +5,7 @@ description: Persistent, disk-backed cron engine + headless agent dispatcher for
 tags: [scheduler, cron, dispatch, agent, automation]
 status: active
 created: 2026-07-17
-timestamp: 2026-11-27T16:04:13Z
+timestamp: 2026-11-30T16:22:17Z
 ---
 # Scheduled Jobs / Cron Dispatch
 
@@ -59,7 +59,7 @@ fire unless a long-lived host is running. Document this in user-facing docs.
   ```
 - Constructs a per-job agent via `agent.NewAgent(client, tools, cfg, lspMgr)`
   and runs `ag.Step(msgs)` — the same entry the server SSE and TUI stream paths
-  use (`internal/server/handler_sse.go:302`, `internal/tui/model.go:16811`).
+  use (`internal/server/handler_sse.go:302`, `internal/tui/model.go:16749`).
 - Uses a **persistent per-job session** `cron:<id>` so context accumulates
   across firings. Retention: `capMessages(result, 80)` keeps the seeded context
   + the 79 most recent turns so the transcript never grows unbounded

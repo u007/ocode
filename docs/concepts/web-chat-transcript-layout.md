@@ -10,7 +10,7 @@ tags:
   - agent-preview
   - flex
   - invariant
-timestamp: 2026-11-17T06:39:08Z
+timestamp: 2026-11-30T16:22:17Z
 ---
 # Web Chat Transcript Layout — Flex Column and Shrink-Weight Invariant
 
@@ -142,7 +142,7 @@ bar is active" broke at HEAD: commit `784c6425` set `tool` to `grep` but kept
 `command && !argsHint`), so "ls" had nowhere to render; the fix queries `hello`,
 text that really renders. Rule: query text that is ACTUALLY rendered — and note
 JSON output switches to the plaintext-with-marks fallback while a query is active
-(`TurnParts.tsx:445` `jsonTree = highlight.trim() === ""`, rendered at `:590`),
+(`TurnParts.tsx:457` `jsonTree = highlight.trim() === ""`, rendered at `:602`),
 since a JSON tree cannot carry `<mark>`. Chat find is ChatPanel-local:
 `docs/concepts/web-keyboard-shortcuts.md`.
 

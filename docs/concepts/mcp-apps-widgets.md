@@ -8,7 +8,7 @@ tags:
   - mcp-apps
   - plugins
   - web
-timestamp: 2026-11-25T17:23:00Z
+timestamp: 2026-11-30T16:22:17Z
 ---
 # MCP Apps widgets and plugin MCP servers
 
@@ -57,7 +57,7 @@ A tool whose visibility lacks `"model"` is not registered for the model at all
    `ToolResultEvent` (`internal/server/handler_sse.go:289`; the type is at
    `internal/server/handler_sse.go:40`).
 5. **Web card.** `ToolBlock` renders `McpAppView` under the block when the tool
-   message has an `mcp_app` ref (`web/src/components/Chat/TurnParts.tsx:657`).
+   message has an `mcp_app` ref (`web/src/components/Chat/TurnParts.tsx:669`).
 6. **Resource.** `McpAppView` fetches `GET /api/sessions/{id}/mcp-app/resource`
    (`web/src/api/client.ts:1928`). `HandleMCPAppResource` runs `resources/read` and
    returns the HTML inside JSON (`internal/server/handler_mcp_app.go:85`). The HTML

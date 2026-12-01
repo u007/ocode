@@ -1,5 +1,18 @@
 # Directory Update Log
 
+## 2026-12-01
+
+* **Update**: Web Claude Code tool rows now follow the activity-notices display policy, and a Go test pins the web header literal to ClaudeToolNoticeHeader ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+* **Update**: Re-derived TurnParts.tsx anchors after the MessageNoticeBlock insertion ([concepts/web-chat-transcript-layout.md](/concepts/web-chat-transcript-layout.md))
+* **Update**: Re-derived model.go streamStep anchor after the noticePrefix insertion, which had pointed at a return statement ([scheduled-jobs.md](/scheduled-jobs.md))
+* **Update**: Re-derived buildSidebarRenderData anchor after the noticePrefix insertion in model.go ([architecture/sidebar-tui-parity-gaps.md](/architecture/sidebar-tui-parity-gaps.md))
+* **Update**: Re-derived model.go anchors after the noticePrefix insertion and corrected stale config-load and reset-id anchors ([concepts/redaction.md](/concepts/redaction.md))
+* **Update**: Re-derived TurnParts.tsx anchor after the NoticeGroupBlock insert and MessageNoticeBlock addition ([concepts/mcp-apps-widgets.md](/concepts/mcp-apps-widgets.md))
+* **Update**: Re-derived model.go anchors after the noticePrefix insertion and corrected stale content-guardrail permission dialog anchors ([concepts/inbound-content-guardrail.md](/concepts/inbound-content-guardrail.md))
+* **Update**: Re-derived model.go anchors after the noticePrefix insertion and corrected stale goal resume, judge and sessionOwnedMetadataKeys anchors ([concepts/goal-condition-loop.md](/concepts/goal-condition-loop.md))
+* **Update**: Re-derived model.go anchors after the noticePrefix insertion and corrected stale compaction and queue anchors to the symbols named in the text ([concepts/compaction-config.md](/concepts/compaction-config.md))
+* **Update**: Rewrote Claude Code tool notice rows: tool_use row is marked in place with a check or cross on its tool_result, header Claude Code tools (ClaudeToolNoticeHeader), description-first summaries; re-derived code anchors after claude_code_client.go and model.go line shifts ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
+
 ## 2026-11-30
 
 * **Update**: Verified three hand-edited anchors against source: handler_session_state.go:343 (call at 371) and claude_code_client.go:481-489 validated as-is; corrected claude_code_client.go:347-350 to :348-350 (var wake is at 348). Re-applied via writer tooling. ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))

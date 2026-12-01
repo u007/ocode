@@ -340,7 +340,7 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 // early, parking the run, when a user message is queued while the CLI waits on
 // a background task. The next call then continues the same process.
 func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCodeRun) (*Message, error) {
-	seg := &claudeCodeSegment{}
+	seg := &claudeCodeSegment{toolRows: map[string]int{}}
 	// waiting is set after a result while background tasks still run. The CLI
 	// then waits for input, so a queued message can be delivered to it.
 	waiting := false
@@ -432,7 +432,11 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 						if name != "" {
 							input, _ := b["input"].(map[string]any)
 							line := c.redactClaudeNotice("→ " + name + claudeToolInputSummary(input))
+							before := len(seg.toolNotices)
 							seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, line)
+							if id != "" && len(seg.toolNotices) > before {
+								seg.toolRows[id] = before
+							}
 						}
 					}
 				}
@@ -453,11 +457,17 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 					if name == "" {
 						name = "tool"
 					}
-					status := "ok"
+					mark := "✓"
 					if isErr, _ := b["is_error"].(bool); isErr {
-						status = "error"
+						mark = "✗"
 					}
-					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, "← "+name+" "+status)
+					// The call's row is marked in place; a result whose call row is
+					// not in this segment (a parked run) gets its own row.
+					if row, ok := seg.toolRows[id]; ok {
+						seg.toolNotices[row] = mark + " " + strings.TrimPrefix(seg.toolNotices[row], "→ ")
+					} else {
+						seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, mark+" "+name)
+					}
 				}
 			case "result":
 				if r, ok := ev["result"].(string); ok {
@@ -547,8 +557,11 @@ type claudeCodeRun struct {
 
 // claudeCodeSegment is what one chat call has read from its run.
 type claudeCodeSegment struct {
-	textParts         []string
-	toolNotices       []string
+	textParts   []string
+	toolNotices []string
+	// toolRows maps a tool_use id to its row in toolNotices, so the matching
+	// tool_result marks that row instead of adding a second one.
+	toolRows          map[string]int
 	resultText        string
 	resultIsError     bool
 	usage             *TokenUsage
@@ -738,7 +751,7 @@ func (c *GenericClient) buildClaudeCodeMessage(run *claudeCodeRun, seg *claudeCo
 		// Notice is UI-only, persisted with the transcript, and never sent to a
 		// model. It gives the web/TUI a tool-activity row without creating
 		// executable tool calls.
-		msg.Notice = "Claude Code tools:\n" + strings.Join(seg.toolNotices, "\n")
+		msg.Notice = ClaudeToolNoticeHeader + "\n" + strings.Join(seg.toolNotices, "\n")
 	}
 	return msg
 }
@@ -836,6 +849,10 @@ func addInt64Ptr(x, y *int64) *int64 {
 	return &total
 }
 
+// ClaudeToolNoticeHeader opens a Claude Code tool-activity notice. The TUI uses
+// it; the web mirrors the literal (pinned by TestClaudeToolNoticeHeaderMatchesWeb).
+const ClaudeToolNoticeHeader = "Claude Code tools:"
+
 // appendClaudeToolNotice bounds the display-only activity row. A long agent run
 // can emit hundreds of tool events; the transcript should stay readable.
 func appendClaudeToolNotice(list []string, line string) []string {
@@ -872,12 +889,18 @@ func claudeToolInputSummary(input map[string]any) string {
 	if len(input) == 0 {
 		return ""
 	}
-	keys := []string{"command", "file_path", "path", "pattern", "query", "url", "description"}
+	// description leads: it is the human label, and the command follows it.
+	keys := []string{"description", "command", "file_path", "path", "pattern", "query", "url"}
 	var parts []string
 	for _, key := range keys {
 		value, ok := input[key].(string)
-		if !ok || strings.TrimSpace(value) == "" {
+		value = strings.TrimSpace(value)
+		if !ok || value == "" {
 			continue
+		}
+		// A multi-line command (a heredoc) shows only its first line.
+		if i := strings.IndexByte(value, '\n'); i >= 0 {
+			value = strings.TrimSpace(value[:i]) + " …"
 		}
 		parts = append(parts, fmt.Sprintf("%s=%q", key, truncateCC(value, 120)))
 	}

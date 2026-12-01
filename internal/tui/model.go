@@ -12055,7 +12055,16 @@ func appendNoticeText(text, notice string) string {
 	if text != "" {
 		text += "\n\n"
 	}
-	return text + "⚠ " + notice
+	return text + noticePrefix(notice) + notice
+}
+
+// noticePrefix is the mark before a transcript notice. Claude Code tool rows
+// are routine activity, so they get no warning mark.
+func noticePrefix(notice string) string {
+	if strings.HasPrefix(notice, agent.ClaudeToolNoticeHeader) {
+		return ""
+	}
+	return "⚠ "
 }
 
 func (m *model) handleCompactCmd(args []string) {
@@ -15517,7 +15526,7 @@ func (m *model) appendAgentMessage(am agent.Message) {
 				noticeStyle := thinkingHeaderStyle
 				m.messages = append(m.messages, message{
 					role:      roleAssistant,
-					text:      noticeStyle.Render("\u26a0 ") + am.Notice,
+					text:      noticeStyle.Render(noticePrefix(am.Notice)) + am.Notice,
 					transient: true,
 				})
 			}
