@@ -42,7 +42,7 @@ assignments, a loopback URL in a later fragment cannot see the assignment its
 `"$p"` depends on.
 
 Loopback here is `127.0.0.0/8`, `::1` and the exact name `localhost`
-(`isLoopbackHost`, `permissions.go:1313`, via `net.IP.IsLoopback`; reached
+(`isLoopbackHost`, `permissions.go:1313`, via `netip.Addr.IsLoopback`; reached
 through `isLocalhostDomain`, `permissions.go:6276`). The allow path is
 narrower than the guard's: `app.localhost`, `localhost.`, `0.0.0.0` and the
 inet_aton shorthands are **not** loopback here and fall to the normal rules,
@@ -171,5 +171,8 @@ For the full sandbox-mode treatment of this guard, see
   permissive, for the **guard** only: it also reads `0.0.0.0`, `::`, the
   inet_aton zero forms, `localhost.` and any `*.localhost` name as loopback.
   That breadth must not be reused for the auto-allow proof.
-- The auto-allow is a static allow. It does not bypass a hard block, a user ban,
-  a tool-level `deny`, or locked mode.
+- The auto-allow is a static allow. A hard block and a `/ban` prefix deny still
+  win, and locked mode denies bash outright. It is **not** overridden by a
+  tool-level `bash: deny`: that rule is only the fall-through, so every
+  auto-allow (this one, and the read-only allowlists for `ls`/`echo`) returns
+  before it. That is systemic, not loopback-specific.

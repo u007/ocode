@@ -2,6 +2,7 @@
 
 ## 2026-12-02
 
+* **Update**: Corrected two claims: isLoopbackHost uses netip.Addr.IsLoopback, not net.IP.IsLoopback; and the auto-allow is NOT overridden by a tool-level bash:deny, which is only the fall-through rule (every auto-allow, loopback included, returns before it) — a hard block, a /ban prefix deny and locked mode do still win. 26 anchors re-verified. ([concepts/loopback-auto-allow.md](/concepts/loopback-auto-allow.md))
 * **Update**: Corrected: the allow path covers 127.0.0.0/8, ::1 and the exact name localhost only (app.localhost, localhost., 0.0.0.0 and inet_aton forms fall to the normal rules, while the self-escalation guard reads them as loopback); added the unprovable-target and percent/glob Ask cases and the harmful-ask-runs-first rule; dropped the hard guard count from the title. 26 anchors re-derived by symbol. ([concepts/loopback-auto-allow.md](/concepts/loopback-auto-allow.md))
 * **Creation**: Loopback network commands are auto-allowed: the static allow in decideSingleCommand, the shared exemption in the exfiltration, interpreter-effect and outbound-guard layers, and the two static guards that still ask (permission/config routes, redirecting env assignment beside a network client). All 25 anchors re-derived by symbol. ([concepts/loopback-auto-allow.md](/concepts/loopback-auto-allow.md))
 
