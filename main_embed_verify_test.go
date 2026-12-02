@@ -42,9 +42,16 @@ func TestBundledModelConfigsResolve(t *testing.T) {
 // //go:embed all:skills, not only present in the source tree.
 func TestBundledSkillsEmbedded(t *testing.T) {
 	fsys := bundledSkillsFS()
-	for _, name := range []string{"changes", "standup", "mock-demo-foundation-review"} {
+	for _, name := range []string{"changes", "standup", "mock-demo-foundation-review", "security-review"} {
 		if _, err := fs.Stat(fsys, "skills/"+name+"/SKILL.md"); err != nil {
 			t.Fatalf("bundled skill %q missing from embedded FS: %v", name, err)
+		}
+	}
+	// security-review's SKILL.md is only a workflow; the method and rubric it
+	// points at must ship with it.
+	for _, ref := range []string{"method.md", "rubric.md"} {
+		if _, err := fs.Stat(fsys, "skills/security-review/references/"+ref); err != nil {
+			t.Fatalf("security-review reference %q missing from embedded FS: %v", ref, err)
 		}
 	}
 }
