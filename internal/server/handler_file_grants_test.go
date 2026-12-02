@@ -387,6 +387,46 @@ func TestFileGrant_GrantedDirIsTreeRoot(t *testing.T) {
 	}
 }
 
+// A grant nested in a broader saved project that is spelled through a symlink
+// (a saved "/tmp" over a grant under /private/tmp) must anchor its own tree.
+// Anchored to the project, node paths came back as "../private/tmp/…" and the
+// editor, preview and reveal all refused them as outside the project root.
+func TestFileGrant_TreeAnchorsToGrantNestedInSymlinkedProject(t *testing.T) {
+	h, _ := newFilesHandler(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := filepath.Join(base, "real", "sub")
+	if err := os.MkdirAll(granted, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(granted, "a.png"), []byte("PNG"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "real"), link); err != nil {
+		t.Fatal(err)
+	}
+	h.projects = newTestProjectStore(t, link)
+	root := grantPath(t, h, granted)
+
+	rec := httptest.NewRecorder()
+	h.HandleFileTree(rec, httptest.NewRequest("GET", "/api/files/tree?path="+url.QueryEscape(root)+"&depth=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tree: status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"path":"a.png"`) || strings.Contains(body, "..") {
+		t.Fatalf("tree body = %s, want a.png anchored to the grant", body)
+	}
+
+	rec = httptest.NewRecorder()
+	h.HandleFileRaw(rec, httptest.NewRequest("GET", "/api/files/raw?path=a.png&project_root="+url.QueryEscape(root), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("raw: status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 // The PREVIEW surfaces (pdf/docx/pptx/excel/image/mermaid) read their bytes
 // through /api/files/raw, NOT /api/files/content. A grant must cover that path
 // too, or "the editor can open it" would be true while the preview stayed

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- none
+- **Files tree anchors to a grant nested in a broader saved root.** When a saved project (e.g. `/tmp`) contains an editor grant spelled through a symlink (`/private/tmp/…`), the tree now anchors to the grant, so node paths no longer come back as `../private/tmp/…` and opens, previews and Open in Finder stop failing with `path is outside the project root`. Requests spelled through the project's own symlink form stay anchored to the project. Files: `internal/server/handler_files.go` (`fileTreeRootForEditor`), `internal/server/handler_file_grants_test.go` (`TestFileGrant_TreeAnchorsToGrantNestedInSymlinkedProject`), `docs/concepts/file-editor-grants.md`. Not re-verified live in this commit.
 
 ## Version 0.9.50
 

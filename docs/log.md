@@ -2,6 +2,7 @@
 
 ## 2026-12-02
 
+* **Update**: Tree anchor: the Files tree is anchored to a nested editor grant instead of a broader saved root, fixing outside-project-root refusals on opens; re-derived handler_files.go and other stale code anchors on the page. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
 * **Update**: Side-query design section 3.1: the claude-code exception now lists the args the fork actually passes (--no-session-persistence, --tools Read,Glob,Grep, --permission-prompts none) instead of only --resume and --fork-session ([superpowers/specs/2026-10-07-web-btw-side-query-design.md](/superpowers/specs/2026-10-07-web-btw-side-query-design.md))
 * **Update**: Side queries: plan mode alone wrote a plan file, so asides now also pass a Read,Glob,Grep tool allowlist and --permission-prompts none, with the cost trade-off; the fork id is not kept in memory; moved claude_code_client.go anchors re-derived ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))
 * **Update**: Side queries: the claude-code fork (--fork-session) is also not kept on disk, via --no-session-persistence; re-derived the claude_code_client.go anchors in the doc after the line shifts. ([concepts/claude-code-main-model.md](/concepts/claude-code-main-model.md))

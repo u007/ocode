@@ -806,9 +806,7 @@ func (h *Handler) HandleFileSearch(w http.ResponseWriter, r *http.Request) {
 // secret-job surface keeps the project/extra-path boundary and never reaches
 // a grant.
 func (h *Handler) fileTreeRootForEditor(root string) (string, bool) {
-	if dir, ok := h.fileTreeRootFor(root); ok {
-		return dir, true
-	}
+	dir, ok := h.fileTreeRootFor(root)
 	// A grant is an exact directory: the requested root must BE the granted
 	// directory (or live inside it).
 	best := ""
@@ -823,10 +821,14 @@ func (h *Handler) fileTreeRootForEditor(root string) (string, bool) {
 			best = grant
 		}
 	}
-	if best == "" {
-		return "", false
+	// A grant nested in a broader project/extra root is the root the Files tab
+	// is browsing, so it must be the anchor: node paths anchored to the broader
+	// root (e.g. a saved "/tmp" over a grant under /private/tmp) come back as
+	// "../private/tmp/…", which every read then refuses.
+	if best != "" && (!ok || (containedLexical(root, best) && containedIn(best, dir))) {
+		return best, true
 	}
-	return best, true
+	return dir, ok
 }
 
 // fileTreeRootFor reports whether root may be browsed by HandleFileTree —

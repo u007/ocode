@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: File Editor Grants — Editor-Only Out-of-Project Access
-description: The editor/preview opens files outside the active project through per-request, in-memory grants separated from the agent's file scope; records the LFI-shaped hole the scope split fixed and the three grant entry points, including the ⌘P picker's lexically decided "Outside this project" row.
+description: The editor/preview opens files outside the active project through per-request, in-memory grants separated from the agent's file scope; records the LFI-shaped hole the scope split fixed, the three grant entry points (including the ⌘P picker's lexically decided "Outside this project" row), and the tree-anchor rule that the Files tree is anchored to a nested grant rather than a broader saved root.
 resource: internal/server/handler_file_grants.go, internal/server/handler_files.go, internal/server/handler_open.go, web/src/lib/outOfProjectFiles.ts
 tags:
   - security
@@ -10,7 +10,7 @@ tags:
   - editor
   - agent-scope
   - grants
-timestamp: 2026-11-27T16:04:13Z
+timestamp: 2026-12-02T15:39:23Z
 ---
 # File Editor Grants — Editor-Only Out-of-Project Access
 
@@ -27,7 +27,7 @@ different thing from every other allowlist this server keeps.
 | `cfg.Ocode.ExtraAllowedPaths` | the file surfaces **and the agent's tool scope** | global config, persistent |
 | **editor grants** (`fileGrantStore`) | the file editor/preview surfaces **only** | in-memory, per server process |
 
-`handler.go:342` carries the field; `handler_file_grants.go:44` defines the
+`handler.go:379` carries the field; `handler_file_grants.go:44` defines the
 store; `handler_file_grants.go:151` lazily creates it.
 
 ### Why grants are NOT `extra_allowed_paths`
@@ -74,11 +74,11 @@ response returns), `HandleRevokeFilePath` (`:215`), `HandleListFileGrants` (`:23
 ### Access probe (`GET /api/files/access`)
 
 `GET /api/files/access?path=…&project_root=…&host=…` (route at `server.go:500`;
-`Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1333`)
+`Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1368`)
 answers one question: would the editor serve this path? It is **containment
 only**. A local path runs the same resolver as the raw endpoint
-(`resolveEditorFilePath`, `handler_files.go:992`), so it honors the same grants. A
-remote path (`host=`) runs `remoteRawContainment` (`handler_remote_files.go:523`),
+(`resolveEditorFilePath`, `handler_files.go:1027`), so it honors the same grants. A
+remote path (`host=`) runs `remoteRawContainment` (`handler_remote_files.go:741`),
 the helper `remoteFileRaw` also uses. The response is `200 {"ok":true}`, or `400`
 with the resolver's message. The probe never stats, reads or type-checks the file.
 
@@ -91,23 +91,23 @@ returns true only for an outside-root refusal.
 
 ## One resolver, two scopes
 
-`resolveProjectFilePath` (`handler_files.go:981`) delegates to
-`resolveProjectFilePathScoped` (`:996`) with a `filePathScope`
-(`handler_files.go:943`):
+`resolveProjectFilePath` (`handler_files.go:1016`) delegates to
+`resolveProjectFilePathScoped` (`:1031`) with a `filePathScope`
+(`handler_files.go:978`):
 
 - **`scopeProjectRoots`** — the SQLite browser. `resolveDBPath`
   (`handler_db.go:91`) keeps its OWN unconditional `pathWithinAllowedRoots`
   (`handler_db.go:50`) check and must **not** accept grants: the DB surface gains
   write capability later, so its blast radius is different.
-- **`scopeEditorRoots`** — `resolveEditorFilePath` (`handler_files.go:992`), used
-  by `HandleFileContent` (`:1150`), `HandleFileRaw` (`:1266`),
-  `HandleSaveFileContent` (via `writeScopeRoot`, `:1095`) and
-  `HandleMediaToken` (`:1500`). `resolveOpenPath` shares the rules
+- **`scopeEditorRoots`** — `resolveEditorFilePath` (`handler_files.go:1027`), used
+  by `HandleFileContent` (`:1185`), `HandleFileRaw` (`:1301`),
+  `HandleSaveFileContent` (via `writeScopeRoot`, `:1130`) and
+  `HandleMediaToken` (`:1535`). `resolveOpenPath` shares the rules
   (`handler_open.go:96`, `:121`).
 
-`grantedRootFor` (`:1050`) is the only way a request may name a directory outside
-every project root. `fileAccessRoots` (`:1069`) = project roots + extra allowed
-paths + grants; `pathWithinAnyFileRoot` (`:1138`) checks resolved **or** lexical
+`grantedRootFor` (`:1085`) is the only way a request may name a directory outside
+every project root. `fileAccessRoots` (`:1104`) = project roots + extra allowed
+paths + grants; `pathWithinAnyFileRoot` (`:1173`) checks resolved **or** lexical
 containment (the Files tab browses symlinked folders).
 
 `HandleFileRaw` used to carry an **inline duplicate** of the containment logic;
@@ -120,7 +120,7 @@ verbatim with **no containment check at all** on `GET /api/files/content` and
 `GET /api/files/raw` — a file outside every root read back 200. The web always
 sent a `project_root`, so the UI never hit it, but the endpoint was reachable.
 `scopeEditorRoots` now confines that case
-(`handler_files.go:1041` → `pathWithinAnyFileRoot`). Do not restore the old
+(`handler_files.go:1076` → `pathWithinAnyFileRoot`). Do not restore the old
 early return.
 
 ## Read vs write asymmetry
@@ -136,10 +136,48 @@ every scope (`containsDotDot`, checked before `Join`/`Clean`, because
 
 ## Tree and search, but not the secret surface
 
-`fileTreeRootForEditor` (`handler_files.go:782`) = `fileTreeRootFor` + grants, used
-by `HandleFileTree` and `parseSearchParams`. `resolveSecretPath` deliberately
-keeps plain `fileTreeRootFor`: encrypting/decrypting a directory is a far
-stronger action than browsing it.
+`fileTreeRootForEditor` (`handler_files.go:808`) is the anchor for the tree and
+search. It starts from `fileTreeRootFor` (the project and extra roots), adds the
+grants, and can return a grant in place of the project root (rule below). It is
+used by `HandleFileTree` and `parseSearchParams` (`handler_files.go:450`).
+`resolveSecretPath` deliberately keeps plain `fileTreeRootFor`: encrypting or
+decrypting a directory is a far stronger action than browsing it.
+
+## Tree anchor: the browsed root, not a broader saved root
+
+`HandleFileTree` anchors every node's `path` to the root it returns. The tree
+request carries only `?path=`, and the web joins each node's `path` onto its
+active root (`treePathForRequest`, `web/src/components/Files/FileTree.tsx`). So
+the anchor must be the root the Files tab is browsing. A broader anchor makes
+node paths relative to the wrong root: they start with `..`, and every read
+refuses them (`containsDotDot` in `resolveProjectFilePathScoped`;
+`resolveOpenPath` after a lexical clean, when the joined path lies outside the
+root).
+
+The field case: an editor grant `/private/tmp/…/look` and a saved project `/tmp`
+(a symlink to `/private/tmp` on macOS). `fileTreeRootFor` matched the saved root
+first, by resolved containment, so the grant was never consulted. Nodes were
+anchored to `/tmp` while the walk base was `/private/tmp/…`, so `filepath.Rel`
+produced `../private/tmp/…`. Opening or previewing a file, and Open in Finder,
+then failed with `path is outside the project root`. The desktop log showed
+`[open] rejected path "…/look/../private/tmp/…/phone_06_land_a.png"`.
+
+The rule: `fileTreeRootForEditor` returns the most specific containing grant when
+there is no project or extra-root match, or when the grant lexically contains
+the requested root and sits inside the matched root
+(`containedLexical(root, best) && containedIn(best, dir)`, `handler_files.go:828`).
+The lexical condition keeps a request spelled through the project's own symlink
+form (`/tmp/sub`) anchored to the project. The rule is about anchor identity,
+not symlinks: a broader anchor gives wrong relative paths even without one. File
+search uses the same function.
+
+Known limit: a grant that resolves to exactly the same directory as a saved root
+spelled through a symlink is still anchored by whichever form the request used.
+No report of this yet.
+
+Pinned by `TestFileGrant_TreeAnchorsToGrantNestedInSymlinkedProject`
+(`internal/server/handler_file_grants_test.go:394`), which failed with
+`"path":"../real/sub/a.png"` under the old rule.
 
 ## Web contract
 
@@ -262,9 +300,10 @@ Prose auto-linkification is a separate path from an authored `[x](~/...)` href:
 
 ## Verification
 
-`internal/server/handler_file_grants_test.go` (10 cases: read/save outside,
-sibling file, containment after revoke, traversal, save cannot escape, list,
-tree root, absolute-path-without-root scoping, agent-scope separation),
+`internal/server/handler_file_grants_test.go` (the `TestFileGrant_*` cases:
+read/save outside, sibling file, containment after revoke, traversal, save
+cannot escape, list, tree root, the symlinked tree anchor above,
+absolute-path-without-root scoping, agent-scope separation),
 `web/src/lib/outOfProjectFiles.test.ts`,
 `web/src/hooks/useEditorTabs.outsideProject.test.ts`,
 `web/src/components/Files/OpenPathDialog.test.tsx`. Live-verified against a
