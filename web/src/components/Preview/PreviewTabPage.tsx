@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { FileCode, RefreshCw } from "lucide-react";
 import FilePicker from "../Files/FilePicker";
 import PreviewSurface from "./PreviewSurface";
 import { PreviewWidthMenu } from "./PreviewWidthMenu";
@@ -15,6 +15,7 @@ interface SelectedFile {
   projectRoot?: string;
   projectHost?: string;
   page?: number;
+  line?: number;
 }
 
 // Every PreviewKind, typed so adding a kind to the union fails to compile until
@@ -46,6 +47,7 @@ function PreviewTabPage({
   request,
   nonce,
   onConsumeActivation,
+  onOpenInEditor,
 }: {
   projectRoot?: string;
   projectHost?: string;
@@ -59,6 +61,9 @@ function PreviewTabPage({
   nonce?: number;
   /** Acknowledge the activation so a remount does not replay it. */
   onConsumeActivation?: () => void;
+  /** Open the selected file in the project editor (Files tab). Supplied by
+   *  App for the "Open in editor" button. */
+  onOpenInEditor?: (path: string, projectRoot?: string, line?: number) => void;
 }) {
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [selected, setSelected] = useState<SelectedFile | null>(null);
@@ -110,6 +115,7 @@ function PreviewTabPage({
       projectRoot: request.projectRoot ?? projectRoot,
       projectHost: request.projectHost ?? projectHost,
       page: request.page,
+      line: request.line,
     });
     onConsumeActivation?.();
     // Only the nonce is a trigger; request/projectRoot/host are read when it fires.
@@ -153,6 +159,19 @@ function PreviewTabPage({
               No extra wrapper: the control owns its own chrome, so it looks the
               same here as in the sidebar preview header. */}
           {selected?.kind === "markdown" && <PreviewWidthMenu />}
+          {selected && onOpenInEditor && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenInEditor(selected.path, selected.projectRoot ?? projectRoot, selected.line)
+              }
+              title="Open in editor"
+              aria-label="Open in editor"
+              className="shrink-0 rounded border border-border bg-background p-1.5 hover:bg-muted transition-colors flex items-center justify-center"
+            >
+              <FileCode className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
         <FilePicker
           open={filePickerOpen}

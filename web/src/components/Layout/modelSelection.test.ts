@@ -111,6 +111,7 @@ describe("claudeCodeAdvisorModelInfos", () => {
       "claude-haiku-4-5",
       "claude-haiku-5-5",
       "claude-fable-5",
+      "claude-fable-5.2",
     ]) {
       expect(CLAUDE_CODE_ADVISOR_MODELS).toContain(alias);
     }

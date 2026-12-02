@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BrowserPanel } from "../Browser/BrowserPanel";
 import type { StateKey } from "../../lib/browserStore";
 import {
@@ -31,8 +31,10 @@ import {
 } from "../../lib/previewLiveMutations";
 import { setViewerDoc, ViewerReportContext } from "../../lib/viewerContext";
 import { useViewerSync } from "../../hooks/useViewerSync";
+import UmlPanel from "../UML/UmlPanel";
+import { OPEN_UML_EVENT, type OpenUmlDetail } from "../../lib/umlOpen";
 
-type Surface = "browser" | "preview" | "artifact";
+type Surface = "browser" | "preview" | "artifact" | "uml";
 
 /** The spike's artifact wrapper URL comes from the host page query string. */
 function artifactUrlFromLocation(): string {
@@ -169,6 +171,28 @@ export default function PreviewHost({
       ? initial.surface
       : "browser",
   );
+  // Side-by-side UML: focus target (class/method) for the embedded panel.
+  const [umlFocus, setUmlFocus] = useState<{
+    id?: string;
+    file?: string;
+    line?: number;
+    nonce: number;
+  } | undefined>(undefined);
+  const umlNonceRef = useRef(0);
+  const openUml = useCallback((detail: Omit<OpenUmlDetail, "nonce">) => {
+    umlNonceRef.current += 1;
+    setUmlFocus({ id: detail.id, file: detail.file, line: detail.line, nonce: umlNonceRef.current });
+    setSurface("uml");
+  }, []);
+  useEffect(() => {
+    const onUml = (e: Event) => {
+      const detail = (e as CustomEvent<OpenUmlDetail>).detail;
+      if (!detail) return;
+      openUml(detail);
+    };
+    window.addEventListener(OPEN_UML_EVENT, onUml as EventListener);
+    return () => window.removeEventListener(OPEN_UML_EVENT, onUml as EventListener);
+  }, [openUml]);
   // Spike proof surface: the kakiit wrapper URL is supplied by the host page.
   // Only absolute http(s) URLs are accepted; no token is synthesized here.
   const [artifactUrl] = useState(() => artifactUrlFromLocation());
@@ -355,6 +379,9 @@ export default function PreviewHost({
     // back would drop it. Leave the stored state untouched instead.
     if ((doc && !docBelongsHere) || (unsupported && !unsupportedBelongsHere))
       return;
+    // The UML surface is transient (not a persisted preview kind); keep the
+    // last stored preview untouched while it is active.
+    if (surface === "uml") return;
     saveSidebarPreviewState(stateKey, {
       surface,
       path: docBelongsHere ? doc.path : undefined,
@@ -503,6 +530,14 @@ export default function PreviewHost({
       doc?.projectHost ?? projectHost,
     );
 
+  // Root-relative path of the previewed doc, or null when it is not under the
+  // project root (the UML index keys symbols by root-relative file).
+  const docRoot = doc?.projectRoot ?? projectRoot;
+  const docRel =
+    doc && docRoot && doc.path.startsWith(docRoot)
+      ? doc.path.slice(docRoot.length).replace(/^\/+/, "")
+      : null;
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div
@@ -537,9 +572,34 @@ export default function PreviewHost({
         >
           Artifact
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={surface === "uml"}
+          onClick={() => setSurface("uml")}
+          className={`rounded px-2 py-0.5 text-xs ${surface === "uml" ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+        >
+          UML
+        </button>
       </div>
 
-      {surface === "artifact" ? (
+      {surface === "uml" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {projectRoot && sessionId ? (
+            <UmlPanel
+              host={projectHost}
+              projectRoot={projectRoot}
+              sessionId={sessionId}
+              embedded
+              initialFocus={umlFocus}
+            />
+          ) : (
+            <div className="p-3 text-xs text-muted-foreground">
+              Open a session to use the UML view.
+            </div>
+          )}
+        </div>
+      ) : surface === "artifact" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           {artifactUrl ? (
             <iframe
@@ -620,6 +680,16 @@ export default function PreviewHost({
                 title="Open with the OS default app (native PowerPoint/Keynote/Word playback)"
               >
                 Open in app
+              </button>
+            )}
+            {docRel && (
+              <button
+                type="button"
+                onClick={() => openUml({ file: docRel })}
+                className="shrink-0 rounded px-1.5 py-0.5 hover:bg-muted"
+                title="Show this file's class in the UML diagram"
+              >
+                UML
               </button>
             )}
             <button

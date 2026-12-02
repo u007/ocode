@@ -91,6 +91,90 @@ describe("buildProjectSidebarOrder", () => {
   });
 });
 
+// ── Project list keyword filter ────────────────────────────────────────────
+
+describe("project list keyword filter", () => {
+  beforeEach(() => {
+    stateFake.projects = [
+      project("/repos/alpha", "g1"),
+      project("/repos/beta", "g1"),
+      project("/repos/gamma", "g2"),
+    ];
+    stateFake.groups = [
+      { name: "g1", order: 1, collapsed: false },
+      { name: "g2", order: 2, collapsed: false },
+    ];
+    stateFake.activeProject = null;
+    stateFake.tabsByProject = {};
+    stateFake.activeTabByProject = {};
+    Object.keys(chatSessionsFake).forEach((k) => delete chatSessionsFake[k]);
+    terminalStateFake.byProject = {};
+  });
+
+  const renderSidebar = () =>
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+  it("lists every project when the filter is empty", () => {
+    renderSidebar();
+    for (const p of stateFake.projects) {
+      expect(screen.getByText(p.name)).toBeDefined();
+    }
+    // Group headers also render.
+    expect(screen.getByText("g1")).toBeDefined();
+    expect(screen.getByText("g2")).toBeDefined();
+  });
+
+  it("filters by project name (case-insensitive)", () => {
+    renderSidebar();
+    const input = screen.getByPlaceholderText("Filter projects…");
+    fireEvent.change(input, { target: { value: "ALPHA" } });
+    expect(screen.getByText("repos/alpha")).toBeDefined();
+    expect(screen.queryByText("repos/beta")).toBeNull();
+    expect(screen.queryByText("repos/gamma")).toBeNull();
+  });
+
+  it("filters by project path", () => {
+    renderSidebar();
+    const input = screen.getByPlaceholderText("Filter projects…");
+    fireEvent.change(input, { target: { value: "/repos/beta" } });
+    expect(screen.getByText("repos/beta")).toBeDefined();
+    expect(screen.queryByText("repos/alpha")).toBeNull();
+    expect(screen.queryByText("repos/gamma")).toBeNull();
+  });
+
+  it("filters by group name", () => {
+    renderSidebar();
+    const input = screen.getByPlaceholderText("Filter projects…");
+    fireEvent.change(input, { target: { value: "g2" } });
+    expect(screen.getByText("repos/gamma")).toBeDefined();
+    expect(screen.queryByText("repos/alpha")).toBeNull();
+    expect(screen.queryByText("repos/beta")).toBeNull();
+    // Only the matching group's header renders.
+    expect(screen.getByText("g2")).toBeDefined();
+    expect(screen.queryByText("g1")).toBeNull();
+  });
+
+  it("shows No matching projects when nothing matches", () => {
+    renderSidebar();
+    const input = screen.getByPlaceholderText("Filter projects…");
+    fireEvent.change(input, { target: { value: "zzz-nope" } });
+    expect(screen.getByText("No matching projects")).toBeDefined();
+    expect(screen.queryByText("repos/alpha")).toBeNull();
+    expect(screen.queryByText("g1")).toBeNull();
+    expect(screen.queryByText("g2")).toBeNull();
+  });
+
+  it("clearing the filter restores the full list", () => {
+    renderSidebar();
+    const input = screen.getByPlaceholderText("Filter projects…");
+    fireEvent.change(input, { target: { value: "alpha" } });
+    expect(screen.queryByText("repos/beta")).toBeNull();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.getByText("repos/beta")).toBeDefined();
+    expect(screen.getByText("g1")).toBeDefined();
+  });
+});
+
 // ── Collapsed rail component tests ─────────────────────────────────────────
 // Fixtures simulate the backend's global-order array (interleaved across
 // groups) so the regression is observable end-to-end in the DOM.
@@ -755,14 +839,15 @@ describe("ProjectSidebar remote right-click edit", () => {
 
   it("typing a new name in the inline editor and pressing Enter calls renameProject with host scope", async () => {
     actionsFake.renameProject.mockResolvedValue(undefined);
-    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    const { container } = render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
     // Open context menu on the SSH row and click Rename.
     const nameNode = document.querySelector(".group.relative .truncate.font-medium");
     expect(nameNode?.textContent).toBe("devbox:/home/user/app");
     fireEvent.contextMenu(nameNode!);
     fireEvent.click(screen.getByText("Rename"));
-    // Type a new name and press Enter.
-    const input = screen.getByRole("textbox") as HTMLInputElement;
+    // Type a new name and press Enter. Scope to the inline editor input so the
+    // new project-filter input in the header is not picked up.
+    const input = container.querySelector('[data-testid="project-label"] input') as HTMLInputElement;
     expect(input.value).toBe("devbox:/home/user/app");
     fireEvent.change(input, { target: { value: "renamed-ssh" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
@@ -776,11 +861,11 @@ describe("ProjectSidebar remote right-click edit", () => {
 
   it("rename error from the store is displayed inline", async () => {
     actionsFake.renameProject.mockRejectedValueOnce(new Error("server rejected rename"));
-    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    const { container } = render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
     const nameNode = document.querySelector(".group.relative .truncate.font-medium")!;
     fireEvent.contextMenu(nameNode);
     fireEvent.click(screen.getByText("Rename"));
-    const input = screen.getByRole("textbox") as HTMLInputElement;
+    const input = container.querySelector('[data-testid="project-label"] input') as HTMLInputElement;
     fireEvent.change(input, { target: { value: "renamed-ssh" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(screen.getByText("server rejected rename")).toBeDefined());
@@ -800,8 +885,9 @@ describe("ProjectSidebar remote right-click edit", () => {
     expect(nameNode?.textContent).toBe("devbox:/home/user/app");
     fireEvent.contextMenu(nameNode!);
     fireEvent.click(screen.getByText("Rename"));
-    // Inline editor appears for the first (SSH) row only.
-    const inputs = container.querySelectorAll("input");
+    // Inline editor appears for the first (SSH) row only. Scope to the project
+    // label so the header's project-filter input is not counted.
+    const inputs = container.querySelectorAll('[data-testid="project-label"] input');
     expect(inputs.length).toBe(1);
     expect((inputs[0] as HTMLInputElement).value).toBe("devbox:/home/user/app");
   });
@@ -812,7 +898,7 @@ describe("ProjectSidebar remote right-click edit", () => {
     expect(nameNodes.length).toBe(2);
     fireEvent.contextMenu(nameNodes[1]);
     fireEvent.click(screen.getByText("Rename"));
-    const inputs = container.querySelectorAll("input");
+    const inputs = container.querySelectorAll('[data-testid="project-label"] input');
     expect(inputs.length).toBe(1);
     expect((inputs[0] as HTMLInputElement).value).toBe("wsl:Ubuntu:/home/user/app");
   });

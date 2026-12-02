@@ -140,3 +140,56 @@ describe("App file-link fallback", () => {
     expect(picker.initialQuery).toBe("Widget.tsx");
   });
 });
+
+describe("App file-link preview-first", () => {
+  // When the linked file resolves, openFileAndShow switches the session to its
+  // Preview sub-tab and dispatches `ocode:open-preview` (tagged source "chat",
+  // carrying the resolved `host` as projectHost) instead of jumping to the
+  // Files tab. The unresolved-file quick picker must not open.
+  it("dispatches an in-session preview instead of the Files tab when the file resolves", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => {
+        if (String(url).includes("/api/files/content")) {
+          return new Response(
+            JSON.stringify({ content: "hello", is_binary: false }),
+            { status: 200 },
+          );
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+
+    render(<MemoryRouter><App /></MemoryRouter>);
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_FILE_EVENT, {
+          detail: { path: "docs/spec.md", line: 3, projectRoot: "/proj" },
+        }),
+      );
+    });
+
+    const preview = dispatchSpy.mock.calls.find(
+      ([e]) => (e as CustomEvent).type === "ocode:open-preview",
+    );
+    expect(preview).toBeDefined();
+    const detail = ((preview as [CustomEvent])[0] as CustomEvent).detail;
+    expect(detail.path).toBe("docs/spec.md");
+    expect(detail.kind).toBe("markdown");
+    expect(detail.page).toBe(1);
+    expect(detail.projectRoot).toBe("/proj");
+    // `host` is resolved from the active project (absent in this unit test),
+    // so projectHost is undefined here — the wiring `dispatchOpenPreview(…,
+    // projectRoot, host, line, "chat")` is verified by the call site itself.
+    expect(detail.projectHost).toBeUndefined();
+    expect(detail.line).toBe(3);
+    expect(detail.source).toBe("chat");
+    // The file resolved, so the unresolved-file quick picker must not open.
+    expect(picker.open).toBe(false);
+
+    dispatchSpy.mockRestore();
+  });
+});

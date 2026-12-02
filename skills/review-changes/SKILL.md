@@ -17,6 +17,7 @@ Before spawning agents, the orchestrator (main agent) computes a **shared brief*
 - A caller map for modified symbols (who depends on them)
 - Any doc-rule digest the agents need (e.g., project's API conventions)
 - The assumed load, read from the README or deploy config: one person running a tool, or many users and processes at once. Scale and performance findings are judged against it, and the summary names it.
+- For every changed hunk: its `file:start-end` range and its `logic`/`non-logic` tag (when unsure, tag `logic`). Agents still re-read cited lines before reporting.
 
 This brief is seeded into all child agents so they have consistent context.
 
@@ -47,7 +48,8 @@ For typical small diffs, agents are partitioned by review dimension:
   - conventions: naming and API shape that differ from the surrounding code
 - **Performance**: resource use, algorithmic complexity, unnecessary allocations
 
-For very large diffs (>2000 lines), partition by file instead.
+Route agents by hunk tag: if a file's changed hunks are all tagged `non-logic`, send it only to the Lean/conventions agent — do not run Correctness, Security, or Performance on it.
+For very large diffs (>2000 lines), partition by file instead, grouping files by the caller map so no agent scans every file.
 
 ### 4. Classify Every Finding: Logic vs Non-Logic
 
@@ -83,6 +85,7 @@ Each agent can emit findings to the shared bus:
 
 **Rules:**
 - Emit only **cross-agent-value findings** (cross-cutting facts, claims on shared files, risks that change another agent's scope)
+- Every note must carry `file:line`, the quoted line, and the concrete case it proves
 - Keep own-report-only findings in the agent's final report
 - Treat received notes as **LEADS, not facts** — verify against actual code
 - Resolve incorrect leads with `<oc-resolve ref="N"/>`

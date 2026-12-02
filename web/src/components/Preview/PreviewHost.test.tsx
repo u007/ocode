@@ -633,4 +633,15 @@ describe("PreviewHost restored doc kind", () => {
     const surface = await screen.findByTestId("preview-surface");
     expect(surface.getAttribute("data-kind")).toBe("image");
   });
+
+  // Side-by-side UML: the UML tab renders the embedded panel with its symbol
+  // list collapsed by default (no search box until the toggle is used).
+  it("opens the side-by-side UML surface with the symbol list collapsed", async () => {
+    render(<PreviewHost stateKey="side:chat:uml" projectRoot="/proj" sessionId="s1" request={null} nonce={0} />);
+    fireEvent.click(screen.getByRole("tab", { name: "UML" }));
+    expect(await screen.findByLabelText("Toggle symbol list")).toBeTruthy();
+    expect(screen.queryByLabelText("Search symbols")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Toggle symbol list"));
+    expect(screen.getByLabelText("Search symbols")).toBeTruthy();
+  });
 });

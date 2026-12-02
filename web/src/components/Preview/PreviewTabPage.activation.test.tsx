@@ -1,7 +1,7 @@
 // Mobile preview activation: the side pane is hidden at the mobile breakpoint,
 // so App routes a preview activation into this full-width Preview sub-tab. The
 // page must show the requested file and acknowledge the one-shot activation.
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import PreviewTabPage from "./PreviewTabPage";
 import type { PreviewOpenRequest } from "../../lib/previewKind";
@@ -90,5 +90,27 @@ describe("PreviewTabPage activation", () => {
     render(<PreviewTabPage nonce={0} request={null} />);
     expect(screen.queryByTestId("preview-surface")).toBeNull();
     expect(screen.getByText(/select a file to preview or edit/i)).toBeTruthy();
+  });
+
+  it("opens the selected file in the editor when the edit button is clicked", async () => {
+    const onOpenInEditor = vi.fn();
+    render(
+      <PreviewTabPage
+        projectRoot="/proj"
+        nonce={1}
+        request={req({ page: 3, line: 42 })}
+        onOpenInEditor={onOpenInEditor}
+      />,
+    );
+    await screen.findByTestId("preview-surface");
+    const editBtn = screen.getByRole("button", { name: /open in editor/i });
+    fireEvent.click(editBtn);
+    expect(onOpenInEditor).toHaveBeenCalledWith("docs/spec.md", "/proj", 42);
+  });
+
+  it("hides the edit button when onOpenInEditor is not provided", async () => {
+    render(<PreviewTabPage nonce={1} request={req()} />);
+    await screen.findByTestId("preview-surface");
+    expect(screen.queryByRole("button", { name: /open in editor/i })).toBeNull();
   });
 });

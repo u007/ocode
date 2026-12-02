@@ -71,3 +71,23 @@ Sequencing (advisor + reviewer, 2026-11-18): the user approved Go+TS/JS+Python a
 - Full web suite: 566/570 files green; 4 failures are environmental and reproduce only in this worktree (3 Excel/printPreview files pass on isolated re-run; `HighlightedCode.test.tsx` fails consistently here but passes on pristine main — known-flaky in jsdom per user memory).
 - Live smoke (isolated `HOME=/tmp/uml-smoke-home`, `go run . serve --port 4096` + vite on 5173): UML sub-tab shows the index; search/filter/kinds/package all work; selecting a result focuses + pulses the node at 140% zoom; "Open in editor at line 640" scrolled Monaco to `handler.go` line 640 (see the FileEditor fix below); view state (view/zoom/pan/query/filters/selection) survives reload via localStorage; `PUT/GET /api/tabs` round-trips `sub_tab:"uml"` and a restored tab reopens on the UML sub-tab.
 - Found + fixed en route: `FileEditor`'s pending highlight raced the Monaco model load — `revealLineInCenter` on an empty model clamped to line 1, so opening any file at a line (chat file links included) landed at the top. `FileEditor.tsx` now polls until the model covers the target line (bounded ~2s).
+
+## Addendum (2026-12-02) — click focus, member visibility, side preview
+
+- **Click a node → focus the view.** A single click on a class/interface node now
+  reuses the `focusRequest` path (center + zoom ≈1.4 + pulse) instead of only
+  selecting. A drag that ends on a node does not focus (a 3 px `dragMoved` guard);
+  double-click still opens the source at `file:line`.
+- **Members carry `line` + `vis`; class diagram shows fields *and* methods.**
+  `umlinfo.Member` gains `line` (1-based) and `vis` (`public`|`private`, Go
+  exported/unexported, embedded types resolved). The class diagram composes a
+  struct's fields (from `members`) with its receiver-matched method symbols
+  (`buildMethodsByReceiver` / `membersForSymbol` in `UmlDiagram.tsx`), renders a
+  `+`/`−` visibility marker, and makes each row clickable → `ocode:open-file` at
+  the member's line. The inspector list mirrors the marker + click.
+- **UML in the chat side preview (side-by-side).** `PreviewHost` gains a third
+  surface tab `UML` rendering the existing `UmlPanel` with `embedded` (symbol list
+  collapsed by default, inspector hidden) and an `initialFocus` (symbol id, or
+  file+line resolved to the containing symbol). A `UML` button on a previewed file
+  opens it focused; `ocode:open-uml` (`lib/umlOpen.ts`) is the programmatic entry.
+  The transient `uml` surface is not persisted (the last preview is left intact).

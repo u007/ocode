@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Network, RefreshCw, Search, ExternalLink, AlertTriangle, Package, FileCode2, Braces } from "lucide-react";
+import { Loader2, Network, RefreshCw, Search, ExternalLink, AlertTriangle, Package, FileCode2, Braces, PanelLeft, PanelLeftClose } from "lucide-react";
 import { api } from "@/api/client";
 import type { UmlIndex, UmlSymbol } from "@/api/types";
 import UmlDiagram, { type UmlView } from "./UmlDiagram";
@@ -14,12 +14,17 @@ interface Props {
   /** Project root the session's tab belongs to (never the process cwd). */
   projectRoot: string;
   sessionId: string;
+  /** Side-preview entry: symbol list starts collapsed and the inspector is
+   *  hidden (narrow pane). Required so the main tab passes `false` explicitly. */
+  embedded: boolean;
+  /** Focus a class/method on open (side preview). Resolved to a symbol id. */
+  initialFocus?: { id?: string; file?: string; line?: number; nonce: number };
 }
 
 const LANGS = ["Go", "TS", "Python"] as const;
 const KINDS = ["struct", "interface", "func", "method"] as const;
 
-export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
+export default function UmlPanel({ host, projectRoot, sessionId, embedded, initialFocus }: Props) {
   const scope = umlViewStateKey(host, projectRoot, sessionId);
   const persisted = useMemo(() => loadUmlViewState(scope), [scope]);
 
@@ -37,6 +42,9 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
   const [kinds, setKinds] = useState<Set<string>>(new Set(persisted?.kinds ?? [...DEFAULT_KINDS]));
   const [pkg, setPkg] = useState(persisted?.pkg ?? "all");
   const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(embedded);
+  const [focusNotice, setFocusNotice] = useState<string | null>(null);
+  const appliedFocusNonce = useRef(0);
 
   const onViewChange = useCallback((z: number, p: { x: number; y: number }) => {
     setZoom(z);
@@ -105,11 +113,90 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
     if (focus) setFocusRequest((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 }));
   }, []);
 
+  // Resolve an embedded open request to a DRAWABLE symbol (struct/interface —
+  // the only kinds the class diagram renders), then focus it. A method maps to
+  // its receiver struct. A file-only request picks the lowest-line struct; a
+  // file+line picks an exact or narrowest-containing struct. An unresolvable
+  // request is marked applied (no retry loop) and surfaces a notice.
+  useEffect(() => {
+    const f = initialFocus;
+    if (!f || f.nonce === appliedFocusNonce.current) return;
+
+    const drawable = symbols.filter((s) => s.kind === "struct" || s.kind === "interface");
+    const byKey = new Map(drawable.map((s) => [`${s.pkg}\u0000${s.name}`, s]));
+    const toDrawable = (s: UmlSymbol | null | undefined): UmlSymbol | null => {
+      if (!s) return null;
+      if (s.kind === "struct" || s.kind === "interface") return s;
+      if (s.kind === "method" && s.receiver) return byKey.get(`${s.pkg}\u0000${s.receiver}`) ?? null;
+      return null;
+    };
+
+    let id = f.id ?? null;
+    if (id) {
+      id = toDrawable(symbols.find((s) => s.id === id))?.id ?? null;
+    } else if (f.file != null) {
+      const inFile = symbols.filter((s) => s.file === f.file);
+      if (f.line != null) {
+        const exact = inFile.find((s) => s.line === f.line);
+        const containing = inFile
+          .filter((s) => s.line <= f.line! && f.line! <= s.end_line)
+          .sort((a, b) => a.end_line - a.line - (b.end_line - b.line))[0];
+        id = toDrawable(exact ?? containing)?.id ?? null;
+      } else {
+        const lowest = drawable
+          .filter((s) => s.file === f.file)
+          .reduce<UmlSymbol | null>((best, s) => (!best || s.line < best.line ? s : best), null);
+        id = lowest?.id ?? null;
+      }
+    }
+
+    if (!id) {
+      // Index not ready yet (no symbols) → retry when symbols arrive. Once the
+      // index is loaded and nothing drawable matched, stop and say so.
+      if (symbols.length > 0) {
+        appliedFocusNonce.current = f.nonce;
+        setFocusNotice(f.file ? `no UML symbols in ${f.file}` : "no UML symbol for this request");
+      }
+      return;
+    }
+    appliedFocusNonce.current = f.nonce;
+    setFocusNotice(null);
+    setView("classes"); // class nodes must exist for the focus to resolve
+    // Widen filters only enough for the target to render; keep the user's saved
+    // choices. (The view switch above is the one saved setting we overwrite.)
+    const target = symbols.find((s) => s.id === id)!;
+    setLangs((prev) => (prev.has(target.lang) ? prev : new Set(prev).add(target.lang)));
+    setKinds((prev) => (prev.has(target.kind) ? prev : new Set(prev).add(target.kind)));
+    setPkg((prev) => (prev === "all" || prev === target.pkg ? prev : "all"));
+    if (
+      query &&
+      !matchesFilter(target, {
+        query,
+        langs: new Set([target.lang]),
+        kinds: new Set([target.kind]),
+        pkg: "all",
+      })
+    ) {
+      setQuery("");
+    }
+    setSelectedId(id);
+    setFocusRequest((prev) => ({ id: id!, nonce: (prev?.nonce ?? 0) + 1 }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFocus, symbols]);
+
   const absPath = useCallback((rel: string) => `${projectRoot.replace(/\/+$/, "")}/${rel}`, [projectRoot]);
 
   const openSource = useCallback(
     (s: UmlSymbol) => {
       const detail: OpenFileDetail = { path: absPath(s.file), line: s.line, projectRoot };
+      window.dispatchEvent(new CustomEvent(OPEN_FILE_EVENT, { detail }));
+    },
+    [absPath, projectRoot],
+  );
+
+  const openLine = useCallback(
+    (rel: string, line: number) => {
+      const detail: OpenFileDetail = { path: absPath(rel), line, projectRoot };
       window.dispatchEvent(new CustomEvent(OPEN_FILE_EVENT, { detail }));
     },
     [absPath, projectRoot],
@@ -154,9 +241,19 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
           <span className="flex items-center gap-1.5 text-[#ffa657]"><AlertTriangle size={12} />{error}</span>
         )}
         {index?.truncated && <span className="rounded border border-[#4a3b1a] bg-[#2a2214] px-1.5 py-0.5 text-[10px] text-[#e6c97a]">truncated at file cap</span>}
+        {focusNotice && <span className="text-[10px] text-[#e6c97a]">{focusNotice}</span>}
         <button
           type="button"
           className="ml-auto flex items-center gap-1 rounded border border-[#33405a] px-2 py-1 text-[11px] text-[#c8d3e0] hover:border-[#58a6ff]"
+          onClick={() => setSidebarCollapsed((v) => !v)}
+          title={sidebarCollapsed ? "Show symbol list" : "Hide symbol list"}
+          aria-label="Toggle symbol list"
+        >
+          {sidebarCollapsed ? <PanelLeft size={13} /> : <PanelLeftClose size={13} />}
+        </button>
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded border border-[#33405a] px-2 py-1 text-[11px] text-[#c8d3e0] hover:border-[#58a6ff]"
           onClick={() => setRetry((n) => n + 1)}
           title="Re-index (fingerprint decides whether a rebuild actually happens)"
         >
@@ -164,8 +261,9 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
         </button>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)_280px]">
+      <div className={`grid min-h-0 flex-1 ${sidebarCollapsed ? "grid-cols-[minmax(0,1fr)]" : embedded ? "grid-cols-[240px_minmax(0,1fr)]" : "grid-cols-[280px_minmax(0,1fr)_280px]"}`}>
         {/* left: search + list */}
+        {!sidebarCollapsed && (
         <div className="flex min-h-0 flex-col border-r border-[#26303f] bg-[#141a22]" onKeyDown={onListKeyDown}>
           <div className="border-b border-[#26303f] p-2">
             <div className="flex items-center gap-1.5 rounded border border-[#33405a] bg-[#1a2230] px-2 focus-within:border-[#58a6ff]">
@@ -252,6 +350,7 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
             )}
           </div>
         </div>
+        )}
 
         {/* center: diagram */}
         <div className="relative min-w-0 bg-[#0d1117]">
@@ -298,8 +397,9 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
               pan={pan}
               onViewChange={onViewChange}
               selectedId={selectedId}
-              onSelect={(id) => selectSymbol(id, false)}
+              onSelect={(id, focus) => selectSymbol(id, focus)}
               onOpenSource={openSource}
+              onOpenLine={openLine}
               focusRequest={focusRequest}
             />
           )}
@@ -309,6 +409,7 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
         </div>
 
         {/* right: inspector */}
+        {!embedded && (
         <div className="min-h-0 overflow-y-auto border-l border-[#26303f] bg-[#141a22] p-3 text-xs">
           {selected ? (
             <>
@@ -355,7 +456,17 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
                 <ul className="font-mono text-[10px] text-[#a9b8ca]">
                   {(selected.members ?? []).slice(0, 24).map((m, i) => (
                     <li key={i} className="border-b border-dashed border-[#1d2530] py-0.5">
-                      <span className={m.kind === "method" ? "text-[#7ee787]" : "text-[#ffa657]"}>{m.kind === "method" ? "fn" : "fld"}</span> {m.name}
+                      <button
+                        type="button"
+                        disabled={!m.line}
+                        onClick={() => m.line && openLine(selected.file, m.line)}
+                        className={`flex w-full items-center gap-1 text-left ${m.line ? "hover:text-[#58a6ff]" : "cursor-default"}`}
+                        title={m.line ? `Open ${selected.file}:${m.line}` : undefined}
+                      >
+                        <span className={m.kind === "method" ? "text-[#7ee787]" : "text-[#ffa657]"}>{m.vis === "private" ? "−" : "+"}</span>
+                        <span className="text-[#5b6a7f]">{m.kind === "method" ? "fn" : "fld"}</span>
+                        <span className="truncate">{m.name}</span>
+                      </button>
                     </li>
                   ))}
                   {(selected.members?.length ?? 0) > 24 && <li className="py-0.5 text-[#5b6a7f]">+{selected.members!.length - 24} more…</li>}
@@ -378,6 +489,7 @@ export default function UmlPanel({ host, projectRoot, sessionId }: Props) {
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );

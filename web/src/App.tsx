@@ -17,7 +17,7 @@ import PreviewTabPage from "./components/Preview/PreviewTabPage";
 import { usePreviewActivation } from "./components/Preview/usePreviewActivation";
 import { useViewerControl } from "./lib/viewerControl";
 import { rekeyViewerState } from "./lib/viewerContext";
-import { PREVIEW_CONTEXT_EVENT, type PreviewSelection } from "./lib/previewKind";
+import { dispatchOpenPreview, PREVIEW_CONTEXT_EVENT, type PreviewSelection } from "./lib/previewKind";
 import { useBrowserStore, browserActions, hostForProject, projectBrowseHost, type StateKey } from "./lib/browserStore";
 import { loadViewStateForProject, consumePendingJumpView, resolveViewOnProjectSwitch, saveViewStateForProject, type FocusedKind } from "./lib/viewPersistence";
 import { usePulseViewState } from "./lib/pulseViewState";
@@ -830,6 +830,21 @@ function HomeApp() {
         if (fallbackQuickOpen) openFilePicker(basename(path));
         return false;
       }
+      if (fallbackQuickOpen) {
+        // Chat / terminal / editor file link: open in-session preview first
+        // instead of jumping to the Files tab. The "Open in editor" button on
+        // the preview opens the Files editor. Only switch the active tab when
+        // it owns the linked file's project (a remote and a local project can
+        // share an absolute path).
+        const activeTab = tabs.find((t) => t.id === activeTabId);
+        if (activeTabId && activeTab?.projectPath === projectRoot) {
+          projectDispatch({ type: "SET_TAB_SUB_TAB", id: activeTabId, subTab: "preview" });
+        }
+        // Tag chat-link activations so the desktop sub-tab consumes them while
+        // the side pane keeps AI `preview_open` activations.
+        dispatchOpenPreview(path, 1, projectRoot, host, line, "chat");
+        return true;
+      }
       setActiveView("files");
       if ((query && query.trim()) || (line && line > 0)) {
         const detail = { path, query: query?.trim() ?? "", line, projectRoot };
@@ -853,7 +868,7 @@ function HomeApp() {
      }
       return true;
    },
-   [handleOpenFile, openFilePicker, projectState.projects, projectState.activeProject],
+   [handleOpenFile, openFilePicker, projectState.projects, projectState.activeProject, activeTabId, projectDispatch],
   );
 
   // FileTree open handler. On a phone the tree is an overlay drawer over the
@@ -923,6 +938,13 @@ function HomeApp() {
 
   // File links in chat (markdown + plain text) dispatch this event.
   // Also handles editor link clicks (which carry projectRoot).
+  //
+  // Open in-session preview FIRST: `openFileAndShow` is called with
+  // `fallbackQuickOpen=true`, which (when the file exists) switches the
+  // session to its Preview sub-tab and surfaces the file there instead of
+  // jumping to the Files tab. The "Open in editor" button then opens the file
+  // in the Files editor. When the file does not resolve, the existing
+  // unresolved-file fallback (quick file picker) still runs.
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as { path: string; line?: number; projectRoot?: string };
@@ -2436,6 +2458,7 @@ function HomeApp() {
                               sessionId={tab.id}
                               projectRoot={tab.projectPath}
                               host={resolveSessionHost(projectState, tab.id)}
+                              embedded={false}
                             />
                           </Suspense>
                         </div>
@@ -2445,11 +2468,15 @@ function HomeApp() {
                       const isActive = tab.projectPath === projectState.activeProject?.path && tab.id === activeTabId && tab.activeSubTab === "preview";
                       const key = `${tab.projectPath ?? ""}:${tab.id}:preview`;
                       if (!visitedTabsRef.current.has(key) && !isActive) return null;
-                      // On mobile there is no side pane, so the preview
-                      // activation (AI `preview_open` tool / "Preview in
-                      // sidebar") is consumed by this full-width sub-tab
-                      // instead. Desktop keeps it in the side pane.
-                      const takesActivation = isMobile && tab.id === activeTabId;
+                      // The preview activation is consumed by this full-width
+                      // sub-tab so the file opens in-session instead of jumping
+                      // to the Files tab. On mobile there is no side pane, so
+                      // both chat links and AI `preview_open` activations open
+                      // here. On desktop the sub-tab only consumes chat-link
+                      // activations; AI `preview_open` keeps opening in the
+                      // side pane (PreviewHost shares the same nonce).
+                      const takesActivation =
+                        tab.id === activeTabId && (isMobile || previewRequest?.source === "chat");
                       return (
                         <div key={key} className={isActive ? "absolute inset-0" : "absolute inset-0 hidden"}>
                           <PreviewTabPage
@@ -2458,6 +2485,7 @@ function HomeApp() {
                             request={takesActivation ? previewRequest : null}
                             nonce={takesActivation ? previewNonce : 0}
                             onConsumeActivation={takesActivation ? consumePreviewActivation : undefined}
+                            onOpenInEditor={openFileAndShow}
                           />
                         </div>
                       );

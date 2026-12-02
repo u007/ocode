@@ -71,6 +71,51 @@ func writeFile(t *testing.T, root, rel, content string) {
 	}
 }
 
+func TestBuildIndexMemberVisibilityAndLines(t *testing.T) {
+	root := writeFixture(t)
+	idx, err := BuildIndex(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Symbol{}
+	for _, s := range idx.Symbols {
+		byName[s.Name] = s
+	}
+
+	// Person fields: Name public, age private, embedded dep.Dep public; all
+	// carry a 1-based line.
+	person := byName["Person"]
+	vis := map[string]string{}
+	for _, m := range person.Members {
+		vis[m.Name] = m.Vis
+	}
+	if vis["Name"] != "public" {
+		t.Errorf("Person.Name vis = %q, want public", vis["Name"])
+	}
+	if vis["age"] != "private" {
+		t.Errorf("Person.age vis = %q, want private", vis["age"])
+	}
+	if vis["(embedded) dep.Dep"] != "public" {
+		t.Errorf("embedded dep.Dep vis = %q, want public", vis["(embedded) dep.Dep"])
+	}
+	for _, m := range person.Members {
+		if m.Line == 0 {
+			t.Errorf("member %q line not set", m.Name)
+		}
+	}
+
+	// Interface methods are public and carry lines.
+	greet := byName["Greeter"]
+	for _, m := range greet.Members {
+		if m.Vis != "public" {
+			t.Errorf("Greeter.%s vis = %q, want public", m.Name, m.Vis)
+		}
+		if m.Line == 0 {
+			t.Errorf("Greeter.%s line not set", m.Name)
+		}
+	}
+}
+
 func TestBuildIndexGoSymbols(t *testing.T) {
 	root := writeFixture(t)
 	idx, err := BuildIndex(context.Background(), root)

@@ -21,6 +21,9 @@
     "disabled": [
       "basin",
       "turnstile-spin"
+    ],
+    "enabled": [
+      "review-changes"
     ]
   }
 }

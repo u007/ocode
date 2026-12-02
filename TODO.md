@@ -7508,3 +7508,7 @@ Goal: every htrcli browser capability reachable from ocode's `browser` / `browse
 ## Open: DB panel Test checks only saved connections (2026-12-01)
 
 - The DB panel's Test button pings an unlocked, saved connection through its grant. It cannot test the URL typed into the add or edit form before saving. The tunnel manager is keyed by saved name, so an unsaved test needs a separate path. Upgrade by testing a draft connection on the server without persisting it.
+
+## Open: OKF bundle lacks the UML viewer addendum (2026-12-02)
+
+- The 2026-12-02 UML changes (member `line`/`vis`; class diagram shows fields+methods with click→line; side-by-side UML tab with required `embedded` prop and `initialFocus`; `ocode:open-uml`) are documented in `mockups/uml-viewer-spec.md` but not yet in the OKF bundle under `docs/`. The `okf:context-writer` agent could not run (its model `beam-free` is deprecated → use `beam-contributor`). Re-dispatch it once the model is fixed so the bundle page, index and log stay in step.

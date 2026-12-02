@@ -177,6 +177,21 @@ export function buildProjectSidebarOrder(
   return visibleItems;
 }
 
+/** Case-insensitive substring match of the filter keyword against a project's
+ *  searchable fields: name, path, host, group, and profile. */
+function matchProject(project: Project, needle: string): boolean {
+  const h = (project.host ?? "").toLowerCase();
+  const g = project.group.toLowerCase();
+  const p = (project.profile ?? "").toLowerCase();
+  return (
+    project.name.toLowerCase().includes(needle) ||
+    project.path.toLowerCase().includes(needle) ||
+    h.includes(needle) ||
+    g.includes(needle) ||
+    p.includes(needle)
+  );
+}
+
 /** Derive per-project indicators from open tabs, chat slices, terminal alerts,
  *  and the project's own git working tree. Covers: # sessions open, streaming
  *  count / stalled (chat streaming stopped), pending permission, terminal beep
@@ -1359,6 +1374,8 @@ export default function ProjectSidebar({ isOpen, onToggle, width, isMobile, onOp
   // dialog is reused with the source's path prefilled and its name/group
   // carried into the new entry.
   const [duplicatingRemote, setDuplicatingRemote] = useState<Project | null>(null);
+  /** Keyword filter applied to the project list (name, path, host, group, profile). */
+  const [filter, setFilter] = useState("");
   // Removing a project or a group is a one-click, un-undoable list edit, so
   // every entry point (context menus, the row's trash button) only sets one of
   // these and lets the shared ConfirmDialog do the mutation. They hold the
@@ -1508,15 +1525,37 @@ export default function ProjectSidebar({ isOpen, onToggle, width, isMobile, onOp
     return buildProjectSidebarOrder(state.projects || [], state.groups || []);
   }, [state.projects, state.groups]);
 
+  // Keyword filter over the project list: name, path, host, group, profile.
+  // Collapsed groups are opened for the filtered view so a keyword can surface
+  // a project nested under them. A group header only renders when it has at
+  // least one matching project.
+  const filteredItems = useMemo(() => {
+    if (!filter) return sortedItems;
+    const needle = filter.toLowerCase();
+    const result: ProjectSidebarItem[] = [];
+    for (const item of sortedItems) {
+      if (item.type === "project") {
+        if (matchProject(item.data as Project, needle)) result.push(item);
+      } else {
+        const group = item.data as ProjectGroup;
+        const matching = (item.groupProjects || []).filter((p) => matchProject(p, needle));
+        if (matching.length > 0) {
+          result.push({ type: "group", data: group, groupProjects: matching });
+        }
+      }
+    }
+    return result;
+  }, [sortedItems, filter]);
+
   // The collapsed rail mirrors the expanded list exactly — same projects, same
   // order, projects in a collapsed group hidden — so a project never appears in
   // one surface and not the other. Uncapped: the rail scrolls instead.
   const railProjects = useMemo(
     () =>
-      sortedItems
+      filteredItems
         .filter((item) => item.type === "project")
         .flatMap((item) => [item.data as Project, ...(item.worktrees ?? [])]),
-    [sortedItems],
+    [filteredItems],
   );
 
   // DnD sensors
@@ -1677,6 +1716,72 @@ export default function ProjectSidebar({ isOpen, onToggle, width, isMobile, onOp
   // with no provider ancestor, which throws "Tooltip must be used within
   // TooltipProvider". Only the collapsed rail brought its own.
   function renderExpandedInner() {
+    // The list rows, shared between the filtered (no drag) and unfiltered
+    // (draggable) render branches so the map is written once. Drag is
+    // disabled while a filter is active: handleDragEnd reorders the full
+    // project list from only the visible refs, which would silently drop
+    // filtered-out projects.
+    const rows = filteredItems.map((item) => {
+      if (item.type === "group") {
+        const group = item.data as ProjectGroup;
+        const groupProjects = item.groupProjects || [];
+        return (
+          <SortableGroupHeader
+            key={`group:${group.name}`}
+            group={group}
+            projectCount={groupProjects.length}
+            onToggle={() => toggleGroupCollapse(group.name, !!group.collapsed)}
+            onRename={(name) => renameGroup(group.name, name)}
+            onDelete={() => setPendingGroupDelete({ name: group.name, projectCount: groupProjects.length })}
+          />
+        );
+      }
+      const project = item.data as Project;
+      const isProjectActive = (p: Project) =>
+        state.activeProject?.path === p.path && (state.activeProject?.host ?? "") === (p.host ?? "");
+      return (
+        <Fragment key={projectDragKey(project.path, project.host)}>
+        <SortableProjectRow
+          project={project}
+          isActive={isProjectActive(project)}
+          onSelect={() => {
+            selectProject(project);
+            // On mobile the list is a drawer: picking a project
+            // should dismiss it so the workspace is visible.
+            if (isMobile) onToggle();
+          }}
+          // Same drawer dismissal when a tab is opened from the
+          // row's remote inventory, whose controls stop
+          // propagation (so the onSelect above never runs).
+          onRevealTab={isMobile ? onToggle : undefined}
+          onEdit={project.host ? () => setEditingRemote(project) : undefined}
+          onDuplicate={() => setDuplicatingRemote(project)}
+          onRemove={() => setPendingRemove(project)}
+          onRename={(name) => renameProject(project.path, name, project.host)}
+          onCreateGroup={async (name) => {
+            await createGroup(name);
+            await setProjectGroup(project.path, name, project.host);
+          }}
+          onAddToGroup={(group) => setProjectGroup(project.path, group, project.host)}
+          onRemoveFromGroup={() => setProjectGroup(project.path, "", project.host)}
+          onSetProfile={(profile) => setProjectProfile(project.path, profile, project.host)}
+          groups={state.groups}
+          profiles={profileNames}
+        />
+        {item.worktrees && item.worktrees.length > 0 && (
+          <ProjectWorktreeTree
+            project={project}
+            worktrees={item.worktrees}
+            isActive={isProjectActive}
+            onSelect={(p) => {
+              selectProject(p);
+              if (isMobile) onToggle();
+            }}
+          />
+        )}
+        </Fragment>
+      );
+    });
     return (
       <TooltipProvider delayDuration={300}>
       <>
@@ -1684,6 +1789,26 @@ export default function ProjectSidebar({ isOpen, onToggle, width, isMobile, onOp
       {/* Header */}
       <div className="flex items-center gap-1 px-2.5 h-12 shrink-0 border-b border-border/60">
         <h2 className="flex-1 min-w-0 px-1 text-[13px] font-semibold tracking-tight text-foreground truncate">Projects</h2>
+        <div className="flex shrink-0">
+          <Input
+            type="text"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Filter projects…"
+            className="h-7 text-xs w-[180px] shrink-0"
+          />
+          {filter && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 w-7 p-0 shrink-0 rounded-md ml-1 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+              onClick={() => setFilter("")}
+              aria-label="Clear filter"
+            >
+              <X className="w-3 h-3" />
+            </Button>
+          )}
+        </div>
         {state.loading && state.projects.length > 0 && (
           // A refresh (reconnect, focus, profile change) keeps the loaded list
           // on screen and shows this instead of replacing it with a spinner.
@@ -1733,6 +1858,12 @@ export default function ProjectSidebar({ isOpen, onToggle, width, isMobile, onOp
           <div data-testid="projects-loading" className="flex items-center justify-center py-12">
             <Loader2 className="w-5 h-5 text-muted-foreground animate-spin" />
           </div>
+        ) : filter && !filteredItems.some((item) => item.type === "project") ? (
+          <div className="px-4 py-10 text-center text-[12px] text-muted-foreground">
+            <FolderOpen className="w-7 h-7 mx-auto mb-2.5 text-muted-foreground/40" />
+            <p className="font-medium text-foreground/80">No matching projects</p>
+            <p className="mt-1 text-muted-foreground/70">Clear the filter or add a project root</p>
+          </div>
         ) : state.projects.length === 0 ? (
           <div className="px-4 py-10 text-center text-[12px] text-muted-foreground">
             <FolderOpen className="w-7 h-7 mx-auto mb-2.5 text-muted-foreground/40" />
@@ -1740,73 +1871,15 @@ export default function ProjectSidebar({ isOpen, onToggle, width, isMobile, onOp
             <p className="mt-1 text-muted-foreground/70">Add a project root below</p>
           </div>
         ) : (
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-            <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-              <div className="px-1.5 py-1.5">
-                {sortedItems.map((item) => {
-                  if (item.type === "group") {
-                    const group = item.data as ProjectGroup;
-                    const groupProjects = item.groupProjects || [];
-                    return (
-                      <SortableGroupHeader
-                        key={`group:${group.name}`}
-                        group={group}
-                        projectCount={groupProjects.length}
-                        onToggle={() => toggleGroupCollapse(group.name, !!group.collapsed)}
-                        onRename={(name) => renameGroup(group.name, name)}
-                        onDelete={() => setPendingGroupDelete({ name: group.name, projectCount: groupProjects.length })}
-                      />
-                    );
-                  }
-                  const project = item.data as Project;
-                  const isProjectActive = (p: Project) =>
-                    state.activeProject?.path === p.path && (state.activeProject?.host ?? "") === (p.host ?? "");
-                  return (
-                    <Fragment key={projectDragKey(project.path, project.host)}>
-                    <SortableProjectRow
-                      project={project}
-                      isActive={isProjectActive(project)}
-                      onSelect={() => {
-                        selectProject(project);
-                        // On mobile the list is a drawer: picking a project
-                        // should dismiss it so the workspace is visible.
-                        if (isMobile) onToggle();
-                      }}
-                      // Same drawer dismissal when a tab is opened from the
-                      // row's remote inventory, whose controls stop
-                      // propagation (so the onSelect above never runs).
-                      onRevealTab={isMobile ? onToggle : undefined}
-                      onEdit={project.host ? () => setEditingRemote(project) : undefined}
-                      onDuplicate={() => setDuplicatingRemote(project)}
-                      onRemove={() => setPendingRemove(project)}
-                      onRename={(name) => renameProject(project.path, name, project.host)}
-                      onCreateGroup={async (name) => {
-                        await createGroup(name);
-                        await setProjectGroup(project.path, name, project.host);
-                      }}
-                      onAddToGroup={(group) => setProjectGroup(project.path, group, project.host)}
-                      onRemoveFromGroup={() => setProjectGroup(project.path, "", project.host)}
-                      onSetProfile={(profile) => setProjectProfile(project.path, profile, project.host)}
-                      groups={state.groups}
-                      profiles={profileNames}
-                    />
-                    {item.worktrees && item.worktrees.length > 0 && (
-                      <ProjectWorktreeTree
-                        project={project}
-                        worktrees={item.worktrees}
-                        isActive={isProjectActive}
-                        onSelect={(p) => {
-                          selectProject(p);
-                          if (isMobile) onToggle();
-                        }}
-                      />
-                    )}
-                    </Fragment>
-                  );
-                })}
-              </div>
-            </SortableContext>
-          </DndContext>
+          filter ? (
+            <div className="px-1.5 py-1.5">{rows}</div>
+          ) : (
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+              <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+                <div className="px-1.5 py-1.5">{rows}</div>
+              </SortableContext>
+            </DndContext>
+          )
         )}
       </ScrollArea>
 

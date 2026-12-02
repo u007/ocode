@@ -10,8 +10,9 @@ interface Props {
   pan: { x: number; y: number };
   onViewChange: (zoom: number, pan: { x: number; y: number }) => void;
   selectedId: string | null;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, focus: boolean) => void;
   onOpenSource: (s: UmlSymbol) => void;
+  onOpenLine: (file: string, line: number) => void;
   /** Nonce-incremented request to zoom-focus a symbol (from list click/Enter). */
   focusRequest: { id: string; nonce: number } | null;
 }
@@ -25,13 +26,66 @@ const clusterColors: Record<string, { fill: string; stroke: string; title: strin
   Python: { fill: "#1d1a12", stroke: "#4a3b1a", title: "#e6c97a" },
 };
 
+interface DisplayMember {
+  kind: "field" | "method";
+  name: string;
+  line?: number;
+  vis?: "public" | "private";
+  file: string;
+}
+
+interface ClusterBoxNode {
+  s: UmlSymbol;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  members: DisplayMember[];
+}
+
 interface ClusterBox {
   p: UmlPackage;
   x: number;
   y: number;
   w: number;
   h: number;
-  nodes: { s: UmlSymbol; x: number; y: number; w: number; h: number }[];
+  nodes: ClusterBoxNode[];
+}
+
+/** Go exported = uppercase first rune; mirrors umlinfo.memberVis. */
+function memberVis(name: string): "public" | "private" {
+  return /^[A-Z]/.test(name) ? "public" : "private";
+}
+
+/** Method symbols grouped by package+receiver, for struct method display. */
+function buildMethodsByReceiver(index: UmlIndex): Map<string, UmlSymbol[]> {
+  const m = new Map<string, UmlSymbol[]>();
+  for (const s of index.symbols) {
+    if (s.kind !== "method" || !s.receiver) continue;
+    const key = `${s.pkg}\u0000${s.receiver}`;
+    const arr = m.get(key) ?? [];
+    arr.push(s);
+    m.set(key, arr);
+  }
+  return m;
+}
+
+/** Fields (from members) + receiver-matched methods, in display order. */
+function membersForSymbol(
+  s: UmlSymbol,
+  methodsByReceiver: Map<string, UmlSymbol[]>,
+): DisplayMember[] {
+  const fields: DisplayMember[] = (s.members ?? []).map((m) => ({
+    kind: m.kind,
+    name: m.name,
+    line: m.line,
+    vis: m.vis,
+    file: s.file,
+  }));
+  const methods: DisplayMember[] = (methodsByReceiver.get(`${s.pkg}\u0000${s.name}`) ?? []).map(
+    (m) => ({ kind: "method", name: m.name, line: m.line, vis: memberVis(m.name), file: m.file }),
+  );
+  return [...fields, ...methods];
 }
 
 /** Longest-path layering over package import edges; cycles fall back to 0. */
@@ -97,7 +151,10 @@ function layoutMap(index: UmlIndex): Map<string, ClusterBox> {
   return boxes;
 }
 
-function layoutClasses(index: UmlIndex): Map<string, ClusterBox> {
+function layoutClasses(
+  index: UmlIndex,
+  methodsByReceiver: Map<string, UmlSymbol[]>,
+): Map<string, ClusterBox> {
   const layer = layerPackages(index.packages, index.edges);
   const byPkg = new Map<string, UmlSymbol[]>();
   for (const s of index.symbols) {
@@ -144,14 +201,15 @@ function layoutClasses(index: UmlIndex): Map<string, ClusterBox> {
       const syms = byPkg.get(p.id) ?? [];
       const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(Math.max(1, syms.length)))));
       const colH: number[] = new Array(cols).fill(0);
-      const nodes: ClusterBox["nodes"] = [];
+      const nodes: ClusterBoxNode[] = [];
       for (const s of syms) {
-        const members = Math.min(MAX_MEMBERS, s.members?.length ?? 0);
+        const disp = membersForSymbol(s, methodsByReceiver);
+        const members = Math.min(MAX_MEMBERS, disp.length);
         const h = NODE_H_BASE + members * MEMBER_H;
         // Place into the shortest column.
         let c = 0;
         for (let i = 1; i < cols; i++) if (colH[i] < colH[c]) c = i;
-        nodes.push({ s, x: c * (NODE_W + 14), y: colH[c], w: NODE_W, h });
+        nodes.push({ s, x: c * (NODE_W + 14), y: colH[c], w: NODE_W, h, members: disp });
         colH[c] += h + 14;
       }
       const bodyH = Math.max(60, ...colH.map((v) => v), 0);
@@ -180,16 +238,19 @@ export default function UmlDiagram({
   selectedId,
   onSelect,
   onOpenSource,
+  onOpenLine,
   focusRequest,
 }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [pulseId, setPulseId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragStart = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const dragMoved = useRef(false);
 
+  const methodsByReceiver = useMemo(() => buildMethodsByReceiver(index), [index]);
   const boxes = useMemo(
-    () => (view === "map" ? layoutMap(index) : layoutClasses(index)),
-    [view, index],
+    () => (view === "map" ? layoutMap(index) : layoutClasses(index, methodsByReceiver)),
+    [view, index, methodsByReceiver],
   );
   const nodeIndex = useMemo(() => {
     const m = new Map<string, { x: number; y: number; w: number; h: number }>();
@@ -249,11 +310,13 @@ export default function UmlDiagram({
   const onPointerDown = (e: React.PointerEvent) => {
     (e.target as Element).setPointerCapture?.(e.pointerId);
     dragStart.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+    dragMoved.current = false;
     setDragging(true);
   };
   const onPointerMove = (e: React.PointerEvent) => {
     const d = dragStart.current;
     if (!d) return;
+    if (Math.abs(e.clientX - d.x) > 3 || Math.abs(e.clientY - d.y) > 3) dragMoved.current = true;
     onViewChange(zoom, { x: d.panX + (e.clientX - d.x), y: d.panY + (e.clientY - d.y) });
   };
   const onPointerUp = () => {
@@ -292,7 +355,7 @@ export default function UmlDiagram({
     );
   };
 
-  const renderNode = (box: ClusterBox, n: ClusterBox["nodes"][number]): ReactNode => {
+  const renderNode = (box: ClusterBox, n: ClusterBoxNode): ReactNode => {
     const s = n.s;
     const absX = box.x + n.x;
     const absY = box.y + n.y;
@@ -300,8 +363,8 @@ export default function UmlDiagram({
     const pulse = s.id === pulseId;
     const isInterface = s.kind === "interface";
     const stereotype = isInterface ? "«interface» " : "";
-    const members = showMembers ? (s.members ?? []).slice(0, MAX_MEMBERS) : [];
-    const extra = showMembers ? (s.members?.length ?? 0) - members.length : 0;
+    const members = showMembers ? n.members.slice(0, MAX_MEMBERS) : [];
+    const extra = showMembers ? n.members.length - members.length : 0;
     return (
       <g
         key={s.id}
@@ -312,11 +375,11 @@ export default function UmlDiagram({
         style={{ cursor: "pointer" }}
         onClick={(e) => {
           e.stopPropagation();
-          onSelect(s.id);
+          onSelect(s.id, !dragMoved.current);
         }}
         onDoubleClick={() => onOpenSource(s)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onSelect(s.id);
+          if (e.key === "Enter") onSelect(s.id, true);
         }}
       >
         <rect
@@ -346,8 +409,10 @@ export default function UmlDiagram({
             fontSize={8.5}
             fontFamily="ui-monospace, Menlo, monospace"
             fill={m.kind === "method" ? "#7ee787" : "#ffa657"}
+            style={m.line ? { cursor: "pointer" } : undefined}
+            onClick={m.line ? (e) => { e.stopPropagation(); onOpenLine(m.file, m.line!); } : undefined}
           >
-            {m.kind === "method" ? "+ " : "− "}
+            {m.vis === "private" ? "− " : "+ "}
             {m.name}
           </text>
         ))}

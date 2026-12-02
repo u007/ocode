@@ -43,6 +43,8 @@ type Member struct {
 	Kind string `json:"kind"` // field | method
 	Name string `json:"name"`
 	Sig  string `json:"sig"`
+	Line int    `json:"line,omitempty"` // 1-based line of the member declaration
+	Vis  string `json:"vis,omitempty"`  // public | private (Go: exported/unexported)
 }
 
 // Symbol is one navigable declaration. File is relative to the index root;

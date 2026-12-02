@@ -43,6 +43,7 @@ var ClaudeCodeModelAliases = []string{
 	"claude-haiku-4-5",
 	"claude-haiku-5-5",
 	"claude-fable-5",
+	"claude-fable-5.2",
 }
 
 // ClaudeCodeAvailable reports whether the installed CLI can be resolved.

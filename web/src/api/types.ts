@@ -2089,6 +2089,8 @@ export interface UmlMember {
   kind: "field" | "method";
   name: string;
   sig: string;
+  line?: number; // 1-based declaration line
+  vis?: "public" | "private";
 }
 
 export interface UmlSymbol {

@@ -45,6 +45,7 @@ The selection payload and session scoping are unchanged: a real session still wr
 - `claude-haiku-4-5`
 - `claude-haiku-5-5`
 - `claude-fable-5`
+- `claude-fable-5.2`
 
 The sentinel provider is `"claude-code"` (`CLAUDE_CODE_PROVIDER`). When the user picks any model in this section, the picker records `provider: "claude-code"`.
 

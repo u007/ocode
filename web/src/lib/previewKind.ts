@@ -304,6 +304,14 @@ export interface PreviewOpenRequest {
    *  fills this in from the active project; the dialog/file-tree caller
    *  passes it directly. */
   projectHost?: string;
+  /** Optional 1-based line to open the file at. Carried by chat-file-link
+   *  dispatches; the `preview_open` AI directive does not set it. */
+  line?: number;
+  /** Activation source: `"chat"` for a file link clicked in chat/terminal,
+   *  `"ai"` for the `preview_open` AI tool or file tree. Defaults to `"ai"`.
+   *  The desktop sub-tab consumes only `"chat"` activations so AI previews
+   *  keep opening in the side pane. */
+  source?: "chat" | "ai";
 }
 
 /**
@@ -334,10 +342,17 @@ export function previewRawUrl(path: string, projectRoot?: string, projectHost?: 
 }
 
 /** Ask the sidebar PreviewHost to show a file (file tree, AI tool hook). */
-export function dispatchOpenPreview(path: string, page = 1, projectRoot?: string, projectHost?: string): void {
+export function dispatchOpenPreview(
+  path: string,
+  page = 1,
+  projectRoot?: string,
+  projectHost?: string,
+  line?: number,
+  source: "chat" | "ai" = "ai",
+): void {
   window.dispatchEvent(
     new CustomEvent<PreviewOpenRequest>(OPEN_PREVIEW_EVENT, {
-      detail: { path, kind: previewKindForPath(path) ?? "text", page, projectRoot, projectHost },
+      detail: { path, kind: previewKindForPath(path) ?? "text", page, projectRoot, projectHost, line, source },
     }),
   );
 }

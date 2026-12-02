@@ -40,6 +40,8 @@ export default function SyncStatusWidget() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  // Surface status-read failures so "not logged in" is never silent.
+  const [statusError, setStatusError] = useState<string | null>(null);
   // Login poll only; stopPolling() clears this one.
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // The 30 s status poll, cleared only by its own effect's cleanup.
@@ -57,10 +59,19 @@ export default function SyncStatusWidget() {
   const applyStatus = (next: SyncStatusResponse) => {
     statusRef.current = next;
     setStatus(next);
+    setStatusError(null); // a successful read clears any previous status error
   };
 
   const refreshStatus = () => {
-    api.getSyncStatus().then(applyStatus).catch(() => {});
+    api.getSyncStatus()
+      .then(applyStatus)
+      .catch((err) => {
+        // Surface the error so the user can see why sync shows "not logged in"
+        // instead of being stuck with no explanation. A 401 here usually means
+        // the local server has auth configured and the frontend is not sending
+        // credentials; a network error means the server is unreachable.
+        setStatusError(err instanceof Error ? err.message : "failed to read sync status");
+      });
   };
 
   // Sync both blobs (server <-> local) and refresh the displayed status.
@@ -136,6 +147,7 @@ export default function SyncStatusWidget() {
     setLoginState({ phase: "starting" });
     setCopiedCode(false);
     setCopiedUrl(false);
+    setStatusError(null);
     // Open the tab synchronously, inside the click handler, so browsers treat
     // it as a user-gesture navigation instead of a popup. Opening it after
     // the `await` below breaks that chain and Chrome/Safari silently block
@@ -235,6 +247,11 @@ export default function SyncStatusWidget() {
                 Log in to sync your settings and provider credentials to other
                 machines.
               </p>
+              {statusError && (
+                <p className="text-sm text-red-400">
+                  {statusError}
+                </p>
+              )}
               <Button onClick={startLogin} className="w-full">
                 Log In
               </Button>

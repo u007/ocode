@@ -71,11 +71,11 @@ func analyzeGoFile(root, rel string, data []byte) ([]Symbol, []string, error) {
 						if len(s.Members) >= MaxMembersPerSymbol {
 							break
 						}
-						s.Members = append(s.Members, Member{Kind: "field", Name: n.Name, Sig: src(fld.Type)})
+						s.Members = append(s.Members, Member{Kind: "field", Name: n.Name, Sig: src(fld.Type), Line: lineOf(n.Pos()), Vis: memberVis(n.Name)})
 					}
 					if fld.Names == nil && len(s.Members) < MaxMembersPerSymbol {
 						// Embedded field.
-						s.Members = append(s.Members, Member{Kind: "field", Name: "(embedded) " + src(fld.Type), Sig: src(fld.Type)})
+						s.Members = append(s.Members, Member{Kind: "field", Name: "(embedded) " + src(fld.Type), Sig: src(fld.Type), Line: lineOf(fld.Pos()), Vis: embeddedVis(fld.Type)})
 					}
 				}
 			}
@@ -87,10 +87,10 @@ func analyzeGoFile(root, rel string, data []byte) ([]Symbol, []string, error) {
 						break
 					}
 					if len(m.Names) == 0 {
-						s.Members = append(s.Members, Member{Kind: "field", Name: "(embedded) " + src(m.Type), Sig: src(m.Type)})
+						s.Members = append(s.Members, Member{Kind: "field", Name: "(embedded) " + src(m.Type), Sig: src(m.Type), Line: lineOf(m.Pos()), Vis: embeddedVis(m.Type)})
 						continue
 					}
-					s.Members = append(s.Members, Member{Kind: "method", Name: m.Names[0].Name, Sig: src(m.Type)})
+					s.Members = append(s.Members, Member{Kind: "method", Name: m.Names[0].Name, Sig: src(m.Type), Line: lineOf(m.Names[0].Pos()), Vis: memberVis(m.Names[0].Name)})
 				}
 			}
 		default:
@@ -175,6 +175,33 @@ func funcSignature(d *ast.FuncDecl, src func(ast.Node) string) string {
 	fn.Body = nil
 	fn.Doc = nil
 	return strings.Join(strings.Fields(src(&fn)), " ")
+}
+
+// memberVis reports Go visibility as public|private (exported = uppercase
+// first rune).
+func memberVis(name string) string {
+	if token.IsExported(name) {
+		return "public"
+	}
+	return "private"
+}
+
+// embeddedVis resolves visibility for an embedded field/type expression.
+func embeddedVis(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.Ident:
+		return memberVis(t.Name)
+	case *ast.StarExpr:
+		return embeddedVis(t.X)
+	case *ast.SelectorExpr:
+		return memberVis(t.Sel.Name)
+	case *ast.IndexExpr: // generic: T[P]
+		return embeddedVis(t.X)
+	case *ast.IndexListExpr: // generic: T[P, Q]
+		return embeddedVis(t.X)
+	default:
+		return "private"
+	}
 }
 
 // receiverTypeName unwraps *, parens and generics to the bare type name.
