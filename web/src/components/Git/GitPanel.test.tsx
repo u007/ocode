@@ -456,6 +456,49 @@ describe("GitPanel", () => {
     expect(button).toBeEnabled();
   });
 
+  it("disables both commit buttons and the chords when only unstaged files are present", async () => {
+    // has_changes stays true here: the bug was that unstaged-only changes
+    // enabled the buttons, and `git commit` then failed with nothing staged.
+    mocks.getGitWorkspace.mockResolvedValue({ ...workspace, staged: [] });
+
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByText("src/unstaged.ts");
+    const field = screen.getByPlaceholderText(
+      "Commit message for staged changes…",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: "ship it" } });
+
+    const commitButton = screen.getByRole("button", { name: "Commit" });
+    const pushButton = screen.getByRole("button", { name: "Commit & Push" });
+    expect(commitButton).toBeDisabled();
+    expect(pushButton).toBeDisabled();
+    expect(commitButton.getAttribute("title")).toBe("Stage changes first");
+    expect(pushButton.getAttribute("title")).toBe("Stage changes first");
+
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, shiftKey: true });
+
+    expect(mocks.gitCommit).not.toHaveBeenCalled();
+    expect(mocks.gitPush).not.toHaveBeenCalled();
+  });
+
+  it("enables Commit with a typed message and a staged file, and commits on click", async () => {
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByText("src/staged.ts");
+    fireEvent.change(screen.getByPlaceholderText("Commit message for staged changes…"), {
+      target: { value: "save staged" },
+    });
+
+    const commitButton = screen.getByRole("button", { name: "Commit" });
+    expect(commitButton).toBeEnabled();
+    expect(commitButton.getAttribute("title")).toBe("Commit staged changes (⌘/Ctrl+Enter)");
+    fireEvent.click(commitButton);
+
+    await waitFor(() =>
+      expect(mocks.gitCommit).toHaveBeenCalledWith("save staged", [], "/proj", undefined),
+    );
+  });
+
   it.each(["metaKey", "ctrlKey"] as const)(
     "commits then pushes with %s+Shift+Enter from the commit message",
     async (modifier) => {

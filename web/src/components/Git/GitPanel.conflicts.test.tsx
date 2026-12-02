@@ -367,7 +367,12 @@ describe("mid-operation gating and the stale-error transition", () => {
   });
 
   it("leaves those controls enabled when idle", async () => {
-    mocks.getGitWorkspace.mockResolvedValue(ws({ conflicts: [], staged_files: ["a.ts"] }));
+    // Commit needs a staged file (the panel reads the `staged` list, not
+    // status.staged_files), so the fixture carries one.
+    mocks.getGitWorkspace.mockResolvedValue({
+      ...ws({ conflicts: [], staged_files: ["a.ts"] }),
+      staged: [{ path: "a.ts", status: "modified", patch: "" }],
+    });
     await renderPanel();
     await waitFor(() => expect(mocks.getGitWorkspace).toHaveBeenCalled());
     // Commit additionally requires a message, so give it one; this test is

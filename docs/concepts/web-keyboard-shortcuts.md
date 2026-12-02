@@ -12,7 +12,7 @@ tags:
   - find
   - preview
   - git
-timestamp: 2026-11-25T03:00:46Z
+timestamp: 2026-12-02T12:54:49Z
 ---
 # Web UI Global Keyboard Shortcuts
 
@@ -38,8 +38,8 @@ Canonical reference for the ocode web/desktop keyboard bindings. The source of t
 | `⌘W` / `Ctrl+W` | Close the frontmost thing (desktop shell only — see caveats) |
 | `Escape` | Close the CommandPalette / FilePicker (`onEscape`) |
 | `⌘F` / `Ctrl+F` | In-chat find bar (ChatPanel-local, not the global hook) |
-| `⌘Enter` / `Ctrl+Enter` (Git commit box) | Commit staged changes via the existing `commit()` action (textarea-local, not the global hook) |
-| `⌘⇧Enter` / `Ctrl+Shift+Enter` (Git commit box) | Commit, then push via the existing `commitAndPush()` action (textarea-local, not the global hook) |
+| `⌘Enter` / `Ctrl+Enter` (Git commit box) | Commit staged changes via the existing `commit()` action (textarea-local, not the global hook). Inert unless at least one file is staged |
+| `⌘⇧Enter` / `Ctrl+Shift+Enter` (Git commit box) | Commit, then push via the existing `commitAndPush()` action (textarea-local, not the global hook). Inert unless at least one file is staged |
 | `⌘F` / `Ctrl+F` (preview) | In-document find in the active PDF/Markdown/Word/HTML preview — the shared `FindBar` (surface-local, not the global hook). Claimed only by the surface the reader is in |
 | `F3` / `Shift+F3` | Next / previous match while a preview find bar is open (also walks PDF matches) |
 | `Escape` (preview) | Close the preview find bar when it is open |
@@ -51,7 +51,7 @@ Canonical reference for the ocode web/desktop keyboard bindings. The source of t
 
 The commit-message textarea in `GitPanel` (`web/src/components/Git/GitPanel.tsx`) owns these chords through its React `onKeyDown`; it registers no global listener. A chord is considered only for `Enter` with Meta or Ctrl. Alt and `nativeEvent.isComposing` return without preventing the default behavior. An accepted chord calls `preventDefault()`, then invokes the existing `commitAndPush()` when Shift is held or `commit()` otherwise.
 
-Both actions and both buttons share `canCommit = !busy && !opInProgress && status.has_changes && !!commitMessage.trim()`. A blank message, a repository with no changes, an in-flight mutation (including a repeated chord), or an in-progress Git operation therefore cannot start another commit. The buttons advertise `Control+Enter Meta+Enter` and `Control+Shift+Enter Meta+Shift+Enter` through `aria-keyshortcuts`; their `title` text names the chord, or tells the user to finish or abort the in-progress Git operation first.
+Both actions and both buttons share `canCommit = !busy && !opInProgress && stagedFiles.length > 0 && !!commitMessage.trim()`. A blank message, no staged file (unstaged-only or conflicted changes included), an in-flight mutation (including a repeated chord), or an in-progress Git operation therefore cannot start another commit. With nothing staged the buttons are disabled and their title reads "Stage changes first". The server commit never stages on its own, so the panel does not auto-stage either: see [the gotcha](../gotchas/git-commit-opaque-exit-status.md). The buttons advertise `Control+Enter Meta+Enter` and `Control+Shift+Enter Meta+Shift+Enter` through `aria-keyshortcuts`; their `title` text names the chord, or tells the user to finish or abort the in-progress Git operation first.
 
 ## Semantics of ⌘N, ⌘T and ⌘W
 
@@ -104,7 +104,7 @@ Tests: `web/src/components/Files/FilePicker.directHit.test.tsx`. Go: `TestFileSt
 - `web/src/App.editorTabScope.test.tsx` — "wires a Save handler and the dirty flag into each editor pane".
 - `web/src/components/Preview/findDom.test.ts` — index/match/range math plus the `previewWantsFindShortcut` gate (focus, hover, selection, hidden via `offsetParent`).
 - `web/src/components/Preview/{MarkdownViewer,DocxViewer,HtmlViewer,PdfViewer}.find.test.tsx` — the four viewers' FindBar wiring and their shortcut gating; `htmlFindAgent.test.ts` covers the serialised iframe agent.
-- `web/src/components/Git/GitPanel.test.tsx` — Meta/Ctrl+Enter commit-only and Meta/Ctrl+Shift+Enter commit-then-push chords, no changes, an in-flight repeat, an in-progress Git operation, and IME composition.
+- `web/src/components/Git/GitPanel.test.tsx` — Meta/Ctrl+Enter commit-only and Meta/Ctrl+Shift+Enter commit-then-push chords, no changes, unstaged-only changes (buttons and chords disabled), a staged file enabling Commit, an in-flight repeat, an in-progress Git operation, and IME composition.
 
 ## Composer (chat input)
 

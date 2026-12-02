@@ -1182,7 +1182,9 @@ export default function GitPanel({
   const opInProgress = !!operation;
   // Buttons and commit-box chords share one eligibility guard. In particular,
   // a repeated chord while a mutation is in flight must not start a second one.
-  const canCommit = !busy && !opInProgress && status.has_changes && !!commitMessage.trim();
+  // Commit writes only the index, so it needs staged files: unstaged-only
+  // changes would make `git commit` fail with "no changes added to commit".
+  const canCommit = !busy && !opInProgress && stagedFiles.length > 0 && !!commitMessage.trim();
 
   // Wording for the discard/delete confirmation. A pure-untracked selection is
   // a real delete; anything containing tracked files is a revert to HEAD.
@@ -2081,7 +2083,9 @@ export default function GitPanel({
           title={
             opInProgress
               ? "Finish or abort the in-progress git operation first"
-              : "Commit staged changes (⌘/Ctrl+Enter)"
+              : stagedFiles.length === 0
+                ? "Stage changes first"
+                : "Commit staged changes (⌘/Ctrl+Enter)"
           }
           className="h-9 px-4 shrink-0 whitespace-nowrap rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-40"
         >
@@ -2094,7 +2098,9 @@ export default function GitPanel({
           title={
             opInProgress
               ? "Finish or abort the in-progress git operation first"
-              : "Commit staged changes, then push to the remote (⌘/Ctrl+Shift+Enter)"
+              : stagedFiles.length === 0
+                ? "Stage changes first"
+                : "Commit staged changes, then push to the remote (⌘/Ctrl+Shift+Enter)"
           }
           className="h-9 px-3 shrink-0 whitespace-nowrap rounded-md border border-border bg-muted/40 text-sm font-medium hover:bg-muted/60 disabled:opacity-40"
         >
