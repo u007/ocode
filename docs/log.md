@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-03
+
+* **Update**: SVG, CSV and TSV are split-preview formats and no longer preview-only, so their Files tabs open editable in Monaco with the Edit/Preview/Split switch; added the split step to the routing rule and re-derived every line anchor. ([gotchas/files-tab-preview-only-routing.md](/gotchas/files-tab-preview-only-routing.md))
+
 ## 2026-12-02
 
 * **Update**: Tree anchor: the Files tree is anchored to a nested editor grant instead of a broader saved root, fixing outside-project-root refusals on opens; re-derived handler_files.go and other stale code anchors on the page. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))

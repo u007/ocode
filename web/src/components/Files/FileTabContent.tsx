@@ -173,8 +173,9 @@ export default function FileTabContent(props: FileEditorProps & { active?: boole
     [onOpenFile, propsProjectRoot],
   );
 
-  // Split-preview formats (markdown, html, svg, csv/tsv) are checked BEFORE
-  // preview-only so they reach the split branch with Monaco still mounted.
+  // Split-preview formats (markdown, html, svg, csv/tsv) are excluded from
+  // previewOnlyKindForPath, so their tabs load real content (isBinary false) and
+  // reach the split branch with Monaco still mounted.
   // Other images (png/jpg/etc.) and Excel formats (xlsx/xls) remain preview-only.
   const splitKind = splitPreviewKindForPath(props.path);
   const fileName = props.path.split("/").pop() || props.path;

@@ -3,8 +3,8 @@ type: Gotcha
 title: Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing + Local Media Streaming)
 description: 'Gotcha: Files-tab auto-preview routing for binary/Office/media/HTML formats plus markdown/MDX/HTML Edit/Preview/Split mode switch. Open-classification model: specialized renderers + binary denylist + default text. An extension missing from kindByExt degrades the sidebar to raw text even when split preview handles it. UTF-16/UTF-32 BOM text is transcoded, not flagged binary. Per-kind find availability.'
 resource: ""
-tags: [gotcha, web, files-tab, editor, preview, monaco, binary, pdf, docx, pptx, excel, image, audio, video, media, routing, useEditorTabs, streaming, http-range, servecontent, capability-token, media-token, auth, markdown, mdx, split-mode, useResizableSplit, json, jsonviewer, find, html, htm, htmlviewer]
-timestamp: 2026-11-28T17:55:18Z
+tags: [gotcha, web, files-tab, editor, preview, monaco, binary, pdf, docx, pptx, excel, image, audio, video, media, routing, useEditorTabs, streaming, http-range, servecontent, capability-token, media-token, auth, markdown, mdx, split-mode, useResizableSplit, json, jsonviewer, find, html, htm, htmlviewer, split-preview, svg, csv]
+timestamp: 2026-12-02T16:37:29Z
 ---
 # Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing + Local Media Streaming)
 
@@ -20,25 +20,41 @@ binary/Office/media kinds never open Monaco.
 ## Routing rule
 
 `FileTabContent` (`web/src/components/Files/FileTabContent.tsx:83`) is the sole
-routing point for a Files-tab editor tab body, in priority order:
+routing point for a Files-tab editor tab body. It checks, in order:
 
-1. `previewOnlyKindForPath(path)` returns a kind → render the shared
-   `PreviewSurface` (`FileTabContent.tsx:314`).
-2. `isLegacyOfficePath(path)` → render `LegacyOfficePane`
-   (`FileTabContent.tsx:332-333`).
-3. otherwise → render `FileEditor` (Monaco) (`FileTabContent.tsx:338`).
+1. **Split-preview format, not binary.** `splitPreviewKindForPath(path)` returns
+   a kind and `props.isBinary` is false → the Edit / Preview / Split branch
+   (`FileTabContent.tsx:182`): Monaco for the source, `PreviewSurface` for the
+   preview pane. This covers markdown (`.md`, `.markdown`, `.mdx`), html, svg,
+   csv/tsv, mermaid and json.
+2. `previewOnlyKindForPath(path)` returns a kind → render the shared
+   `PreviewSurface` (`FileTabContent.tsx:346`).
+3. `isLegacyOfficePath(path)` → render `LegacyOfficePane`
+   (`FileTabContent.tsx:365-366`).
+4. otherwise → render `FileEditor` (Monaco) (`FileTabContent.tsx:371`).
+
+Step 1 runs first, but correctness does not depend on that order:
+`previewOnlyKindForPath` returns null for every split-preview format
+(`previewKind.ts:269`), so no split format can reach step 2 or the
+preview-only fetch skip. A split-preview format that the content endpoint
+sniffs as binary skips step 1 and falls through to `FileEditor`, which shows
+its "Binary File" placeholder.
 
 The **preview-only kind set** is `pdf`, `docx`, `pptx`, `excel`, `image`,
 `audio`, `video`, `sqlite` (`PREVIEW_ONLY_KINDS`, `web/src/lib/previewKind.ts:193`). These
-are binary containers with no editable text representation. `markdown`, `text`,
-are **deliberately excluded** and keep the Monaco editor. (2026-09-28: `.mmd` was promoted to split-preview — see the history note below.)
-`.mdx` is also **deliberately excluded** and keeps the Monaco editor (it routes
-to the same markdown mode switch as `.md`/`.markdown`).
+are binary containers with no editable text representation. A split-preview
+format is never preview-only even when its kind is in that set: `.svg` (kind
+`image`) and `.csv`/`.tsv` (kind `excel`) are edited as text (see the
+2026-12-03 section). Raster images and `.xlsx`/`.xls` stay preview-only.
+`markdown`, `text`, and `mermaid` are not in the set and keep the Monaco editor
+(`.mmd` was promoted to split preview on 2026-09-28, see the history note
+below). `.mdx` is also **deliberately excluded** and keeps the Monaco editor
+(it routes to the same markdown mode switch as `.md`/`.markdown`).
 `previewOnlyKindForPath` (`previewKind.ts:267`) is therefore the narrow
 "must not open in Monaco" subset of the broader previewable set.
 
 `FileTabContent` also owns the PDF-page and PPTX-slide state
-(`FileTabContent.tsx:77-78`) that the controlled viewers need; every editor
+(`FileTabContent.tsx:147-148`) that the controlled viewers need; every editor
 tab stays mounted (hidden, not unmounted — `App.tsx` renders panes for **all**
 `editorTabs` and hides non-visible ones with the CSS `hidden` class, gated by a
 `visitedEditorTabsRef` lazy-mount set), so this state survives tab switches
@@ -61,7 +77,7 @@ and per-file viewer state lives in `web/src/lib/previewViewState.ts`. See
 ## Find in the preview — per kind (2026-11-03)
 
 Find is a **viewer** feature, not a routing feature. `FileTabContent`'s
-toolbar holds Print (`FileTabContent.tsx:305`) and the light/dark toggle; it
+toolbar holds Print (`FileTabContent.tsx:310`) and the light/dark toggle; it
 renders no find control at all. Each viewer owns its own header row with a
 visible **Find** button (`aria-label="Find in document"`), so availability
 follows the viewer that was routed to.
@@ -77,8 +93,9 @@ follows the viewer that was routed to.
 Two consequences of that placement:
 
 - **The Word body is written asynchronously.** `DocxViewer` bumps `docVersion`
-  (`DocxViewer.tsx:25`) only after `docx-preview`'s `renderAsync` resolves
-  (`:62`), and `useDomFind` keys its text index on that value (`:29`). Without
+  (state at `DocxViewer.tsx:26`, bump at `:65`) only after `docx-preview`'s
+  `renderAsync` resolves (`:58`), and `useDomFind` (`:30`) keys its text index
+  on that value. Without
   the bump the first find after a load indexes an empty body and reports 0
   matches.
 - **Find state is per-mount.** It is deliberately absent from
@@ -111,8 +128,9 @@ File open classification is a **three-tier model — not an extension allowlist*
    `.gitignore`, `Dockerfile`).
 
 `previewOnlyKindForPath` returns a kind only for tier 1 (specialized
-renderers); tier 2 falls back to the OS-open `LegacyOfficePane`; tier 3
-opens Monaco. The authoritative binary gate is **content-based** —
+renderers), and never for a split-preview format (svg, csv, tsv), which is
+tier 1 too but stays in Monaco (see the routing rule); tier 2 falls back to
+the OS-open `LegacyOfficePane`; tier 3 opens Monaco. The authoritative binary gate is **content-based** —
 `GET /api/files/content` returns `is_binary` from a NUL byte sniff
 (`internal/server/text_content.go`), so a non-denylisted extension that
 contains NUL bytes surfaces "Binary File — Edit anyway" regardless of the
@@ -130,7 +148,9 @@ fetch).
 ## Markdown mode switch (2026-09-17, .mdx added 2026-09-21)
 
 `FileTabContent` now renders an **Edit / Preview / Split mode switch** for
-`.md`/`.markdown`/`.mdx` files (when `!props.isBinary`). The mode control is a
+`.md`/`.markdown`/`.mdx` files (when `!props.isBinary`). That switch is the
+split branch in the routing rule above, which since 2026-12-03 serves every
+`splitPreviewKindForPath` format; the rules below are the markdown specifics. The mode control is a
 `role="group"` (`aria-label="Markdown view mode"`) of `aria-pressed` toggle
 buttons — the same pattern as `FileTree.tsx`'s list/column view switch. New
 exported helper `isMarkdownPath(path)` (`previewKind.ts:206`) returns
@@ -149,7 +169,7 @@ exported helper `isMarkdownPath(path)` (`previewKind.ts:206`) returns
 
 - **Monaco is hidden with CSS, never unmounted** when the mode changes, so
   cursor, scroll, and undo history survive. `FileEditor` now sets
-  `automaticLayout: true` in its `editorOptions` (`FileEditor.tsx:304`) because
+  `automaticLayout: true` in its `editorOptions` (`FileEditor.tsx:348`) because
   the pane width changes (split drag + the pre-existing file-tree pane resize);
   without it Monaco paints against stale geometry.
 
@@ -197,7 +217,7 @@ only, still out of `kindByExt`).
 
 `PreviewKind` (`previewKind.ts:27`) gained `audio` and `video`, and
 `previewOpenKinds` (`internal/tool/preview.go`) and `previewRawTypes`
-(`internal/server/handler_files.go:1224`) gained matching types/captured
+(`internal/server/handler_files.go:1259`) gained matching types/captured
 extensions. 2026-09-16: `.mmd` (Mermaid flow) was already in the markdown kind
 and renders through `MermaidViewer`. 2026-09-21: `.mdx` added to the markdown
 kind. 2026-09-28: `.mmd` promoted to Edit/Preview/Split — `splitPreviewKindForPath`
@@ -234,7 +254,7 @@ Tests: `internal/server/text_content_test.go`,
 ## Transport caps stayed in place
 
 The 32 MiB document budget and the 128 MiB remote-buffered cap were kept; media
-was carved out first (branching at `handler_files.go:1307`), so media streams
+was carved out first (branching at `handler_files.go:1342`), so media streams
 while documents stay buffered. The split is verified by
 `TestPreviewRawCoversOfficeSet` and `TestPreviewRawCapSplitsMedia`
 (`handler_preview_test.go`).
@@ -245,11 +265,11 @@ while documents stay buffered. The split is verified by
 | Remote (`remoteFileRaw`) | 32 MiB buffered | 128 MiB buffered (`previewRawMediaMaxBytes`) |
 
 The local non-media path only ever sees the 32 MiB document budget
-(`handler_files.go:1312`), because media already branched to streaming at
-`:1307`. `previewRawMediaMaxBytes` therefore now applies **only to the remote
+(`handler_files.go:1347`), because media already branched to streaming at
+`:1342`. `previewRawMediaMaxBytes` therefore now applies **only to the remote
 buffered path**: `remoteFileRaw`
-(`internal/server/handler_remote_files.go:481`) calls
-`remoteReadFileCapped(..., previewRawCap(ct))` (`:506`) — remote media is
+(`internal/server/handler_remote_files.go:756`) calls
+`remoteReadFileCapped(..., previewRawCap(ct))` (`:781`) — remote media is
 still fetch-into-memory + base64 over the transport, so it keeps the 128 MiB
 budget and the stat-before-read guard that stops a huge binary OOMing the
 server. There is **no range transport over SSH**, so remote media cannot use
@@ -264,14 +284,14 @@ devtools). The local streaming path therefore uses a **short-lived, single-file
 capability** in `?media_token=`:
 
 - **Store** — `internal/server/media_tokens.go`, an in-memory `mediaTokenStore`
-  held on the `Handler` (`internal/server/handler.go:413`, initialized `:769`).
+  held on the `Handler` (`internal/server/handler.go:480`, initialized `:895`).
   `mediaTokenTTL = 6h`, `mediaTokenMaxLen = 128`, and tokens are 32 bytes of
   `crypto/rand` base64url (**256 bits**). A `mediaGrant` is bound to the exact
   `(path, project_root, host)` triple and authorizes nothing else. Pruning is
   lazy, on `issue` (the only growth point). Tokens are in-process only and die
   with the server — no on-disk store to leak; a restart drops them by design.
 - **Issue endpoint** — `POST /api/files/media-token` → `Handler.HandleMediaToken`
-  (`internal/server/handler_files.go:1500`), registered as
+  (`internal/server/handler_files.go:1535`), registered as
   `s.authMiddleware(s.handleMediaToken)` (`internal/server/server.go:502`), i.e.
   issuing **requires the normal credential**. Validation: non-empty `path`;
   `host` must be empty (`"media streaming is local-only"` — remote is
@@ -280,12 +300,12 @@ capability** in `?media_token=`:
   `..`. Returns `{"token": "..."}`; a 500 (never a predictable token) if the
   system RNG fails.
 - **Grant validation happens at use time, in the middleware**, against the exact
-  triple (`server.go:1141`) — the token is a capability, never a substitute for
+  triple (`server.go:1144`) — the token is a capability, never a substitute for
   the raw handler's own anchoring/containment checks.
 
 ## `mediaAuthMiddleware` — the rejection policy is load-bearing
 
-`mediaAuthMiddleware` (`server.go:1119`) wraps `handleFileRaw` (`GET /api/files/raw`) and enforces
+`mediaAuthMiddleware` (`server.go:1121`) wraps `handleFileRaw` (`GET /api/files/raw`) and enforces
 three constraints that make the capability safe even if leaked:
 
 - **No cross-host reuse.** A token granted for `(path, root, host_A)` fails
@@ -312,16 +332,16 @@ having **no editable buffer**, so it must not fetch `/api/files/content` for it.
 The viewers read their own bytes through `/api/files/raw`.
 
 - `handleOpenFile` skips the content fetch entirely for preview-only paths
-  (`useEditorTabs.ts:160-164`), so a large binary is not transferred and
+  (`useEditorTabs.ts:208`, inside `handleOpenFile` at `:149`), so a large binary is not transferred and
   JSON-decoded into a JS string a second time.
-- The module-scope helper `isPreviewOnlyPath` (`useEditorTabs.ts:92`, =
+- The module-scope helper `isPreviewOnlyPath` (`useEditorTabs.ts:95`, =
   `previewOnlyKindForPath(path) !== null || isLegacyOfficePath(path)`) guards
   **all three external-change watchers** so they do not re-download the whole
   binary just to compare an unused hash:
-  - `reloadTabFromDisk` — `useEditorTabs.ts:634-638`
+  - `reloadTabFromDisk` — `useEditorTabs.ts:751-755`
   - `checkAll` (the 10s / focus / visibilitychange poll) — the per-tab
-    `checkOne` early return at `useEditorTabs.ts:719`
-  - the **activate-tab re-check effect** — `useEditorTabs.ts:787-794`
+    `checkOne` early return at `useEditorTabs.ts:836` (`checkAll` at `:876`)
+  - the **activate-tab re-check effect** — `useEditorTabs.ts:904-911`
 
 **These guards are load-bearing and must stay in sync with the open-time skip.**
 Without the activate-tab guard, switching to a preview tab re-ran the
@@ -351,11 +371,11 @@ flow and the known gaps are in
 
 Legacy binary Office formats (`.doc`, `.ppt`) have no in-browser renderer
 (`docx-preview` handles only `.docx`; there is no server-side conversion in v1).
-`isLegacyOfficePath` (`previewKind.ts:277`) matches them and
+`isLegacyOfficePath` (`previewKind.ts:279`) matches them and
 `LegacyOfficePane` (`web/src/components/Preview/LegacyOfficePane.tsx`) renders
 the OS-open fallback instead of a "Binary File" editor dead-end. The pane was
 extracted out of `PreviewHost`, which now shares it
-(`web/src/components/Preview/PreviewHost.tsx:19`, used at `:579`).
+(`web/src/components/Preview/PreviewHost.tsx:19`, used at `:639`).
 "Open in app" runs on the **server** host (`POST /api/files/open` has no remote
 path — it uses the local OS on the server machine, not the user's browser/OS),
 so the user sees the server's default app for that type. The server must have a
@@ -367,12 +387,46 @@ path is the only option — there is no web player fallback. See the media
 section above for the streaming exception for native formats (`.mp4`, `.webm`,
 `.mp3`, `.wav`).
 
-`isPreviewOnlyPath` (`useEditorTabs.ts:92`) combines preview-only kinds
+`isPreviewOnlyPath` (`useEditorTabs.ts:95`) combines preview-only kinds
 (`previewOnlyKindForPath(path) !== null`) with the legacy Office fallback
 (`isLegacyOfficePath(path)`), so both groups skip the content fetch and the
 external-change watchers. The legacy group is binary and has no editor anyway.
 
+## SVG, CSV and TSV stay editable (2026-12-03)
+
+Before this change, `previewOnlyKindForPath` returned `image` for `.svg` and
+`excel` for `.csv`/`.tsv`, both in `PREVIEW_ONLY_KINDS`. `isPreviewOnlyPath`
+therefore opened those tabs with `content: ""` and `isBinary: true` and skipped
+the content fetch. The split branch requires `splitKind && !props.isBinary`,
+so the Edit / Preview / Split switch was unreachable for them: users saw a
+preview with no Edit button.
+
+`previewOnlyKindForPath` now returns null first when
+`splitPreviewKindForPath(path) !== null` (`previewKind.ts:269`). Effects:
+
+- SVG, CSV and TSV tabs fetch real content through `/api/files/content`, open
+  in Monaco with the Edit / Preview / Split switch (default Edit), and save
+  through the normal text save path.
+- The open-time fetch skip and the three watcher guards all read the same
+  `isPreviewOnlyPath`, so they moved together. Those tabs are now re-checked
+  and re-fetched like any text file.
+- Raster images and `.xlsx`/`.xls` stay preview-only.
+
+**Rule:** a format in `splitPreviewKindForPath` must never be preview-only.
+The exclusion lives in `previewOnlyKindForPath`, not in call-site ordering, so
+the rule holds whatever order the branches are checked in. Test:
+`web/src/lib/previewKind.test.ts`, "keeps split-preview text formats (SVG/CSV/TSV)
+out of preview-only so they stay editable". The change was verified by
+typecheck and unit tests on 2026-12-03.
+
 ## New/changed files
+
+**2026-12-03 — split-preview text formats stay editable:**
+
+- `web/src/lib/previewKind.ts` — `previewOnlyKindForPath` returns null for any
+  `splitPreviewKindForPath` format.
+- `web/src/lib/previewKind.test.ts` — "keeps split-preview text formats
+  (SVG/CSV/TSV) out of preview-only so they stay editable".
 
 **2026-09-23 — binary denylist + UTF-16 transcoding (this fix):**
 

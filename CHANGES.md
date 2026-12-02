@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **SVG, CSV and TSV stay editable in the Files tab.** `previewOnlyKindForPath` now returns null for any split-preview format, so those tabs fetch real content, open in Monaco with the Edit/Preview/Split switch and save through the normal text path; raster images and `.xlsx`/`.xls` remain preview-only. Files: `web/src/lib/previewKind.ts`, `previewKind.test.ts`, `web/src/components/Files/FileTabContent.tsx`, `docs/gotchas/files-tab-preview-only-routing.md`, `docs/log.md`. Unit-tested and typechecked; not re-verified live in this commit.
 - **Files tree anchors to a grant nested in a broader saved root.** When a saved project (e.g. `/tmp`) contains an editor grant spelled through a symlink (`/private/tmp/…`), the tree now anchors to the grant, so node paths no longer come back as `../private/tmp/…` and opens, previews and Open in Finder stop failing with `path is outside the project root`. Requests spelled through the project's own symlink form stay anchored to the project. Files: `internal/server/handler_files.go` (`fileTreeRootForEditor`), `internal/server/handler_file_grants_test.go` (`TestFileGrant_TreeAnchorsToGrantNestedInSymlinkedProject`), `docs/concepts/file-editor-grants.md`. Not re-verified live in this commit.
 
 ## Version 0.9.50

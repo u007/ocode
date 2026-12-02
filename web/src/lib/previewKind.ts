@@ -265,6 +265,8 @@ export function isDelimitedTextPath(path: string): boolean {
  * auto-default PDFs, Office documents, and media to a preview.
  */
 export function previewOnlyKindForPath(path: string): PreviewKind | null {
+  // Split-preview formats (svg, csv/tsv) are editable text: they open in Monaco.
+  if (splitPreviewKindForPath(path) !== null) return null;
   const kind = previewKindForPath(path);
   return kind !== null && PREVIEW_ONLY_KINDS.has(kind) ? kind : null;
 }

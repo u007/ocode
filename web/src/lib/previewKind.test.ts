@@ -96,10 +96,11 @@ describe("previewOnlyKindForPath", () => {
     expect(previewOnlyKindForPath("screen.webm")).toBe("video");
   });
 
-  it("still returns image/excel for SVG/CSV (split-first ordering in FileTabContent prevents preview-only routing)", () => {
-    expect(previewOnlyKindForPath("icon.svg")).toBe("image");
-    expect(previewOnlyKindForPath("data.csv")).toBe("excel");
-    expect(previewOnlyKindForPath("data.tsv")).toBe("excel");
+  it("keeps split-preview text formats (SVG/CSV/TSV) out of preview-only so they stay editable", () => {
+    expect(previewOnlyKindForPath("icon.svg")).toBeNull();
+    expect(previewOnlyKindForPath("ICON.SVG")).toBeNull();
+    expect(previewOnlyKindForPath("data.csv")).toBeNull();
+    expect(previewOnlyKindForPath("data.tsv")).toBeNull();
   });
 
   it("keeps editable and unrenderable paths in the editor", () => {
@@ -230,7 +231,7 @@ describe("preview events", () => {
     window.addEventListener(OPEN_PREVIEW_EVENT, h as EventListener);
     try {
       dispatchOpenPreview("report.pdf", 2, "/proj");
-      expect(seen).toEqual([{ path: "report.pdf", kind: "pdf", page: 2, projectRoot: "/proj" }]);
+      expect(seen).toEqual([{ path: "report.pdf", kind: "pdf", page: 2, projectRoot: "/proj", source: "ai" }]);
     } finally {
       window.removeEventListener(OPEN_PREVIEW_EVENT, h as EventListener);
     }
