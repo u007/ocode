@@ -27,6 +27,10 @@ export function appendLogCapped(prev: LogEntry[], entry: LogEntry, max: number):
   return [...prev, entry];
 }
 
+/** Message prefix of the local server's content-search failure entries
+ *  (internal/server/handler_remote_files.go, logRemoteSearchFailure). */
+const CONTENT_SEARCH_FAILURE_PREFIX = "content search failed:";
+
 const KIND_COLORS: Record<string, string> = {
   LLM: "text-purple-400",
   TOOL: "text-green-400",
@@ -138,8 +142,19 @@ function LogPanel({ active, sessionId, host }: { active: boolean; sessionId: str
       prevLogsCountRef.current = null;
     }
     let cancelled = false;
-    api
-      .getLogs(sessionId, host)
+    // A remote project's backlog comes from the remote host, but content-search
+    // failures are logged by the LOCAL server (the search runs there; see
+    // logRemoteSearchFailure). Pull just those from the local backlog and append
+    // them. A local failure rejects the whole load, so it takes the error path below.
+    const load = host
+      ? Promise.all([api.getLogs(sessionId, host), api.getLogs(sessionId)]).then(([remote, local]) => [
+          ...(remote as LogEntry[]),
+          ...(local as LogEntry[]).filter(
+            (e) => typeof e.message === "string" && e.message.startsWith(CONTENT_SEARCH_FAILURE_PREFIX),
+          ),
+        ])
+      : api.getLogs(sessionId, host);
+    load
       .then((data) => {
         if (cancelled) return;
         setLogs(data as LogEntry[]);

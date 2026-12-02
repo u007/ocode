@@ -50,6 +50,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Install ripgrep
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep
+
       - name: Vet with the pgintegration tag
         run: go vet -tags pgintegration ./internal/dbconnect/... ./internal/server/
 
@@ -67,6 +72,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      # Content-search tests (internal/server, internal/tool) shell out to ripgrep.
+      - name: Install ripgrep
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep
 
       # A clean checkout has no web build and no HTR bundle. The committed
       # web/dist/.gitkeep and cmd/ocode-desktop/embedded-assets/.gitkeep let
@@ -169,6 +180,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Install ripgrep
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep
 
       # CLAUDE.md calls `go test -race` a real gate here, not a formality. It is
       # a separate job so it runs in parallel with the plain test job instead of

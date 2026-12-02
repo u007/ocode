@@ -401,6 +401,34 @@ function countTreeNodes(nodes: FileNode[]): number {
   return c;
 }
 
+const RIPGREP_INSTALL_STEPS: ReadonlyArray<{ label: string; command: string }> = [
+  { label: "Debian / Ubuntu", command: "sudo apt install ripgrep" },
+  { label: "Fedora", command: "sudo dnf install ripgrep" },
+  { label: "Arch", command: "sudo pacman -S ripgrep" },
+  { label: "Alpine", command: "sudo apk add ripgrep" },
+  { label: "macOS", command: "brew install ripgrep" },
+];
+
+// RipgrepMissingNotice replaces "No matching content" when the remote host has
+// no rg: the search did not run, so an empty result would be a lie.
+function RipgrepMissingNotice({ message }: { message: string }) {
+  return (
+    <div role="alert" className="px-4 py-6 text-xs space-y-3">
+      <p className="text-amber-300">{message}</p>
+      <p className="text-muted-foreground">Install ripgrep on that host, then search again:</p>
+      <ul className="space-y-1.5">
+        {RIPGREP_INSTALL_STEPS.map((step) => (
+          <li key={step.label} className="flex flex-col">
+            <span className="text-muted-foreground">{step.label}</span>
+            <code className="font-mono text-[11px] text-foreground break-all">{step.command}</code>
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground">On WSL, run the install command inside the distro.</p>
+    </div>
+  );
+}
+
 function FileIcon({ name, isDir, expanded }: { name: string; isDir: boolean; expanded: boolean }) {
   if (isDir) {
     return expanded ? (
@@ -1204,6 +1232,9 @@ export default function FileTree({
   const [contentResults, setContentResults] = useState<FileSearchResult[] | null>(null);
   const [contentLoading, setContentLoading] = useState(false);
   const [contentCapped, setContentCapped] = useState(false);
+  // Set when the host has no ripgrep: the one search failure the panel explains.
+  // Every other failure is logged server-side only (the Logs tab).
+  const [contentRipgrepMissing, setContentRipgrepMissing] = useState<string | null>(null);
   // Content-search filters — persisted per-project (wildcards, toggles)
   const [contentExts, setContentExts] = useState(() => loadFileSearchFilters(projectPath).exts);
   const [contentIgnore, setContentIgnore] = useState(() => loadFileSearchFilters(projectPath).ignore);
@@ -1738,6 +1769,7 @@ export default function FileTree({
     searchAbortRef.current = controller;
     setContentLoading(true);
     setContentCapped(false);
+    setContentRipgrepMissing(null);
     followTailRef.current = true;
     const params = new URLSearchParams({ path: root, query: q });
     if (projectHost) params.set("host", projectHost);
@@ -1758,7 +1790,9 @@ export default function FileTree({
           throw new Error(err.error || res.statusText || "Content search failed");
         }
         let gotDone = false;
-        await readSSEStream<{ results?: FileSearchResult[] } & { total?: number; capped?: boolean }>(
+        await readSSEStream<
+          { results?: FileSearchResult[] } & { total?: number; capped?: boolean } & { error?: string; code?: string }
+        >(
           res,
           {
             result: (data) => {
@@ -1775,6 +1809,15 @@ export default function FileTree({
               gotDone = true;
               setContentCapped(!!data.capped);
               setContentLoading(false);
+            },
+            // A failed search sends no done frame. Only a missing ripgrep is
+            // shown here; any other failure is in the server Logs tab.
+            error: (data) => {
+              if (gen !== searchGenRef.current || controller.signal.aborted) return;
+              setContentLoading(false);
+              if (data.code === "ripgrep-missing") {
+                setContentRipgrepMissing(data.error || "Content search requires ripgrep (rg) on this host.");
+              }
             },
           },
         );
@@ -1797,6 +1840,7 @@ export default function FileTree({
       setContentResults(null);
       setContentLoading(false);
       setContentCapped(false);
+      setContentRipgrepMissing(null);
       searchGenRef.current++;
       searchAbortRef.current?.abort();
       return;
@@ -1806,6 +1850,7 @@ export default function FileTree({
       setContentResults(null);
       setContentLoading(false);
       setContentCapped(false);
+      setContentRipgrepMissing(null);
       searchGenRef.current++;
       searchAbortRef.current?.abort();
       return;
@@ -1817,6 +1862,7 @@ export default function FileTree({
     searchAbortRef.current?.abort();
     setContentResults(null);
     setContentCapped(false);
+    setContentRipgrepMissing(null);
     const timer = setTimeout(() => {
       startContentSearch();
     }, 300);
@@ -2939,6 +2985,8 @@ export default function FileTree({
               <Loader2 className="w-4 h-4 animate-spin" />
               Searching contents…
             </div>
+          ) : contentRipgrepMissing ? (
+            <RipgrepMissingNotice message={contentRipgrepMissing} />
           ) : !contentResults || contentResults.length === 0 ? (
             <div className="px-4 py-12 text-center text-xs text-muted-foreground">No matching content</div>
           ) : (

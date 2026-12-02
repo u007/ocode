@@ -1,3 +1,9 @@
+## Open: content search follow-ups (2026-12-02)
+
+- **Local project content search still ignores `.gitignore`.** Remote project search now honours it (ripgrep in the remote script); the local path does not yet.
+- **Remote ripgrep search is untested on WSL.**
+- **The missing-ripgrep panel notice has a vitest check only.** No visual check (screenshot or browser pass) has confirmed how it renders.
+
 ## Open: peer control follow-ups (2026-11-30)
 
 From `PLAN-peer-control/` (branch `feat/peer-control`). Parts 01-06 are done (06 is the `ocode-peers` plugin in the claude-si repo); these are deferred.

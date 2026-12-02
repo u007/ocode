@@ -398,6 +398,62 @@ describe("LogPanel scroll behavior", () => {
   });
 });
 
+describe("LogPanel remote project content-search failures", () => {
+  const host = "james@217.216.72.49";
+  const searchFailure = "content search failed: host=james@217.216.72.49 root=/srv/app: exit 3";
+  const remoteRows = [{ kind: "TOOL", message: "remote tool ran", session_id: "s1" }];
+  const localRows = [
+    { kind: "ERROR", message: searchFailure },
+    { kind: "ERROR", message: "some other local error" },
+  ];
+
+  /** Route each request by its prefix: remote-host paths vs the local /api/logs. */
+  function stubByRoute(local: () => Promise<unknown>) {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/api/remote/")) {
+        return { ok: true, text: async () => JSON.stringify(remoteRows) };
+      }
+      const body = await local();
+      return { ok: true, text: async () => JSON.stringify(body) };
+    });
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    return fetchMock;
+  }
+
+  it("appends only local content-search failures after the remote backlog", async () => {
+    stubByRoute(async () => localRows);
+    render(<LogPanel active sessionId="s1" host={host} />);
+    await screen.findByText(searchFailure);
+    expect(screen.getByText("remote tool ran")).toBeTruthy();
+    expect(screen.queryByText("some other local error")).toBeNull();
+    const text = document.body.textContent ?? "";
+    expect(text.indexOf("remote tool ran")).toBeLessThan(text.indexOf(searchFailure));
+  });
+
+  it("fetches the local backlog only when a host is set", async () => {
+    const fetchMock = stubByRoute(async () => localRows);
+    render(<LogPanel active sessionId="s1" />);
+    await act(async () => {});
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).not.toContain("/api/remote/");
+    // Local panel: the backlog renders unfiltered, each row once.
+    await screen.findByText("some other local error");
+    expect(screen.getAllByText(searchFailure)).toHaveLength(1);
+  });
+
+  it("surfaces a local fetch failure as the load error and logs it", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    stubByRoute(async () => {
+      throw new Error("local down");
+    });
+    render(<LogPanel active sessionId="s1" host={host} />);
+    await screen.findByText("Failed to load logs");
+    expect(consoleError).toHaveBeenCalledWith("Failed to fetch logs:", expect.any(Error));
+    consoleError.mockRestore();
+  });
+});
+
 /**
  * "Clear logs" was guarded by `window.confirm`, which SILENTLY RETURNS FALSE in
  * the Wails/WKWebView desktop webview — so the clear never ran in the desktop app

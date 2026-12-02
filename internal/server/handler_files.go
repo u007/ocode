@@ -514,30 +514,61 @@ func (h *Handler) parseSearchParams(r *http.Request) (fileSearchParams, error) {
 // returned as-is). It returns the number of matches emitted, whether the scan
 // was stopped by the cap, and any aborting error (emit error or ctx.Err()).
 // emit is called synchronously inside the walk.
+// newSearchLineMatcher compiles the per-line predicate shared by the local walk
+// and the remote ripgrep stream. A regex query matches as one pattern; otherwise
+// every keyword must match the line (whitespace-AND). Plain case-insensitive
+// keywords are a lowercased substring test; case-sensitive or whole-word
+// keywords compile one matcher per keyword via compileFileSearchPattern.
+func newSearchLineMatcher(query string, keywords []string, isRegex, caseSensitive, wholeWord bool) (func(string) bool, error) {
+	if isRegex && query != "" {
+		re, err := compileFileSearchPattern(query, caseSensitive, wholeWord, true)
+		if err != nil {
+			return nil, err
+		}
+		return re.MatchString, nil
+	}
+	if (caseSensitive || wholeWord) && len(keywords) > 0 {
+		res := make([]*regexp.Regexp, 0, len(keywords))
+		for _, kw := range keywords {
+			re, err := compileFileSearchPattern(kw, caseSensitive, wholeWord, false)
+			if err != nil {
+				return nil, err
+			}
+			res = append(res, re)
+		}
+		return func(line string) bool {
+			for _, re := range res {
+				if !re.MatchString(line) {
+					return false
+				}
+			}
+			return true
+		}, nil
+	}
+	lowered := make([]string, len(keywords))
+	for i, kw := range keywords {
+		lowered[i] = strings.ToLower(kw)
+	}
+	return func(line string) bool {
+		lower := strings.ToLower(line)
+		for _, kw := range lowered {
+			if !strings.Contains(lower, kw) {
+				return false
+			}
+		}
+		return true
+	}, nil
+}
+
 func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emit func(FileSearchResult) error) (int, bool, error) {
 	anchor := params.anchor
 	exts := params.exts
-	keywords := params.keywords
 	ignorePatterns := params.ignorePatterns
 	includeIgnored := params.includeIgnored
-	isRegex := params.regex
-	// Precompile matchers once so the per-line hot path is cheap.
-	var regexMatcher *regexp.Regexp
-	var keywordRegexes []*regexp.Regexp
-	if isRegex && params.query != "" {
-		re, err := compileFileSearchPattern(params.query, params.caseSensitive, params.wholeWord, true)
-		if err != nil {
-			return 0, false, err
-		}
-		regexMatcher = re
-	} else if (params.caseSensitive || params.wholeWord) && len(keywords) > 0 {
-		for _, kw := range keywords {
-			re, err := compileFileSearchPattern(kw, params.caseSensitive, params.wholeWord, false)
-			if err != nil {
-				return 0, false, err
-			}
-			keywordRegexes = append(keywordRegexes, re)
-		}
+	// Precompile the matcher once so the per-line hot path is cheap.
+	matchLine, err := newSearchLineMatcher(params.query, params.keywords, params.regex, params.caseSensitive, params.wholeWord)
+	if err != nil {
+		return 0, false, err
 	}
 	total := 0
 	capped := false
@@ -631,30 +662,7 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 		for scanner.Scan() {
 			lineNum++
 			line := scanner.Text()
-			matchedLine := false
-			if regexMatcher != nil {
-				matchedLine = regexMatcher.MatchString(line)
-			} else if len(keywordRegexes) > 0 {
-				matchedLine = true
-				for _, re := range keywordRegexes {
-					if !re.MatchString(line) {
-						matchedLine = false
-						break
-					}
-				}
-			} else {
-				lower := strings.ToLower(line)
-				ok := true
-				for _, kw := range keywords {
-					// keywords preserved original case but default mode is case-insensitive, so lower both.
-					if !strings.Contains(lower, strings.ToLower(kw)) {
-						ok = false
-						break
-					}
-				}
-				matchedLine = ok
-			}
-			if !matchedLine {
+			if !matchLine(line) {
 				continue
 			}
 			// Preserve exact line; cap by runes to avoid splitting UTF-8 and bound payload
@@ -718,14 +726,18 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 // Stream variant `limit` is a total-result cap instead (see HandleFileSearchStream).
 // Invalid regex returns 400. The walk collects ALL matches then slices the page — see stream for incremental SSE.
 func (h *Handler) HandleFileSearch(w http.ResponseWriter, r *http.Request) {
-	// Remote project (?host=): grep on the remote host. Parse errors are
-	// the client's fault (400); remoteRun transport failures are the
-	// server's (502) — same split the git endpoints use.
+	// Remote project (?host=): ripgrep on the remote host. Parse errors are
+	// the client's fault (400); transport failures and a host without rg are
+	// the server's (502) — same split the git endpoints use.
 	if hostParam(r) != "" {
 		if err := h.remoteFileSearch(w, r); err != nil {
-			if isRemoteTransportError(err) {
+			var missing *remoteRipgrepMissingError
+			switch {
+			case errors.As(err, &missing):
+				writeError(w, http.StatusBadGateway, err.Error())
+			case isRemoteTransportError(err):
 				writeError(w, http.StatusBadGateway, "remote search failed: "+err.Error())
-			} else {
+			default:
 				writeError(w, http.StatusBadRequest, err.Error())
 			}
 		}

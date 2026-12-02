@@ -1,10 +1,13 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -14,70 +17,289 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/u007/ocode/internal/debuglog"
 	"github.com/u007/ocode/internal/remote"
 )
 
-// remoteSearchFiles is the content search over the transport, backed by one
-// remote grep invocation. AND-keyword mode chains grep -e k1 | grep -e k2 …
-// (grep ORs multiple -e patterns in one invocation, so AND needs the pipe).
-// Regex mode passes the pattern as a single -E -e. Caps mirror the local
-// walk's bounds: at most maxSearchResults matches, truncated in memory.
-//
-// Flag mapping vs the local walk (parseSearchParams contract):
-//   - caseSensitive: -i is passed only when matching case-insensitively
-//     (both the first grep and the AND-pipe stages).
-//   - wholeWord: -w is passed. Approximation: grep -w uses ASCII
-//     [A-Za-z0-9_] word characters while the local matcher uses Unicode
-//     \pL\pN_ boundaries — CJK/accented edge cases may differ.
-//   - includeIgnored: when false (default) .git, node_modules, vendor,
-//     target, .history and all dotfiles/dot-dirs are excluded via
-//     --exclude-dir/--exclude, mirroring the local walk's skips. When true
-//     everything is walked (same as the local includeIgnored path).
-//   - regex: the pattern is validated as Go RE2 by parseSearchParams but
-//     executed as POSIX grep -E (ERE). RE2-only constructs (e.g. \p{...},
-//     (?:...), (?i:...)) pass validation then fail remotely. KNOWN
-//     LIMITATION: the output is bounded by `head`, so the pipeline's exit
-//     status is head's — grep's own exit 2 (bad pattern/option) is masked
-//     and shows up as an empty result. Only a failed cd/root check (exit 3,
-//     emitted before the pipeline) reaches the caller as an error.
+// remoteRipgrepPathSuffix extends the remote PATH for the search script. A
+// non-interactive ssh session gets a short PATH, and ripgrep usually lives in
+// one of these directories (Homebrew, /usr/local, cargo, ~/.local). It is a
+// package var, like gitBinary, so a test can drop it to prove the rg-missing path.
+var remoteRipgrepPathSuffix = ":/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin"
+
+// ripgrepMissingCode is the SSE error-frame code for a host without rg.
+const ripgrepMissingCode = "ripgrep-missing"
+
+const (
+	// remoteSearchHaltGrace is how long a halted search gets to end on its own
+	// (the remote script kills rg as soon as stdin closes) before the local ssh
+	// process is killed, so a dead connection cannot block the read forever.
+	remoteSearchHaltGrace = 3 * time.Second
+	// remoteSearchMaxLine bounds one rg output line. Matched lines come from
+	// files capped at maxSearchFileSize, so this sits above that plus the prefix.
+	remoteSearchMaxLine = 4 << 20
+	// remoteSearchStderrLimit bounds the stderr kept from a remote search.
+	remoteSearchStderrLimit = 16 << 10
+)
+
+// remoteRipgrepMissingError reports that the remote host has no rg on its PATH.
+// It is the one search failure the Files panel shows (with install steps).
+type remoteRipgrepMissingError struct {
+	host string
+}
+
+func (e *remoteRipgrepMissingError) Error() string {
+	return fmt.Sprintf("content search requires ripgrep (rg) on %s; install ripgrep there and search again", e.host)
+}
+
+// searchFailureFrame is the SSE error frame for a failed search. Only failures
+// the user can act on carry a code; the rest reach the Logs tab alone.
+func searchFailureFrame(err error) searchStreamError {
+	var missing *remoteRipgrepMissingError
+	if errors.As(err, &missing) {
+		return searchStreamError{Error: err.Error(), Code: ripgrepMissingCode}
+	}
+	return searchStreamError{Error: err.Error()}
+}
+
+// remoteSearchFiles is the paginated content search over the transport. It runs
+// the same stream as the SSE endpoint and collects it, capped at maxSearchResults.
 func remoteSearchFiles(ctx context.Context, rw remoteWork, p fileSearchParams) ([]FileSearchResult, bool, error) {
-	if len(p.keywords) == 0 {
-		return []FileSearchResult{}, false, nil
-	}
-	script, base, cerr := remoteSearchCommand(rw, p)
-	if cerr != nil {
-		return nil, false, cerr
-	}
-	out, err := remoteRun(ctx, rw, script)
+	results := []FileSearchResult{}
+	_, capped, err := remoteSearchStream(ctx, rw, p, maxSearchResults, func(res FileSearchResult) error {
+		results = append(results, res)
+		return nil
+	})
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			// grep exits 1 on no matches — that's an empty result, not a
-			// failure. Any other status (2: bad pattern/options; 3: the root
-			// could not be entered) propagates as an error so the caller can
-			// surface it instead of reporting a silent "no results".
-			return []FileSearchResult{}, false, nil
-		}
 		return nil, false, err
 	}
-	results, capped := parseRemoteSearchOutput(out, base)
 	return results, capped, nil
 }
 
-// remoteSearchCommand builds the single remote shell command for the content
-// search and returns the path prefix its output lines carry (the searched
-// directory's basename).
+// remoteSearchStream runs one content search on the remote host with ripgrep and
+// calls emit for each match as its line arrives, until maxTotal matches have been
+// emitted, the request context ends, or emit fails. It returns the matches
+// emitted, whether the cap stopped the search, and the error, if any.
 //
-// The command must NOT be `cd <root> && grep … .`. grep matches --exclude-dir
-// patterns against the search ROOT as well as its children, and the ".*"
-// pattern that skips dot-directories also matches the operand "." — so grep
-// prunes the root itself and every remote content search silently returns
-// zero matches (GNU grep 3.11 and BSD grep 2.6.0 both do this). Naming the
-// directory instead (`cd <parent> && grep … <name>`) keeps the hidden-dir
-// exclusion while the root, now a plain basename, never matches a dot
-// pattern. Output paths are therefore "<name>/rel"; parseRemoteSearchOutput
-// strips that prefix to recover project-relative paths.
+// There is no time bound: the search ends on completion, the cap, or context
+// cancellation. Stopping it closes the ssh stdin, which the remote script turns
+// into a kill of rg on the host (killing the local ssh alone would leave rg
+// running there). A failed search is also written to the Logs tab; a search
+// that already emitted matches and then hit a non-fatal error keeps them.
+func remoteSearchStream(ctx context.Context, rw remoteWork, p fileSearchParams, maxTotal int, emit func(FileSearchResult) error) (int, bool, error) {
+	emitFailed := false
+	total, capped, err := runRemoteSearch(ctx, rw, p, maxTotal, func(res FileSearchResult) error {
+		if err := emit(res); err != nil {
+			emitFailed = true
+			return err
+		}
+		return nil
+	})
+	// A client that went away (context done, or the frame write failed) is not
+	// a search failure, so it is not logged.
+	if err != nil && !emitFailed && ctx.Err() == nil {
+		logRemoteSearchFailure(rw, err)
+	}
+	return total, capped, err
+}
+
+// runRemoteSearch is remoteSearchStream without the Logs-tab bookkeeping.
+func runRemoteSearch(ctx context.Context, rw remoteWork, p fileSearchParams, maxTotal int, emit func(FileSearchResult) error) (int, bool, error) {
+	if len(p.keywords) == 0 {
+		return 0, false, nil
+	}
+	script, base, err := remoteSearchCommand(rw, p)
+	if err != nil {
+		return 0, false, err
+	}
+	// rg matches the first keyword only. The rest are checked here against the
+	// line text, with the same matcher the local walk uses. In regex mode the
+	// whole query went to rg and there are no extra keywords.
+	matchExtra, err := newSearchLineMatcher("", extraKw(p.keywords), false, p.caseSensitive, p.wholeWord)
+	if err != nil {
+		return 0, false, err
+	}
+
+	// The wait for an exec slot is bounded; the search that follows is not.
+	slotCtx, cancelSlot := context.WithTimeout(ctx, remoteExecTimeout)
+	release, err := acquireRemoteExecSlot(slotCtx, rw.Target, remoteExecTimeout, remoteExecLongRunning)
+	cancelSlot()
+	if err != nil {
+		return 0, false, err
+	}
+	defer release()
+
+	cmd, err := remote.ExecCommand(rw.Target, script)
+	if err != nil {
+		return 0, false, &remoteTransportError{msg: err.Error()}
+	}
+	// Holding stdin open for the command's life is the cancel channel: closing
+	// it is what tells the remote script to kill rg.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return 0, false, &remoteTransportError{msg: err.Error()}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, false, &remoteTransportError{msg: err.Error()}
+	}
+	stderr := &cappedBuffer{limit: remoteSearchStderrLimit}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return 0, false, &remoteTransportError{msg: err.Error()}
+	}
+
+	var (
+		haltMu    sync.Mutex
+		halted    bool
+		killTimer *time.Timer
+	)
+	// halt stops the search: close stdin so the remote script kills rg, and
+	// after a grace period kill the local ssh in case the remote never reacts.
+	halt := func() {
+		haltMu.Lock()
+		defer haltMu.Unlock()
+		if halted {
+			return
+		}
+		halted = true
+		_ = stdin.Close()
+		killTimer = time.AfterFunc(remoteSearchHaltGrace, func() { _ = cmd.Process.Kill() })
+	}
+	stopOnCancel := context.AfterFunc(ctx, halt)
+	finish := func() {
+		stopOnCancel()
+		haltMu.Lock()
+		defer haltMu.Unlock()
+		halted = true
+		if killTimer != nil {
+			killTimer.Stop()
+		}
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64<<10), remoteSearchMaxLine)
+	total := 0
+	capped := false
+	var abortErr error
+	for scanner.Scan() {
+		// Once stopped, keep reading to EOF without emitting: Wait must not run
+		// before the pipe is drained.
+		if capped || abortErr != nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			abortErr = err
+			halt()
+			continue
+		}
+		res, ok := parseRemoteSearchLine(scanner.Text(), base)
+		if !ok || !matchExtra(res.Text) {
+			continue
+		}
+		if err := emit(res); err != nil {
+			abortErr = err
+			halt()
+			continue
+		}
+		total++
+		if total >= maxTotal {
+			capped = true
+			halt()
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		// An over-long line ends the scanner early. Keep what was matched and log.
+		logRemoteSearchFailure(rw, fmt.Errorf("reading search output: %w", err))
+	}
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
+	finish()
+
+	if abortErr != nil {
+		return total, capped, abortErr
+	}
+	if capped {
+		// The exit status is ours to ignore: we killed the search at the cap.
+		return total, true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return total, false, err
+	}
+	if waitErr == nil {
+		return total, false, nil
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) {
+		return total, false, &remoteTransportError{msg: waitErr.Error()}
+	}
+	detail := strings.TrimSpace(stderr.buf.String())
+	switch exitErr.ExitCode() {
+	case 1:
+		// rg exits 1 when nothing matched: an empty result, not a failure.
+		return total, false, nil
+	case 2:
+		// rg exits 2 on a bad pattern, or when some file was unreadable while
+		// the rest still searched. Matches already found are kept.
+		if detail == "" {
+			detail = "ripgrep failed (exit 2)"
+		}
+		if total > 0 {
+			logRemoteSearchFailure(rw, errors.New(detail))
+			return total, false, nil
+		}
+		return total, false, errors.New(detail)
+	case 3:
+		return total, false, fmt.Errorf("search root %s is missing or not a directory on %s", rw.Path, rw.Target.String())
+	case 4:
+		return total, false, &remoteRipgrepMissingError{host: rw.Target.String()}
+	default:
+		if detail == "" {
+			detail = waitErr.Error()
+		}
+		return total, false, &remoteTransportError{msg: "remote search failed: " + detail}
+	}
+}
+
+// logRemoteSearchFailure writes one search failure to the Logs tab, with the
+// host, the searched root and the error. Untagged, so every session's tab shows it.
+func logRemoteSearchFailure(rw remoteWork, err error) {
+	debuglog.Log.Append(debuglog.Entry{
+		Kind:    debuglog.KindError,
+		Message: fmt.Sprintf("content search failed: host=%s root=%s: %v", rw.Target.String(), rw.Path, err),
+	})
+}
+
+// remoteSearchCommand builds the single remote shell script for a content search
+// and returns the path prefix its output lines carry (the searched directory's
+// basename).
+//
+// The script is `cd <parent> || exit 3; [ -d <base> ] || exit 3; ...`. The root
+// itself is checked, so a stale project path is an error rather than an empty
+// result. rg then searches the directory by NAME (output lines are "<base>/rel"),
+// so the root is never pruned by a hidden-dir pattern. A host without rg exits 4
+// before anything starts.
+//
+// Matching: rg gets only the first keyword, literal unless the regex toggle is
+// on (-F), case-insensitive unless caseSensitive (-i or -s), and -w for whole
+// words. Extra keywords are filtered in Go (runRemoteSearch).
+//
+// Filtering mirrors the local walk. Extensions select through a type
+// (--type-add ocsearch:*.ext, -t ocsearch), not -g includes: a -g include glob
+// overrides .gitignore, so a gitignored file would come back. Exclusion globs
+// (default dir skips, the hidden-file skip !.*, ignore patterns) are -g and
+// come after, since later globs win. Ignore globs containing "/" are anchored to
+// the base directory, since rg anchors -g globs to the working directory, which
+// is the parent. Without includeIgnored, rg respects .gitignore and skips hidden
+// paths; with it, rg runs --no-ignore --hidden, matching the local walk.
+// --no-config keeps a host RIPGREP_CONFIG_PATH from changing the output format.
+//
+// Lifetime: rg output is line-buffered. The script ends when rg does. Stdin is
+// watched: when it reaches EOF (the Go side closed it to cancel or cap), a
+// background cat exits, the monitor sees that within a second and kills rg.
 func remoteSearchCommand(rw remoteWork, p fileSearchParams) (command, base string, err error) {
 	root := strings.TrimRight(rw.Path, "/")
 	if root == "" {
@@ -90,100 +312,96 @@ func remoteSearchCommand(rw remoteWork, p fileSearchParams) (command, base strin
 		// absolute or "~/"-rooted, so refuse instead of returning nothing.
 		return "", "", fmt.Errorf("remote search root must name a directory, got %q", rw.Path)
 	}
-	// Extra-keyword AND: run grep once per keyword over the previous
-	// output. Simpler: pipe them.
-	var chain strings.Builder
-	// A stale/missing project path exits 3 so it is an error, not an empty
-	// result (grep's own status is hidden behind the pipe to head). The root
-	// itself is checked because the cd targets its PARENT.
-	chain.WriteString("cd " + remote.ShellQuotePath(dir) + " || exit 3; [ -d " + remote.ShellQuote(base) + " ] || exit 3; ")
-	chain.WriteString("grep -rIn")
-	if !p.caseSensitive {
-		chain.WriteString(" -i")
+	var b strings.Builder
+	b.WriteString("cd " + remote.ShellQuotePath(dir) + " || exit 3; [ -d " + remote.ShellQuote(base) + " ] || exit 3; ")
+	b.WriteString(`PATH="$PATH` + remoteRipgrepPathSuffix + `"; export PATH; `)
+	b.WriteString("command -v rg >/dev/null 2>&1 || exit 4; ")
+	b.WriteString("exec 3<&0; rg --no-config -n --no-heading --with-filename --color never --line-buffered --max-filesize 1M")
+	if p.caseSensitive {
+		b.WriteString(" -s")
+	} else {
+		b.WriteString(" -i")
 	}
 	if p.wholeWord {
-		chain.WriteString(" -w")
+		b.WriteString(" -w")
 	}
-	if p.regex {
-		chain.WriteString(" -E -e " + remote.ShellQuote(p.keywords[0]))
-	} else {
-		chain.WriteString(" -e " + remote.ShellQuote(p.keywords[0]))
+	if !p.regex {
+		b.WriteString(" -F")
 	}
-	// Extensions go BEFORE any --exclude: GNU grep only honours --include
-	// when the --include/--exclude pair starts with --include. With
-	// --exclude first, grep searches EVERY file and the include filter is
-	// silently dropped. (--exclude-dir is not part of the pair, so it can
-	// precede --include, but keeping includes first is simpler and safe on
-	// both GNU and BSD grep.)
-	for _, e := range p.exts {
-		chain.WriteString(" --include=" + remote.ShellQuote("*."+e))
-	}
-	if !p.includeIgnored {
-		// Mirror the local walk's default skips (searchFiles: .git,
-		// node_modules, vendor, target, .history, plus every dotfile/
-		// dot-dir). --exclude-dir matches dir basenames, --exclude
-		// matches file basenames.
-		for _, d := range []string{".*", "node_modules", "vendor", "target", ".history"} {
-			chain.WriteString(" --exclude-dir=" + remote.ShellQuote(d))
+	// Extensions are a type filter, not -g includes (see the doc comment above).
+	if len(p.exts) > 0 {
+		for _, e := range p.exts {
+			b.WriteString(" --type-add " + remote.ShellQuote("ocsearch:*."+e))
 		}
-		chain.WriteString(" --exclude=" + remote.ShellQuote(".*"))
+		b.WriteString(" -t ocsearch")
+	}
+	if p.includeIgnored {
+		b.WriteString(" --no-ignore --hidden")
+	} else {
+		for _, d := range []string{"node_modules", "vendor", "target", ".history"} {
+			b.WriteString(" -g " + remote.ShellQuote("!"+d))
+		}
+		b.WriteString(" -g " + remote.ShellQuote("!.*"))
 	}
 	for _, ig := range p.ignorePatterns {
-		chain.WriteString(" --exclude=" + remote.ShellQuote(ig))
-	}
-	chain.WriteString(" " + remote.ShellQuote(base) + " 2>/dev/null")
-	for _, kw := range extraKw(p.keywords) {
-		chain.WriteString(" | grep")
-		if !p.caseSensitive {
-			chain.WriteString(" -i")
+		pat := strings.TrimLeft(ig, "/")
+		if strings.Contains(pat, "/") {
+			pat = base + "/" + pat
 		}
-		if p.wholeWord {
-			chain.WriteString(" -w")
-		}
-		chain.WriteString(" -e " + remote.ShellQuote(kw))
+		b.WriteString(" -g " + remote.ShellQuote("!"+pat))
 	}
-	chain.WriteString(" | head -n " + strconv.Itoa(maxSearchResults+1))
-	return chain.String(), base, nil
+	b.WriteString(" -e " + remote.ShellQuote(p.keywords[0]) + " -- " + remote.ShellQuote(base) + " </dev/null & r=$!; ")
+	// Monitor: cat holds the ssh stdin. When stdin hits EOF, cat exits and rg is
+	// killed. Nothing here writes to stdout, so the session can close.
+	b.WriteString("cat <&3 >/dev/null 2>&1 & c=$!; ")
+	b.WriteString("( while kill -0 $c 2>/dev/null; do sleep 1; done; kill $r 2>/dev/null ) >/dev/null 2>&1 & ")
+	b.WriteString("wait $r; s=$?; kill $c 2>/dev/null; exit $s")
+	return b.String(), base, nil
 }
 
-// parseRemoteSearchOutput parses `grep -rIn` output whose paths are prefixed
-// with base (the searched directory's basename), decoding each
-// "path:line:text" record and stripping the prefix to a project-relative
-// path. More than maxSearchResults records sets capped.
-func parseRemoteSearchOutput(out, base string) ([]FileSearchResult, bool) {
-	results := []FileSearchResult{}
-	capped := false
-	prefix := base + "/"
-	for _, line := range strings.Split(out, "\n") {
-		if line == "" {
-			continue
-		}
-		rel, rest, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		lnStr, text, ok2 := strings.Cut(rest, ":")
-		if !ok2 {
-			continue
-		}
-		ln, lerr := strconv.Atoi(lnStr)
-		if lerr != nil || ln < 1 {
-			continue
-		}
-		if len(results) >= maxSearchResults {
-			capped = true
-			break
-		}
-		const maxRunes = 2000
-		if len([]rune(text)) > maxRunes {
-			text = string([]rune(text)[:maxRunes])
-		}
-		results = append(results, FileSearchResult{Path: strings.TrimPrefix(rel, prefix), Line: ln, Text: text})
+// parseRemoteSearchLine decodes one `rg -n --with-filename` record,
+// "<base>/<rel>:<line>:<text>", stripping the base prefix to a project-relative path.
+func parseRemoteSearchLine(line, base string) (FileSearchResult, bool) {
+	if line == "" {
+		return FileSearchResult{}, false
 	}
-	return results, capped
+	rel, rest, ok := strings.Cut(line, ":")
+	if !ok {
+		return FileSearchResult{}, false
+	}
+	lnStr, text, ok2 := strings.Cut(rest, ":")
+	if !ok2 {
+		return FileSearchResult{}, false
+	}
+	ln, lerr := strconv.Atoi(lnStr)
+	if lerr != nil || ln < 1 {
+		return FileSearchResult{}, false
+	}
+	const maxRunes = 2000
+	if len([]rune(text)) > maxRunes {
+		text = string([]rune(text)[:maxRunes])
+	}
+	return FileSearchResult{Path: strings.TrimPrefix(rel, base+"/"), Line: ln, Text: text}, true
 }
 
-// extraKw returns keywords[1:] (the grep pipeline's AND keywords).
+// cappedBuffer keeps the first limit bytes written to it and discards the rest.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if room := c.limit - c.buf.Len(); room > 0 {
+		if len(p) > room {
+			p = p[:room]
+		}
+		c.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+// extraKw returns keywords[1:], the AND keywords that rg does not match and
+// runRemoteSearch filters in Go.
 func extraKw(kws []string) []string {
 	if len(kws) <= 1 {
 		return nil
@@ -817,11 +1035,9 @@ func remoteLstatKind(ctx context.Context, rw remoteWork, path string) (string, e
 	return "", fmt.Errorf("remote stat failed: unexpected output %q", kind)
 }
 
-// remoteFileSearch is the paginated content search over the transport,
-// backed by a single remote grep invocation. Grep semantics differ slightly
-// from the local walk (keyword AND is translated to consecutive grep -e
-// patterns), and caps mirror maxSearchResults/maxSearchFileSize loosely via
-// grep's own limits (head -c is not used; results are capped in memory).
+// remoteFileSearch is the paginated content search over the transport. It
+// collects the same remote ripgrep stream the SSE endpoint uses, so a page
+// request and the stream agree on matches and caps.
 func (h *Handler) remoteFileSearch(w http.ResponseWriter, r *http.Request) error {
 	host := hostParam(r)
 	root := r.URL.Query().Get("path")
@@ -874,14 +1090,15 @@ func (h *Handler) remoteFileSearch(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
-// remoteFileSearchStream is HandleFileSearchStream over the transport: the
-// whole remote grep runs first, then the same SSE frame sequence (result
-// batch, done) is emitted. Params are parsed BEFORE any SSE bytes are
-// written so an invalid regex gets the local path's 400, not a 200 with
-// an empty done frame. Remote grep failures emit an `error` frame (not a
-// silent empty done) so a failed grep is distinguishable from an empty
-// repo — the FileTree stream consumer clears its spinner on done but logs
-// error frames.
+// remoteFileSearchStream is HandleFileSearchStream over the transport. Matches
+// stream out in the same `result` batches as the local stream, as rg finds them,
+// then a `done` frame. Params are parsed BEFORE any SSE bytes are written, so an
+// invalid regex gets the local path's 400.
+//
+// A failed search ends with an `error` frame and NO done frame: a done frame
+// would read as a complete, empty search. Matches already streamed stay on
+// screen. Only the ripgrep-missing error carries a code the Files panel
+// explains; every failure is also in the Logs tab.
 func (h *Handler) remoteFileSearchStream(w http.ResponseWriter, r *http.Request) {
 	host := hostParam(r)
 	root := r.URL.Query().Get("path")
@@ -895,44 +1112,30 @@ func (h *Handler) remoteFileSearchStream(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, perr.Error())
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("X-Accel-Buffering", "no")
-	flusher, ok := w.(http.Flusher)
+	writeFrame, ok := startSearchStream(w)
 	if !ok {
-		writeError(w, http.StatusInternalServerError, "streaming not supported")
 		return
-	}
-	if _, err := fmt.Fprintf(w, ": search started\n\n"); err != nil {
-		return
-	}
-	flusher.Flush()
-	writeFrame := func(event string, data interface{}) error {
-		jsonData, jerr := json.Marshal(data)
-		if jerr != nil {
-			return jerr
-		}
-		_, werr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, jsonData)
-		flusher.Flush()
-		return werr
 	}
 	if len(p.keywords) == 0 {
-		// Match the local stream: empty query is a 200 with an empty
-		// done frame, not a 400 (only parse errors are 400).
+		// Match the local stream: empty query is a 200 with an empty done frame.
 		_ = writeFrame("done", FileSearchStreamDone{Total: 0})
 		return
 	}
-	results, capped, serr := remoteSearchFiles(r.Context(), rw, p)
+
+	ctx := r.Context()
+	batcher := newSearchResultBatcher(writeFrame)
+	total, capped, serr := remoteSearchStream(ctx, rw, p, searchStreamLimit(r), batcher.add)
+	if ctx.Err() != nil {
+		// Client gone: stop quietly, as the local stream does.
+		return
+	}
 	if serr != nil {
-		_ = writeFrame("error", map[string]string{"error": serr.Error()})
-		_ = writeFrame("done", FileSearchStreamDone{Total: 0})
+		_ = batcher.flush()
+		_ = writeFrame("error", searchFailureFrame(serr))
 		return
 	}
-	total := len(results)
-	if len(results) > 0 {
-		_ = writeFrame("result", map[string]interface{}{"results": results})
+	if err := batcher.flush(); err != nil {
+		return
 	}
 	_ = writeFrame("done", FileSearchStreamDone{Total: total, Capped: capped, Truncated: capped})
 }
