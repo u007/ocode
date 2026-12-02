@@ -272,6 +272,13 @@ func (a *Agent) newSideQueryAgent(opts AskLoopOptions) (*Agent, error) {
 	// renders the same "this project lives on <host>" note rather than
 	// presenting the local machine's paths as the project's.
 	child.projectHost = a.ProjectHost()
+	// NewAgent bound the claude-code hooks before workDir and projectHost were
+	// set, so re-bind to give the child's client the project root (its CLI cwd
+	// and session lookup), then mark it as a side query.
+	if gc, ok := child.clientSnapshot().(*GenericClient); ok {
+		child.bindClaudeCodeClientHooks(gc)
+		gc.claudeSideQuery = true
+	}
 	if a.sessionID != "" {
 		child.SetSessionID(a.sessionID)
 	} else if sessionID := a.OpenCodeSessionID(); sessionID != "" {

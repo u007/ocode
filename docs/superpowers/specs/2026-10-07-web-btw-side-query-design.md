@@ -13,7 +13,7 @@
 
 Web/desktop `/btw` does not behave like the TUI.
 
-**TUI** (`internal/tui/model.go:12717` `handleBtwCmd` → `internal/agent/ask.go:68`
+**TUI** (`internal/tui/model.go:12717` `handleBtwCmd` → `internal/agent/ask.go:123`
 `AskLoopAsync`): `/btw <msg>` runs an **independent side-query agent loop** — its own
 fresh LLM client, its own message list, the tool set minus dispatch/interactive tools,
 an 8-step cap, permission asks denied non-blockingly. It streams live tool activity and
@@ -39,7 +39,7 @@ behaviour, with a **docked, non-blocking panel** instead of the TUI's modal popu
 
 ### TUI semantics (parity target)
 
-The observable contract to match (`internal/tui/model.go:12717` + `internal/agent/ask.go:68`):
+The observable contract to match (`internal/tui/model.go:12717` + `internal/agent/ask.go:123`):
 
 - Runs an independent child agent with its **own fresh client**; it sees the **full
   current transcript plus the aside** (not just the aside).
@@ -108,8 +108,13 @@ already inherits everything the side query needs, including the guarantees this 
 depends on —
 
 - **session identity**: the child is tagged from the parent (`SetSessionID` /
-  `SetOpenCodeSessionID`, `internal/agent/ask.go:204-208`) so its fresh client carries
+  `SetOpenCodeSessionID`, `internal/agent/ask.go:283-285`) so its fresh client carries
   `X-Opencode-Session` and `x-session-id`; no extra wiring is needed.
+  - **claude-code exception:** a `claude-code/*` side client does not start a fresh CLI
+    conversation. It resumes the parent's CLI session with `--resume <sid> --fork-session`,
+    `--no-session-persistence` and the `--tools Read,Glob,Grep` allowlist, always runs CLI
+    `plan` mode with `--permission-prompts none` (whatever the parent's mode), and never keeps
+    the forked id (`claudeSideQuery`). Details: `docs/concepts/claude-code-main-model.md`, "Side queries".
 - **change tracking**: `shareChangeTrackingFrom(parent)` so side-query edits/bash mutations
   land in the Changes tab and stay undoable.
 - **redaction**: registry, enabled state, tier-1 net hook on the child client, tier-2 scanner.

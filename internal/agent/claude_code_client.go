@@ -117,6 +117,11 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	if err != nil {
 		return nil, err
 	}
+	// A side query may read the forked session but never edit or run commands,
+	// whatever the main chat's mode (bypassPermissions would otherwise allow it).
+	if c.claudeSideQuery {
+		claudeMode = "plan"
+	}
 
 	// Concatenate every user message since the last assistant message so a
 	// synthetic tail block ([ocode:todo], [ocode:discovery], ...) cannot be
@@ -255,6 +260,9 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 		}
 	case "bypassPermissions":
 		permissionArgs = []string{"--permission-prompts", "none"}
+	case "plan":
+		// Read-only: "none" denies anything that would prompt, so a side query never waits on an answer.
+		permissionArgs = []string{"--permission-prompts", "none"}
 	default:
 		return nil, fmt.Errorf("claude-code: unsupported CLI permission mode %q", claudeMode)
 	}
@@ -277,6 +285,14 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 	args = append(args, permissionArgs...)
 	if sid := c.claudeSessionIDValue(); sid != "" {
 		args = append(args, "--resume", sid)
+		if c.claudeSideQuery {
+			args = append(args, "--fork-session")
+		}
+	}
+	// A /btw aside is not kept: its CLI session is never written to disk, and
+	// the tool allowlist stops it writing plan files or edits.
+	if c.claudeSideQuery {
+		args = append(args, "--no-session-persistence", "--tools", "Read,Glob,Grep")
 	}
 
 	// Reuse the bash pre/post stat hook: Claude Code writes files inside its own
@@ -1147,6 +1163,11 @@ func (c *GenericClient) hydrateClaudeSessionID() {
 
 func (c *GenericClient) persistClaudeSessionID(id string) {
 	if id == "" {
+		return
+	}
+	// A side query's id names a fork that is never written to disk: keeping it
+	// would make a later call resume a session that does not exist.
+	if c.claudeSideQuery {
 		return
 	}
 	c.setClaudeSessionID(id)

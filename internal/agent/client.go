@@ -333,9 +333,12 @@ type GenericClient struct {
 	// claudeRewindPending marks that a committed rewind must start a fresh CLI
 	// conversation and seed it with the kept prefix. Guarded by sessionMu.
 	claudeRewindPending bool
-	sessionMu           sync.RWMutex
-	opencodeFallbackMu  sync.Mutex
-	opencodeFallback    func() string
+	// claudeSideQuery marks a /btw or peer-ask client. It forks the main CLI
+	// session read-only in plan mode and never saves the id it gets back.
+	claudeSideQuery    bool
+	sessionMu          sync.RWMutex
+	opencodeFallbackMu sync.Mutex
+	opencodeFallback   func() string
 }
 
 // emitDebug appends a debug-log entry tagged with the owning agent's
