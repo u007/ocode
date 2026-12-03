@@ -2,7 +2,7 @@
 type: Gotcha
 title: 'MDX Preview: Rendered as Markdown, Never Evaluated'
 description: 'Gotcha: MDX preview renders as Markdown (never evaluates JS for security); editor uses Monaco mdx grammar, preview uses markdown kind.'
-timestamp: 2026-09-23T08:19:01Z
+timestamp: 2026-12-03T09:00:00Z
 ---
 # MDX Preview: Rendered as Markdown, Never Evaluated
 
@@ -28,7 +28,7 @@ Since 2026-09-21, the ocode web/desktop file preview and editor support `.mdx` f
 This applies to **all** surfaces that render MDX through `MarkdownViewer`:
 - Sidebar `PreviewHost` (manual activation or `preview_open` tool)
 - Files-tab Edit/Preview/Split mode switch (preview mode)
-- Session-level Preview sub-tab
+- The session's preview tab in the top strip (`concepts/web-preview-top-strip-tab.md`)
 
 ## 2. Editor uses `mdx` grammar; preview uses `markdown` kind
 

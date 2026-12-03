@@ -4,7 +4,7 @@ title: Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing
 description: 'Gotcha: Files-tab auto-preview routing for binary/Office/media/HTML formats plus markdown/MDX/HTML Edit/Preview/Split mode switch. Open-classification model: specialized renderers + binary denylist + default text. An extension missing from kindByExt degrades the sidebar to raw text even when split preview handles it. UTF-16/UTF-32 BOM text is transcoded, not flagged binary. Per-kind find availability.'
 resource: ""
 tags: [gotcha, web, files-tab, editor, preview, monaco, binary, pdf, docx, pptx, excel, image, audio, video, media, routing, useEditorTabs, streaming, http-range, servecontent, capability-token, media-token, auth, markdown, mdx, split-mode, useResizableSplit, json, jsonviewer, find, html, htm, htmlviewer, split-preview, svg, csv]
-timestamp: 2026-12-02T16:37:29Z
+timestamp: 2026-12-03T09:00:00Z
 ---
 # Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing + Local Media Streaming)
 
@@ -12,7 +12,7 @@ Implemented **2026-09-16**. Before this change, clicking any file in the web
 **Files tab** created a Monaco editor tab: binary files hit the
 "Binary File — Edit anyway" dead-end placeholder, because preview rendering
 existed only in explicitly-activated surfaces (the sidebar `PreviewHost` and
-the session-level `Preview` sub-tab).
+the session's preview tab in the top strip, see `concepts/web-preview-top-strip-tab.md`).
 
 Now the Files-tab editor tab body is routed by file kind, and the
 binary/Office/media kinds never open Monaco.
@@ -362,7 +362,7 @@ never runs, and the access probe is the only check that does. Without it,
 `ImageViewer` showed "Image failed: path is outside the project root" on a tab that
 should never have opened. The probe is containment only and never reads the file, so
 the fetch skip stays intact. Do not drop the probe when touching the skip. The
-sidebar `PreviewHost` and the session Preview sub-tab use the same probe through
+sidebar `PreviewHost` and the session's top-strip preview tab use the same probe through
 `isOutsideProjectRoot` (`web/src/components/Preview/outsideRootAccess.ts`). The grant
 flow and the known gaps are in
 [concepts/file-editor-grants.md](../concepts/file-editor-grants.md).

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { MessageSquare, Bot, History, ScrollText, Activity, Eye, Network } from "lucide-react";
+import { MessageSquare, Bot, History, ScrollText, Activity, Network } from "lucide-react";
 import { useProjectState, type SessionSubTabId } from "../../stores/projectStore";
 import { getSessionSlice, useChatSelector } from "../../stores/chatStore";
 import { resolveSessionHost } from "@/hooks/useSessionHost";
@@ -12,7 +12,6 @@ const subTabs: { id: SessionSubTabId; label: string; icon: typeof MessageSquare 
   { id: "changes", label: "Changes", icon: History },
   { id: "logs", label: "Logs", icon: ScrollText },
   { id: "status", label: "Status", icon: Activity },
-  { id: "preview", label: "Preview", icon: Eye },
   { id: "uml", label: "UML", icon: Network },
 ];
 
@@ -42,6 +41,9 @@ export default function SessionSubTabs({ loadingStates }: Props) {
   };
 
   if (!activeSessionTab) return null;
+  // The preview is its own top-strip tab, so the session's sub-tab strip is
+  // not shown over it.
+  if (activeSessionTab.activeSubTab === "preview") return null;
 
   const changesKey = tabLoadKey(
     resolveSessionHost(projectState, activeSessionTab.id),

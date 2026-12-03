@@ -69,9 +69,13 @@ func refreshCustomCommands(cfg *config.Config, workDir, activeModel string) {
 	// skill if no built-in command or custom command already claims that name.
 	for _, s := range skill.LoadSkillsForModel(workDir, activeModel) {
 		// Use the directory name as the command key so names with spaces still
-		// produce valid slash commands.
-		dirName := filepath.Base(filepath.Dir(s.Source))
-		key := "/" + dirName
+		// produce valid slash commands. Plugin skills use "<plugin>:<skill>",
+		// as Claude Code names them.
+		name := filepath.Base(filepath.Dir(s.Source))
+		if s.Plugin != "" {
+			name = s.Name
+		}
+		key := "/" + name
 		if _, isBuiltin := commandLookup[key]; isBuiltin {
 			continue
 		}
@@ -80,7 +84,7 @@ func refreshCustomCommands(cfg *config.Config, workDir, activeModel string) {
 		}
 		sc := s // capture
 		cmd := &commands.Command{
-			Name:        dirName,
+			Name:        name,
 			Description: sc.Description,
 			Prompt:      sc.Content,
 			HasArgs:     commands.PromptHasArgs(sc.Content),

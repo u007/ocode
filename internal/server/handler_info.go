@@ -71,6 +71,13 @@ func (h *Handler) HandleListSkills(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, entry{Name: s.Name, Status: s.Status.String(), Source: s.Source})
 	}
+	// Enabled plugins' skills, named "<plugin>:<skill>" as Claude Code names them.
+	for _, s := range skill.LoadPluginSkillsForRoot(root) {
+		if disabled[s.Name] {
+			continue
+		}
+		out = append(out, entry{Name: s.Name, Source: s.Source})
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

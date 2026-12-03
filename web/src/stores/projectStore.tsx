@@ -6,6 +6,8 @@ import { eventBus } from "../lib/eventBus";
 import { loadCachedProjects, projectCacheKey, pruneProjectCache, removeProjectFromCache } from "../lib/offlineSync";
 import { truncateTitle, MAX_TITLE_TOOLTIP_CHARS } from "../lib/title";
 
+// "preview" is no longer a button in the session sub-tab strip: it means the
+// session's top-strip preview tab is the focused surface.
 export type SessionSubTabId = "chat" | "agents" | "changes" | "logs" | "status" | "preview" | "uml";
 export type ProjectMetadataStatus = "loading" | "ready" | "error";
 
@@ -33,6 +35,8 @@ export interface Tab {
    *  `worktreePath` is deliberately kept so a reappearing checkout recovers and
    *  so the tab is never silently retargeted to `projectPath`. Not persisted. */
   worktreeMissing?: boolean;
+  /** The session's preview tab is shown in the top tab strip beside its chat pill; in-memory only (a restored `sub_tab: "preview"` reopens it). */
+  previewOpen?: boolean;
 }
 
 /** One project's cached session list, plus when it landed. */
@@ -142,6 +146,7 @@ export type ProjectAction =
   | { type: "REMOVE_TAB"; id: string }
   | { type: "SET_ACTIVE_TAB"; id: string | null }
   | { type: "SET_TAB_SUB_TAB"; id: string; subTab: SessionSubTabId }
+  | { type: "CLOSE_TAB_PREVIEW"; id: string }
   | { type: "UPDATE_TAB_TITLE"; id: string; title: string; manual?: boolean }
   | { type: "UPDATE_TAB_ID"; oldId: string; newId: string; newTitle?: string }
   | { type: "RESTORE_TABS"; tabsByProject: Record<string, Tab[]>; activeTabByProject: Record<string, string | null> }
@@ -502,7 +507,19 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       const ownerPath = findProjectPathForTab(state, action.id);
       if (!ownerPath) return state;
       const list = state.tabsByProject[ownerPath].map((t) =>
-        t.id === action.id ? { ...t, activeSubTab: action.subTab } : t
+        t.id === action.id
+          ? { ...t, activeSubTab: action.subTab, ...(action.subTab === "preview" ? { previewOpen: true } : {}) }
+          : t
+      );
+      return { ...state, tabsByProject: { ...state.tabsByProject, [ownerPath]: list } };
+    }
+    case "CLOSE_TAB_PREVIEW": {
+      const ownerPath = findProjectPathForTab(state, action.id);
+      if (!ownerPath) return state;
+      const list = state.tabsByProject[ownerPath].map((t): Tab =>
+        t.id === action.id
+          ? { ...t, previewOpen: false, activeSubTab: t.activeSubTab === "preview" ? "chat" : t.activeSubTab }
+          : t
       );
       return { ...state, tabsByProject: { ...state.tabsByProject, [ownerPath]: list } };
     }
@@ -562,7 +579,7 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       const tabsByProject: Record<string, Tab[]> = { ...action.tabsByProject };
       const activeTabByProject: Record<string, string | null> = { ...action.activeTabByProject };
       for (const [path, local] of Object.entries(state.tabsByProject)) {
-        const merged = [...(tabsByProject[path] || [])];
+        const merged = carryPreviewOpen(tabsByProject[path] || [], local);
         for (const t of local) if (!merged.some((m) => m.id === t.id)) merged.push(t);
         if (merged.length === 0) continue;
         tabsByProject[path] = merged;
@@ -674,6 +691,7 @@ function fromServerTabs(projects: Record<string, ServerProjectTabs> | null | und
           : {}),
         title: typeof t.title === "string" ? truncateTitle(t.title, MAX_TITLE_TOOLTIP_CHARS) : t.id,
         activeSubTab: toSubTab(t.sub_tab),
+        ...(toSubTab(t.sub_tab) === "preview" ? { previewOpen: true } : {}),
       }));
     if (tabs.length === 0) continue;
     tabsByProject[path] = tabs;
@@ -743,6 +761,14 @@ function clearLegacyLocalTabs() {
   }
 }
 
+/** Carries the in-memory `previewOpen` flag from local tabs onto server-derived
+ *  tabs with the same id. A server literal has no such flag, so without this a
+ *  refetch would make an open preview pill vanish. Always returns a new array. */
+function carryPreviewOpen(next: Tab[], local: Tab[] | undefined): Tab[] {
+  const openLocal = new Set((local ?? []).filter((t) => t.previewOpen).map((t) => t.id));
+  return next.map((t) => (openLocal.has(t.id) && !t.previewOpen ? { ...t, previewOpen: true } : t));
+}
+
 /** Merges tab state fetched from the server into the current state: real
  *  tabs come from the server, local `new-*` tabs stay. Returns null when the
  *  merge would not change anything. */
@@ -761,7 +787,7 @@ function mergeExternalTabs(prev: ProjectState, external: RestoredTabs): Restored
     if (pendingDeletes.has(path)) continue;
     const local = prev.tabsByProject[path] || [];
     const localNew = local.filter((t: Tab) => t.id.startsWith("new-"));
-    const extReal = external.tabsByProject[path] || [];
+    const extReal = carryPreviewOpen(external.tabsByProject[path] || [], local);
     if (extReal.length === 0 && localNew.length === 0) continue;
     const merged = [...extReal];
     for (const nt of localNew) {

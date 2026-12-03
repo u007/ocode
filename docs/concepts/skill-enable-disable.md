@@ -8,7 +8,7 @@ tags:
   - discovery
   - config
   - web
-timestamp: 2026-11-18T03:30:04Z
+timestamp: 2026-12-03T07:50:00Z
 ---
 # Per-Project Skill Enable/Disable
 
@@ -72,7 +72,7 @@ effectiveDisabled = (global.Disabled ∪ project.Disabled) − (global.Enabled �
 - `PUT /api/skills/{name}/enable` and `PUT /api/skills/{name}/disable?path=&session_id=`.
 - Root resolution (`Handler.skillPrefsRoot`): `session_id` (canonical, already home-expanded project root from the session registry) → `path` (must be an exact member of `allowedProjectRoots()`) → the server's `workDir` → `""` (global layer). Deliberately **no `os.Getwd()` fallback** — a Finder/Dock-launched desktop app boots with cwd `/`.
 - Unknown skill name → **404** and no preference entry written. Kaizen (per-model tuned) skills → **400** (not user-toggleable).
-- `GET /api/skills` (installer/status + slash list) is **project-scoped when the caller names a project** (`?path=` — must be a registered root, else 400 — or `?session_id=`, resolved by `Handler.scopedSkillRoot`, which is `skillPrefsRoot` minus the `workDir` fallback) and then honours that project's full effective disabled set. **Unscoped**, it is the shared project-agnostic list: the GLOBAL layer only (`skill.DisabledForRoot("")`), so one project's disable cannot hide a skill from another. Its `GetSkillStatus()`-failure fallback lists `skill.LoadSkillsForRoot(root)` when scoped and `skill.LoadGlobalSkills()` (user-global + bundled, **never the process cwd**) when not.
+- `GET /api/skills` (installer/status + slash list) is **project-scoped when the caller names a project** (`?path=` — must be a registered root, else 400 — or `?session_id=`, resolved by `Handler.scopedSkillRoot`, which is `skillPrefsRoot` minus the `workDir` fallback) and then honours that project's full effective disabled set. **Unscoped**, it is the shared project-agnostic list: the GLOBAL layer only (`skill.DisabledForRoot("")`), so one project's disable cannot hide a skill from another. Its `GetSkillStatus()`-failure fallback lists `skill.LoadSkillsForRoot(root)` when scoped and `skill.LoadGlobalSkills()` (user-global + bundled, **never the process cwd**) when not. Plugin skills (named `<plugin>:<skill>`) are appended after the installer status list, filtered by the same disabled set, in both forms. A scoped response lists the project's enabled plugins (`skill.LoadPluginSkillsForRoot(root)`). An unscoped response lists `plugins.GlobalSkillRoots()`: enabled plugins that no project owns (ocode's global and bundled plugins, and Claude Code user-scope installs enabled in `~/.claude/settings.json`). It never reads the process cwd's project plugins (`.opencode/plugins` under the cwd's project root). Per-plugin enablement follows ocode's config, defaulting to on for global plugins with no entry. The `GetSkillStatus()`-failure fallback returns before the plugin loop, so it lists no plugin skills.
 - Web client: `api.getManageableSkills(host?, projectPath?)`, `api.setSkillEnabled(name, enabled, host?, projectPath?, sessionId?)` and `api.listSkills(host?, projectPath?)`.
 
 ## Web UI

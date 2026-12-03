@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/u007/ocode/internal/bundled"
 	"github.com/u007/ocode/internal/config"
 )
 
@@ -300,21 +301,43 @@ type pluginCandidate struct {
 func pluginCandidatesForProject(projectRoot string) []pluginCandidate {
 	var out []pluginCandidate
 	for _, root := range pluginSearchPathsForProject(projectRoot) {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				out = append(out, pluginCandidate{filepath.Join(root, e.Name()), SourceOcode, true})
-			}
-		}
+		out = append(out, dirCandidates(root)...)
 	}
 	claudeRoot := projectRoot
 	if claudeRoot == "" {
 		claudeRoot = findProjectRoot()
 	}
-	for _, cp := range claudeCodePlugins(claudeRoot) {
+	return append(out, claudeCandidates(claudeRoot)...)
+}
+
+// globalPluginCandidates is pluginCandidatesForProject without a project:
+// ocode's global and bundled dirs, then Claude Code's user-scope installs. It
+// never reads the process cwd.
+func globalPluginCandidates() []pluginCandidate {
+	var out []pluginCandidate
+	for _, root := range []string{globalPluginSearchPath(), bundled.PluginsDir} {
+		out = append(out, dirCandidates(root)...)
+	}
+	return append(out, claudeCandidates("")...)
+}
+
+func dirCandidates(root string) []pluginCandidate {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []pluginCandidate
+	for _, e := range entries {
+		if e.IsDir() {
+			out = append(out, pluginCandidate{filepath.Join(root, e.Name()), SourceOcode, true})
+		}
+	}
+	return out
+}
+
+func claudeCandidates(projectRoot string) []pluginCandidate {
+	var out []pluginCandidate
+	for _, cp := range claudeCodePlugins(projectRoot) {
 		out = append(out, pluginCandidate{cp.dir, SourceClaudeCode, cp.enabled})
 	}
 	return out
@@ -335,9 +358,29 @@ type SkillRoot struct {
 func SkillRootsForProject(projectRoot string) []SkillRoot {
 	var roots []SkillRoot
 	for _, p := range LoadPluginsForProject(configuredEnabled(), projectRoot) {
-		for _, d := range p.SkillDirs {
-			roots = append(roots, SkillRoot{Plugin: p.Name, Dir: d, PluginDir: p.Dir})
+		roots = append(roots, pluginSkillRoots(p)...)
+	}
+	return roots
+}
+
+// GlobalSkillRoots returns the skill directories of enabled plugins that no
+// project owns. It never reads the process cwd, so the unscoped skill list
+// cannot pick up a project's plugins.
+func GlobalSkillRoots() []SkillRoot {
+	enabled := configuredEnabled()
+	var roots []SkillRoot
+	for _, p := range loadCandidates(globalPluginCandidates(), "") {
+		if pluginEnabled(p, enabled) {
+			roots = append(roots, pluginSkillRoots(p)...)
 		}
+	}
+	return roots
+}
+
+func pluginSkillRoots(p Plugin) []SkillRoot {
+	var roots []SkillRoot
+	for _, d := range p.SkillDirs {
+		roots = append(roots, SkillRoot{Plugin: p.Name, Dir: d, PluginDir: p.Dir})
 	}
 	return roots
 }

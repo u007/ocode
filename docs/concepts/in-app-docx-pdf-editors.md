@@ -29,7 +29,7 @@ tags:
   - markers
   - placeholder
   - verification-gap
-timestamp: 2026-11-08T13:20:00Z
+timestamp: 2026-12-03T09:00:00Z
 ---
 # In-app Word (.docx) and PDF editors
 
@@ -305,7 +305,7 @@ The PDF editor has no such confirmation — page operations are structural, not 
 {kind === "docx" && !editable && <DocxViewer …/>}
 ```
 
-`editable` defaults to undefined, so the sidebar `PreviewHost` and the session Preview sub-tab keep the read-only viewers. The positive value only comes from `FileTabContent`.
+`editable` defaults to undefined, so the sidebar `PreviewHost` and the session's top-strip preview tab keep the read-only viewers. The positive value only comes from `FileTabContent`.
 
 ### `FileTabContent` (the editable host)
 

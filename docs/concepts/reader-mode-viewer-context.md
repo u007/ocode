@@ -13,7 +13,7 @@ tags:
   - layout
   - invariant
   - agent-tools
-timestamp: 2026-11-07T02:07:18Z
+timestamp: 2026-12-03T09:00:00Z
 status: active
 ---
 # Reader Mode and Viewer Context
@@ -145,7 +145,7 @@ header. `web/src/lib/readerMode.test.ts` covers the gate.
   `report({ location?, selection?, visibleText? })`. `patchViewerState` drops a
   patch whose path is not the current document. Outside a
   `ViewerReportContext` provider the reporter is a stable no-op, so the Files
-  tab and the Preview sub-tab report nothing.
+  tab and the session's preview tab report nothing.
 - **Control part (each viewer, optional).** A viewer registers its controller
   with `useViewerController(path, controller)`, or with
   `registerViewerController(key, c)`, which returns an unregister function. There

@@ -602,7 +602,7 @@ func TestRemoteSearchMissingRipgrepReportsAndLogs(t *testing.T) {
 	// The search params are validated against the local workdir, so the project
 	// root has to sit inside it, as a real project does.
 	h.SetWorkDir(root)
-	beforeLogs := len(debuglog.Log.Snapshot())
+	cursor := debuglog.Log.Cursor()
 
 	_, _, err := remoteSearchFiles(context.Background(), remoteTestWork(t, "ci.local", root),
 		fileSearchParams{keywords: []string{"needle"}})
@@ -618,7 +618,8 @@ func TestRemoteSearchMissingRipgrepReportsAndLogs(t *testing.T) {
 	}
 
 	logged := false
-	for _, e := range debuglog.Log.Snapshot()[beforeLogs:] {
+	fresh, _ := debuglog.Log.SnapshotSince(cursor)
+	for _, e := range fresh {
 		if e.Kind == debuglog.KindError && strings.Contains(e.Message, "host=ci.local") && strings.Contains(e.Message, "root="+root) {
 			logged = true
 		}

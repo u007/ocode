@@ -38,7 +38,7 @@ vi.mock("../../api/client", () => ({
 
 let projectFake: {
   state: { activeProject: { path: string; name: string } | null; projects: unknown[] };
-  tabs: { id: string; projectPath: string; title: string; activeSubTab: "chat" }[];
+  tabs: { id: string; projectPath: string; title: string; activeSubTab: "chat" | "preview"; previewOpen?: boolean }[];
   activeTabId: string | null;
 };
 const openSessionTab = vi.fn();
@@ -72,18 +72,44 @@ vi.mock("../../stores/projectStore", () => ({
   },
 }));
 
-function renderBar(focusedKind: FocusedKind = "chat") {
-  const onFocusKindChange = vi.fn();
-  const utils = render(
+function barTree(focusedKind: FocusedKind, onFocusKindChange: (kind: FocusedKind) => void) {
+  return (
     <ChatProvider>
       <TerminalProvider>
         <BrowserTabsProvider>
           <UnifiedTabBar focusedKind={focusedKind} onFocusKindChange={onFocusKindChange} />
         </BrowserTabsProvider>
       </TerminalProvider>
-    </ChatProvider>,
+    </ChatProvider>
   );
-  return { onFocusKindChange, ...utils };
+}
+
+function renderBar(focusedKind: FocusedKind = "chat") {
+  const onFocusKindChange = vi.fn();
+  const utils = render(barTree(focusedKind, onFocusKindChange));
+  // The project mock reads `projectFake` on every render, so a rerender picks
+  // up whatever the fake dispatch below changed.
+  const rerenderBar = () => utils.rerender(barTree(focusedKind, onFocusKindChange));
+  return { onFocusKindChange, rerenderBar, ...utils };
+}
+
+// Applies the two sub-tab actions the preview pill dispatches to the fake
+// project state, mirroring the real reducer for these cases.
+function applyFakeDispatch(action: { type: string; id?: string; subTab?: string }) {
+  const tab = projectFake.tabs.find((t) => t.id === action.id);
+  if (!tab) return;
+  if (action.type === "SET_TAB_SUB_TAB") {
+    if (action.subTab === "preview") {
+      tab.activeSubTab = "preview";
+      tab.previewOpen = true;
+    } else if (action.subTab === "chat") {
+      tab.activeSubTab = "chat";
+    }
+  }
+  if (action.type === "CLOSE_TAB_PREVIEW") {
+    tab.previewOpen = false;
+    if (tab.activeSubTab === "preview") tab.activeSubTab = "chat";
+  }
 }
 
 beforeEach(() => {
@@ -999,3 +1025,65 @@ describe("terminal alert badge auto-clear timer", () => {
 
 
 });
+
+describe("UnifiedTabBar session preview pill", () => {
+  beforeEach(() => {
+    projectDispatch.mockImplementation(applyFakeDispatch);
+  });
+  afterEach(() => {
+    projectDispatch.mockReset();
+  });
+
+  it("renders the preview pill directly after its chat pill", () => {
+    projectFake.tabs = [
+      { id: "s1", projectPath: "/proj", title: "Chat One", activeSubTab: "chat", previewOpen: true },
+      { id: "s2", projectPath: "/proj", title: "Chat Two", activeSubTab: "chat" },
+    ];
+    renderBar();
+    const labels = screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"));
+    expect(labels).toEqual(["Chat One", "Preview", "Chat Two"]);
+  });
+
+  it("omits the preview pill when the session has no open preview", () => {
+    renderBar();
+    expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
+  });
+
+  it("clicking the preview pill focuses it; clicking the chat pill returns to chat", () => {
+    projectFake.tabs = [{ id: "s1", projectPath: "/proj", title: "Chat One", activeSubTab: "chat", previewOpen: true }];
+    const { onFocusKindChange, rerenderBar } = renderBar();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Preview" }));
+    expect(onFocusKindChange).toHaveBeenCalledWith("chat");
+    expect(projectDispatch).toHaveBeenCalledWith({ type: "SET_TAB_SUB_TAB", id: "s1", subTab: "preview" });
+    rerenderBar();
+    expect(screen.getByRole("tab", { name: "Preview" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Chat One" })).toHaveAttribute("aria-selected", "false");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Chat One" }));
+    expect(projectDispatch).toHaveBeenCalledWith({ type: "SET_TAB_SUB_TAB", id: "s1", subTab: "chat" });
+    rerenderBar();
+    expect(screen.getByRole("tab", { name: "Chat One" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Preview" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("closing the preview pill removes it without a confirmation dialog", () => {
+    projectFake.tabs = [{ id: "s1", projectPath: "/proj", title: "Chat One", activeSubTab: "preview", previewOpen: true }];
+    const { rerenderBar } = renderBar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Preview" }));
+    expect(projectDispatch).toHaveBeenCalledWith({ type: "CLOSE_TAB_PREVIEW", id: "s1" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rerenderBar();
+    expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Chat One" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("the New preview tab button opens a preview for the active session", () => {
+    const { onFocusKindChange } = renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "New preview tab" }));
+    expect(onFocusKindChange).toHaveBeenCalledWith("chat");
+    expect(projectDispatch).toHaveBeenCalledWith({ type: "SET_TAB_SUB_TAB", id: "s1", subTab: "preview" });
+  });
+});
+

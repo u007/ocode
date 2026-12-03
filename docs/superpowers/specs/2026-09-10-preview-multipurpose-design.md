@@ -4,7 +4,7 @@ title: Multi-Use Preview — Design Spec (Draft, 2026-09-10)
 description: 'Decision: Historical draft for sidebar PreviewHost + session Preview sub-tab, updated 2026-09-21 for .mdx support in extension lists.'
 resource: ""
 tags: []
-timestamp: 2026-11-03T15:19:36Z
+timestamp: 2026-12-03T09:00:00Z
 ---
 # Multi-Use Preview — Design Spec (Draft, 2026-09-10)
 
@@ -16,6 +16,8 @@ timestamp: 2026-11-03T15:19:36Z
 ---
 
 # Multi-Use Preview — Design Spec
+
+> As-built (2026-12-03): the session-level preview is no longer a sub-tab inside a chat session. It is its own pill in the top tab strip, directly after its session's chat pill. Current behavior: `docs/concepts/web-preview-top-strip-tab.md`. The "sub-tab" wording below describes the original draft only.
 
 > Date: 2026-09-10  
 > Status: Draft (design approved by user; advisor checkpoint pending final sign-off before implementation)  

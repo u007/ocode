@@ -522,3 +522,66 @@ func TestSkillPrefsRootRejectsUnknownScope(t *testing.T) {
 		t.Fatalf("status = %d, want %d (an unknown scope must be rejected): %s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
 }
+
+// A plugin's skills reach the slash list under their "<plugin>:<skill>" name,
+// scoped or not, but the unscoped list never reads the cwd's project plugins.
+func TestHandleListSkillsIncludesPluginSkillsForProject(t *testing.T) {
+	home := t.TempDir()
+	setHomeTree(t, home)
+	skill.InvalidateSkillCache()
+	t.Cleanup(skill.InvalidateSkillCache)
+
+	dir := filepath.Join(home, ".config", "opencode", "plugins", "sample")
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(`{"name":"sample"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skillDir := filepath.Join(dir, "skills", "decide")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: decide\ndescription: decide things.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler()
+	project := t.TempDir()
+	h.workDir = project
+	get := func(query string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.HandleListSkills(rec, httptest.NewRequest(http.MethodGet, "/api/skills"+query, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if body := get("?path=" + url.QueryEscape(project)); !strings.Contains(body, `"name":"sample:decide"`) {
+		t.Fatalf("plugin skill missing from project-scoped list: %s", body)
+	}
+	if body := get(""); !strings.Contains(body, `"name":"sample:decide"`) {
+		t.Fatalf("global plugin skill missing from the unscoped list: %s", body)
+	}
+
+	// The unscoped list must not read the process cwd's project plugins.
+	cwdProject := t.TempDir()
+	t.Chdir(cwdProject)
+	if err := os.WriteFile(filepath.Join(cwdProject, "opencode.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localDir := filepath.Join(cwdProject, ".opencode", "plugins", "localp")
+	if err := os.MkdirAll(filepath.Join(localDir, "skills", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "plugin.json"), []byte(`{"name":"localp"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "skills", "x", "SKILL.md"), []byte("---\nname: x\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if body := get(""); strings.Contains(body, "localp:x") {
+		t.Fatalf("process cwd's project plugin leaked into the unscoped list: %s", body)
+	}
+}

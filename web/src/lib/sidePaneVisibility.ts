@@ -11,8 +11,9 @@ export interface SidePaneVisibilityInput {
    * companion surface: on a phone it would be a fixed-width flex child
    * squeezed next to (and overflowing) the chat, so it is never rendered
    * there. Browser + preview stay reachable as tabs — the UnifiedTabBar
-   * browser pills / "New browser tab" button and the session "Preview"
-   * sub-tab — and preview activations are routed to the Preview sub-tab.
+   * browser pills / "New browser tab" button and the session's preview tab
+   * (its own pill in the top strip) — and preview activations are routed to
+   * that preview tab.
    */
   isMobile?: boolean;
 }
@@ -22,9 +23,10 @@ export interface SidePaneVisibilityInput {
  *
  * The pane accompanies a CHAT session (or the terminal). It must NOT render
  * while the active session tab shows one of the non-chat sub-tabs (Agents,
- * Changes, Logs, Status, Preview) — those panels are full-width content and
- * the pane's file preview is a chat-companion surface. The pane's own Preview
- * sub-tab already IS a preview surface, so the side pane is redundant there.
+ * Changes, Logs, Status) — those panels are full-width content and the
+ * pane's file preview is a chat-companion surface. The session's preview tab
+ * (its own pill in the top strip) already IS a preview surface, so the side
+ * pane is redundant there.
  *
  * Note this only controls RENDERING (like shouldRenderCoworkSidebar); the
  * open/collapsed state lives in browserStore under the side: stateKey and is

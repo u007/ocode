@@ -194,6 +194,16 @@ func sortSkills(skills []Skill) {
 	})
 }
 
+// LoadPluginSkillsForRoot returns the skills of enabled plugins for a project
+// root. An empty root returns only the plugins no project owns, never the
+// process cwd's.
+func LoadPluginSkillsForRoot(root string) []Skill {
+	if root == "" {
+		return loadPluginSkills(plugins.GlobalSkillRoots())
+	}
+	return loadPluginSkills(plugins.SkillRootsForProject(root))
+}
+
 // loadPluginSkills loads the skills shipped by plugins, named
 // "<plugin>:<skill>". Roots arrive in plugin precedence order, so the first
 // plugin to provide a namespaced name wins.

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/u007/ocode/internal/bundled"
 )
@@ -501,5 +502,66 @@ func TestInstallLocalKeepsExecutableBit(t *testing.T) {
 	}
 	if info.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("executable bit lost: %v", info.Mode())
+	}
+}
+
+// A plugin ocode has disabled contributes no skill roots; the enabled state is
+// primed directly because configuredEnabled caches ocode's config for 3s.
+func TestSkillRootsForProjectHonoursOcodeEnablement(t *testing.T) {
+	home := isolatePluginEnv(t)
+	dir := filepath.Join(home, ".config", "opencode", "plugins", "sample")
+	writeFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sample"}`)
+	writeFile(t, filepath.Join(dir, "skills", "decide", "SKILL.md"), "---\nname: decide\n---\n")
+	t.Cleanup(func() {
+		enabledCacheMu.Lock()
+		enabledCache = nil
+		enabledCacheMu.Unlock()
+	})
+	prime := func(enabled bool) {
+		enabledCacheMu.Lock()
+		enabledCache, enabledCacheAt = map[string]bool{"sample": enabled}, time.Now()
+		enabledCacheMu.Unlock()
+	}
+
+	prime(false)
+	if roots := SkillRootsForProject(""); len(roots) != 0 {
+		t.Fatalf("disabled plugin contributed skill roots: %+v", roots)
+	}
+	prime(true)
+	if roots := SkillRootsForProject(""); len(roots) != 1 || roots[0].Plugin != "sample" {
+		t.Fatalf("enabled plugin skill root missing: %+v", roots)
+	}
+}
+
+// GlobalSkillRoots covers only plugins no project owns, honours ocode's
+// enablement, and never reads the process cwd's project plugins.
+func TestGlobalSkillRootsSkipProjectPluginsAndHonourEnablement(t *testing.T) {
+	home := isolatePluginEnv(t)
+	writeFile(t, filepath.Join(home, ".config", "opencode", "plugins", "global", "plugin.json"), `{"name":"global"}`)
+	writeFile(t, filepath.Join(home, ".config", "opencode", "plugins", "global", "skills", "g", "SKILL.md"), "---\nname: g\n---\n")
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	writeFile(t, filepath.Join(cwd, "opencode.json"), "{}")
+	writeFile(t, filepath.Join(cwd, ".opencode", "plugins", "local", "plugin.json"), `{"name":"local"}`)
+	writeFile(t, filepath.Join(cwd, ".opencode", "plugins", "local", "skills", "l", "SKILL.md"), "---\nname: l\n---\n")
+	t.Cleanup(func() {
+		enabledCacheMu.Lock()
+		enabledCache = nil
+		enabledCacheMu.Unlock()
+	})
+	prime := func(enabled map[string]bool) {
+		enabledCacheMu.Lock()
+		enabledCache, enabledCacheAt = enabled, time.Now()
+		enabledCacheMu.Unlock()
+	}
+
+	prime(map[string]bool{})
+	roots := GlobalSkillRoots()
+	if len(roots) != 1 || roots[0].Plugin != "global" {
+		t.Fatalf("global skill roots = %+v, want only the global plugin", roots)
+	}
+	prime(map[string]bool{"global": false})
+	if roots := GlobalSkillRoots(); len(roots) != 0 {
+		t.Fatalf("disabled global plugin contributed skill roots: %+v", roots)
 	}
 }

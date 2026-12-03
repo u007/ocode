@@ -12,7 +12,7 @@ tags:
   - responsive
   - side-pane
   - preview
-timestamp: 2026-11-19T03:50:04Z
+timestamp: 2026-12-03T09:00:00Z
 resource: https://github.com/aimsai2/ocode/blob/main/web/src/lib/sidePaneVisibility.ts
 ---
 # Web UI Mobile Layout Breakage (≤767px)
@@ -77,7 +77,7 @@ All verified to **FAIL against the pre-fix code** by temporary mutation:
 | `web/src/components/Layout/TopTabs.test.tsx` | (new file) | 2 cases — menu button renders on mobile, hidden on desktop |
 | `web/src/components/Speech/SpeechToolbar.layout.test.tsx` | (new file) | asserts `flex-wrap`, `inset-x-2`, `sm:flex-nowrap`, `sm:left-1/2`, and no base `left-1/2` — mutation-verified to fail when `flex-wrap` is removed |
 | `web/src/lib/sidePaneVisibility.test.ts` | "never renders on mobile…" | asserts `shouldRenderSidePane` returns false at ≤767px across the mobile gate |
-| `web/src/App.previewActivation.test.tsx` | "App side pane on mobile" describe | mobile activation routes to the preview sub-tab instead of the side pane |
+| `web/src/App.previewActivation.test.tsx` | "App side pane on mobile" describe | mobile activation routes to the session's preview top-strip tab instead of the side pane |
 | `web/src/components/Preview/PreviewTabPage.activation.test.tsx` | (new file) | 4 cases — one-shot `request`/`nonce`/`onConsumeActivation` consumed, file selected, tab switched on mobile |
 | `web/src/components/Files/FileEditor.save.test.tsx` | "FileEditor header Save button" | renders disabled when not dirty; enables and calls `onSave` when dirty; omitted when `onSave` undefined (read-only surfaces) |
 | `web/src/App.editorTabScope.test.tsx` | "wires a Save handler and the dirty flag into each editor pane" | pins `dirty` + `onSave` props passed to each `FileEditor` |

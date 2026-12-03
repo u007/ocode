@@ -4,7 +4,7 @@ title: "Discoverable Command & Skills Catalog (JEV reference)"
 description: Structured reference list of all available ocode slash commands, built-in skills, and plugin capabilities intended for JEV (TypeSafe/relevance judge) discovery and doc-search indexing.
 okf_version: "0.1"
 tags: [jev, discovery, skills, commands, reference, catalog]
-timestamp: 2026-12-03T06:03:53Z
+timestamp: 2026-12-03T07:50:00Z
 resource: internal/commands/loader.go, skills/
 ---
 # Discoverable Command & Skills Catalog
@@ -61,6 +61,7 @@ Plugins (`docs/plugins.md`) extend commands and skills. Plugin types:
 - Custom tools (MCP server registrations)
 - Session hooks (`SessionStart`, `OnMessage`)
 - Discovery attachments (`discovery` plugin type)
+- Skills named `<plugin>:<skill>`: the TUI offers each enabled plugin skill as `/<plugin>:<skill>` (since 2026-12-03); `GET /api/skills` lists them too: a project-scoped request lists that project's enabled plugin skills, and the unscoped request lists enabled plugins no project owns (global, bundled, and enabled Claude Code user-scope installs; never a project's plugins). See [Per-Project Skill Enable/Disable](skill-enable-disable.md).
 
 Plugin namespace rules: one plugin per name, ocode plugins shadow Claude Code plugins; `LoadAllPluginsForProject` provides the full list including disabled defaults.
 

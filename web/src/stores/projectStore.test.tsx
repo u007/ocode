@@ -1459,3 +1459,62 @@ describe("projectStore profile binding writes", () => {
     expect(projectApi.listProjects.mock.calls.length).toBe(calls);
   });
 });
+
+describe("projectStore session preview tab", () => {
+  it("SET_TAB_SUB_TAB preview opens the preview pill; CLOSE_TAB_PREVIEW closes it and returns to chat", async () => {
+    const { result } = setup();
+    await act(async () => {
+      result.current.dispatch({ type: "SET_ACTIVE_PROJECT", project: testProjectA });
+      result.current.dispatch({
+        type: "ADD_TAB",
+        tab: { id: "sess-p", projectPath: "/proj-a", title: "p", activeSubTab: "chat" },
+      });
+    });
+    await act(async () => {
+      result.current.dispatch({ type: "SET_TAB_SUB_TAB", id: "sess-p", subTab: "preview" });
+    });
+    expect(result.current.tabs.find((t) => t.id === "sess-p")).toMatchObject({ activeSubTab: "preview", previewOpen: true });
+
+    await act(async () => {
+      result.current.dispatch({ type: "CLOSE_TAB_PREVIEW", id: "sess-p" });
+    });
+    expect(result.current.tabs.find((t) => t.id === "sess-p")).toMatchObject({ activeSubTab: "chat", previewOpen: false });
+  });
+
+  it("a restored sub_tab preview reopens the preview pill", async () => {
+    projectApi.getTabs.mockResolvedValue({
+      projects: { "/proj-a": { tabs: [{ id: "sess-r", title: "r", sub_tab: "preview" }], active: "sess-r" } },
+    });
+    const { result } = setup();
+    await waitFor(() => expect(result.current.state.tabsRestored).toBe(true));
+    expect(result.current.state.tabsByProject["/proj-a"][0]).toMatchObject({ id: "sess-r", previewOpen: true });
+  });
+
+  it("a tabs_changed refetch keeps an open preview pill", async () => {
+    const { result } = setup();
+    await waitFor(() => expect(result.current.state.tabsRestored).toBe(true));
+    await act(async () => {
+      result.current.dispatch({
+        type: "ADD_TAB",
+        tab: { id: "sess-p", projectPath: "/proj-a", title: "p", activeSubTab: "chat" },
+      });
+      result.current.dispatch({ type: "SET_TAB_SUB_TAB", id: "sess-p", subTab: "preview" });
+    });
+    await waitFor(() => expect(projectApi.setTabs).toHaveBeenCalled());
+    // The server still reports the chat sub-tab, as a refetch racing the
+    // debounced write would.
+    projectApi.getTabs.mockResolvedValue({
+      projects: { "/proj-a": { tabs: [{ id: "sess-p", title: "p", sub_tab: "chat" }], active: "sess-p" } },
+    });
+    const fetchesBefore = projectApi.getTabs.mock.calls.length;
+    await act(async () => {
+      busHandlers.get("tabs_changed")?.({ event: "tabs_changed", seq: 2, data: null });
+    });
+    await waitFor(() => expect(projectApi.getTabs.mock.calls.length).toBeGreaterThan(fetchesBefore));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(result.current.state.tabsByProject["/proj-a"].find((t) => t.id === "sess-p")?.previewOpen).toBe(true);
+  });
+});
+

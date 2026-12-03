@@ -187,3 +187,28 @@ func TestRunMemCmdTogglesAndShowsStatus(t *testing.T) {
 		}
 	}
 }
+
+// A plugin skill is registered as "/<plugin>:<skill>", as Claude Code names it,
+// not under its folder name.
+func TestRefreshCustomCommandsNamesPluginSkillsByPlugin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	skillDir := filepath.Join(home, ".config", "opencode", "plugins", "sample", "skills", "decide")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".config", "opencode", "plugins", "sample", "plugin.json"), []byte(`{"name":"sample"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: decide\ndescription: decide things.\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshCustomCommands(nil, t.TempDir(), "")
+	if _, ok := customCommandLookup["/sample:decide"]; !ok {
+		t.Fatalf("plugin skill not registered as /sample:decide")
+	}
+	if _, ok := customCommandLookup["/decide"]; ok {
+		t.Fatalf("plugin skill registered under its folder name /decide")
+	}
+}

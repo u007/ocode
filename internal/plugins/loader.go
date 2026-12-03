@@ -73,15 +73,18 @@ func LoadPlugins(enabled map[string]bool) []Plugin {
 func LoadPluginsForProject(enabled map[string]bool, projectRoot string) []Plugin {
 	var out []Plugin
 	for _, p := range LoadAllPluginsForProject(projectRoot) {
-		on := p.DefaultEnabled
-		if v, ok := enabled[p.Name]; ok {
-			on = v
-		}
-		if on {
+		if pluginEnabled(p, enabled) {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+func pluginEnabled(p Plugin, enabled map[string]bool) bool {
+	if v, ok := enabled[p.Name]; ok {
+		return v
+	}
+	return p.DefaultEnabled
 }
 
 // LoadAllPluginsForProject returns every discoverable plugin, enabled or
@@ -91,10 +94,15 @@ func LoadPluginsForProject(enabled map[string]bool, projectRoot string) []Plugin
 // plugin shadow a Claude Code install of the same name — even when the ocode
 // copy is disabled, so disabling it never lets the other copy through.
 func LoadAllPluginsForProject(projectRoot string) []Plugin {
+	return loadCandidates(pluginCandidatesForProject(projectRoot), projectPluginSearchPathForRoot(projectRoot))
+}
+
+// loadCandidates reads the manifests of candidates in order, one plugin per
+// name; projectDir marks which candidates are project-scoped.
+func loadCandidates(candidates []pluginCandidate, projectDir string) []Plugin {
 	var plugins []Plugin
 	seen := make(map[string]bool)
-	projectDir := projectPluginSearchPathForRoot(projectRoot)
-	for _, c := range pluginCandidatesForProject(projectRoot) {
+	for _, c := range candidates {
 		p, ok := readPluginManifest(c.dir)
 		if !ok {
 			continue

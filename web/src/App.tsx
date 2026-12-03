@@ -712,7 +712,7 @@ function HomeApp() {
   useEffect(() => {
     if (previewNonce === 0) return;
     // Mobile has no side pane, so surface the activation in the session's
-    // Preview sub-tab instead — PreviewTabPage consumes the request + nonce.
+    // preview tab instead — PreviewTabPage consumes the request + nonce.
     if (isMobile) {
       if (activeTabId) projectDispatch({ type: "SET_TAB_SUB_TAB", id: activeTabId, subTab: "preview" });
       return;
@@ -840,7 +840,7 @@ function HomeApp() {
         if (activeTabId && activeTab?.projectPath === projectRoot) {
           projectDispatch({ type: "SET_TAB_SUB_TAB", id: activeTabId, subTab: "preview" });
         }
-        // Tag chat-link activations so the desktop sub-tab consumes them while
+        // Tag chat-link activations so the desktop preview tab consumes them while
         // the side pane keeps AI `preview_open` activations.
         dispatchOpenPreview(path, 1, projectRoot, host, line, "chat");
         return true;
@@ -941,7 +941,7 @@ function HomeApp() {
   //
   // Open in-session preview FIRST: `openFileAndShow` is called with
   // `fallbackQuickOpen=true`, which (when the file exists) switches the
-  // session to its Preview sub-tab and surfaces the file there instead of
+  // session to its preview tab and surfaces the file there instead of
   // jumping to the Files tab. The "Open in editor" button then opens the file
   // in the Files editor. When the file does not resolve, the existing
   // unresolved-file fallback (quick file picker) still runs.
@@ -1160,6 +1160,11 @@ function HomeApp() {
         return;
       }
       if (activeView !== "sessions" || focusedKind !== "chat" || !activeTabId) return;
+      // A focused preview tab closes first; the chat session stays open.
+      if (tabs.find((t) => t.id === activeTabId)?.activeSubTab === "preview") {
+        projectDispatch({ type: "CLOSE_TAB_PREVIEW", id: activeTabId });
+        return;
+      }
       closeSessionBackend(activeTabId, activeSessionHost);
       closeSessionTab(activeTabId);
       cancelLiveDeltas(activeTabId);
@@ -1643,7 +1648,7 @@ function HomeApp() {
   const activeSessionTab = tabs.find((t) => t.id === activeTabId);
   // The side pane accompanies a chat session (or the terminal); it must not
   // show over the session tab's non-chat sub-tabs (Agents/Changes/Logs/
-  // Status/Preview). Pure gate, same pattern as shouldRenderCoworkSidebar.
+  // Status) or its preview tab. Pure gate, same pattern as shouldRenderCoworkSidebar.
   const sidePaneVisible = shouldRenderSidePane({
     activeView,
     activeSubTab: activeSessionTab?.activeSubTab,
@@ -2467,12 +2472,12 @@ function HomeApp() {
                     {allChatTabs.map((tab) => {
                       const isActive = tab.projectPath === projectState.activeProject?.path && tab.id === activeTabId && tab.activeSubTab === "preview";
                       const key = `${tab.projectPath ?? ""}:${tab.id}:preview`;
-                      if (!visitedTabsRef.current.has(key) && !isActive) return null;
+                      if (!tab.previewOpen) return null;
                       // The preview activation is consumed by this full-width
-                      // sub-tab so the file opens in-session instead of jumping
+                      // preview tab so the file opens in-session instead of jumping
                       // to the Files tab. On mobile there is no side pane, so
                       // both chat links and AI `preview_open` activations open
-                      // here. On desktop the sub-tab only consumes chat-link
+                      // here. On desktop the preview tab only consumes chat-link
                       // activations; AI `preview_open` keeps opening in the
                       // side pane (PreviewHost shares the same nonce).
                       const takesActivation =

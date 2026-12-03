@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X, List, Plus, Loader2, Bell, ChevronDown, Pause } from "lucide-react";
 import {
   DndContext,
@@ -107,6 +107,9 @@ function chatDerivedEqual(a: ChatDerived[], b: ChatDerived[]): boolean {
   return true;
 }
 
+// Shared no-op for pills with no rename or edit affordance (the preview pill).
+const noop = () => {};
+
 interface TabPillProps {
   sortId: string;
   emoji: string;
@@ -128,6 +131,9 @@ interface TabPillProps {
    *  button. Absent for an unsaved draft tab and for non-chat kinds, so the
    *  button is only mounted where a real, copyable ID exists. */
   copyValue?: string;
+  /** Not draggable. The preview pill always follows its chat pill, so it is
+   *  not part of the persisted tab order. */
+  sortDisabled?: boolean;
   isEditing: boolean;
   editValue: string;
   onEditValueChange: (v: string) => void;
@@ -154,6 +160,7 @@ function TabPill({
   turnState,
   hasAlert,
   copyValue,
+  sortDisabled,
   isEditing,
   editValue,
   onEditValueChange,
@@ -165,7 +172,7 @@ function TabPill({
   onAuxClose,
   onHover,
 }: TabPillProps) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: sortId });
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: sortId, disabled: sortDisabled });
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.5 : 1 };
   const displayTitle = title || sortId;
   const tooltip = tooltipTitle && tooltipTitle.length > displayTitle.length ? tooltipTitle : displayTitle;
@@ -342,10 +349,10 @@ function BrowserTabPill({
 /** One row of the mobile/tablet tab-switcher dropdown. `key` is the same
  *  composite key the pill strip uses (plus the synthetic "term:processes"
  *  entry for the Processes pseudo-tab, which has no pill). */
-type TabEntryKind = "chat" | "terminal" | "browser";
+type TabEntryKind = "chat" | "terminal" | "browser" | "preview";
 
 interface TabEntry {
-  key: UnifiedTabKey | "term:processes";
+  key: UnifiedTabKey | "term:processes" | `preview:${string}`;
   kind: TabEntryKind;
   id: string;
   emoji: string;
@@ -461,7 +468,8 @@ function MobileTabDropdown({
                   }
                 }}
                 onDoubleClick={(e) => {
-                  if (entry.key === "term:processes") return;
+                  // The preview pill has no rename affordance (its title is fixed).
+                  if (entry.key === "term:processes" || entry.kind === "preview") return;
                   e.stopPropagation();
                   onStartRename(entry.kind, entry.id, title);
                 }}
@@ -676,11 +684,41 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
     (e: React.MouseEvent, id: string, title: string) => {
       if (e.button !== 0) return;
       onFocusKindChange("chat");
+      // The chat pill always focuses the chat itself, even when this session's
+      // preview was the focused surface.
+      if (chatTabs.find((t) => t.id === id)?.activeSubTab === "preview") {
+        projectDispatch({ type: "SET_TAB_SUB_TAB", id, subTab: "chat" });
+      }
       if (activeChatId === id) return;
       openSessionTab(id, title);
     },
-    [activeChatId, openSessionTab, onFocusKindChange],
+    [activeChatId, chatTabs, openSessionTab, onFocusKindChange, projectDispatch],
   );
+
+  const handlePreviewClick = useCallback(
+    (e: React.MouseEvent, id: string, title: string) => {
+      if (e.button !== 0) return;
+      onFocusKindChange("chat");
+      if (activeChatId !== id) openSessionTab(id, title);
+      projectDispatch({ type: "SET_TAB_SUB_TAB", id, subTab: "preview" });
+    },
+    [activeChatId, openSessionTab, onFocusKindChange, projectDispatch],
+  );
+
+  // No confirmation: nothing is lost but the picked file.
+  const handleClosePreview = useCallback(
+    (e: React.MouseEvent, id: string) => {
+      e.stopPropagation();
+      projectDispatch({ type: "CLOSE_TAB_PREVIEW", id });
+    },
+    [projectDispatch],
+  );
+
+  const handleNewPreview = useCallback(() => {
+    if (!activeChatId) return;
+    onFocusKindChange("chat");
+    projectDispatch({ type: "SET_TAB_SUB_TAB", id: activeChatId, subTab: "preview" });
+  }, [activeChatId, onFocusKindChange, projectDispatch]);
 
   const handleTerminalClick = useCallback(
     (e: React.MouseEvent, id: string) => {
@@ -816,10 +854,11 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
         return;
       }
       if (entry.kind === "chat") handleChatClick(e, entry.id, entry.title);
+      else if (entry.kind === "preview") handlePreviewClick(e, entry.id, chatTabs.find((t) => t.id === entry.id)?.title ?? entry.id);
       else if (entry.kind === "terminal") handleTerminalClick(e, entry.id);
       else handleBrowserClick(e, entry.id);
     },
-    [handleChatClick, handleTerminalClick, handleBrowserClick, goProcesses],
+    [chatTabs, handleChatClick, handlePreviewClick, handleTerminalClick, handleBrowserClick, goProcesses],
   );
 
   const requestCloseEntry = useCallback(
@@ -827,10 +866,11 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
       e.stopPropagation();
       if (entry.key === "term:processes") return;
       if (entry.kind === "chat") handleRequestCloseChat(e, entry.id);
+      else if (entry.kind === "preview") handleClosePreview(e, entry.id);
       else if (entry.kind === "browser") handleRequestCloseBrowser(e, entry.id);
       else handleRequestCloseTerminal(e, entry.id);
     },
-    [handleRequestCloseChat, handleRequestCloseBrowser, handleRequestCloseTerminal],
+    [handleRequestCloseChat, handleClosePreview, handleRequestCloseBrowser, handleRequestCloseTerminal],
   );
 
   const handleNewBrowser = useCallback(() => {
@@ -897,7 +937,7 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
         id,
         emoji: "💬",
         title: derived?.displayTitle ?? tab.title,
-        isActive: focusedKind === "chat" && activeChatId === id,
+        isActive: focusedKind === "chat" && activeChatId === id && tab.activeSubTab !== "preview",
         hasPending: derived?.hasPending ?? false,
         isLoading: isLoadingChatTab(id, derived?.initialized ?? false),
         turnState: derived?.turnState ?? "idle",
@@ -936,7 +976,19 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
   const tabEntries: TabEntry[] = [];
   for (const key of order) {
     const entry = tabEntryFor(key);
-    if (entry) tabEntries.push(entry);
+    if (!entry) continue;
+    tabEntries.push(entry);
+    const chatTab = key.startsWith("chat:") ? chatById.get(entry.id) : undefined;
+    if (chatTab?.previewOpen) {
+      tabEntries.push({
+        key: `preview:${entry.id}`,
+        kind: "preview",
+        id: entry.id,
+        emoji: "📄",
+        title: "Preview",
+        isActive: focusedKind === "chat" && activeChatId === entry.id && chatTab.activeSubTab === "preview",
+      });
+    }
   }
   if (terminalAvailable) {
     tabEntries.push({
@@ -956,31 +1008,53 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
       if (!tab) return null;
       const derived = chatDerived.find((d) => d.id === id);
       const displayTitle = derived?.displayTitle ?? tab.title;
+      // The chat pill is always followed by its preview pill when one is open.
+      // The Fragment keeps the chat pill's element identity stable when the
+      // preview opens or closes.
       return (
-        <TabPill
-          key={id}
-          sortId={key}
-          emoji="💬"
-          title={displayTitle}
-          tooltipTitle={truncateTitle(tab.title, MAX_TITLE_TOOLTIP_CHARS)}
-          isActive={focusedKind === "chat" && activeChatId === id}
-          isLoading={isLoadingChatTab(id, derived?.initialized ?? false)}
-          hasPending={derived?.hasPending ?? false}
-          turnState={derived?.turnState ?? "idle"}
-          // A `new-*` id is a client-side draft placeholder, not a stored
-          // session — there is no ID to copy until the first turn persists it.
-          copyValue={id.startsWith("new-") ? undefined : id}
-          isEditing={editing?.kind === "chat" && editing.id === id}
-          editValue={editValue}
-          onEditValueChange={setEditValue}
-          onClick={(e) => handleChatClick(e, id, displayTitle)}
-          onHover={() => prefetchSession(id, resolveSessionHost(projectState, id))}
-          onStartRename={() => startRename("chat", id, displayTitle || "")}
-          onCommitRename={commitRename}
-          onCancelRename={() => setEditing(null)}
-          onClose={(e) => handleRequestCloseChat(e, id)}
-          onAuxClose={(e) => handleImmediateCloseChat(e, id)}
-        />
+        <Fragment key={id}>
+          <TabPill
+            sortId={key}
+            emoji="💬"
+            title={displayTitle}
+            tooltipTitle={truncateTitle(tab.title, MAX_TITLE_TOOLTIP_CHARS)}
+            isActive={focusedKind === "chat" && activeChatId === id && tab.activeSubTab !== "preview"}
+            isLoading={isLoadingChatTab(id, derived?.initialized ?? false)}
+            hasPending={derived?.hasPending ?? false}
+            turnState={derived?.turnState ?? "idle"}
+            // A `new-*` id is a client-side draft placeholder, not a stored
+            // session — there is no ID to copy until the first turn persists it.
+            copyValue={id.startsWith("new-") ? undefined : id}
+            isEditing={editing?.kind === "chat" && editing.id === id}
+            editValue={editValue}
+            onEditValueChange={setEditValue}
+            onClick={(e) => handleChatClick(e, id, displayTitle)}
+            onHover={() => prefetchSession(id, resolveSessionHost(projectState, id))}
+            onStartRename={() => startRename("chat", id, displayTitle || "")}
+            onCommitRename={commitRename}
+            onCancelRename={() => setEditing(null)}
+            onClose={(e) => handleRequestCloseChat(e, id)}
+            onAuxClose={(e) => handleImmediateCloseChat(e, id)}
+          />
+          {tab.previewOpen && (
+            <TabPill
+              sortId={`preview:${id}`}
+              sortDisabled
+              emoji="📄"
+              title="Preview"
+              tooltipTitle={`Preview: ${displayTitle}`}
+              isActive={focusedKind === "chat" && activeChatId === id && tab.activeSubTab === "preview"}
+              isEditing={false}
+              editValue=""
+              onEditValueChange={noop}
+              onClick={(e) => handlePreviewClick(e, id, displayTitle)}
+              onStartRename={noop}
+              onCommitRename={noop}
+              onCancelRename={noop}
+              onClose={(e) => handleClosePreview(e, id)}
+            />
+          )}
+        </Fragment>
       );
     }
     if (key.startsWith("browser:")) {
@@ -1046,6 +1120,17 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
         className="flex shrink-0 items-center gap-0.5 h-6 px-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
       >
         <span aria-hidden className="text-[13px]">💬</span>
+        <Plus className="w-3 h-3" />
+      </button>
+
+      <button
+        onClick={handleNewPreview}
+        disabled={!activeChatId}
+        aria-label="New preview tab"
+        title="New preview tab"
+        className="flex shrink-0 items-center gap-0.5 h-6 px-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+      >
+        <span aria-hidden className="text-[13px]">📄</span>
         <Plus className="w-3 h-3" />
       </button>
 

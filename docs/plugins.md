@@ -7,7 +7,7 @@ tags:
   - extensibility
   - mcp
   - architecture
-timestamp: 2026-11-06T03:50:13Z
+timestamp: 2026-12-03T07:50:00Z
 ---
 # Plugin System
 
@@ -91,7 +91,15 @@ CLI through ocode's `bash` tool, and the person installs the CLI once.
 - **Namespaced as `<plugin>:<skill>`.** The plugins expose `atlas:atlas` and
   `agent-desktop:agent-desktop`. A bare name resolves to the plugin skill only when no
   user/project skill has that name. Loaded plugin skill bodies carry a `Plugin root:`
-  header and have `${CLAUDE_PLUGIN_ROOT}` expanded.
+  header and have `${CLAUDE_PLUGIN_ROOT}` expanded. Since 2026-12-03 the TUI offers every
+  enabled plugin skill as the slash command `/<plugin>:<skill>` (for example `/atlas:atlas`);
+  before that it registered plugin skills under the folder name (for example `/decide`). The
+  web slash list (`GET /api/skills`) includes enabled plugin skills in both forms: a
+  project-scoped request lists that project's plugins, and the unscoped request lists enabled
+  plugins that no project owns (ocode's global and bundled plugins, plus Claude Code user-scope
+  installs enabled in `~/.claude/settings.json`). The unscoped list never includes a project's
+  plugins, including the process cwd's project plugins. Disabled plugins and disabled skill
+  names are omitted from both lists.
 - **Enabled by default, and read-only.** Bundled plugins appear enabled with no config
   entry. They cannot be removed, so the toggle is `/plugin disable <name>` /
   `/plugin enable <name>`, which writes an `external_plugins` entry.

@@ -10,7 +10,7 @@ tags:
   - editor
   - agent-scope
   - grants
-timestamp: 2026-12-02T15:39:23Z
+timestamp: 2026-12-03T09:00:00Z
 ---
 # File Editor Grants — Editor-Only Out-of-Project Access
 
@@ -241,7 +241,7 @@ probes the access route first:
   `fallbackQuickOpen` (chat file links). Other callers get no offer. The branch
   returns `false` for every probe failure, not only containment refusals, so an
   absolute path that failed for another reason also reaches the grant dialog. Test: `web/src/hooks/useEditorTabs.outsideProject.test.ts`.
-- **Sidebar `PreviewHost` and the session Preview sub-tab (`PreviewTabPage.tsx`).**
+- **Sidebar `PreviewHost` and the session's top-strip preview tab (`PreviewTabPage.tsx`).**
   Both probe the selected doc of any kind with `isOutsideProjectRoot`. On an
   outside-root refusal they show `OutsideRootGrantPrompt`
   (`web/src/components/Preview/OutsideRootGrantPrompt.tsx`) instead of the viewer.
