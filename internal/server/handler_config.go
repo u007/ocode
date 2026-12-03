@@ -405,7 +405,7 @@ func (h *Handler) HandleSetPermissionModel(w http.ResponseWriter, r *http.Reques
 		// gate is read from the PermissionManager at every tool call
 		// (agent.go handleToolCallWithContext), and a bridged TUI agent holds
 		// its own config snapshot that handler-side writes never reach.
-		// SetAutoPermissionEnabled is YOLO-guarded internally. Mirrors
+		// SetAutoPermissionEnabled stores the flag as given; no mode change touches it. Mirrors
 		// HandleSetAdvisorEnabled's runtime-application pattern.
 		applyEnabled := func(ag *agent.Agent) {
 			if pm := ag.Permissions(); pm != nil {

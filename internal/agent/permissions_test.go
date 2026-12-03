@@ -309,8 +309,8 @@ func TestSetModeInvalidLeavesModeUnchanged(t *testing.T) {
 }
 
 // TestSetModeSandboxKeepsAutoPermission confirms sandbox does NOT force-disable
-// the LLM auto-permission layer (unlike YOLO): its prompt-bypass lives in
-// Decide, not by killing the LLM layer.
+// the LLM auto-permission layer, and neither does YOLO: its prompt-bypass lives
+// in Decide, not by killing the LLM layer.
 func TestSetModeSandboxKeepsAutoPermission(t *testing.T) {
 	pm := NewPermissionManager()
 	pm.SetAutoPermissionEnabled(true)
@@ -1212,7 +1212,7 @@ func TestPermissions_ExportConfigPreservesAutoPermissionEnabled(t *testing.T) {
 }
 
 // The layer can be switched on at runtime over a config whose Enabled flag is
-// false (SetAutoPermissionEnabled, YOLO and back). ExportConfig must report the
+// false (SetAutoPermissionEnabled at runtime). ExportConfig must report the
 // live gate, or feeding the export back through LoadFromOcode disables the
 // layer.
 func TestPermissions_ExportConfigEnabledReflectsRuntimeGate(t *testing.T) {
@@ -1481,16 +1481,34 @@ func TestPermissions_AdvancedBashFeatures(t *testing.T) {
 		}
 	})
 
-	t.Run("yolo_disables_auto_permission", func(t *testing.T) {
+	t.Run("yolo_keeps_auto_permission", func(t *testing.T) {
+		// A mode change never touches the auto-permission flag: YOLO neither
+		// disables the judge nor blocks enabling it, and leaving YOLO keeps it.
 		pm := NewPermissionManager()
 		pm.SetAutoPermissionEnabled(true)
 		pm.SetMode(PermissionModeYOLO)
-		if pm.AutoPermissionEnabled() {
-			t.Fatal("expected YOLO mode to disable auto-permission")
+		if !pm.AutoPermissionEnabled() {
+			t.Fatal("expected YOLO mode to keep auto-permission enabled")
 		}
+		pm.SetAutoPermissionEnabled(false)
 		pm.SetAutoPermissionEnabled(true)
-		if pm.AutoPermissionEnabled() {
-			t.Fatal("expected auto-permission to stay disabled while in YOLO mode")
+		if !pm.AutoPermissionEnabled() {
+			t.Fatal("expected auto-permission to be enabled while in YOLO mode")
+		}
+		pm.SetMode(PermissionModeNormal)
+		if !pm.AutoPermissionEnabled() {
+			t.Fatal("expected leaving YOLO to keep auto-permission enabled")
+		}
+
+		off := NewPermissionManager()
+		off.SetAutoPermissionEnabled(false)
+		off.SetMode(PermissionModeYOLO)
+		if off.AutoPermissionEnabled() {
+			t.Fatal("expected YOLO entry not to enable a disabled auto-permission")
+		}
+		off.SetMode(PermissionModeNormal)
+		if off.AutoPermissionEnabled() {
+			t.Fatal("expected leaving YOLO not to enable a disabled auto-permission")
 		}
 	})
 

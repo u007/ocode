@@ -1811,12 +1811,10 @@ func TestRunOptionsPermissionModeAutoEnablesAutoPermission(t *testing.T) {
 	}
 }
 
-func TestRunOptionsYOLODisablesAutoPermission(t *testing.T) {
+func TestRunOptionsYOLOKeepsAutoPermission(t *testing.T) {
 	chdirTempForConfigTest(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("APPDATA", home)
+	setHomeTree(t, home)
 	t.Setenv("OPENCODE_MODEL", "test-model")
 
 	cfgDir := filepath.Join(home, ".config", "opencode")
@@ -1824,7 +1822,7 @@ func TestRunOptionsYOLODisablesAutoPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(
-		filepath.Join(cfgDir, "opencode.json"),
+		filepath.Join(cfgDir, "ocodeconfig.json"),
 		[]byte(`{"permissions":{"auto":{"enabled":true}}}`),
 		0o644,
 	); err != nil {
@@ -1838,8 +1836,8 @@ func TestRunOptionsYOLODisablesAutoPermission(t *testing.T) {
 	if got := m.agent.Permissions().Mode(); got != agent.PermissionModeYOLO {
 		t.Fatalf("expected YOLO mode, got %s", got)
 	}
-	if m.agent.Permissions().AutoPermissionEnabled() {
-		t.Fatal("expected YOLO mode to disable auto-permission")
+	if !m.agent.Permissions().AutoPermissionEnabled() {
+		t.Fatal("expected YOLO mode to keep the configured auto-permission enabled")
 	}
 }
 

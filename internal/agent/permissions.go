@@ -6643,22 +6643,22 @@ func (pm *PermissionManager) SetMode(mode PermissionMode) {
 	switch mode {
 	case PermissionModeNormal, PermissionModeYOLO, PermissionModeLocked, PermissionModeSandbox:
 		pm.mode = mode
-		if mode == PermissionModeYOLO {
-			// YOLO is a hard bypass: it must not retain or re-enable the
-			// LLM auto-permission layer.
-			pm.autoPermissionEnabled.Store(false)
-		}
+		// The auto-permission flag is independent of the mode: entering YOLO
+		// must not switch the judge off, and leaving YOLO must not leave it off.
+		// Decide returns the self-escalation guard and dangerous-rm asks ABOVE
+		// the YOLO shortcut, so with auto on those still reach the judge, not the
+		// human. The flag stays exactly as the user last set it.
 	}
 }
 
 // SetAutoPermissionEnabled toggles the LLM auto-permission layer at runtime.
-// YOLO mode is a hard bypass and cannot have auto-permission re-enabled while
-// it is active.
+// The flag is independent of the mode: YOLO neither clears it on entry nor
+// refuses it on enable, and leaving YOLO keeps it as it was. In YOLO the judge
+// sees the asks Decide returns ABOVE the YOLO shortcut that it may decide (the
+// self-escalation guard, dangerous rm), never ordinary YOLO calls. Callers that
+// want the judge off in YOLO must turn it off explicitly (the TUI cycle does).
 func (pm *PermissionManager) SetAutoPermissionEnabled(enabled bool) {
 	if pm == nil {
-		return
-	}
-	if enabled && pm.mode == PermissionModeYOLO {
 		return
 	}
 	pm.autoPermissionEnabled.Store(enabled)
@@ -7448,8 +7448,8 @@ func (pm *PermissionManager) ExportConfig() config.PermissionConfig {
 		if cur := pm.AutoPermissionConfig(); cur != nil {
 			cp := *cur
 			// The gate is the enabled atomic, not the struct's flag: the layer may
-			// have been switched on at runtime (SetAutoPermissionEnabled, YOLO and
-			// back) over a config whose Enabled is false. Exporting that false
+			// have been switched on at runtime (SetAutoPermissionEnabled) over a
+			// config whose Enabled is false. Exporting that false
 			// would disable the layer on round-trip.
 			cp.Enabled = true
 			cp.RelaxedConcerns = append([]string(nil), cur.RelaxedConcerns...)

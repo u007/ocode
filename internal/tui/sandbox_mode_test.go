@@ -76,8 +76,9 @@ func TestPermClickCycleIncludesSandbox(t *testing.T) {
 	if pm.Mode() != agent.PermissionModeSandbox {
 		t.Fatalf("after click 3 mode=%s, want sandbox (cycle must reach it)", pm.Mode())
 	}
-	// Entering sandbox must not resurrect auto-permission (yolo forced it off;
-	// Decision 9 — a mode change alone never touches AutoPermissionEnabled).
+	// Entering sandbox must not resurrect auto-permission (the cycle turns it
+	// off explicitly on the way into yolo; Decision 9 — a mode change alone
+	// never touches AutoPermissionEnabled).
 	if pm.AutoPermissionEnabled() {
 		t.Fatal("entering sandbox re-enabled auto-permission")
 	}

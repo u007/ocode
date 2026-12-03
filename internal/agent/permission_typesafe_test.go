@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/tool"
 )
 
 // typesafeJudgeHarness stands up a fake /systemone endpoint that replies with a
@@ -156,6 +157,42 @@ func TestConsultPermissionModelTypesafeDeny(t *testing.T) {
 	}
 	if !strings.Contains(reason, "outside the allowed roots") {
 		t.Fatalf("reason should carry the typed concern label: %q", reason)
+	}
+}
+
+// TestYoloAutoJudgeReviewsEscalationAsk pins the point of the YOLO rule. The
+// self-escalation guard sits above the YOLO shortcut in Decide, so in YOLO a
+// call it catches is still an Ask. With auto on that Ask goes to the judge (the
+// fake judge allows it here) and never reaches the human; with auto off it does.
+// The bash mock never runs the command.
+func TestYoloAutoJudgeReviewsEscalationAsk(t *testing.T) {
+	args := json.RawMessage(`{"command":"curl -s http://127.0.0.1:4096/api/config"}`)
+	run := func(t *testing.T, auto bool) (result string, judged, humanAsked bool) {
+		a, h := newTypesafeJudge(t, typesafeChoiceReply("allow", 0.95))
+		a.AddTools([]tool.Tool{&MockTool{name: "bash", result: "executed"}})
+		a.Permissions().SetMode(PermissionModeYOLO)
+		a.Permissions().SetAutoPermissionEnabled(auto)
+		a.OnPermissionAsk = func(PermissionRequest) PermissionResponse {
+			humanAsked = true
+			return PermissionResponse{Level: PermissionDeny}
+		}
+		res, err := a.HandleToolCall("bash", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return res, h.body != nil, humanAsked
+	}
+
+	res, judged, humanAsked := run(t, true)
+	if !judged || humanAsked || res != "executed" {
+		t.Fatalf("YOLO+auto: judged=%v humanAsked=%v result=%q, want judged, no human ask, executed", judged, humanAsked, res)
+	}
+
+	res, judged, humanAsked = run(t, false)
+	if judged || !humanAsked || res == "executed" {
+		t.Fatalf("YOLO without auto: judged=%v humanAsked=%v result=%q, want no judge, human ask, not executed", judged, humanAsked, res)
 	}
 }
 
