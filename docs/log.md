@@ -2,6 +2,9 @@
 
 ## 2026-12-03
 
+* **Update**: Corrected the /review-changes skill path to skills/review-changes (was skills/code-review); added the (reversal) and (changes-logic) finding tags with their Adds/Removes lines, which the /review prompt in internal/commandctx/commandctx.go also uses. ([concepts/command-and-skills-catalog.md](/concepts/command-and-skills-catalog.md))
+* **Update**: Recorded the verified Cmd+C copy fix: one shared reconcileSelectionSnapshot for Cmd+C, Edit-menu copy and right-click Copy, and disableBuiltinDragWordCollapse stopping ghostty-web's canvas detail===2 handler from collapsing a drag selection to one word. ([concepts/web-terminal-ghostty-web.md](/concepts/web-terminal-ghostty-web.md))
+* **Update**: Web Files-tab content search no longer auto-follows the tail: each new search resets the results to the top once and later batches never move the view; the TUI and web walk-order reasons are now split out, with a FileTree.tsx anchor re-derived. ([concepts/file-search-shortest-path-ordering.md](/concepts/file-search-shortest-path-ordering.md))
 * **Update**: SVG, CSV and TSV are split-preview formats and no longer preview-only, so their Files tabs open editable in Monaco with the Edit/Preview/Split switch; added the split step to the routing rule and re-derived every line anchor. ([gotchas/files-tab-preview-only-routing.md](/gotchas/files-tab-preview-only-routing.md))
 
 ## 2026-12-02
