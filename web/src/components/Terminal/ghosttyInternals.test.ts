@@ -2,8 +2,10 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import type { Terminal } from "ghostty-web";
 import {
   clearBuiltinLinkProviders,
+  disableBuiltinDragWordCollapse,
   disableBuiltinMouseReporting,
   disableBuiltinSelectionCopy,
+  getSelectionRangeAbsolute,
   pauseRenderLoop,
   resumeRenderLoop,
   resyncTerminalViewport,
@@ -45,6 +47,80 @@ describe("disableBuiltinSelectionCopy", () => {
   it("throws when copyToClipboard is gone", () => {
     expect(() => disableBuiltinSelectionCopy(asTerm({ selectionManager: {} }))).toThrow(
       "ghostty-web internals changed: SelectionManager.copyToClipboard is not a function",
+    );
+  });
+});
+
+describe("disableBuiltinDragWordCollapse", () => {
+  function canvasTerm() {
+    const canvas = document.createElement("canvas");
+    return { term: asTerm({ renderer: { getCanvas: () => canvas } }), canvas };
+  }
+
+  it("stops a detail===2 click whose pointer moved between press and release (a drag)", () => {
+    const { term, canvas } = canvasTerm();
+    const detach = disableBuiltinDragWordCollapse(term);
+    // A bubble-phase listener stands in for ghostty-web's own click handler: a
+    // stopped event never reaches it (jsdom's cancelBubble does not reflect
+    // stopImmediatePropagation, so assert on the downstream listener instead).
+    const downstream = vi.fn();
+    canvas.addEventListener("click", downstream);
+    canvas.dispatchEvent(new MouseEvent("mousedown", { clientX: 10, clientY: 10 }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 60, clientY: 12, detail: 2 }));
+    expect(downstream).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it("leaves a genuine double-click (no movement) alone", () => {
+    const { term, canvas } = canvasTerm();
+    const detach = disableBuiltinDragWordCollapse(term);
+    const downstream = vi.fn();
+    canvas.addEventListener("click", downstream);
+    canvas.dispatchEvent(new MouseEvent("mousedown", { clientX: 10, clientY: 10 }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 10, clientY: 10, detail: 2 }));
+    expect(downstream).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("leaves a double-click with a 1px trackpad wobble alone", () => {
+    const { term, canvas } = canvasTerm();
+    const detach = disableBuiltinDragWordCollapse(term);
+    const downstream = vi.fn();
+    canvas.addEventListener("click", downstream);
+    canvas.dispatchEvent(new MouseEvent("mousedown", { clientX: 10, clientY: 10 }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 11, clientY: 10, detail: 2 }));
+    expect(downstream).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("leaves a stationary triple-click (detail>=3) alone", () => {
+    const { term, canvas } = canvasTerm();
+    const detach = disableBuiltinDragWordCollapse(term);
+    const downstream = vi.fn();
+    canvas.addEventListener("click", downstream);
+    canvas.dispatchEvent(new MouseEvent("mousedown", { clientX: 10, clientY: 10 }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 10, clientY: 10, detail: 3 }));
+    expect(downstream).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("stops a moved click whose detail is 3 (a drag the browser reports as a triple click)", () => {
+    const { term, canvas } = canvasTerm();
+    const detach = disableBuiltinDragWordCollapse(term);
+    const downstream = vi.fn();
+    canvas.addEventListener("click", downstream);
+    canvas.dispatchEvent(new MouseEvent("mousedown", { clientX: 10, clientY: 10 }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 60, clientY: 12, detail: 3 }));
+    expect(downstream).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it("throws when the renderer has no canvas (a ghostty-web bump)", () => {
+    expect(() => disableBuiltinDragWordCollapse(asTerm({ renderer: {} }))).toThrow(
+      "ghostty-web internals changed: renderer.getCanvas is not a function",
+    );
+    expect(() => disableBuiltinDragWordCollapse(asTerm({ renderer: { getCanvas: () => ({}) } }))).toThrow(
+      "ghostty-web internals changed: renderer.getCanvas() is not an HTMLCanvasElement",
     );
   });
 });
@@ -176,6 +252,59 @@ describe("setSelectionAbsolute", () => {
     const sm = makeSelectionManager({ requestRender: undefined });
     expect(() => setSelectionAbsolute(asTerm({ selectionManager: sm }), 0, 0, 0, 0)).toThrow(
       "ghostty-web internals changed: SelectionManager.requestRender is not a function",
+    );
+  });
+});
+
+describe("getSelectionRangeAbsolute", () => {
+  it("returns the stored absolute range in buffer order", () => {
+    const sm = makeSelectionManager({
+      selectionStart: { col: 4, absoluteRow: 12 },
+      selectionEnd: { col: 1, absoluteRow: 10 },
+    });
+    expect(getSelectionRangeAbsolute(asTerm({ selectionManager: sm }))).toEqual({
+      start: { col: 1, absoluteRow: 10 },
+      end: { col: 4, absoluteRow: 12 },
+    });
+  });
+
+  it("orders two cells on the same row by column", () => {
+    const sm = makeSelectionManager({
+      selectionStart: { col: 9, absoluteRow: 3 },
+      selectionEnd: { col: 2, absoluteRow: 3 },
+    });
+    expect(getSelectionRangeAbsolute(asTerm({ selectionManager: sm }))).toEqual({
+      start: { col: 2, absoluteRow: 3 },
+      end: { col: 9, absoluteRow: 3 },
+    });
+  });
+
+  it("returns undefined when either end is null (no selection)", () => {
+    const sm = makeSelectionManager();
+    expect(getSelectionRangeAbsolute(asTerm({ selectionManager: sm }))).toBeUndefined();
+    sm.selectionStart = { col: 1, absoluteRow: 2 };
+    expect(getSelectionRangeAbsolute(asTerm({ selectionManager: sm }))).toBeUndefined();
+  });
+
+  it("throws when the terminal is not open", () => {
+    expect(() => getSelectionRangeAbsolute(asTerm({}))).toThrow("ghostty-web internals changed: Terminal.selectionManager is not an object");
+  });
+
+  it("throws when selectionStart/End are gone", () => {
+    const sm = makeSelectionManager();
+    delete (sm as Record<string, unknown>).selectionEnd;
+    expect(() => getSelectionRangeAbsolute(asTerm({ selectionManager: sm }))).toThrow(
+      "ghostty-web internals changed: SelectionManager.selectionStart/selectionEnd are missing",
+    );
+  });
+
+  it("throws when a position is not {col, absoluteRow}", () => {
+    const sm = makeSelectionManager({
+      selectionStart: { x: 1, y: 2 },
+      selectionEnd: { col: 1, absoluteRow: 2 },
+    });
+    expect(() => getSelectionRangeAbsolute(asTerm({ selectionManager: sm }))).toThrow(
+      "ghostty-web internals changed: SelectionManager.selectionStart/selectionEnd are not {col, absoluteRow}",
     );
   });
 });

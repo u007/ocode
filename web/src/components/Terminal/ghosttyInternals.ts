@@ -40,6 +40,58 @@ export function disableBuiltinSelectionCopy(term: Terminal): void {
   sm.copyToClipboard = () => Promise.resolve();
 }
 
+/**
+ * Stops ghostty-web's canvas `click` handler from collapsing a DRAG selection to
+ * the word under the release cell.
+ *
+ * ghostty-web treats any canvas click with `event.detail === 2` as a double-click
+ * and re-selects the word under the cursor (ghostty-web.js `attachEventListeners`).
+ * A drag that starts within the double-click interval of an earlier click — a click
+ * to focus, then a quick drag — arrives as `detail === 2` AFTER ocode's mouse-up
+ * snapshot, so the phrase the user highlighted shrinks to one word. ocode owns
+ * copy from the snapshot (selectionRangeRef), so the collapse must not happen.
+ *
+ * The tolerance applies to every multi-click (`detail >= 2`), not only to `detail === 2`:
+ * a drag that the browser reports with a higher click count at release is still a drag,
+ * and would otherwise be replaced by a whole-line selection. A genuine double- or
+ * triple-click barely moves the pointer between press and release (a 1px trackpad
+ * wobble is normal), so it keeps ghostty-web's own word/line selection; only a movement
+ * beyond a small tolerance counts as a drag. Returns a disposer; call after open().
+ */
+export function disableBuiltinDragWordCollapse(term: Terminal): () => void {
+  const renderer = term.renderer as unknown as Obj | undefined;
+  if (!renderer || typeof renderer.getCanvas !== "function") {
+    throw new Error("ghostty-web internals changed: renderer.getCanvas is not a function");
+  }
+  const canvas = renderer.getCanvas();
+  if (!(canvas instanceof HTMLCanvasElement)) {
+    throw new Error("ghostty-web internals changed: renderer.getCanvas() is not an HTMLCanvasElement");
+  }
+  // Movement at or below this many CSS pixels is a wobble, not a drag. A real
+  // drag that collapses a phrase to a word moves whole cells (tens of px).
+  const DRAG_TOLERANCE_PX = 4;
+  let downX = 0;
+  let downY = 0;
+  const onDown = (e: MouseEvent) => {
+    downX = e.clientX;
+    downY = e.clientY;
+  };
+  const onClick = (e: MouseEvent) => {
+    if (e.detail < 2) return;
+    // The pointer moved beyond the wobble tolerance between press and release:
+    // this is a drag, not a double-click. Keep ghostty-web from re-selecting one word.
+    if (Math.abs(e.clientX - downX) > DRAG_TOLERANCE_PX || Math.abs(e.clientY - downY) > DRAG_TOLERANCE_PX) {
+      e.stopImmediatePropagation();
+    }
+  };
+  canvas.addEventListener("mousedown", onDown, true);
+  canvas.addEventListener("click", onClick, true);
+  return () => {
+    canvas.removeEventListener("mousedown", onDown, true);
+    canvas.removeEventListener("click", onClick, true);
+  };
+}
+
 /** Removes the OSC 8 + URL providers open() registered (they window.open on ctrl/cmd-click,
  *  which must never happen inside the desktop webview). Call after open(), before registering ours. */
 export function clearBuiltinLinkProviders(term: Terminal): void {
@@ -135,6 +187,34 @@ export function setSelectionAbsolute(
   emitter.fire();
 }
 
+/** A selection range in ABSOLUTE buffer coordinates, ordered so `start` is the earlier cell. */
+export interface AbsoluteSelectionRange {
+  start: AbsPos;
+  end: AbsPos;
+}
+
+/**
+ * The live selection's range in absolute buffer coordinates, or undefined when there is no
+ * selection. Unlike `Terminal.getSelectionPosition()`, which is viewport-relative (clamped when
+ * partly visible, undefined when off screen), this range does not move when the viewport scrolls
+ * or the buffer is rewritten, so it stays comparable across time. Call only after checking the
+ * live text: ghostty-web also sets start/end on a bare mousedown, before any text is selected.
+ */
+export function getSelectionRangeAbsolute(term: Terminal): AbsoluteSelectionRange | undefined {
+  const sm = selectionManager(term);
+  if (!("selectionStart" in sm) || !("selectionEnd" in sm)) {
+    throw new Error("ghostty-web internals changed: SelectionManager.selectionStart/selectionEnd are missing");
+  }
+  const { selectionStart: a, selectionEnd: b } = sm;
+  if (a === null || b === null) return undefined;
+  if (!isAbsPos(a) || !isAbsPos(b)) {
+    throw new Error("ghostty-web internals changed: SelectionManager.selectionStart/selectionEnd are not {col, absoluteRow}");
+  }
+  const aFirst = a.absoluteRow < b.absoluteRow || (a.absoluteRow === b.absoluteRow && a.col <= b.col);
+  const first = aFirst ? a : b;
+  const last = aFirst ? b : a;
+  return { start: { col: first.col, absoluteRow: first.absoluteRow }, end: { col: last.col, absoluteRow: last.absoluteRow } };
+}
 
 /**
  * Applies Ghostty-style cell-size deltas (adjust-cell-width/-height) to an OPEN

@@ -30,12 +30,15 @@ import {
   applyCellAdjust,
   applyTerminalTheme,
   clearBuiltinLinkProviders,
+  disableBuiltinDragWordCollapse,
   disableBuiltinMouseReporting,
   disableBuiltinSelectionCopy,
+  getSelectionRangeAbsolute,
   pauseRenderLoop,
   resumeRenderLoop,
   resyncTerminalViewport,
   setSelectionAbsolute,
+  type AbsoluteSelectionRange,
 } from "./ghosttyInternals";
 import type { CellAdjust, GhosttyKeybind } from "./terminalAppearance";
 import { actionForEvent, buildKeybindTable, type KeybindAction } from "./ghosttyKeybinds";
@@ -148,16 +151,18 @@ const DUPLICATE_COPY_WINDOW_MS = 250;
 let lastCopyText = "";
 let lastCopyAt = 0;
 
-type SelectionRange = NonNullable<ReturnType<Terminal["getSelectionPosition"]>>;
+type SelectionRange = AbsoluteSelectionRange;
 
 /**
- * True when `inner` lies inside `outer` in buffer order. An unknown range
- * (no selection position) is inside only another unknown range, which keeps
- * the pre-existing "same range" behaviour for selections xterm cannot place.
+ * True when `inner` lies inside `outer` in absolute buffer order (row, then
+ * column). Both ranges are absolute, so a scroll or a rewrite of the viewport
+ * never moves them. An absent range (no selection) is inside only another
+ * absent range.
  */
 function selectionWithin(inner: SelectionRange | undefined, outer: SelectionRange | undefined): boolean {
   if (!inner || !outer) return !inner && !outer;
-  const notAfter = (a: SelectionRange["start"], b: SelectionRange["start"]) => a.y < b.y || (a.y === b.y && a.x <= b.x);
+  const notAfter = (a: SelectionRange["start"], b: SelectionRange["start"]) =>
+    a.absoluteRow < b.absoluteRow || (a.absoluteRow === b.absoluteRow && a.col <= b.col);
   return notAfter(outer.start, inner.start) && notAfter(inner.end, outer.end);
 }
 
@@ -475,16 +480,18 @@ export default function TerminalPanel({
   // mouse-button reports a mouse-tracking program (claude code enables
   // ?1000/?1006) receives for the very right-click that opened the context
   // menu, and an alt-screen switch. Only a new left
-  // pointer gesture in the terminal, a keystroke that reaches the pty, or
-  // Select All replaces or drops it.
+  // pointer gesture in the terminal, a keystroke that reaches the pty, Select All,
+  // or a find match replaces or drops it.
   const selectionSnapshotRef = useRef("");
-  // Buffer range of the snapshotted selection (see selectionWithin). A
-  // right-click whose selection lies INSIDE that range keeps the snapshot:
-  // either it is the same drag whose rows were rewritten, or a
-  // mouse-tracking program's button report cleared the drag and xterm's
-  // rightClickSelectsWord picked one word out of it — the user right-clicked
-  // what they had highlighted, so Copy/Play must act on all of it. A
-  // selection outside the range is a new one and replaces the snapshot.
+  // Absolute buffer range of the snapshotted selection (see
+  // getSelectionRangeAbsolute and selectionWithin). Absolute, not viewport,
+  // because a scroll moves a viewport range while the selected text stays put.
+  // A right-click whose selection lies INSIDE that range keeps the snapshot:
+  // either it is the same drag whose rows were rewritten, or a mouse-tracking
+  // program's button report cleared the drag and one word was selected back out
+  // of it — the user right-clicked what they had highlighted, so Copy/Play must
+  // act on all of it. A selection outside the range is a new one and replaces
+  // the snapshot.
   const selectionRangeRef = useRef<SelectionRange | undefined>(undefined);
   // True from a mousedown in the container until the resulting selection has
   // been copied. Gates the debounced onSelectionChange copy so a selection that
@@ -675,26 +682,39 @@ export default function TerminalPanel({
     return !target.closest("[data-terminal-chrome]");
   }, []);
 
+  // True when the live selection lies inside the snapshotted range: the same
+  // drag, whose rows a redrawing program may have rewritten since. Only
+  // meaningful with a live selection (the caller checks the live text first).
+  const liveIsSnapshotSelection = useCallback((term: Terminal): boolean => {
+    return selectionSnapshotRef.current !== "" && selectionWithin(getSelectionRangeAbsolute(term), selectionRangeRef.current);
+  }, []);
+
+  // Records the live selection as the snapshot when it is a NEW selection (a
+  // fresh drag, a shift-click that grew the selection, a word re-selected after
+  // a mouse report cleared the drag), then returns the snapshot. Only the
+  // context menu calls this: it must capture what the user sees under the menu
+  // before anything that follows can clear the selection. Copy paths never
+  // write the refs (see selectedTextForCopy).
+  const reconcileSelectionSnapshot = useCallback((): string => {
+    const term = termRef.current;
+    if (!term) return selectionSnapshotRef.current;
+    const live = term.getSelection();
+    if (live && !liveIsSnapshotSelection(term)) {
+      selectionSnapshotRef.current = live;
+      selectionRangeRef.current = getSelectionRangeAbsolute(term);
+    }
+    return selectionSnapshotRef.current || live;
+  }, [liveIsSnapshotSelection]);
+
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     // ghostty-web's own contextmenu listener has already run (it never changes
-    // the selection): a selection OUTSIDE the snapshotted range is what the user
-    // sees under the menu, so snapshot it before anything that follows can clear
-    // it. A live selection inside the range snapshotted at mouse-up is that drag,
-    // its rows possibly rewritten by a redrawing program since, and the snapshot
-    // stays (see selectionRangeRef).
-    const term = termRef.current;
-    if (term) {
-      const live = term.getSelection();
-      const range = term.getSelectionPosition();
-      if (live && (!selectionSnapshotRef.current || !selectionWithin(range, selectionRangeRef.current))) {
-        selectionSnapshotRef.current = live;
-        selectionRangeRef.current = range;
-      }
-    }
+    // the selection): reconcile now so the menu reflects what the user sees
+    // under it, before anything that follows can clear the selection.
+    reconcileSelectionSnapshot();
     setCtxMenu({ x: e.clientX, y: e.clientY, hasSelection: selectionSnapshotRef.current.length > 0 });
-  }, []);
+  }, [reconcileSelectionSnapshot]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -727,16 +747,19 @@ export default function TerminalPanel({
     };
   }, [ctxMenu]);
 
-  // Text every post-release copy path writes: the snapshot taken when the
-  // user finished selecting (or right-clicked), even if the terminal has since
-  // dropped the selection on its own. Falls through to a live read only for
-  // selections made without a pointer gesture (selectAll, API), which never
-  // took a snapshot.
+  // Text every post-release copy path writes. A live selection still inside the
+  // snapshotted range is the same drag, so the snapshot wins (its rows may have
+  // been rewritten). Any other live selection is written as it is now, and
+  // nothing is stored: a Select All or find match is not a pointer selection and
+  // must never be recorded as one. With no live selection the snapshot stands,
+  // so a copy still works after the terminal dropped the highlight on its own.
   const selectedTextForCopy = useCallback((): string => {
     const term = termRef.current;
-    if (!term) return "";
-    return selectionSnapshotRef.current || term.getSelection();
-  }, []);
+    if (!term) return selectionSnapshotRef.current;
+    const live = term.getSelection();
+    if (live && !liveIsSnapshotSelection(term)) return live;
+    return selectionSnapshotRef.current || live;
+  }, [liveIsSnapshotSelection]);
 
   const handleCopy = useCallback(async () => {
     // The menu closes whether or not there was anything to copy: a Copy that
@@ -803,7 +826,7 @@ export default function TerminalPanel({
     const sel = term?.getSelection() ?? "";
     if (!term || !sel) return false;
     selectionSnapshotRef.current = sel;
-    selectionRangeRef.current = term.getSelectionPosition();
+    selectionRangeRef.current = getSelectionRangeAbsolute(term);
     void writeClipboardText(sel);
     return true;
   }, []);
@@ -1235,12 +1258,14 @@ export default function TerminalPanel({
     // Everything here throws on a ghostty-web internals mismatch; an opened terminal
     // must not outlive a failed setup (render loop, listeners, wasm terminal).
     let detachMouse: () => void;
+    let detachDragWordCollapse: () => void;
     try {
       // ghostty-web copies every mouse selection to the clipboard itself, registers
       // URL providers that window.open on ctrl/cmd-click, and reports the mouse itself.
       // ocode owns all three (deduped copy, requestURLOpen, terminalMouse.ts), so the
       // built-ins are removed.
       disableBuiltinSelectionCopy(term);
+      detachDragWordCollapse = disableBuiltinDragWordCollapse(term);
       clearBuiltinLinkProviders(term);
       disableBuiltinMouseReporting(term);
       detachMouse = attachMouseReporting(term, termHost);
@@ -1273,7 +1298,13 @@ export default function TerminalPanel({
       () => dragMovedRef.current,
     );
     const fileLinkProvider = registerFileLinkProvider(term, projectPath, () => dragMovedRef.current);
-    const search = createTerminalSearch(term, (row, c0, c1) => setSelectionAbsolute(term, c0, row, c1, row));
+    const search = createTerminalSearch(term, (row, c0, c1) => {
+      // A find match is a programmatic selection, not a pointer one: it must not
+      // be copied from the mouse-up snapshot of an earlier drag or Select All.
+      selectionSnapshotRef.current = "";
+      selectionRangeRef.current = undefined;
+      setSelectionAbsolute(term, c0, row, c1, row);
+    });
     const searchDisp = search.onDidChangeResults((e) => {
       setFindResult({ count: e.resultCount, index: e.resultIndex });
     });
@@ -2257,6 +2288,7 @@ export default function TerminalPanel({
       searchDisp.dispose();
       search.dispose();
       detachMouse();
+      detachDragWordCollapse();
       scanner.reset();
       scannerRef.current = null;
       resetTerminalRef.current = null;

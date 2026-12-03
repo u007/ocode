@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { TerminalProvider } from "../../stores/terminalStore";
 import TerminalPanel, { writeClipboardText } from "./TerminalPanel";
 import { FakeTerminal } from "./ghosttyWebMock";
+import { setSelectionAbsolute } from "./ghosttyInternals";
 import { requestSpeech } from "../Speech/SpeechProvider";
 
 // lib/wails.ts reads the desktop clipboard nonce from ?clip= once, when it is
@@ -878,7 +879,7 @@ describe("terminal copy under a redrawing program (claude code over ssh)", () =>
     const host = container.firstElementChild as HTMLElement;
 
     term.selectionText = "line one\nline two\nline three";
-    term.selectionRange = { start: { x: 0, y: 1 }, end: { x: 10, y: 3 } };
+    term.selectAbsolute(0, 1, 10, 3);
     fireEvent.mouseDown(host, { clientX: 10, clientY: 10 });
     fireEvent.mouseMove(host, { clientX: 60, clientY: 40 });
     fireEvent.mouseUp(host, { clientX: 60, clientY: 40 });
@@ -907,7 +908,7 @@ describe("terminal copy under a redrawing program (claude code over ssh)", () =>
     const host = container.firstElementChild as HTMLElement;
 
     term.selectionText = "dragged";
-    term.selectionRange = { start: { x: 0, y: 1 }, end: { x: 7, y: 1 } };
+    term.selectAbsolute(0, 1, 7, 1);
     fireEvent.mouseDown(host, { clientX: 10, clientY: 10 });
     fireEvent.mouseMove(host, { clientX: 60, clientY: 12 });
     fireEvent.mouseUp(host, { clientX: 60, clientY: 12 });
@@ -915,7 +916,7 @@ describe("terminal copy under a redrawing program (claude code over ssh)", () =>
     writeText.mockClear();
 
     term.selectionText = "word";
-    term.selectionRange = { start: { x: 3, y: 9 }, end: { x: 7, y: 9 } };
+    term.selectAbsolute(3, 9, 7, 9);
     fireEvent.contextMenu(host, { clientX: 20, clientY: 90 });
     const copy = screen.getByText("Copy").closest("button")!;
     await act(async () => {
@@ -934,7 +935,7 @@ describe("terminal copy under a redrawing program (claude code over ssh)", () =>
     const host = container.firstElementChild as HTMLElement;
 
     term.selectionText = "one two three";
-    term.selectionRange = { start: { x: 0, y: 1 }, end: { x: 13, y: 1 } };
+    term.selectAbsolute(0, 1, 13, 1);
     fireEvent.mouseDown(host, { clientX: 10, clientY: 10 });
     fireEvent.mouseMove(host, { clientX: 120, clientY: 12 });
     fireEvent.mouseUp(host, { clientX: 120, clientY: 12 });
@@ -949,7 +950,7 @@ describe("terminal copy under a redrawing program (claude code over ssh)", () =>
     term.selectionText = "";
     act(() => term._selectionChange?.());
     term.selectionText = "two";
-    term.selectionRange = { start: { x: 4, y: 1 }, end: { x: 7, y: 1 } };
+    term.selectAbsolute(4, 1, 7, 1);
     fireEvent.contextMenu(host, { clientX: 50, clientY: 12 });
     fireEvent.mouseUp(host, { button: 2, clientX: 50, clientY: 12 });
 
@@ -1065,6 +1066,166 @@ describe("terminal copy under a redrawing program (claude code over ssh)", () =>
     expect(fireKey({ key: "c", metaKey: true })).toBe(false);
     await new Promise((r) => setTimeout(r, 300));
     expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("Cmd+C copies a newer, larger live selection instead of a stale one-word snapshot", async () => {
+    const { container } = await mountPanel();
+    const term = FakeTerminal.instances[0];
+    await act(async () => {
+      h.sockets[0]?.onopen?.();
+    });
+    const host = container.firstElementChild as HTMLElement;
+
+    // A prior gesture left a one-word snapshot (e.g. a double-click selected a
+    // word, or a right-click that picked one word out of a cleared drag).
+    term.selectionText = "word";
+    term.selectAbsolute(4, 1, 7, 1);
+    fireEvent.mouseDown(host, { clientX: 50, clientY: 12 });
+    fireEvent.mouseMove(host, { clientX: 70, clientY: 12 });
+    fireEvent.mouseUp(host, { clientX: 70, clientY: 12 });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("word"));
+    writeText.mockClear();
+
+    // The user then selects a larger phrase whose range lies OUTSIDE the word's
+    // range. Cmd+C must copy the phrase, the same text right-click → Copy takes.
+    term.selectionText = "one two three";
+    term.selectAbsolute(0, 1, 13, 1);
+    expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("one two three"));
+  });
+
+  it("Cmd+C after the viewport scrolls and the rows are rewritten still copies the mouse-up snapshot", async () => {
+    const { container } = await mountPanel();
+    const term = FakeTerminal.instances[0];
+    await act(async () => {
+      h.sockets[0]?.onopen?.();
+    });
+    const host = container.firstElementChild as HTMLElement;
+
+    // Twenty rows of scrollback sit above the live screen, and the drag is in them: absolute rows 22..24
+    // are viewport rows 2..4 while the viewport is at the bottom.
+    term.scrollbackLength = 20;
+    term.selectionText = "line one\nline two\nline three";
+    term.selectAbsolute(0, 22, 10, 24);
+    fireEvent.mouseDown(host, { clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(host, { clientX: 60, clientY: 40 });
+    fireEvent.mouseUp(host, { clientX: 60, clientY: 40 });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("line one\nline two\nline three"));
+    writeText.mockClear();
+    // Past the same-text duplicate-copy window, so the Cmd+C below is a real write.
+    await new Promise((r) => setTimeout(r, 300));
+
+    // The user scrolls back 5 lines: the same selection now sits at viewport rows 7..9, and the rows under
+    // it were rewritten by a redrawing program.
+    term.viewportY = 5;
+    term.selectionText = "line one\n\n";
+
+    expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenCalledWith("line one\nline two\nline three");
+  });
+
+  describe("find highlights are programmatic selections", () => {
+    // ghostty-web's setSelectionAbsolute, modelled on the fake: the range is stored and the selected
+    // text is read back from the buffer rows, as the real library does.
+    function modelFindHighlight() {
+      vi.mocked(setSelectionAbsolute).mockImplementation((t, c0, r0, c1, r1) => {
+        (t as unknown as FakeTerminal).selectRangeFromBuffer(c0, r0, c1, r1);
+      });
+    }
+
+    afterEach(() => {
+      vi.mocked(setSelectionAbsolute).mockReset();
+    });
+
+    async function findInBar(query: string) {
+      act(() => {
+        fireKey({ key: "f", metaKey: true });
+      });
+      const bar = await screen.findByRole("search");
+      fireEvent.change(bar.querySelector("input")!, { target: { value: query } });
+    }
+
+    it("Select All, Cmd+C, then a find match inside that range: Cmd+C copies the match", async () => {
+      const { container } = await mountPanel();
+      const term = FakeTerminal.instances[0];
+      await act(async () => {
+        h.sockets[0]?.onopen?.();
+      });
+      const host = container.firstElementChild as HTMLElement;
+      modelFindHighlight();
+      term.setBufferLines(["line one", "line two", "find me here"]);
+      term.selectRangeFromBuffer(0, 0, 11, 2);
+
+      // Select All is not a pointer selection: the menu may snapshot what is under it, but Select All drops that.
+      fireEvent.contextMenu(host, { clientX: 20, clientY: 20 });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Select All").closest("button")!);
+        await Promise.resolve();
+      });
+      expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("line one\nline two\nfind me here"));
+      writeText.mockClear();
+      await new Promise((r) => setTimeout(r, 300));
+
+      await findInBar("find me");
+      expect(term.getSelection()).toBe("find me");
+
+      expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("find me"));
+    });
+
+    it("Select All, Cmd+C, then a selection inside that range made without a pointer: Cmd+C copies the new selection", async () => {
+      const { container } = await mountPanel();
+      const term = FakeTerminal.instances[0];
+      await act(async () => {
+        h.sockets[0]?.onopen?.();
+      });
+      const host = container.firstElementChild as HTMLElement;
+      term.setBufferLines(["line one", "line two", "find me here"]);
+      term.selectRangeFromBuffer(0, 0, 11, 2);
+
+      fireEvent.contextMenu(host, { clientX: 20, clientY: 20 });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Select All").closest("button")!);
+        await Promise.resolve();
+      });
+      expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("line one\nline two\nfind me here"));
+      writeText.mockClear();
+      await new Promise((r) => setTimeout(r, 300));
+
+      // A programmatic selection lying inside the Select All range (no pointer gesture, no find).
+      term.selectRangeFromBuffer(0, 2, 6, 2);
+      expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("find me"));
+    });
+
+    it("a find match inside a dragged selection is copied as the match, not as the drag snapshot", async () => {
+      const { container } = await mountPanel();
+      const term = FakeTerminal.instances[0];
+      await act(async () => {
+        h.sockets[0]?.onopen?.();
+      });
+      const host = container.firstElementChild as HTMLElement;
+      modelFindHighlight();
+      term.setBufferLines(["line one", "line two", "find me here"]);
+
+      term.selectRangeFromBuffer(0, 0, 11, 2);
+      fireEvent.mouseDown(host, { clientX: 10, clientY: 10 });
+      fireEvent.mouseMove(host, { clientX: 60, clientY: 40 });
+      fireEvent.mouseUp(host, { clientX: 60, clientY: 40 });
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("line one\nline two\nfind me here"));
+      writeText.mockClear();
+      await new Promise((r) => setTimeout(r, 300));
+
+      // The match lies inside the dragged range, so only the highlight clearing the snapshot keeps it from winning.
+      await findInBar("find me");
+      expect(term.getSelection()).toBe("find me");
+
+      expect(fireKey({ key: "c", metaKey: true })).toBe(true);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("find me"));
+    });
   });
 });
 

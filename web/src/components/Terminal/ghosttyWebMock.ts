@@ -11,8 +11,11 @@ import { vi } from "vitest";
 // beforeEach). The panel mounts asynchronously (it awaits loadGhostty), so tests wait for
 // `FakeTerminal.instances.length` before touching a terminal.
 
-type Range = { start: { x: number; y: number }; end: { x: number; y: number } };
 type KeyHandler = (ev: KeyboardEvent) => boolean;
+
+/** An absolute buffer position, as ghostty-web's SelectionManager stores it. */
+type AbsPos = { col: number; absoluteRow: number };
+type LineStub = { translateToString(trimRight?: boolean): string };
 
 /** ghostty-web's null cell (buffer.getNullCell()): the colours it synthesizes past a row's stored cells. */
 export const fakeNullCell = {
@@ -49,14 +52,20 @@ export class FakeTerminal {
       cursorX: 0,
       cursorY: 0,
       viewportY: 0,
-      getLine: vi.fn((): undefined => undefined),
+      getLine: vi.fn((_y: number): LineStub | undefined => undefined),
       getNullCell: () => fakeNullCell,
     },
   };
 
   // Test-controlled state.
   selectionText = "";
-  selectionRange: Range | undefined = undefined;
+  /** ghostty-web's SelectionManager state: absolute buffer coordinates, null when no selection. */
+  selectionManager: { selectionStart: AbsPos | null; selectionEnd: AbsPos | null } = {
+    selectionStart: null,
+    selectionEnd: null,
+  };
+  /** Text of each buffer row, for find (see setBufferLines). */
+  bufferLines: string[] = [];
   mouseTracking = false;
   focusEvents = false;
   viewportY = 0;
@@ -124,7 +133,64 @@ export class FakeTerminal {
   hasSelection = vi.fn(() => this.selectionText.length > 0);
   clearSelection = vi.fn();
   selectAll = vi.fn();
-  getSelectionPosition = vi.fn(() => this.selectionRange);
+  /** Mirrors ghostty-web's xterm-style getSelectionPosition: the absolute selection projected onto the
+   *  viewport (normalizeSelection), clamped when partly visible, undefined when fully off screen. */
+  getSelectionPosition = vi.fn(() => {
+    const range = this.absoluteSelectionRange();
+    if (!range) return undefined;
+    const offset = this.scrollbackLength - this.viewportY;
+    let startRow = range.start.absoluteRow - offset;
+    let endRow = range.end.absoluteRow - offset;
+    let startX = range.start.col;
+    let endX = range.end.col;
+    const last = this.rows - 1;
+    if (endRow < 0 || startRow > last) return undefined;
+    if (startRow < 0) {
+      startRow = 0;
+      startX = 0;
+    }
+    if (endRow > last) {
+      endRow = last;
+      endX = this.cols - 1;
+    }
+    return { start: { x: startX, y: startRow }, end: { x: endX, y: endRow } };
+  });
+  /** Ordered absolute range of the selection, or undefined (what ghosttyInternals' getSelectionRangeAbsolute returns). */
+  absoluteSelectionRange(): { start: AbsPos; end: AbsPos } | undefined {
+    const { selectionStart: a, selectionEnd: b } = this.selectionManager;
+    if (!a || !b) return undefined;
+    const aFirst = a.absoluteRow < b.absoluteRow || (a.absoluteRow === b.absoluteRow && a.col <= b.col);
+    const first = aFirst ? a : b;
+    const last = aFirst ? b : a;
+    return { start: { ...first }, end: { ...last } };
+  }
+  /** Sets the absolute selection range only (the selected text is the test's `selectionText`). */
+  selectAbsolute(startCol: number, startRow: number, endCol: number, endRow: number): void {
+    this.selectionManager = {
+      selectionStart: { col: startCol, absoluteRow: startRow },
+      selectionEnd: { col: endCol, absoluteRow: endRow },
+    };
+  }
+  /** Replaces the buffer rows find searches. Row y's text is `lines[y]`. */
+  setBufferLines(lines: string[]): void {
+    this.bufferLines = lines;
+    this.buffer.active.length = lines.length;
+    this.buffer.active.getLine.mockImplementation((y: number): LineStub | undefined =>
+      y < lines.length ? { translateToString: () => lines[y] } : undefined,
+    );
+  }
+  /** What ghostty-web's setSelectionAbsolute does to a fake: the range, and the text it covers. */
+  selectRangeFromBuffer(startCol: number, startRow: number, endCol: number, endRow: number): void {
+    this.selectAbsolute(startCol, startRow, endCol, endRow);
+    const parts: string[] = [];
+    for (let row = startRow; row <= endRow; row++) {
+      const text = this.bufferLines[row] ?? "";
+      const from = row === startRow ? startCol : 0;
+      const to = row === endRow ? endCol + 1 : text.length;
+      parts.push(text.slice(from, to));
+    }
+    this.selectionText = parts.join("\n");
+  }
   attachCustomKeyEventHandler = vi.fn((cb: KeyHandler) => {
     this._customKeyHandler = cb;
   });
@@ -177,9 +243,12 @@ export function ghosttyWebModule() {
 export function ghosttyInternalsMock() {
   return {
     disableBuiltinSelectionCopy: vi.fn(),
+    disableBuiltinDragWordCollapse: vi.fn(() => () => {}),
     clearBuiltinLinkProviders: vi.fn(),
     disableBuiltinMouseReporting: vi.fn(),
     setSelectionAbsolute: vi.fn(),
+    // Reads the fake's own selection manager, as the real helper reads the library's.
+    getSelectionRangeAbsolute: vi.fn((term: FakeTerminal) => term.absoluteSelectionRange()),
     // Appearance path: no-ops here. Tests that assert the cell/theme application
     // read the real helpers from ghosttyInternals.test.ts instead, because a mock
     // that pretends to scale metrics would assert nothing about the renderer.
