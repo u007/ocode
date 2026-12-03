@@ -7,7 +7,7 @@ tags:
   - gotcha
   - security
   - policy-decision
-timestamp: 2026-11-27T16:04:13Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 ## 1. THE POLICY
 
@@ -17,7 +17,7 @@ The bundled **chat-judge** addendum (`internal/config/auto_permission_prompt.go:
 
 ## 2. THREAT MODEL / RESIDUAL RISK (accepted)
 
-(a) The executed file is a tiny shim/console-script wrapper — the deterministic backstop (`Agent.detectExecutedCustomScripts` in `internal/agent/script_detection.go:249` + the truncation guard in `Agent.verifyAutoGrant`, `internal/agent/agent.go:5240`, with a refusal at `internal/agent/agent.go:5256`) inspects only the wrapper; the imported payload module or compiled binary is opaque to the judge.
+(a) The executed file is a tiny shim/console-script wrapper — the deterministic backstop (`Agent.detectExecutedCustomScripts` in `internal/agent/script_detection.go:249` + the truncation guard in `Agent.verifyAutoGrant`, `internal/agent/agent.go:5257`, with a refusal at `internal/agent/agent.go:5273`) inspects only the wrapper; the imported payload module or compiled binary is opaque to the judge.
 
 (b) Judge-ALLOW removes the human prompt but adds **no confinement** — the write-wall exists only in sandbox mode; network egress is always open (sandbox is write-integrity only — cite `architecture/shell-sandbox-integrity-only-mode.md`), so a judged-allowed binary can read global files and POST anywhere.
 

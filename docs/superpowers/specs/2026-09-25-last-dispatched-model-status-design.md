@@ -9,7 +9,7 @@ tags:
   - web
   - desktop
   - spec
-timestamp: 2026-09-25T14:06:25Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Last-dispatched model in the status bar — design
 
@@ -159,7 +159,7 @@ carried by the most recent successful turn-dispatch acknowledgement (HTTP 202
 this client.**
 
 - **Set on 202.** Every dispatch-acknowledging path resolves a `ChatResponse`
-  (`server.go:2489-2493`; `Content`, `SessionID`, `Model`): initial send
+  (`server.go:2493-2497`; `Content`, `SessionID`, `Model`): initial send
   (`HandleChat` async 202, `handler.go:1059-1062`; `HandleSendMessage` async
   202, injection 202, sync 200), retry (`handler_retry.go:98`),
   permission-resolve continuation (`handler_permissions_resolve.go:371`),

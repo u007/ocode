@@ -9,7 +9,7 @@ tags:
   - web
   - tui
   - sqlite
-timestamp: 2026-11-30T15:00:00Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Deferred, durable message rewind for ocode Web/Desktop
 
@@ -193,7 +193,7 @@ proxy):
 - `DELETE /api/sessions/{id}/rewinds/{token}` — **cancel.** Removes the
   resource; no history change; no revision movement.
 - `POST /api/sessions/{id}/message` (existing `handleSendMessage`,
-  `internal/server/server.go:2155`) — the request body gains an optional
+  `internal/server/server.go:2159`) — the request body gains an optional
   `rewindToken`. Present ⇒ rewind send (§2.5); absent ⇒ normal send.
 - The existing immediate `POST /api/sessions/{id}/truncate`
   (`server.go:592`, `handler_truncate.go`) **may remain** for compatibility,

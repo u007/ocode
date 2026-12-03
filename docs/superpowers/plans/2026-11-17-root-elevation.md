@@ -8,7 +8,7 @@ tags:
   - elevation
   - security
   - pty
-timestamp: 2026-11-17T05:06:32Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Root Elevation Implementation Plan
 
@@ -26,7 +26,7 @@ timestamp: 2026-11-17T05:06:32Z
 
 ## Global Constraints
 
-- Never place the secret in a tool result, `PermissionResponse`, SSE frame, transcript message, debug log, argv, or env var. `agent.go:2315-2321` feeds tool output back to the model.
+- Never place the secret in a tool result, `PermissionResponse`, SSE frame, transcript message, debug log, argv, or env var. `agent.go:2318-2324` feeds tool output back to the model.
 - Never use `SUDO_ASKPASS` or an inherited fd; the 2026-11-17 spike proved sudo closes fd 3 to the helper on macOS.
 - No changes to the `tools` array or base prompt (Anthropic cache order tools → system → messages).
 - New JSON fields are `omitempty` so existing frames stay byte-identical.

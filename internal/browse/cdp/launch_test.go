@@ -242,34 +242,118 @@ func TestFindChrome_AutoDetectFails(t *testing.T) {
 }
 
 func TestFindChrome_NoSandboxNoPort(t *testing.T) {
-	args := chromeArgsFor(t.TempDir(), "", true)
-	found := false
+	has := func(args []string, want string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	portArgs := func(args []string) int {
+		n := 0
+		for _, a := range args {
+			if strings.HasPrefix(a, "--remote-debugging-port") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Default config: sandbox opt-out and the loopback DevTools port are on,
+	// and the pipe transport stays.
+	args := chromeArgsFor(t.TempDir(), "", true, true)
+	if !has(args, "--no-sandbox") {
+		t.Errorf("noSandbox=true chromeArgsFor missing --no-sandbox: %v", args)
+	}
+	if !has(args, "--remote-debugging-pipe") {
+		t.Errorf("chromeArgsFor missing --remote-debugging-pipe: %v", args)
+	}
+	if portArgs(args) != 1 || !has(args, "--remote-debugging-port=0") {
+		t.Errorf("remoteDebugging=true want exactly --remote-debugging-port=0, got %v", args)
+	}
+	// Chrome's default origin check must stay in force: no origin allowlist,
+	// so browser pages cannot attach to the DevTools WebSocket.
 	for _, a := range args {
-		if a == "--no-sandbox" {
-			found = true
-			break
+		if strings.HasPrefix(a, "--remote-allow-origins") {
+			t.Errorf("chromeArgsFor must not pass --remote-allow-origins: %v", args)
 		}
 	}
-	if !found {
-		t.Errorf("default chromeArgsFor missing --no-sandbox (sandbox opt-out by default)")
+
+	// Opt-outs: no sandbox flag and no DevTools port.
+	args = chromeArgsFor(t.TempDir(), "", false, false)
+	if has(args, "--no-sandbox") {
+		t.Errorf("noSandbox=false should omit --no-sandbox: %v", args)
 	}
-	args = chromeArgsFor(t.TempDir(), "", false)
-	found = false
-	for _, a := range args {
-		if a == "--no-sandbox" {
-			found = true
-			break
-		}
+	if portArgs(args) != 0 {
+		t.Errorf("remoteDebugging=false should omit --remote-debugging-port: %v", args)
 	}
-	if found {
-		t.Errorf("noSandbox=false should omit --no-sandbox")
+	if !has(args, "--remote-debugging-pipe") {
+		t.Errorf("remoteDebugging=false must keep --remote-debugging-pipe: %v", args)
 	}
-	data, err := os.ReadFile("launch.go")
-	if err != nil {
+}
+
+func TestHardenDevToolsPortFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "--remote-debugging-port") {
-		t.Error("launch.go must not contain --remote-debugging-port")
+	port := filepath.Join(dir, devToolsActivePortFile)
+	if err := os.WriteFile(port, []byte("9222\n/devtools/browser/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := hardenDevToolsPortFile(dir); err != nil {
+		t.Fatalf("harden: %v", err)
+	}
+	if fi, err := os.Stat(port); err != nil {
+		t.Fatal(err)
+	} else if got := fi.Mode().Perm(); got != 0o600 {
+		t.Errorf("port file mode = %o, want 600", got)
+	}
+	// A user-supplied profile dir keeps its own mode.
+	if fi, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	} else if got := fi.Mode().Perm(); got != 0o755 {
+		t.Errorf("profile dir mode = %o, want 755 (left alone)", got)
+	}
+	if err := hardenDevToolsPortFile(filepath.Join(dir, "missing")); err == nil {
+		t.Error("hardening a missing port file must fail the launch")
+	}
+}
+
+func TestReadDevToolsActivePort(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, devToolsActivePortFile)
+	if err := os.WriteFile(valid, []byte("43119\n/devtools/browser/abc-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port, err := readDevToolsActivePort(valid)
+	if err != nil {
+		t.Fatalf("valid file: %v", err)
+	}
+	if port != 43119 {
+		t.Fatalf("valid file: port = %d, want 43119", port)
+	}
+
+	if _, err := readDevToolsActivePort(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file: want os.ErrNotExist, got %v", err)
+	}
+
+	for name, content := range map[string]string{
+		"garbage":    "not-a-port\n/devtools/browser/x\n",
+		"empty":      "",
+		"truncated":  "4311",
+		"zero":       "0\n",
+		"negative":   "-5\n",
+		"over range": "70000\n",
+	} {
+		p := filepath.Join(dir, "bad-"+strings.ReplaceAll(name, " ", "-"))
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if port, err := readDevToolsActivePort(p); err == nil {
+			t.Errorf("%s: want error, got port %d", name, port)
+		}
 	}
 }
 

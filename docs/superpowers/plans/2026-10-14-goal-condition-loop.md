@@ -66,7 +66,7 @@
 **Files:**
 - Create: `internal/agent/goal.go`, `internal/agent/goal_test.go`
 - Modify: `internal/agent/decider.go` (new slot `slotGoal = "goal"`; `slotModel` reads `oc.Goal.JudgeModel`)
-- Modify: `internal/config/ocodeconfig.go:884` area (add `Goal JudgeModelConfig` to the `Ocode` struct next to `ContentGuard`), `:1703-1707` area (`applyJudgeModelConfig(&cfg.Goal.JudgeModel, file.Goal.JudgeModel)`), and the file-schema struct that `file.ContentGuard` comes from
+- Modify: `internal/config/ocodeconfig.go:888` area (add `Goal JudgeModelConfig` to the `Ocode` struct next to `ContentGuard`), `:1703-1707` area (`applyJudgeModelConfig(&cfg.Goal.JudgeModel, file.Goal.JudgeModel)`), and the file-schema struct that `file.ContentGuard` comes from
 - Modify: `internal/agent/agent.go` (new field `OnGoalJudge func(GoalJudgeResult)` beside `OnAutoContinueJudge` at `:663`; new private field `goal *GoalState` guarded by the agent's existing state mutex)
 
 **Interfaces (produces; Tasks 3–5 consume exactly these):**

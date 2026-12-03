@@ -11,7 +11,7 @@ tags:
   - web
   - server
   - design-spec
-timestamp: 2026-11-25T07:51:37Z
+timestamp: 2026-12-03T12:19:16Z
 status: approved
 ---
 # Cross-Worktree Session Scope
@@ -71,8 +71,8 @@ Operational rules:
 | Local Git reads | `internal/server/handler_git.go:121` (`gitProjectDir`) | Read endpoints resolve `?project=` through the resolver. |
 | Git mutations | `internal/server/handler_git.go:174` (`mutationProjectDir`) | A linked worktree is a valid mutation anchor only as an **exact** checkout root; a sub-path keeps the narrower saved-root anchor. |
 | File roots | `internal/server/handler_files.go:824`, `:1993` | A validated linked worktree is its own browsable root, checked before the saved root so a directory inside `worktrees/` anchors to the worktree. |
-| Chat binding | `internal/server/server.go:3628` (`ChatRequest.ProjectPath`) | A new chat binds its session to the resolved checkout. |
-| Session rows | `internal/server/server.go:3665` (`SessionInfo.ProjectPath`) | Optional `project_path` on each row tells the client which checkout a session was listed for. |
+| Chat binding | `internal/server/server.go:3632` (`ChatRequest.ProjectPath`) | A new chat binds its session to the resolved checkout. |
+| Session rows | `internal/server/server.go:3669` (`SessionInfo.ProjectPath`) | Optional `project_path` on each row tells the client which checkout a session was listed for. |
 
 Routes: `GET /api/git/worktrees` (`internal/server/server.go:472`) and `GET /api/projects/sessions` (`:851`), both behind `authMiddleware`.
 

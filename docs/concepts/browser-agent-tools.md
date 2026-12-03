@@ -15,7 +15,7 @@ tags:
   - desktop
   - htr
   - htrcli
-timestamp: 2026-11-30T13:30:00+08:00
+timestamp: 2026-12-03T12:44:00Z
 ---
 # Browser agent tool
 
@@ -51,6 +51,25 @@ htrcli token (see Wiring and the htrcli section). The TUI's own chat agent does 
   sorted, and no tab id is ever in the schema. Only a session created with the
   Upstash flag adds the backend property, the start and terminate actions, and the
   `retain` property on start (see the Upstash box backend section).
+
+## Chrome DevTools debug port (`browser.remote_debugging`)
+
+- The embedded headless Chrome also exposes a DevTools port on loopback. The setting
+  `browser.remote_debugging` (`BrowserConfig.RemoteDebugging`, JSON
+  `remote_debugging`) defaults to on. It is threaded like `no_sandbox`: the server's
+  browser config feeds `browse.Options`, which feeds `cdp.ManagerOptions`.
+- With the setting on, the launch adds `--remote-debugging-port=0` beside
+  `--remote-debugging-pipe`. The pipe is still the only transport ocode drives. After the
+  pipe handshake the launch reads the bound port from Chrome's `DevToolsActivePort` file
+  (`waitDevToolsActivePort`). If the port never appears, the launch fails.
+  `Manager.DebugPort()` returns the port, or 0 when the setting is off or Chrome is not
+  running.
+- Hardening: `hardenDevToolsPortFiles` sets the profile directory to 0700 and
+  `DevToolsActivePort` to 0600. A chmod error fails the launch. Chrome's
+  `--remote-allow-origins` default is left alone, so pages in the browser still cannot
+  attach over WebSocket.
+- Accepted trade-off: the port is bound to loopback only, but any process running as the
+  same OS user can reach it. Set `browser.remote_debugging` to `false` to remove the port.
 
 ## Tool schema and the HTR routing prompt
 
@@ -251,6 +270,41 @@ checks this under `-race`.
 Headless attach ignores the panel's effective mode. A local-mode (private-host)
 tab can be driven headless, and the panel keeps its iframe. The agent's navigate
 ask is what gates that network access, as it does for bash.
+
+## Peer sessions: `ocode session browser`
+
+Another local agent can run one allowlisted browser action in a session's browser over
+the peer control socket (`ocode session browser`). There is no HTTP route for it. The
+peer surface is described in [inter-session-communication.md](inter-session-communication.md).
+
+- **Allowlist** (`browserPeerActions`, `internal/peerctl/browser_action.go`): `list`
+  (tool action `tabs`), `read` (`text`), `snapshot`, `screenshot`, `find`, `controls`,
+  `click`, `fill`, `type`, `press` (`key`), `select`, `check`, `scroll_to`, `wait`. Every
+  other action is refused, including `eval`, `cdp`, `command`, `navigate` and `open`.
+- **Arguments:** integers `x`, `y`, `max`, `timeout`; strings `target`, `value`, `text`,
+  `key`, `frame`. `tab` comes only from the request. `frames` and `then_text` are refused,
+  because they start screenshot bursts.
+- **Gates, in order:** `--yes` on the command line; the target must have an interactive
+  approver (`needs_approval` otherwise); a pending ask refuses the call (peers never
+  answer asks); a running turn is refused as busy; the tab must be on the session's
+  project strip; a stopped session is refused; a second peer action on the same session
+  is refused as busy (`peerBrowserMu`).
+- **Execution:** `Agent.PeerBrowserAction` runs the call through
+  `handleToolCallWithContext` with a per-call asker, so the refusal, the permission rules
+  and the content guard all apply. A peer call reaches the auto-permission judge under the
+  same conditions as a model's own call (`consultPermissionModel`, both call sites in
+  `runToolCallWithContext`), and the judge may approve it. This is a user decision ("just
+  allow for now"), not an invariant. When the judge does not allow the call, or auto is
+  off, the permission ask goes to the session's human, and an unanswered ask returns
+  `needs_approval`.
+- **Result:** text only, capped at 32 KB (`MaxBrowserResultBytes`), returned to the peer.
+  It writes no transcript row. A result the content guard flags is withheld.
+- **Where it runs:** a session whose project is served by a remote host gets
+  `browser_unavailable`, because that host holds the strip and the browser. A TUI session
+  hands its agent over and runs the call when it has a browser tool; without one it gets
+  `browser_unavailable`.
+- `PeerAskToolNames` (the peer `ask` allowlist: `read`, `glob`, `grep`, `rgrep`, `list`) is
+  unchanged and does not include `browser`.
 
 ## Permission judge and URL checks
 

@@ -7518,3 +7518,18 @@ Goal: every htrcli browser capability reachable from ocode's `browser` / `browse
 ## Open: OKF bundle lacks the UML viewer addendum (2026-12-02)
 
 - The 2026-12-02 UML changes (member `line`/`vis`; class diagram shows fields+methods with click→line; side-by-side UML tab with required `embedded` prop and `initialFocus`; `ocode:open-uml`) are documented in `mockups/uml-viewer-spec.md` but not yet in the OKF bundle under `docs/`. The `okf:context-writer` agent could not run (its model `beam-free` is deprecated → use `beam-contributor`). Re-dispatch it once the model is fixed so the bundle page, index and log stay in step.
+
+## Open: peer browser control follow-ups (2026-12-03)
+
+From the peer browser work: `ocode session browser`, the loopback DevTools port, and peer tab listing. None blocks local use.
+
+- **Remote SSH/WSL projects are not supported.** `info` lists no tabs for them, and `browser` refuses with `browser_unavailable: project is served by remote host …`. Upgrade: send the call over the workspace connection to the host's own `ocode session browser`, the way remote chat is proxied.
+- **Busy check is not re-checked under the turn lock (accepted 2026-12-03).** `CheckBrowserTarget` reads turn state once, before `PeerBrowserAction`. A human message in between lets a peer action run beside the model's browser calls. Upgrade: re-check turn and pending-ask state inside `PeerBrowserAction`, under the turn lock.
+- **The port file is briefly readable on a user-supplied profile dir.** Chrome writes `DevToolsActivePort` before `hardenDevToolsPortFile` sets it to 0600. Ephemeral dirs are safe, since `MkdirTemp` makes them 0700. Upgrade: watch for the file and chmod it at once.
+- **No unit test for the TUI remote refusal.** `tuiPeerHost.Browser` refuses when `ProjectHost()` is set, but exercising it needs a live model. Add a test once the TUI peer harness accepts a fake agent.
+- **No live run of a peer browser action.** Not yet run against a real Chrome tab, the web permission dialog (`peer:<name>` label), the content-guard withhold path, or a screenshot.
+- **`ocode-peers` skill copies diverge.** `9f9b489` is pushed to `claude-si/main`. The marketplace clone (`~/.claude/plugins/marketplaces/personal-plugins`) still holds an uncommitted duplicate edit. The `openai/ocode-peers` variant in claude-si is not updated. Decide on the openai copy, and reset the marketplace copy after the next plugin update.
+- **Plan docs contradict the default.** `docs/superpowers/plans/2026-08-31-browser-chrome-cdp/INDEX.md` and `04-chrome-manager.md` say `--no-sandbox` is forbidden. The default is `true`. Correct them.
+- **Stale `agent.go` line anchors.** Several docs cite old lines. `docs/concepts/webfetch-websearch-guardrails.md` cites 4502 for `Decide`, which is now 4501. About 74 anchors in 31 pages were kept by content mapping only, and 12 reversed ranges were already wrong at HEAD. Re-derive them once the checker below is fixed.
+- **Quick-action chip ignores `mode` (review nit, other session's web change).** `renderQuickAction` in `web/src/components/Terminal/TerminalKeyboardPad.tsx` never sends Enter for a `send` chip.
+- **Decided: the DevTools port is on by default (2026-12-03).** Any local user can reach `127.0.0.1:<port>`, which skips the eval and cdp human gates. Accepted, so do not re-raise it unless the default changes.

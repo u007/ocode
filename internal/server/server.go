@@ -1360,10 +1360,12 @@ type BrowseOptions struct {
 	// config.BrowserConfig from these options. Dropping either silently
 	// resolves every session to the private daemon on 3846, so any change to
 	// this struct must be mirrored in LoadBrowseOptions and StartBrowse.
-	HTRShared  bool
-	HTRToken   string
-	NoSandbox  bool
-	Supervisor *tool.ProcessSupervisor
+	HTRShared bool
+	HTRToken  string
+	NoSandbox bool
+	// RemoteDebugging exposes Chrome's loopback-only DevTools port (browser.remote_debugging).
+	RemoteDebugging bool
+	Supervisor      *tool.ProcessSupervisor
 }
 
 // LoadBrowseOptions loads the complete embedded-browser configuration while
@@ -1389,6 +1391,7 @@ func LoadBrowseOptions(supervisor *tool.ProcessSupervisor) *BrowseOptions {
 		HTRShared:          browser.HTRShared,
 		HTRToken:           browser.HTRToken,
 		NoSandbox:          browser.NoSandbox,
+		RemoteDebugging:    browser.RemoteDebugging,
 		Supervisor:         supervisor,
 	}
 }
@@ -1445,6 +1448,7 @@ func StartBrowse(srv *Server, token string, spaOrigin string, opts *BrowseOption
 			IdleTimeout:       time.Duration(opts.IdleTimeoutMinutes) * time.Minute,
 			ScreencastQuality: opts.ScreencastQuality,
 			NoSandbox:         opts.NoSandbox,
+			RemoteDebugging:   opts.RemoteDebugging,
 			Supervisor:        opts.Supervisor,
 			HTR:               htr,
 			HTRNotice:         htrNotice,

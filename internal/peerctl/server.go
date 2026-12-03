@@ -32,6 +32,9 @@ type Host interface {
 	Stop(id, from string) error
 	Pause(id, from string) error
 	Resume(id, from string) error
+	// Browser runs one allowlisted browser action through the session's own
+	// tool path and permission asker. Dispatch has already checked the target.
+	Browser(ctx context.Context, id string, call BrowserCall) (string, error)
 }
 
 const (
@@ -216,11 +219,36 @@ func dispatch(ctx context.Context, hosts []Host, req Request) Response {
 		sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 		return Response{Sessions: all}
 	}
+	// A browser call is refused on its shape before any host is consulted, so
+	// the allowlist holds even with no live session behind it.
+	var bcall BrowserCall
+	if req.Op == OpBrowser {
+		c, err := BrowserCallFor(req)
+		if err != nil {
+			return fail(err)
+		}
+		bcall = c
+	}
 	host, err := owner(hosts, req.SessionID)
 	if err != nil {
 		return fail(err)
 	}
 	switch req.Op {
+	case OpBrowser:
+		s, err := host.Info(req.SessionID)
+		if err != nil {
+			return fail(err)
+		}
+		if err := CheckBrowserTarget(s, bcall.Tab); err != nil {
+			return fail(err)
+		}
+		tctx, cancel := context.WithTimeout(ctx, timeoutOf(req))
+		defer cancel()
+		text, err := host.Browser(tctx, req.SessionID, bcall)
+		if err != nil {
+			return fail(err)
+		}
+		return Response{Result: CapBrowserResult(text)}
 	case OpInfo:
 		s, err := host.Info(req.SessionID)
 		if err != nil {

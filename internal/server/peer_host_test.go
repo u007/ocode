@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/u007/ocode/internal/agent"
+	"github.com/u007/ocode/internal/browsertabs"
 )
 
 func TestPeerHostListsResidentSessionsWithoutBridged(t *testing.T) {
@@ -148,5 +150,62 @@ func TestPeerResumeRouteClearsPause(t *testing.T) {
 	}
 	if liveFrameEvents["peer_pause"] {
 		t.Fatal(`"peer_pause" must NOT be in liveFrameEvents: a pause can be set on an idle session, so a turn-scoped replay buffer cannot carry it`)
+	}
+}
+
+func TestPeerInfoReportsProjectBrowserTabs(t *testing.T) {
+	h := pulseTestHandler(t)
+	root := t.TempDir()
+	store, err := browsertabs.NewStoreAt(filepath.Join(t.TempDir(), "browser-tabs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.browserTabsStore = store
+	if err := store.ApplyBulk(map[string]browsertabs.ProjectBrowsers{root: {
+		Tabs:     []browsertabs.Tab{{ID: "t1", Title: "Docs"}, {ID: "t2", Title: "Page"}},
+		ActiveID: "t2",
+		Surfaces: map[string]browsertabs.Surface{
+			"t1": {URL: "https://a.dev/", History: []string{"https://a.dev/"}},
+			"t2": {URL: "https://b.dev/", History: []string{"https://b.dev/"}},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	registerResidentSession(t, h, "ses_b", root, false, nil)
+	p := peerHost{h: h}
+
+	info, err := p.Info("ses_b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.BrowserNote != "" || len(info.Browser) != 2 {
+		t.Fatalf("info browser = %+v, note = %q", info.Browser, info.BrowserNote)
+	}
+	if info.Browser[0].ID != "t1" || info.Browser[0].URL != "https://a.dev/" || info.Browser[0].Active {
+		t.Fatalf("tab 0 = %+v", info.Browser[0])
+	}
+	if info.Browser[1].ID != "t2" || info.Browser[1].URL != "https://b.dev/" || !info.Browser[1].Active {
+		t.Fatalf("tab 1 = %+v", info.Browser[1])
+	}
+
+	list, err := p.Sessions()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("sessions = %+v, %v", list, err)
+	}
+	if len(list[0].Browser) != 0 || list[0].BrowserNote != "" {
+		t.Fatalf("list must stay small, got browser = %+v note = %q", list[0].Browser, list[0].BrowserNote)
+	}
+}
+
+func TestPeerInfoNotesMissingBrowserStore(t *testing.T) {
+	h := pulseTestHandler(t)
+	h.browserTabsStore = nil
+	registerResidentSession(t, h, "ses_nb", t.TempDir(), false, nil)
+	info, err := peerHost{h: h}.Info("ses_nb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Browser) != 0 || !strings.HasPrefix(info.BrowserNote, "browser_unavailable:") {
+		t.Fatalf("info browser = %+v, note = %q", info.Browser, info.BrowserNote)
 	}
 }

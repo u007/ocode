@@ -14,7 +14,7 @@ tags:
   - capability-probe
   - background-autostart
   - gotcha
-timestamp: 2026-11-25T17:20:34Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Port forwards Disable/Enable: URL composed past query, supervisor retained-terminal collision, and dead-forward liveness/restart monitor
 
@@ -250,7 +250,7 @@ Detection alone only clears the lie; something has to re-open the forward. One
   (`entry.policy.forget`, `internal/server/handler_portmaps.go:541`) so a
   disabled forward is never revived by the watchdog.
 - **Where it runs:** started in `Serve` right beside the idle-agent evictor —
-  `internal/server/server.go:2545-2547` (`go s.handler.evictIdleLoop(stop)` /
+  `internal/server/server.go:2549-2551` (`go s.handler.evictIdleLoop(stop)` /
   `go s.handler.portMapWatchdogLoop(stop)`), stopped by the same `stop` channel.
 
 ### Deliberately out of scope
@@ -346,7 +346,7 @@ and the user had to click the project to make it connect. The watchdog could not
 it visits only registry entries (`portMapWatchdogPass` → `monitorPortMaps`), so a project that
 was never listed had no registry entry at all.
 
-`Serve()` (`internal/server/server.go:2553`) now calls `s.handler.portMapAutoStartAll()`
+`Serve()` (`internal/server/server.go:2513`) now calls `s.handler.portMapAutoStartAll()`
 (`internal/server/handler_portmaps.go:345`) at boot. It iterates the full saved project list
 (`h.projects.List()`), skips local (`Host == ""`) and WSL (`target.Kind != remote.KindSSH`)
 projects, carries the saved SSH port explicitly (`Project.RemotePort` into

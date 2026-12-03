@@ -1,6 +1,7 @@
 import { render, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TerminalKeyboardPad } from "./TerminalKeyboardPad";
+import type { QuickActionChip } from "../../api/types";
 
 function makeTerm() {
   const input = vi.fn((data: string, wasUserInput: boolean) => {
@@ -18,7 +19,7 @@ function makeTerm() {
 function renderPad(
   enabled: boolean,
   term: ReturnType<typeof makeTerm>["term"],
-  opts: { ctrlArmed?: boolean } = {},
+  opts: { ctrlArmed?: boolean; quickActions?: QuickActionChip[] } = {},
 ) {
   const inputGuard = { noteInput: vi.fn() };
   const onToggleCtrl = vi.fn();
@@ -32,6 +33,7 @@ function renderPad(
         inputGuard={inputGuard}
         ctrlArmed={opts.ctrlArmed ?? false}
         onToggleCtrl={onToggleCtrl}
+        quickActions={opts.quickActions ?? []}
       />,
     ),
   };
@@ -158,5 +160,16 @@ describe("TerminalKeyboardPad", () => {
 
     expect(input).not.toHaveBeenCalled();
     expect(inputGuard.noteInput).not.toHaveBeenCalled();
+  });
+
+  it("types a quick-action message into the shell line without pressing Enter", () => {
+    const { term, input } = makeTerm();
+    const chip = { id: "recap", label: "Recap", icon: "file-text", message: "/recap", mode: "send" as const };
+    const { inputGuard, render: r } = renderPad(true, term, { quickActions: [chip] });
+    const button = r.getByTestId("terminal-quick-action-recap");
+    fireEvent.click(button);
+    expect(input).toHaveBeenCalledWith("/recap", true);
+    expect(input.mock.calls.some(([data]) => data.includes("\r") || data.includes("\n"))).toBe(false);
+    expect(inputGuard.noteInput).toHaveBeenCalledTimes(1);
   });
 });

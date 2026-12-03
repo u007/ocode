@@ -8,7 +8,7 @@ tags:
   - anthropic
   - tools
   - discovery
-timestamp: 2026-11-16T11:28:22Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Prompt Cache Stability
 
@@ -42,7 +42,7 @@ so it is cache-safe and re-cached the prefix once when it shipped.
   after `[ocode:browser_routing]` in `BasePromptMessages`
   (`prompt.go:317-319`). It is a `const` and its gate is the config flag
   `browser.htr_enabled` (default true,
-  `internal/config/ocodeconfig.go:1624`), never daemon health — the text itself
+  `internal/config/ocodeconfig.go:1628`), never daemon health — the text itself
   tells the model to verify with `command -v htrcli` and `htrcli health` — so the
   prefix stays byte-stable while the daemon starts and stops. It re-cached the
   `system` block once for sessions with the flag on; flipping the setting

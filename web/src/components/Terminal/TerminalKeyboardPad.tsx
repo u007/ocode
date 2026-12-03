@@ -1,5 +1,7 @@
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
 import { softKeySequence } from "./terminalSoftKeyboard";
+import { quickActionIconComponent } from "../../lib/quickActions";
+import type { QuickActionChip } from "../../api/types";
 
 /** One shortcut exposed by the terminal's on-screen key bar.
  *
@@ -64,6 +66,8 @@ interface TerminalKeyboardPadProps {
   /** Sticky Ctrl: armed means the NEXT typed character is sent as a control byte. */
   ctrlArmed: boolean;
   onToggleCtrl: () => void;
+  /** Composer quick-action chips; a tap types the chip's message into the shell line, never Enter. */
+  quickActions: readonly QuickActionChip[];
   /** Trailing actions pinned to the right of the last row (the voice mic). */
   children?: React.ReactNode;
 }
@@ -79,22 +83,52 @@ interface TerminalKeyboardPadProps {
  *  Pointer/mousedown is cancelled on every key so tapping keeps focus in the
  *  terminal and the mobile keyboard stays open.
  */
-export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, onToggleCtrl, children }: TerminalKeyboardPadProps) {
+export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, onToggleCtrl, quickActions, children }: TerminalKeyboardPadProps) {
+  const typeText = (text: string) => {
+    const term = getTerm();
+    if (!term) return;
+    inputGuard.noteInput();
+    term.input(text, true);
+  };
+
   const send = (item: Shortcut) => {
     if (!enabled) return;
     if (item.modifier) {
       onToggleCtrl();
       return;
     }
-    const term = getTerm();
-    if (!term) return;
-    inputGuard.noteInput();
     if (item.keyName !== null) {
+      const term = getTerm();
+      if (!term) return;
+      inputGuard.noteInput();
       const seq = softKeySequence(item.keyName, term.getMode(1, false));
       if (seq !== null) term.input(seq, true);
     } else {
-      term.input(item.bytes, true);
+      typeText(item.bytes);
     }
+  };
+
+  const renderQuickAction = (chip: QuickActionChip) => {
+    const Icon = quickActionIconComponent(chip.icon);
+    return (
+      <button
+        key={`quick-${chip.id}`}
+        type="button"
+        aria-label={chip.label}
+        data-testid={`terminal-quick-action-${chip.id}`}
+        disabled={!enabled}
+        onPointerDown={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (enabled) typeText(chip.message);
+        }}
+        title={chip.message}
+        className="flex h-8 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs leading-none text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+      >
+        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{chip.label}</span>
+      </button>
+    );
   };
 
   const renderKey = (item: Shortcut) => {
@@ -140,6 +174,7 @@ export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, o
       {CTRL_SHORTCUTS.map(renderKey)}
       <div className="flex shrink-0 gap-1">{ARROW_SHORTCUTS.map(renderKey)}</div>
       {NAV_SHORTCUTS.map(renderKey)}
+      {quickActions.map(renderQuickAction)}
       {children}
     </div>
   );

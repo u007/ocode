@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- `--remote-debugging-pipe` only; never `--remote-debugging-port`.
+- `--remote-debugging-pipe` is the transport; the embedded Chrome also exposes a loopback-only DevTools port by default (`browser.remote_debugging`, see the setting).
 - `--no-sandbox` forbidden.
 - No `chromedp` / `rod` / any CDP dependency; no new Go module deps.
 - Every process spawn goes through `tool.StartSupervised` (Part 01); no raw `exec.Command` in `internal/browse/cdp`.

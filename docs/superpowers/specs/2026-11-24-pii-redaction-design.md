@@ -10,7 +10,7 @@ tags:
   - secrets
   - vault
   - security
-timestamp: 2026-11-24T04:37:11Z
+timestamp: 2026-12-03T12:19:16Z
 status: approved
 ---
 # Opt-in PII redaction via piiscrub (design)
@@ -119,7 +119,7 @@ The split is the enforcement mechanism: a call site that must stay secrets-only 
 |---|---|
 | TUI typed input | `internal/tui/redaction.go:249` (the TUI's own `redactText`), `:48` (`scrubExistingMessages`) |
 | TUI tool-result display | `internal/tui/model.go:14879` |
-| Agent tool results | `internal/agent/agent.go:3926` (`scanToolResult`) |
+| Agent tool results | `internal/agent/agent.go:3929` (`scanToolResult`) |
 | Egress safety net | `internal/agent/client.go:5449` |
 | Advisor advice | `internal/agent/advisor_checkpoint.go:226` |
 | Notes bus | `internal/notebus/redact.go:29` |
@@ -130,7 +130,7 @@ The split is the enforcement mechanism: a call site that must stay secrets-only 
 |---|---|
 | Permission judge args | `internal/agent/permission_typesafe.go:679` |
 | Permission judge context | `internal/agent/permission_typesafe.go:698`, `:803`, `:845` (via `redactFileText`) |
-| Permission judge payload | `internal/agent/agent.go:4844`, `:4851` |
+| Permission judge payload | `internal/agent/agent.go:4861`, `:4851` |
 | Permission shell vars | `internal/agent/permission_shellvars.go:109`, `:112` |
 | Permission judge log | `internal/agent/permission_judge_log.go:302`, `:324` |
 | Network guard values | `internal/agent/network_guard_typesafe.go:1048` |

@@ -240,7 +240,7 @@ In `internal/server/server.go`, add the route immediately after the existing `GE
 	s.mux.HandleFunc("PUT /api/files/content", s.authMiddleware(s.handleSaveFileContent))
 ```
 
-And add the thin wrapper in the same style as the other `handleFileContent`-style wrappers (near `handler_files.go`-backed wrappers in `server.go:2062`):
+And add the thin wrapper in the same style as the other `handleFileContent`-style wrappers (near `handler_files.go`-backed wrappers in `server.go:2066`):
 
 ```go
 func (s *Server) handleSaveFileContent(w http.ResponseWriter, r *http.Request) {

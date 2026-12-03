@@ -2,6 +2,7 @@ package peerctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/u007/ocode/internal/browsertabs"
 )
 
 func mustWrite(t *testing.T, path, body string) {
@@ -162,6 +165,10 @@ func (f *fakeHost) Queue(id, from, text string) error {
 func (f *fakeHost) Stop(id, from string) error   { f.record("stop " + from); return nil }
 func (f *fakeHost) Pause(id, from string) error  { f.record("pause " + from); return nil }
 func (f *fakeHost) Resume(id, from string) error { f.record("resume " + from); return nil }
+func (f *fakeHost) Browser(ctx context.Context, id string, call BrowserCall) (string, error) {
+	f.record("browser " + call.Action + " " + call.Tab)
+	return "ok " + call.Action, nil
+}
 
 // shortDir returns a temp dir short enough for a Unix socket path (macOS
 // limits it to 104 bytes; t.TempDir can exceed that).
@@ -321,5 +328,95 @@ func TestDiscoverPrunesDeadSocketAndResolves(t *testing.T) {
 	}
 	if _, _, err := Resolve(context.Background(), "zzz"); err == nil {
 		t.Fatal("missing prefix resolved")
+	}
+}
+
+func TestBrowserTabJSONNames(t *testing.T) {
+	s := SessionInfo{ID: "ses_a", Browser: []BrowserTab{{ID: "t1", Title: "Docs", URL: "https://a.dev/", Active: true}}}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"browser":[{"id":"t1","title":"Docs","url":"https://a.dev/","active":true}]`) {
+		t.Fatalf("browser json = %s", b)
+	}
+	s = SessionInfo{ID: "ses_a", BrowserNote: BrowserUnavailable("why")}
+	b, err = json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"browser_note":"browser_unavailable: why"`) {
+		t.Fatalf("browser_note json = %s", b)
+	}
+	b, err = json.Marshal(SessionInfo{ID: "ses_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "browser") {
+		t.Fatalf("empty browser fields serialized: %s", b)
+	}
+}
+
+func TestStripTabsMapsURLActiveAndManualTitle(t *testing.T) {
+	pb := browsertabs.ProjectBrowsers{
+		Tabs: []browsertabs.Tab{
+			{ID: "t1", Title: "Docs"},
+			{ID: "t2", Title: "Page", ManualTitle: "Mine"},
+		},
+		ActiveID: "t2",
+		Surfaces: map[string]browsertabs.Surface{
+			"t1": {URL: "https://a.dev/"},
+			"t2": {URL: "https://b.dev/x"},
+		},
+	}
+	tabs, note := StripTabs(pb)
+	if note != "" {
+		t.Fatalf("note = %q, want empty", note)
+	}
+	want := []BrowserTab{
+		{ID: "t1", Title: "Docs", URL: "https://a.dev/", Active: false},
+		{ID: "t2", Title: "Mine", URL: "https://b.dev/x", Active: true},
+	}
+	if len(tabs) != len(want) {
+		t.Fatalf("tabs = %+v", tabs)
+	}
+	for i := range want {
+		if tabs[i] != want[i] {
+			t.Fatalf("tab %d = %+v, want %+v", i, tabs[i], want[i])
+		}
+	}
+}
+
+func TestStripTabsEmptyStripIsNoted(t *testing.T) {
+	tabs, note := StripTabs(browsertabs.ProjectBrowsers{})
+	if len(tabs) != 0 || !strings.HasPrefix(note, "no_tabs:") {
+		t.Fatalf("tabs = %+v, note = %q", tabs, note)
+	}
+}
+
+// noteHost reports a browser_note instead of tabs, as a host does when its
+// strip cannot be read.
+type noteHost struct{ *fakeHost }
+
+func (noteHost) Sessions() ([]SessionInfo, error) { return []SessionInfo{{ID: "ses_n"}}, nil }
+
+func (noteHost) Info(id string) (SessionInfo, error) {
+	return SessionInfo{ID: id, BrowserNote: BrowserUnavailable("browser tab store not available")}, nil
+}
+
+func TestBrowserNoteReachesInfoCaller(t *testing.T) {
+	_, sock := serveFake(t)
+	unregister, err := Register(noteHost{&fakeHost{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregister()
+
+	resp, err := Call(context.Background(), sock, Request{Op: OpInfo, SessionID: "ses_n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Session == nil || resp.Session.BrowserNote != "browser_unavailable: browser tab store not available" || len(resp.Session.Browser) != 0 {
+		t.Fatalf("info = %+v", resp.Session)
 	}
 }

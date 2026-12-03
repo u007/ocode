@@ -10,7 +10,7 @@ tags:
   - gateway
   - models-registry
   - auth
-timestamp: 2026-11-27T16:04:13Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # kakiit LLM Gateway Provider
 
@@ -49,7 +49,7 @@ live end-to-end call has been made yet** (the gateway is not deployed — see
   `https://hub.mercstudio.com/api/llm` (`internal/agent/client_kakiit.go:25`).
   `KakiitBaseURL()` (`client_kakiit.go:233-241`) resolves:
   `KAKIIT_BASE_URL` env > `kakiit_base_url` (ocodeconfig.json,
-  `internal/config/ocodeconfig.go:1265-1270`) > default.
+  `internal/config/ocodeconfig.go:1269-1274`) > default.
 - **The two base-URL paths disagree on where the auth.json per-credential
   override sits — deliberately.**
   - *Chat* (`NewClientWithProfile`, `client.go:4922-4930`): the standard
@@ -90,7 +90,7 @@ merges the live `kakiit/` ids into the picker list
   the picker never blocks on the gateway; `PreloadKakiitModels()`
   (`models_registry_kakiit.go:283-285`, via `crashguard.Go`) warms it at TUI
   Init (`internal/tui/model.go:3154`) and server Serve
-  (`internal/server/server.go:2538`).
+  (`internal/server/server.go:2542`).
 - **Failure behaviour is split by cause:**
   - *Fetch failure / malformed body / empty list* → nil list + one debug line;
     the picker section is simply empty (`TestKakiitFetchFailureYieldsEmptyListAndDebugLineNotStaleFallback`).
@@ -213,7 +213,7 @@ The gateway returns HTTP 402 with an OpenAI-shaped envelope whose code is
   hub.mercstudio.com (or ask your site admin)*. Surfaced through
   `UserFacingLLMError` (`client_kakiit.go:160-168`), consumed by the TUI
   `streamDoneMsg` error line (`internal/tui/model.go:5643`), by
-  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6788`), and by the
+  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6805`), and by the
   web/desktop server's `publishTurnError`
   (`internal/server/agent_session.go:1184`), which publishes
   `agent.UserFacingLLMError(err)` as the `turn_error` payload's `error` field
@@ -246,7 +246,7 @@ The gateway answers `409` with an OpenAI-shaped envelope whose code is
   running) — send it again to start a new attempt*. It rides the same
   `UserFacingLLMError` (`client_kakiit.go:160-168`) path as the top-up line:
   the TUI `streamDoneMsg` error line (`internal/tui/model.go:5643`),
-  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6788`), and the
+  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6805`), and the
   web/desktop `publishTurnError` banner
   (`internal/server/agent_session.go:1184`, `agent.UserFacingLLMError(err)` at
   `:1200`).
@@ -276,12 +276,12 @@ commit `8ab8d978` touched, in the order that matters:
 3. **`keyOptionalProviders` non-membership** (`client.go:4548-4553`): decide
    keyless-allowed vs typed refusal; kakiit is refused (see Setup).
 4. **Preload sites**: TUI `Init` (`internal/tui/model.go:3154`) and server
-   `Serve` (`internal/server/server.go:2538`) call `PreloadKakiitModels()`.
+   `Serve` (`internal/server/server.go:2545`) call `PreloadKakiitModels()`.
 5. **Registry branches**: `providerModelsFromRegistry` /
    `allProviderModelsFromRegistry` (`internal/agent/models_registry.go:1412`,
    `:1267`) — live-only here, snapshot-fallback for models.dev providers.
 6. **Optional env/config overrides**: `KakiitBaseURL()` +
-   `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1265`) and
+   `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1275`) and
    the `NewClientWithProfile` override branch (`client.go:4922-4930`).
 
 Tests live in `internal/agent/{client_kakiit_test.go,

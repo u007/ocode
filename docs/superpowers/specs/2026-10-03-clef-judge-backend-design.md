@@ -11,7 +11,7 @@ tags:
   - decider
   - state-budget
   - design-spec
-timestamp: 2026-10-05T00:47:05Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Clef decision-judge backend + per-judge model selection — design
 
@@ -229,9 +229,9 @@ type Decider interface {
 
 One resolver replaces the five hardcoded `newClientFn(...).(*TypesafeClient)`
 sites — `if client := newClientFn(a.config, model); client != nil {` at
-`internal/agent/agent.go:2637` (auto-continue),
+`internal/agent/agent.go:2640` (auto-continue),
 `client, ok := newClientFn(a.config, modelName).(*TypesafeClient)` at
-`internal/agent/agent.go:3865` (permission),
+`internal/agent/agent.go:3868` (permission),
 `newClientFn(a.config, discoveryJudgeModel).(*TypesafeClient)` at
 `internal/agent/discovery_typesafe.go:53`,
 `newClientFn(a.config, networkGuardJudgeModel).(*TypesafeClient)` at
@@ -310,8 +310,8 @@ behaviour change that must be visible.
 `permissions.auto.model` and `auto_continue_model` stay exactly where they are,
 untouched and still authoritative for their two judges. Five new small blocks
 mirror the existing top-level file layout (`Permissions permissionConfigFile` at
-`internal/config/ocodeconfig.go:1642` and `Discovery discoveryConfigFile` at
-`internal/config/ocodeconfig.go:1654` are the precedents):
+`internal/config/ocodeconfig.go:1646` and `Discovery discoveryConfigFile` at
+`internal/config/ocodeconfig.go:1658` are the precedents):
 
 ```json
 "discovery":     { "judge_model": "typesafe/jev-latest" },

@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/u007/ocode/internal/browsertabs"
 	"github.com/u007/ocode/internal/peerctl"
 )
 
@@ -209,5 +211,46 @@ func TestPeerQueuedPrefixMatchesPeerctl(t *testing.T) {
 	}
 	if isPeerQueuedText("please check [external-agent:cc] in the log") {
 		t.Fatal("a marker that is not the first line must not count as a peer message")
+	}
+}
+
+func TestBrowserTabsForRootMapsProjectStrip(t *testing.T) {
+	store, err := browsertabs.NewStoreAt(filepath.Join(t.TempDir(), "browser-tabs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := store.ApplyBulk(map[string]browsertabs.ProjectBrowsers{root: {
+		Tabs:     []browsertabs.Tab{{ID: "t1", Title: "Docs"}},
+		ActiveID: "t1",
+		Surfaces: map[string]browsertabs.Surface{"t1": {URL: "https://a.dev/", History: []string{"https://a.dev/"}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	tabs, note := browserTabsForRoot(store, nil, root)
+	if note != "" || len(tabs) != 1 || tabs[0].URL != "https://a.dev/" || !tabs[0].Active {
+		t.Fatalf("tabs = %+v, note = %q", tabs, note)
+	}
+}
+
+func TestBrowserTabsForRootNotesUnknownSource(t *testing.T) {
+	store, err := browsertabs.NewStoreAt(filepath.Join(t.TempDir(), "browser-tabs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		store *browsertabs.Store
+		err   error
+		root  string
+	}{
+		"open error":   {store: nil, err: errors.New("no data dir"), root: "/x"},
+		"nil store":    {store: nil, root: "/x"},
+		"unknown root": {store: store, root: ""},
+	}
+	for name, c := range cases {
+		tabs, note := browserTabsForRoot(c.store, c.err, c.root)
+		if len(tabs) != 0 || !strings.HasPrefix(note, "browser_unavailable:") {
+			t.Fatalf("%s: tabs = %+v, note = %q", name, tabs, note)
+		}
 	}
 }

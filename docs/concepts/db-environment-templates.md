@@ -8,7 +8,7 @@ tags:
   - sqlite
   - env
   - dotenv
-timestamp: 2026-12-01T12:00:00Z
+timestamp: 2026-12-03T12:19:16Z
 resource: internal/envfile/envfile.go; internal/dbconnect/expand.go; internal/config/db_connections.go; internal/server/dbconnect_env.go; internal/server/handler_dbconnect.go; internal/server/handler_db.go; web/src/components/Layout/DBPanel.tsx
 ---
 # DB Environment Templates
@@ -403,8 +403,8 @@ load-bearing one.
 ```
 
 A top-level key that an older binary does not recognise lands in its `Extra` map
-(the raw-JSON passthrough for unknown keys: `ocodeconfig.go:2699` on load,
-`ocodeconfig.go:3470` on save) and is written back **verbatim**, so the template
+(the raw-JSON passthrough for unknown keys: `ocodeconfig.go:2703` on load,
+`ocodeconfig.go:3474` on save) and is written back **verbatim**, so the template
 survives any binary's save. The same mechanism
 already preserves `last_model` (see `lastModelKey`). The in-section `env_template`
 field (`DBConnection` struct, `db_connections.go:117`) does not survive by itself.
@@ -413,15 +413,15 @@ field (`DBConnection` struct, `db_connections.go:117`) does not survive by itsel
 
 The separate map is **authoritative** (`db_connections.go:222` `reconcileDBEnvTemplates`):
 
-- **On load** (`ocodeconfig.go:2712` `reconcileDBEnvTemplates`): the map from
+- **On load** (`ocodeconfig.go:2716` `reconcileDBEnvTemplates`): the map from
   `Extra` (`dbEnvTemplates(cfg.Extra)`) is copied onto the `"db"` connections
   (`reconcileDBEnvTemplates`). A connection whose `env_template` was stripped by
   an older binary is restored here. Only a connection with no `url` takes a template: a map entry under the name of a literal connection is stale (its connection was deleted by an older binary) and is ignored. A malformed map is logged and left on disk, and a save never deletes it because it failed to parse.
-- **On save** (`ocodeconfig.go:3327` `dbEnvTemplatesCanonical`): the canonical
+- **On save** (`ocodeconfig.go:3331` `dbEnvTemplatesCanonical`): the canonical
   map is rebuilt from the connections (`dbConnectionTemplates`, `db_connections.go:370`)
-  and written AFTER the `Extra` loop (`ocodeconfig.go:3481`), so the canonical
-  value always wins over any stale `Extra` copy (`ocodeconfig.go:3325` comment).
-- When no template connection remains (`ocodeconfig.go:3495` `delete`): the key
+  and written AFTER the `Extra` loop (`ocodeconfig.go:3483`), so the canonical
+  value always wins over any stale `Extra` copy (`ocodeconfig.go:3329` comment).
+- When no template connection remains (`ocodeconfig.go:3499` `delete`): the key
   is removed entirely, so a stale map cannot resurrect a deleted connection.
 
 The two copies never drift: the separate key is derived from the connections at
@@ -452,9 +452,9 @@ the map, and the key is removed when the last template connection is deleted
 ### Regression: mutation-verified (`scripts/mutcheck_dbenv.py`)
 
 A mutation-testing script (`scripts/mutcheck_dbenv.py`) verifies the mechanism by
-temporarily removing the canonical map assignment (`ocodeconfig.go:3327`) and
+temporarily removing the canonical map assignment (`ocodeconfig.go:3331`) and
 confirming the regression tests fail; removing the `reconcileDBEnvTemplates` call
-(`ocodeconfig.go:2712`) also fails the repair tests. Both mutations are verified to
+(`ocodeconfig.go:2716`) also fails the repair tests. Both mutations are verified to
 compile before it counts: the script compile-checks each mutant, so a mutant that only breaks the build is never counted as caught.
 
 
@@ -482,14 +482,14 @@ field (`db_connections.go:127`) does not survive by itself.
 
 ### Reconciliation (`internal/config/db_connections.go:181` `reconcileDBEnvFiles`)
 
-- **On load** (`ocodeconfig.go:2713` `dbEnvFiles`, `ocodeconfig.go:2717`
+- **On load** (`ocodeconfig.go:2717` `dbEnvFiles`, `ocodeconfig.go:2717`
   `reconcileDBEnvFiles`): the map from `Extra` is applied to the `"db"`
   connections, with the same rule as the sidecar. The map fills an **empty**
   `EnvFile` only, and only when the stored fingerprint matches the connection as
   it is now (driver, env template and sealed URL). A connection whose `env_file`
   was stripped by an older binary is restored here. A map entry for a connection
   that was deleted or re-created under the same name does not apply.
-- **On save** (`ocodeconfig.go:3330` `dbEnvFilesCanonical`):
+- **On save** (`ocodeconfig.go:3334` `dbEnvFilesCanonical`):
   the canonical map is rebuilt from the connections (`dbConnectionEnvFiles`,
   `db_connections.go:200`) and written after the `Extra` loop, so the canonical
   value wins over a stale copy.

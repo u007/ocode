@@ -2,7 +2,7 @@
 type: Design
 title: Local Speech-to-Text (In-App Dictation) — Design
 description: 'Design spec for adding local, offline speech-to-text dictation to ocode: mic button in chat composer, Settings surface for engine/model selection, reusing internal/tts machinery.'
-timestamp: 2026-11-09T09:56:07Z
+timestamp: 2026-12-03T12:19:16Z
 tags:
   - speech-to-text
   - dictation
@@ -138,7 +138,7 @@ The `engine`, `language`, and `target_language` query parameters default to the 
 
 ## Config
 
-`STTConfig{Engine, Language, TargetLanguage, UsePnC, SilenceMs}`, persisted under the `"stt"` key in `OcodeConfig` next to `TTS` (`internal/config/ocodeconfig.go:805`), with a `SaveOcodeSTTConfig` helper mirroring `SaveOcodeTTSConfig` (`:1828`) and the same legacy-key handling as `"tts"` (`:1203`, `:1219`).
+`STTConfig{Engine, Language, TargetLanguage, UsePnC, SilenceMs}`, persisted under the `"stt"` key in `OcodeConfig` next to `TTS` (`internal/config/ocodeconfig.go:809`), with a `SaveOcodeSTTConfig` helper mirroring `SaveOcodeTTSConfig` (`:1828`) and the same legacy-key handling as `"tts"` (`:1203`, `:1219`).
 
 ## Web UI
 

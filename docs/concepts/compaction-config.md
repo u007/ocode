@@ -12,7 +12,7 @@ tags:
   - web
   - cancellation
   - failure-handling
-timestamp: 2026-11-30T16:22:17Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Compaction Config: First-Token/Idle Timeouts, Operation Cap, and Timeout Classification
 
@@ -42,18 +42,18 @@ Two independent timeouts and a retry budget, all in the `compact` section of `oc
 
 Storage and runtime are deliberately two-stage:
 
-- **Persist (`applyCompactConfig`, `internal/config/ocodeconfig.go:2965`)** — copies an explicitly-present value verbatim, **including `0`**. An explicit `0` round-trips as `0`; it is never silently rewritten on disk.
-- **Resolve (`resolveCompactRuntime`, `internal/agent/agent.go:2693`)** — the only place that normalizes: `summary_first_token_timeout_seconds <= 0` → **300** (`agent.go:2762-2763`), `summary_timeout_seconds <= 0` → **600** (`agent.go:2758-2759`).
+- **Persist (`applyCompactConfig`, `internal/config/ocodeconfig.go:2969`)** — copies an explicitly-present value verbatim, **including `0`**. An explicit `0` round-trips as `0`; it is never silently rewritten on disk.
+- **Resolve (`resolveCompactRuntime`, `internal/agent/agent.go:2784`)** — the only place that normalizes: `summary_first_token_timeout_seconds <= 0` → **300** (`agent.go:2833-2834`), `summary_timeout_seconds <= 0` → **600** (`agent.go:2829-2830`).
 
 So the semantics of an explicit `0` **for the two timeouts** are *"use the runtime default"* (300 / 600), **not** "disable this timeout". Config cannot turn either timeout off; the `idle <= 0` plain-context branch inside `inactivityContextWithParent` is defense-in-depth unreachable through normal config resolution. Absent key → default 300; no migration.
 
 `summary_max_retries` is the third knob and behaves differently:
 
-- **Default `1`** comes from `defaultCompactConfig` (`internal/config/ocodeconfig.go:1737`); `LoadOcodeConfig` starts from `defaultOcodeConfig()` (`ocodeconfig.go:1774`, `Compact: defaultCompactConfig()` at `:1776`) and overlays the file, so an absent key → `1`.
-- `resolveCompactRuntime` only clamps **negatives** to `0` (`agent.go:2745-2714`) — there is no `<= 0 → default` normalization — so an explicit `0` really means **no retries**.
+- **Default `1`** comes from `defaultCompactConfig` (`internal/config/ocodeconfig.go:1743`); `LoadOcodeConfig` starts from `defaultOcodeConfig()` (`ocodeconfig.go:1780`, `Compact: defaultCompactConfig()` at `:1776`) and overlays the file, so an absent key → `1`.
+- `resolveCompactRuntime` only clamps **negatives** to `0` (`agent.go:2748-2717`) — there is no `<= 0 → default` normalization — so an explicit `0` really means **no retries**.
 - Semantics live entirely in `runSummaryCall` (`internal/agent/compact.go:891`), which the batched (`runSummary`) and inline (`runInlineSummary`) paths both call; `runSummary` (`compact.go:859`) only caps `max_tokens` and delegates to it. `maxAttempts := maxRetries + 1` (`compact.go:896`), and **one additional attempt is reserved for a malformed (template-violating) summary** even when `maxRetries` is `0` (`compact.go:899-900` — the extra attempt is only taken when a malformed summary was already recorded). Backoff between attempts is `attempt × 500 ms` (`compact.go:905`).
 - A malformed summary that survives all attempts is returned as a **degraded success** (`compact.go:948-952`) — the batch and the pass succeed and the transcript shrinks, so (relevant to §5) a degraded success does **not** arm the stop-after-failure latch.
-- `runCompact` passes the resolved value through per batch (`agent.go:3555`).
+- `runCompact` passes the resolved value through per batch (`agent.go:3558`).
 
 **API / UI:** `GET|PUT /api/config/ocode/compact` (`internal/server/server.go:646-647`) serve the raw persisted values; the web `CompactForm` (`web/src/components/Settings/CompactForm.tsx:23`, rows "First-token timeout (s)" / "Summary max retries" at `:18-19`) edits them through `api.getCompactConfig`/`setCompactConfig` (`web/src/api/client.ts:1851`, `:1857`).
 
@@ -62,7 +62,7 @@ So the semantics of an explicit `0` **for the two timeouts** are *"use the runti
 ```
 web /compact  →  POST /api/sessions/{id}/compact  (server.go:572)
   → HandleCompactSession (handler.go:2349)
-  → Agent.CompactWithFocus → runCompact (agent.go:3421)
+  → Agent.CompactWithFocus → runCompact (agent.go:3424)
        resolveCompactRuntime → chunkMiddleByBudget (batches)
        operationCtx = newCompactOperationContext()   ← fixed 30-min cap
        for each batch:
@@ -78,7 +78,7 @@ web /compact  →  POST /api/sessions/{id}/compact  (server.go:572)
 
 Key properties (all implemented, tested):
 
-1. **Fresh inactivity context per batch** — `agent.go:3546` constructs the window *inside* the batch loop, so batch N gets a full deadline instead of the residual of batch N-1 (`TestRunCompactGivesEachBatchFreshTimeout`).
+1. **Fresh inactivity context per batch** — `agent.go:3549` constructs the window *inside* the batch loop, so batch N gets a full deadline instead of the residual of batch N-1 (`TestRunCompactGivesEachBatchFreshTimeout`).
 2. **First-token window, then idle window** — `inactivityContextWithParent` (`compact.go:1140`) starts at `initial` (first-token timeout) and, after the first delta-driven `reset()`, switches to `idle` (`summary_timeout_seconds`) for subsequent gaps (`TestInactivityContextGivesFirstTokenItsOwnWindow`). Retries within a single batch share that batch's first-token window; the first successful streamed token switches that batch to the configured idle timeout, and a new batch gets a new first-token window.
 3. **Fixed 30-minute overall cap** — `compactOverallCap = 30 * time.Minute` (`compact.go:218`, a var so tests can shorten it) bound via `context.WithTimeoutCause(..., ErrCompactionTimeout)` (`compact.go:244`). It is an *operation* bound, not an idle bound: per-batch contexts are its children, so a batch that is **still receiving tokens** is aborted at the cap (`TestRunCompactOverallCapStopsAnActiveBatch`).
 4. **No partial mutation** — `runCompact` returns `CompactResult{OK:false, Err}` before any splice; `HandleCompactSession` only rewrites `as.messages` when `result.OK` (the `!result.OK` early return is `handler.go:2399`, the splice `handler.go:2432-2436`). Failed compaction leaves the transcript byte-identical (asserted by `TestCompactSessionTimeoutReturns504AndLeavesTranscriptUnchanged`).
@@ -88,7 +88,7 @@ Key properties (all implemented, tested):
 Two deliberate, *different* lifetimes coexist:
 
 - **Compaction (per-call, context-scoped):** `runCompact` attaches the idle-reset hook through `summaryWindowContext`, which calls `withDeltaCallback(ctx, reset)` (`compact.go:1257`, `client.go:69`). `GenericClient.ChatWithContext` reads it from the request context (`client.go:837`) and routes stream deltas to it **exclusively** — the shared `OnDelta` field is neither wrapped nor invoked when a per-call callback exists. A concurrent chat calling `SetOnDelta(nil)` can no longer clear the compaction reset hook, and summary deltas no longer leak into a chat's stream (`TestChatWithContextPerCallDeltaCallbackTakesPrecedence`).
-- **Main turn (shared, `chatWithDelta`):** `chatWithDelta` (`agent.go:1304`) still does `gc.SetOnDelta(a.OnDelta); defer gc.SetOnDelta(nil)` around one `Chat` call (`agent.go:1313-1280`). This **shared-callback lifetime is intentional and unchanged** — it is how the agent's `OnDelta` reaches the stream for the duration of a single call, and the always-clear-on-return contract is what keeps subagents from inheriting a stale callback. Do not "unify" it with the context path.
+- **Main turn (shared, `chatWithDelta`):** `chatWithDelta` (`agent.go:1357`) still does `gc.SetOnDelta(a.OnDelta); defer gc.SetOnDelta(nil)` around one `Chat` call (`agent.go:1316-1283`). This **shared-callback lifetime is intentional and unchanged** — it is how the agent's `OnDelta` reaches the stream for the duration of a single call, and the always-clear-on-return contract is what keeps subagents from inheriting a stale callback. Do not "unify" it with the context path.
 
 ## 4. Error classification (server)
 
@@ -137,10 +137,10 @@ Because a failed pass leaves the transcript untouched (§2 property 4), the cont
 
 ### Backend latch (`internal/agent`)
 
-- `Agent.compactFailed` (atomic.Bool, `internal/agent/agent.go:931`) latches **ON** when a pass returns a non-nil `CompactResult.Err` and **OFF** when a pass returns `OK: true` — both recorded by `recordCompactOutcome` (`agent.go:2857-2832`). A pass with `OK=false, Err=nil` (the "nothing to compact" short-circuit, §4's 422 row) does **not** touch the latch — otherwise a session that briefly had no compactible middle would silently lose auto-compaction forever. A user-initiated cancel (`ErrCompactionCanceled`) also leaves the latch alone — see `concepts/compaction-cancellation.md` §6.
-- While latched, `MaybeCompactAsync` (`agent.go:2766`) declines (returns false) after the enabled gate, logging `skipped: auto-compaction stopped after a failed pass; run /compact to retry` (`agent.go:2798`). That single gate covers **every** auto trigger: the TUI `askAgent` pre-flight (`internal/tui/model.go:16761`), the TUI post-turn stream-done check (`model.go:5661`), the server's post-turn checks (`internal/server/agent_session.go:1703`, `handler_sse.go:337`), and the permission/question continuations (`handler_permissions_resolve.go:505`, `handler_questions.go:375`).
-- `Agent.CompactFailed() bool` (`agent.go:2872-2840`) exposes the latch so a UI can explain why the session stopped compacting instead of leaving the user to guess.
-- **Re-arm:** any successful pass clears the latch (`recordCompactOutcome`, called from the async result path `agent.go:2946`, the panic/abort fallback `agent.go:2920`, and the synchronous manual paths `Compact`/`CompactWithFocus` at `agent.go:2968`/`:2947`). A manual `/compact` additionally re-arms unconditionally: `CompactAsync` → `startCompactAsync(force=true)` stores `false` (`agent.go:2897`) **after** the "no LLM client" and `compactMu.TryLock` guards (`agent.go:2882-2855`) — deliberately after them, so a `/compact` that could not start does not resume the loop it was meant to escape. The panic/abort fallback inside `startCompactAsync` (`agent.go:2914-2889`) latches instead, since that pass did not shrink the context either. The web/desktop HTTP path (`CompactWithFocus`, `agent.go:2981-2956`) records its outcome the same way, so a successful manual pass clears the latch there too.
+- `Agent.compactFailed` (atomic.Bool, `internal/agent/agent.go:934`) latches **ON** when a pass returns a non-nil `CompactResult.Err` and **OFF** when a pass returns `OK: true` — both recorded by `recordCompactOutcome` (`agent.go:2860-2835`). A pass with `OK=false, Err=nil` (the "nothing to compact" short-circuit, §4's 422 row) does **not** touch the latch — otherwise a session that briefly had no compactible middle would silently lose auto-compaction forever. A user-initiated cancel (`ErrCompactionCanceled`) also leaves the latch alone — see `concepts/compaction-cancellation.md` §6.
+- While latched, `MaybeCompactAsync` (`agent.go:2857`) declines (returns false) after the enabled gate, logging `skipped: auto-compaction stopped after a failed pass; run /compact to retry` (`agent.go:2801`). That single gate covers **every** auto trigger: the TUI `askAgent` pre-flight (`internal/tui/model.go:16761`), the TUI post-turn stream-done check (`model.go:5661`), the server's post-turn checks (`internal/server/agent_session.go:1703`, `handler_sse.go:337`), and the permission/question continuations (`handler_permissions_resolve.go:505`, `handler_questions.go:375`).
+- `Agent.CompactFailed() bool` (`agent.go:2875-2843`) exposes the latch so a UI can explain why the session stopped compacting instead of leaving the user to guess.
+- **Re-arm:** any successful pass clears the latch (`recordCompactOutcome`, called from the async result path `agent.go:2948`, the panic/abort fallback `agent.go:2923`, and the synchronous manual paths `Compact`/`CompactWithFocus` at `agent.go:2970`/`:2947`). A manual `/compact` additionally re-arms unconditionally: `CompactAsync` → `startCompactAsync(force=true)` stores `false` (`agent.go:2899`) **after** the "no LLM client" and `compactMu.TryLock` guards (`agent.go:2884-2858`) — deliberately after them, so a `/compact` that could not start does not resume the loop it was meant to escape. The panic/abort fallback inside `startCompactAsync` (`agent.go:2922-2892`) latches instead, since that pass did not shrink the context either. The web/desktop HTTP path (`CompactWithFocus`, `agent.go:2988-2959`) records its outcome the same way, so a successful manual pass clears the latch there too.
 
 ### TUI: no auto re-dispatch after a failure
 
@@ -154,7 +154,7 @@ A failed pass never reaches the LLM, so anything submitted while it ran still ex
 - **Commands (`/compact`, `!ls`) are deliberately NOT inlined** — they are not composer prose and stay queued/dispatchable.
 - **TUI:** `mergeQueuedIntoDraft` (`internal/tui/model.go:9640`) + `restoreQueuedMessagesToComposer` (`model.go:9666`). The caret goes to the end of the merged value (`m.input.MoveToEnd()`, `model.go:9694`) because the bubbles textarea API cannot address an arbitrary caret — only `CursorStart`/`CursorEnd`/`SetCursorColumn` are settable and `Cursor()` returns a screen position.
 - **Web/desktop:** `mergeQueuedIntoDraft` (`web/src/lib/tabQueue.ts:221`) + `drainQueuedMessagesIntoDraft` (`tabQueue.ts:236`), applied by an effect in `web/src/components/Chat/ChatInput.tsx:282-308` on the transition into `{status:"error"}`. Here the caret IS preserved exactly: the inserted `draftStart` offset is added to the existing `selectionStart`/`selectionEnd` in a layout effect (`ChatInput.tsx:313-324`) — a rAF hop was tried first and let the browser paint the caret at the stale offset. The effect fires **once per DISTINCT error string** (`handledCompactErrorRef`, `ChatInput.tsx:287-288`), because `/state` reconciliation re-publishes the same error on every poll and re-merging would duplicate the text.
-- **Injection reconciliation:** a message typed while a turn was streaming is also handed to the live agent loop via `EnqueueInjection` (`internal/agent/agent.go:92`); restoring it without dropping the matching pending injection would send it twice. The TUI extracts that reconciliation into `discardPickedUpInjections` (`model.go:9704`), now shared with `drainQueuedItems` (`model.go:9737`).
+- **Injection reconciliation:** a message typed while a turn was streaming is also handed to the live agent loop via `EnqueueInjection` (`internal/agent/agent.go:113`); restoring it without dropping the matching pending injection would send it twice. The TUI extracts that reconciliation into `discardPickedUpInjections` (`model.go:9704`), now shared with `drainQueuedItems` (`model.go:9737`).
 
 ### User-visible copy (TUI)
 

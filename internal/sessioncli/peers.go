@@ -101,6 +101,69 @@ func peerCmd(name string, args []string, out io.Writer) error {
 	return nil
 }
 
+// browserUsage is the argument form of `ocode session browser`.
+const browserUsage = "browser --as <name> --yes [--timeout <s>] <session_id> <tab_id> <action> [key=value ...]"
+
+// browserCmd runs one allowlisted browser action on a tab of another session's
+// project strip. The target's own permission prompt appears in that session and
+// its human answers it; this verb never answers a prompt. The socket's host
+// checks the action, the arguments, the tab and the target (peerctl.CheckBrowserTarget).
+func browserCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("ocode session browser", flag.ContinueOnError)
+	var f peerFlags
+	fs.StringVar(&f.as, "as", "", "your agent name, shown to the session (required)")
+	fs.BoolVar(&f.yes, "yes", false, "confirm: the action runs in that session's browser")
+	fs.IntVar(&f.timeout, "timeout", 0, "seconds to wait for the action (default 180)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) < 3 {
+		return fmt.Errorf("usage: ocode session %s\nactions: %s", browserUsage, strings.Join(peerctl.BrowserActionNames(), ", "))
+	}
+	if !f.yes {
+		return errors.New("refusing to act in another session's browser without --yes")
+	}
+	if err := peerctl.ValidateFrom(f.as); err != nil {
+		return fmt.Errorf("--as: %w", err)
+	}
+	argMap, err := parseBrowserArgs(rest[3:])
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	sock, s, err := peerctl.Resolve(ctx, rest[0])
+	if err != nil {
+		return err
+	}
+	resp, err := peerctl.Call(ctx, sock, peerctl.Request{
+		Op: peerctl.OpBrowser, SessionID: s.ID, From: f.as, TimeoutSec: f.timeout,
+		Tab: rest[1], Action: rest[2], Args: argMap,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, resp.Result)
+	return nil
+}
+
+// parseBrowserArgs turns key=value words into a browser call's Args. A word
+// without '=' or a repeated key is an error, so a typo is never dropped silently.
+func parseBrowserArgs(words []string) (map[string]string, error) {
+	out := make(map[string]string, len(words))
+	for _, w := range words {
+		k, v, ok := strings.Cut(w, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("browser argument %q must be key=value", w)
+		}
+		if _, dup := out[k]; dup {
+			return nil, fmt.Errorf("browser argument %q given twice", k)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
 var peerUsage = map[string]string{
 	"info":   "info <session_id>",
 	"wait":   "wait [--timeout <s>] <session_id>",

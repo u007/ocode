@@ -8,7 +8,7 @@ tags:
   - rc-bridge
   - sse
   - event-bus
-timestamp: 2026-11-09T09:52:16Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Part 06 — RC-Bridge First-Class + Legacy Cleanup
 
@@ -25,7 +25,7 @@ paths are deleted, along with all legacy SSE endpoints and dead client code.
   headless events when a bridge is attached
   (`internal/server/agent_session.go:185-233`, `headless := h.RCBridge() ==
   nil`). The TUI registers with the server via
-  `RegisterExternalSession` (`internal/server/server.go:2597`).
+  `RegisterExternalSession` (`internal/server/server.go:2735`).
 - Parts 01–05 provide: `SessionManager.Register(sessionID, projectRoot)` and
   `Resolve`; `EventBus.Publish(event, project, sessionID, data)`; turn
   lifecycle events (`turn_started`/`turn_heartbeat`/`turn_done`/`turn_error`);

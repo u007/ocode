@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/u007/ocode/internal/agent"
+	"github.com/u007/ocode/internal/browsertabs"
 	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/peerctl"
 	"github.com/u007/ocode/internal/tool"
@@ -76,7 +78,32 @@ func (h tuiPeerHost) Info(id string) (peerctl.SessionInfo, error) {
 	if err != nil {
 		return peerctl.SessionInfo{}, err
 	}
-	return r.info[0], nil
+	// The browser strip is read here, outside Update, so a file read never
+	// stalls the TUI's event loop.
+	s := r.info[0]
+	store, err := peerBrowserStore()
+	s.Browser, s.BrowserNote = browserTabsForRoot(store, err, s.CWD)
+	return s, nil
+}
+
+// peerBrowserStore opens the shared browser-tab store once per process. The file
+// is shared by every server process, so this shows the same strip the server
+// shows for the same project root.
+var peerBrowserStore = sync.OnceValues(browsertabs.NewStore)
+
+// browserTabsForRoot maps the project strip for root. openErr is the error from
+// opening the store; a nil store with no error is treated as unavailable too.
+func browserTabsForRoot(store *browsertabs.Store, openErr error, root string) ([]peerctl.BrowserTab, string) {
+	if openErr != nil {
+		return nil, peerctl.BrowserUnavailable(openErr.Error())
+	}
+	if store == nil {
+		return nil, peerctl.BrowserUnavailable("browser tab store not available")
+	}
+	if root == "" {
+		return nil, peerctl.BrowserUnavailable("session project root is not known")
+	}
+	return peerctl.StripTabs(store.All()[root])
 }
 
 func (h tuiPeerHost) Ask(ctx context.Context, id, from, question string) (string, error) {
@@ -85,6 +112,24 @@ func (h tuiPeerHost) Ask(ctx context.Context, id, from, question string) (string
 		return "", err
 	}
 	return r.ag.AskPeer(ctx, r.msgs)
+}
+
+// Browser runs one browser action for a peer. Update only hands over the agent;
+// the action runs on this goroutine, so it never holds the TUI's event loop. The
+// agent refuses with browser_unavailable when this TUI session has no browser tool.
+func (h tuiPeerHost) Browser(ctx context.Context, id string, call peerctl.BrowserCall) (string, error) {
+	r, err := h.call(peerRequestMsg{op: peerctl.OpBrowser, id: id, from: call.Peer})
+	if err != nil {
+		return "", err
+	}
+	// A remote project's browser runs on its host, not this machine.
+	if host := r.ag.ProjectHost(); host != "" {
+		return "", errors.New(peerctl.BrowserUnavailable("project is served by remote host " + host + "; its browser runs there"))
+	}
+	if !r.ag.CanPeerApprove() {
+		return "", fmt.Errorf("needs_approval: %s has no interactive approver", id)
+	}
+	return r.ag.PeerBrowserAction(ctx, call.Peer, call.Action, call.Tab, call.Params)
 }
 
 func (h tuiPeerHost) Queue(id, from, markedText string) error {
@@ -161,6 +206,9 @@ func (m *model) peerOp(msg peerRequestMsg) (peerReply, tea.Cmd) {
 		}
 		m.peerNotice(msg.from + " resumed this session")
 		return peerReply{}, m.resumeFromPeerPause()
+	case peerctl.OpBrowser:
+		// Only the agent is handed out: the action runs off Update (see Browser).
+		return peerReply{ag: m.agent}, nil
 	default:
 		return peerReply{err: fmt.Errorf("unknown op %q", msg.op)}, nil
 	}
@@ -206,6 +254,7 @@ func (m *model) peerSessionInfo(detail bool) (peerctl.SessionInfo, error) {
 		}
 	}
 	s.TouchedFiles = m.agent.ChangedFiles()
+	s.CanApprove = m.agent.CanPeerApprove()
 	return s, nil
 }
 

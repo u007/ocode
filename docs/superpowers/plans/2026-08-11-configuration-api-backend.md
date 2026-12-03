@@ -124,7 +124,7 @@ func SaveOcodeRecapConfig(model string, enabled bool, timeoutSeconds int) error 
 }
 ```
 
-Before moving on, run `grep -n '"recap_model"\|"recap_model_enabled"\|"recap_timeout_seconds"' internal/config/ocodeconfig.go`. If any of these three keys is missing from the `payload` map inside `writeOcodeConfigFile` (around `ocodeconfig.go:1226-1298`), add it there following the exact style of its neighboring entries (e.g. `payload["recap_model"] = cfg.RecapModel`), so the new setter's writes actually round-trip to disk.
+Before moving on, run `grep -n '"recap_model"\|"recap_model_enabled"\|"recap_timeout_seconds"' internal/config/ocodeconfig.go`. If any of these three keys is missing from the `payload` map inside `writeOcodeConfigFile` (around `ocodeconfig.go:1230-1302`), add it there following the exact style of its neighboring entries (e.g. `payload["recap_model"] = cfg.RecapModel`), so the new setter's writes actually round-trip to disk.
 
 - [x] **Step 4: Add the handler in `internal/server/handler_config.go`**
 
@@ -395,7 +395,7 @@ func SaveOcodeCompactConfig(cfg CompactConfig) error {
 }
 ```
 
-`Compact` is already written wholesale as `payload["compact"] = cfg.Compact` in `writeOcodeConfigFile` (confirmed at `ocodeconfig.go:1226-1298`), and `CompactConfig`'s fields already carry full JSON tags, so no payload-map change is needed for this task.
+`Compact` is already written wholesale as `payload["compact"] = cfg.Compact` in `writeOcodeConfigFile` (confirmed at `ocodeconfig.go:1230-1302`), and `CompactConfig`'s fields already carry full JSON tags, so no payload-map change is needed for this task.
 
 - [x] **Step 4: Add the handler**
 
@@ -474,7 +474,7 @@ git commit -m "feat(server): add /api/config/ocode/compact endpoint"
 
 Run: `grep -n 'func Save.*Auto\|func SavePermissionModel' internal/config/ocodeconfig.go`
 
-This surfaces any existing per-field setters for `AutoPermissionConfig` (the earlier design research found references to `SaveAutoPermissionEnabled` and a `/permissions model` command implying a `SavePermissionModel`-style setter). Read each match's full body. `internal/config/ocodeconfig.go:1326-1356` (`SaveOcodePermissions`) documents that the auto-permission `Model` field is **exclusively** owned by the model-setting setter and must never be overwritten by a general permissions write — the new endpoint in this task must preserve that invariant: it edits `Enabled`, `AllowDestructive`, `Prompt`, `MaxContextBytes`, `MaxContextSources`, `MaxContextLinesPerSource`, `MinConfidence`, and `Grants`, but does **not** touch `Model` (that stays under whatever existing model-setting path already owns it).
+This surfaces any existing per-field setters for `AutoPermissionConfig` (the earlier design research found references to `SaveAutoPermissionEnabled` and a `/permissions model` command implying a `SavePermissionModel`-style setter). Read each match's full body. `internal/config/ocodeconfig.go:1330-1360` (`SaveOcodePermissions`) documents that the auto-permission `Model` field is **exclusively** owned by the model-setting setter and must never be overwritten by a general permissions write — the new endpoint in this task must preserve that invariant: it edits `Enabled`, `AllowDestructive`, `Prompt`, `MaxContextBytes`, `MaxContextSources`, `MaxContextLinesPerSource`, `MinConfidence`, and `Grants`, but does **not** touch `Model` (that stays under whatever existing model-setting path already owns it).
 
 - [x] **Step 2: Write the failing test**
 

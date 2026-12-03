@@ -13,7 +13,7 @@ tags:
   - web
   - remote-ssh
   - wsl
-timestamp: 2026-11-17T05:01:24Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Root Elevation via sudo/su with a Masked Human Password Prompt (design)
 
@@ -68,7 +68,7 @@ Let an LLM-issued `bash` tool call run a command that begins with `sudo` or `su`
 - `ElevationKind string` → `elevation_kind` (`"sudo"` / `"su"`)
 - `ElevationCommand string` → `elevation_command`
 
-`omitempty` is load-bearing: the `PERMISSION_ASK:` sentinel (`internal/tool/misc.go:15`, built in the ask path at `internal/agent/agent.go:4313-4341`) is a tool result that is persisted and fed to the LLM, so existing frames must stay byte-identical when the flags are absent (see `docs/concepts/prompt-cache-stability.md`). The sentinel carries only these metadata flags plus the already-visible command — **never a password**. It is fine for the LLM to know that an elevation prompt was needed; it must not know the value.
+`omitempty` is load-bearing: the `PERMISSION_ASK:` sentinel (`internal/tool/misc.go:15`, built in the ask path at `internal/agent/agent.go:4316-4344`) is a tool result that is persisted and fed to the LLM, so existing frames must stay byte-identical when the flags are absent (see `docs/concepts/prompt-cache-stability.md`). The sentinel carries only these metadata flags plus the already-visible command — **never a password**. It is fine for the LLM to know that an elevation prompt was needed; it must not know the value.
 
 Web `POST /api/permissions/resolve` (decision consts `internal/server/handler_permissions_resolve.go:16-33`, request body struct at `:174-183`, handler at `:173`) gains a **write-only** `password` field. The handler:
 
@@ -103,7 +103,7 @@ Add an elevation branch selected by the presence of the secret getter on the too
 
 - Use `pty.Start(cmd)` (`github.com/creack/pty` v1.1.24, `go.mod:15`) on the **existing** `*exec.Cmd` produced by `buildBashCmd` (`internal/tool/bash_build.go:80-101` — it already does `bash -c`, `setProcGroup`, `cmd.Dir` and the sandbox wrap, but has no PTY or stdin today).
 - Before writing, call `term.MakeRaw(ptmx.Fd())`; write `secret + "\n"` to the master **immediately** — no prompt detection is needed (spike result). Restore with `term.Restore(fd, oldState)`.
-- Capture stdout/stderr from the master. **Strip the exact password bytes from captured stdout, stderr and any error string** before returning. This is load-bearing: `internal/agent/agent.go:2315-2321` runs `scanToolResult` → `TruncateToolResult` → `Message{Role: "tool"}` and feeds the result to the LLM, so any echoed secret leaks.
+- Capture stdout/stderr from the master. **Strip the exact password bytes from captured stdout, stderr and any error string** before returning. This is load-bearing: `internal/agent/agent.go:2318-2324` runs `scanToolResult` → `TruncateToolResult` → `Message{Role: "tool"}` and feeds the result to the LLM, so any echoed secret leaks.
 - On timeout / cancel, kill the process group. `setProcGroup` is already applied; `pty.Start` creates a new session, so signal the negative pid (precedent: `killProcessGroup` at `internal/shell/session_unix.go:428`, and `pty.Start` at `:163` / `internal/server/handler_terminal.go:541`). Zero every transient buffer that held the secret.
 
 **Windows:** attempt native elevation with `Start-Process -Verb RunAs` from PowerShell. **`NeedsPassword` is FALSE and NO masked password field is shown** — UAC performs authentication on the secure desktop; ocode only confirms the elevation intent through the forced human ask. If no interactive desktop exists (headless, remote or service session), return a clear unsupported error ("elevation unavailable without an interactive desktop"). Keep the OS split in the style of `internal/server/handler_terminal_windows.go`. Record the limit in docs and `TODO.md`.
@@ -176,14 +176,14 @@ go test ./internal/server -run 'TestPermissionResolve|TestRemoteProxy|TestElevat
 |---|---|
 | `internal/tool/bash_build.go:80-101` | `buildBashCmd` — `bash -c` / `cmd /C`, `setProcGroup`, `cmd.Dir`, sandbox wrap; no PTY/stdin today |
 | `internal/tool/exec.go:220-266`, `~405-410` | boundedBuffer stdout/stderr pump; result returned as a string |
-| `internal/agent/agent.go:2315-2321` | `scanToolResult` → `TruncateToolResult` → `Message{Role:"tool"}` fed to the LLM |
+| `internal/agent/agent.go:2318-2324` | `scanToolResult` → `TruncateToolResult` → `Message{Role:"tool"}` fed to the LLM |
 | `internal/agent/permissions.go:94-164` | `PermissionRequest` (no secret field today) |
 | `internal/agent/permissions.go:189-193` | `PermissionResponse` — Level / PersistRule / PersistTool only |
 | `internal/agent/permissions.go:2091` | `Decide()` — gating choke point |
 | `internal/agent/permissions.go:7468-7487`, `:7479` | `isHardBlockedCommand`; `; sudo` / `&& sudo` / `| sudo` chain list |
 | `internal/agent/permissions_wrappers.go:31`, `:52` | `sudo` as a transparent wrapper; peeled by `effectiveCommandWords` |
 | `internal/tool/misc.go:15` | `SentinelPermissionAsk = "PERMISSION_ASK:"` |
-| `internal/agent/agent.go:4313-4341` | permission-ask path (main agent `OnPermissionAsk` nil) |
+| `internal/agent/agent.go:4316-4344` | permission-ask path (main agent `OnPermissionAsk` nil) |
 | `internal/tui/model.go:15249-15293` | TUI sentinel parse |
 | `internal/tui/permission_modal.go:17` | `OnChoice` maps only y/n/a/t/enter — no text input |
 | `web/src/components/Chat/PermissionDialog.tsx:151`, `:248`, `~721-756`, `~652-654` | dialog, `handleResponse`, buttons, radio inputs |

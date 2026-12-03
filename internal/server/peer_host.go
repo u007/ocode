@@ -157,8 +157,27 @@ func (p peerHost) info(id string, detail bool) (peerctl.SessionInfo, error) {
 		s.Goal = c.Goal
 		s.LastMessage = c.LastMessage
 		s.TouchedFiles = as.agent.ChangedFiles()
+		s.Browser, s.BrowserNote = h.peerBrowserTabs(c.Project)
+		s.CanApprove = as.agent.CanPeerApprove()
 	}
 	return s, nil
+}
+
+// peerBrowserTabs reads the project's embedded-browser strip, keyed the way the
+// session's own browser tool keys it: buildAgentSession hands browserToolFor the
+// same root (ProjectRoot, or the server's workDir when unset) that c.Project
+// carries here. Read-only: no surface content, cookies or form values.
+func (h *Handler) peerBrowserTabs(projectRoot string) ([]peerctl.BrowserTab, string) {
+	if h.browserTabsStore == nil {
+		return nil, peerctl.BrowserUnavailable("browser tab store not available")
+	}
+	if projectRoot == "" {
+		return nil, peerctl.BrowserUnavailable("session has no project root")
+	}
+	if host := h.projectHostFor(projectRoot); host != "" {
+		return nil, peerctl.BrowserUnavailable("project is served by remote host " + host + "; its browser strip lives there")
+	}
+	return peerctl.StripTabs(h.browserTabsStore.All()[projectRoot])
 }
 
 // pendingAskSummary names the asks a session waits on, or "" for none.
@@ -235,4 +254,29 @@ func (p peerHost) Resume(id, from string) error {
 		return fmt.Errorf("session %s is not paused", id)
 	}
 	return nil
+}
+
+// Browser runs one allowlisted browser action on this session's agent, through
+// its own tool path and permission asker (agent.PeerBrowserAction). The tab's
+// strip membership, the pending-ask and busy checks were made by
+// peerctl.CheckBrowserTarget from Info before this is reached.
+func (p peerHost) Browser(ctx context.Context, id string, call peerctl.BrowserCall) (string, error) {
+	h := p.h
+	as := h.lookupAgentSession(id)
+	if as == nil || as.agent == nil {
+		return "", fmt.Errorf("session %s is not live here", id)
+	}
+	c, err := h.sessionCommSnapshot(id)
+	if err != nil {
+		return "", fmt.Errorf("session %s: %w", id, err)
+	}
+	// A remote project's browser strip and tool live on that host; this server
+	// must not drive a local browser for it.
+	if host := h.projectHostFor(c.Project); host != "" {
+		return "", errors.New(peerctl.BrowserUnavailable("project is served by remote host " + host + "; its browser runs there"))
+	}
+	if !as.agent.CanPeerApprove() {
+		return "", fmt.Errorf("needs_approval: %s has no interactive approver", id)
+	}
+	return as.agent.PeerBrowserAction(ctx, call.Peer, call.Action, call.Tab, call.Params)
 }

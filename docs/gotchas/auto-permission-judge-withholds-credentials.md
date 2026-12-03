@@ -3,8 +3,8 @@ type: Gotcha
 title: Auto-Permission Judge — Credential Material Is Withheld from the Judge Context
 description: |-
   buildPermissionContext never embeds credential-bearing file contents in the LLM permission judge's prompt: a sensitive target file gets a "(contents withheld: sensitive file)" marker, while executed custom scripts and referenced files are skipped entirely. Documents the full judge context inventory (project_context), the withholding invariant, and the side-task-client redaction chokepoint Agent.bindSideClient (nine call sites, the askPermissionModel registry-gated exception, the open permission_interpreter.go leak).
-resource: internal/agent/agent.go:5728; internal/agent/agent.go:4902
-timestamp: 2026-11-27T16:04:13Z
+resource: internal/agent/agent.go:5745; internal/agent/agent.go:4919
+timestamp: 2026-12-03T12:19:16Z
 tags:
   - security
   - permissions
@@ -22,7 +22,7 @@ tags:
 The auto-permission judge is an **LLM**. Shipping a credential-bearing file
 (`.env`, `auth.json`, SSH keys, …) into its prompt is the exact exposure the
 permission layer exists to prevent. `buildPermissionContext`
-(`internal/agent/agent.go:5728`) therefore assembles the judge's
+(`internal/agent/agent.go:5745`) therefore assembles the judge's
 `project_context` while refusing to embed sensitive file contents — the same
 predicate family `scanToolResult` uses for tool results, but here the raw
 content never reaches the judge at all.
@@ -51,7 +51,7 @@ Source sections (counted against `maxSources`):
 7. `Fetch target:` (`Domain:` / `Path:`) for webfetch.
 
 Defaults: `MaxContextBytes` 4096 / `MaxContextSources` 2 /
-`MaxContextLinesPerSource` 80 (`internal/config/ocodeconfig.go:1900-1902`);
+`MaxContextLinesPerSource` 80 (`internal/config/ocodeconfig.go:1908-1908`);
 the TypeSafe state builder uses 2048/3/40 unless overridden
 (`internal/agent/permission_typesafe.go:657`). When nothing is collected the
 function returns `"(no context available)"`.
@@ -64,7 +64,7 @@ sensitiveContextFile := func(p string) bool {
 }
 ```
 
-`internal/agent/agent.go:5680`. `redact.IsSensitiveFile`
+`internal/agent/agent.go:5697`. `redact.IsSensitiveFile`
 (`internal/redact/sensitive.go:55`) and `isSecretMaterialPath`
 (`internal/agent/permissions.go:4004`) cover `.env` / `.env.*` (except the
 committed `.env.example|.sample|.template|.dist`), `*.pem|*.key|*.p12|*.pfx|
@@ -80,9 +80,9 @@ Behaviour differs by section, deliberately:
 
 | Section | Sensitive file behaviour | Code |
 |---|---|---|
-| Target file (path-scoped tools) | Path still shown; contents replaced by `(contents withheld: sensitive file)`. The parent-directory listing is still emitted. | `agent.go:5836` |
-| Executed custom script | Skipped entirely — no `Executed custom script:` section is added. | `agent.go:5929-5931` |
-| Referenced file | Skipped entirely — no `Referenced file:` section. | `agent.go:5962` |
+| Target file (path-scoped tools) | Path still shown; contents replaced by `(contents withheld: sensitive file)`. The parent-directory listing is still emitted. | `agent.go:5853` |
+| Executed custom script | Skipped entirely — no `Executed custom script:` section is added. | `agent.go:5946-5948` |
+| Referenced file | Skipped entirely — no `Referenced file:` section. | `agent.go:5979` |
 | Non-sensitive file | Included as before. | positive control |
 
 The target-file marker exists so the judge does not misread a withheld file as
@@ -107,7 +107,7 @@ func (a *Agent) bindSideClient(client LLMClient) LLMClient {
 }
 ```
 
-`attachRedactionHook` (`agent.go:369`) writes the agent's tier-1 `redactionHook`
+`attachRedactionHook` (`agent.go:368`) writes the agent's tier-1 `redactionHook`
 onto the `*GenericClient`'s `Redaction` field (`client.go:275`); a nil hook or a
 non-`*GenericClient` implementation is returned unchanged, so mocks keep working.
 
@@ -115,29 +115,29 @@ Nine side-task sites route through it:
 
 | Side task | Constructor | Site |
 |---|---|---|
-| Compaction | `smallModelOrMainClient` / `overrideModelClient` / `noThinkingClient` (all reached via `compactSummaryClient`, `agent.go:3702`) | `agent.go:3719`, `:3743`, `:3708` |
+| Compaction | `smallModelOrMainClient` / `overrideModelClient` / `noThinkingClient` (all reached via `compactSummaryClient`, `agent.go:3757`) | `agent.go:3718`, `:3743`, `:3708` |
 | Speech summary | `speechSummaryClient` (delegates to the same two compaction helpers) | `speech_summary.go:142`, `:144` |
-| Recap | `recapClient` | `agent.go:3266` |
-| Auto-continue judge | `autoContinueJudgeClient` | `agent.go:3301` |
+| Recap | `recapClient` | `agent.go:3269` |
+| Auto-continue judge | `autoContinueJudgeClient` | `agent.go:3304` |
 | Session title | `titleClients` | `title.go:157` |
 | Advisor | `AdvisorTool.ExecuteCtx` | `advisor_tool.go:290` |
 | Doc maintenance | `docMaintenanceClient` | `doc_maintenance.go:228` |
 | Memory maintenance | `memoryMaintenanceClient` | `memory_maintenance.go:205` |
 | Task contract | `TaskTool.verifierClient` | `task_contract.go:98` |
 
-(The spec-model swap, `applySpecModel` at `agent.go:6806`, also binds on its
+(The spec-model swap, `applySpecModel` at `agent.go:6823`, also binds on its
 freshly-built client *before* installing it as the main client — its old
 hand-rolled "re-wire the hook onto `a.client`" block was removed.)
 
 **Rule:** any NEW freshly-built side-task client must go through
 `Agent.bindSideClient`. Never call it on `a.client` itself — writing `Redaction`
 onto the live main client would race with its own in-flight use (the hook is
-already wired there by `SetRedactionHook`, `agent.go:4032`).
+already wired there by `SetRedactionHook`, `agent.go:4035`).
 
 **Deliberate exception — the auto-permission judge.** `askPermissionModel`
-(`agent.go:4902`) still uses `bindOpenCodeSessionID` alone (`agent.go:4931`) and
+(`agent.go:4919`) still uses `bindOpenCodeSessionID` alone (`agent.go:4948`) and
 attaches the hook itself only when `a.judgeMaskRegistry() != nil`
-(`agent.go:4938`): the mask hook only makes sense when there is a registry to
+(`agent.go:4955`): the mask hook only makes sense when there is a registry to
 **unmask** with, so without one the judge must see raw text. The registry check
 is load-bearing, not a shortcut.
 
@@ -158,7 +158,7 @@ Pinned by `TestSideClientsCarryRedactionHook`
 - **Any new file-content section in `buildPermissionContext` must route through
   `sensitiveContextFile`** before reading. Adding a section that calls
   `readFileSnippet` directly re-opens the leak.
-- Do not conflate this with `scanToolResult` (`agent.go:4078`) — that masks a
+- Do not conflate this with `scanToolResult` (`agent.go:4189`) — that masks a
   tool result on the way to the chat model via the redaction registry. The judge
   path withholds raw content outright; it never sees it, even masked.
 - Keep the target-file (marker) vs script/reference (skip) distinction: the

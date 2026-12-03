@@ -6,7 +6,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-31-browser-chrome-cdp-design.md` § Chrome process, § Target per stateKey, § Transport (server side of screencast/input), § Error handling.
 
-**Global constraints:** `--remote-debugging-pipe` only; `--no-sandbox` forbidden; spawn only via `tool.StartSupervised`; loopback blocked; Windows → "not supported" error; no new deps.
+**Global constraints:** `--remote-debugging-pipe` is the transport; the embedded Chrome also exposes a loopback-only DevTools port by default (`browser.remote_debugging`, see the setting); `--no-sandbox` forbidden; spawn only via `tool.StartSupervised`; loopback blocked; Windows → "not supported" error; no new deps.
 
 ## Interfaces consumed (from Parts 01–03)
 
@@ -53,7 +53,7 @@ A **stub CDP server** (`internal/browse/cdp/stubchrome_test.go`): speaks the pip
 - [ ] Step 1: Write a failing test (skipped without `OCODE_CHROME_PATH`): launching produces a `Conn` on which `Browser.getVersion` succeeds within 10 s; `Close` makes the process exit and the temp `--user-data-dir` disappear; the supervisor snapshot shows kind `browser`.
 - [ ] Step 2: Run → skipped locally without the env var; with it, fails.
 - [ ] Step 3: Implement: `os.Pipe()` ×2 → `cmd.ExtraFiles = [readEnd(for fd3), writeEnd(for fd4)]`; flags exactly as in the spec (with the temp dir); stderr piped to the logger at debug level; start through `tool.StartSupervised` with `ProcessRegistration{ID:"browse-chrome", Name:"headless chrome", Kind: ProcessKindBrowser, AllowGracefulShutdown:true}`; a goroutine owns `cmd.Wait`, closes the `exited` channel with the code and calls `sup.MarkExited`; register `Browser.close` via `sup.RegisterShutdownCallback` (bounded by a 3 s ctx). Handshake: `Browser.getVersion` with a 10 s timeout → on failure kill and return `launch failed: …`. Close parent copies of the child ends after `Start`.
-- [ ] Step 4: Run (with the env var set locally) → pass. Confirm no `--no-sandbox`, no `--remote-debugging-port` anywhere (`grep -rn` in the package as part of the test).
+- [ ] Step 4: Run (with the env var set locally) → pass. Confirm no `--no-sandbox`; `--remote-debugging-port=0` only when `browser.remote_debugging` is on (on by default; a loopback-only DevTools port, see the setting).
 - [ ] Step 5: Commit `feat(browse/cdp): headless chrome launcher via supervisor`.
 
 ---

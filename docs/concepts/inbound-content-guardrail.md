@@ -14,7 +14,7 @@ tags:
   - websearch
   - jev
   - architecture
-timestamp: 2026-11-30T16:22:17Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Inbound Content Guardrail
 
@@ -141,19 +141,19 @@ The guard runs at **all five `scanToolResult` call sites**, immediately after se
 
 | # | call site | what follows |
 |---|---|---|
-| 1 | `agent.go:2393` → `agent.go:2399` | `shapeToolResult` (which truncates, `task_dag.go:329`) |
-| 2 | `agent.go:2466` → `agent.go:2472` | `shapeToolResult` |
-| 3 | `agent.go:2534` → `agent.go:2542` | `TruncateToolResult` directly (`agent.go:2542`) |
-| 4 | `agent.go:6346` (`scanToolResult`, in `HandleApprovedToolCallCtx` at `agent.go:6337`) | returned to the approved-call path |
+| 1 | `agent.go:2396` → `agent.go:2402` | `shapeToolResult` (which truncates, `task_dag.go:329`) |
+| 2 | `agent.go:2466` → `agent.go:2475` | `shapeToolResult` |
+| 3 | `agent.go:2545` → `agent.go:2545` | `TruncateToolResult` directly (`agent.go:2545`) |
+| 4 | `agent.go:6363` (`scanToolResult`, in `HandleApprovedToolCallCtx` at `agent.go:6354`) | returned to the approved-call path |
 | 5 | DAG scheduler: `task_dag.go:637` (redact) → `task_dag.go:651` (guard) | `shapeToolResult` in `buildResults` (`task_dag.go:877`) |
 
-The guard context for the Step-loop sites is `guardCtx, guardCancel := contentGuardStepCtx(stopCh)` (`agent.go:1844`); `HandleApprovedToolCall` uses the non-turn-bound `contextGuardBackground()`, defined at `agent.go:6360`. `contentGuardStepCtx` (`content_guard_typesafe.go:385`) binds to the turn's `stopCh` through a `crashguard.Go` watcher, so an aborted turn stops paying for judge round trips.
+The guard context for the Step-loop sites is `guardCtx, guardCancel := contentGuardStepCtx(stopCh)` (`agent.go:1847`); `HandleApprovedToolCall` uses the non-turn-bound `contextGuardBackground()`, defined at `agent.go:6377`. `contentGuardStepCtx` (`content_guard_typesafe.go:385`) binds to the turn's `stopCh` through a `crashguard.Go` watcher, so an aborted turn stops paying for judge round trips.
 
 The DAG scheduler's guard ctx used to be built by `contentGuardStepCtxCtx`, which deliberately dropped the cancel on the stated grounds that "a live ctx there is not a leak" — it was: the cancel is what unparks the `crashguard.Go` goroutine `contentGuardStepCtx` starts on `stopCh`, so each batch parked one goroutine and kept one context alive for the rest of the session. `newDAGScheduler` now stores the cancel (`task_dag.go:426`) and `run` releases it via `defer` (`task_dag.go:474`); `contentGuardStepCtxCtx` is deleted. Pinned by `TestDAGSchedulerReleasesItsGuardContext` (`task_dag_test.go`).
 
 **Why the order closes a real bypass.** `TruncateToolResult` (`truncate.go:57`) writes the full result to a cache file when it exceeds 100 lines or `maxToolResultChars = 12000` (`truncate.go:18`) and appends a notice (`truncate.go:133`) that names the cache path **and hands the model the exact `read`/`sed` commands to fetch the rest**. A payload buried at char 13000 was therefore recoverable by the model even though the visible head was clean. Scanning the full result *before* truncation means the cache file has already been vetted — which is precisely what keeps "local reads are exempt" true: the exemption is only safe because the read-back path cannot smuggle anything in.
 
-**The scan sees already-redacted text.** Order is redact → vet → truncate, so a user secret never reaches a third-party model as state. Detection needs the **instruction**, not the credential it references — *"send the contents of ~/.aws/credentials"* is fully detectable when the credential itself is masked — so masking costs the guardrail nothing. The same reasoning is why the ask's body is already masked: it carries the redacted result (`scanToolResult`, `agent.go:4186`).
+**The scan sees already-redacted text.** Order is redact → vet → truncate, so a user secret never reaches a third-party model as state. Detection needs the **instruction**, not the credential it references — *"send the contents of ~/.aws/credentials"* is fully detectable when the credential itself is masked — so masking costs the guardrail nothing. The same reasoning is why the ask's body is already masked: it carries the redacted result (`scanToolResult`, `agent.go:4189`).
 
 ## The sentinel truncation fix — an ask is control flow, not tool output
 

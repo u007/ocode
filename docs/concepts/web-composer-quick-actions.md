@@ -1,14 +1,14 @@
 ---
 type: Concept
 title: Web Composer Quick-Actions Strip
-description: 'Configurable quick-action chips below the web/desktop composer: three click modes (send dispatches, fill replaces the draft, append inserts at the caret); LLM suggestions insert at the caret and never auto-send.'
+description: 'Configurable quick-action chips below the web/desktop composer (send, fill or append; suggestions insert at the caret, never auto-send) and on the terminal key bar, typed without Enter.'
 tags: []
-timestamp: 2026-11-17T05:29:09Z
+timestamp: 2026-12-03T11:22:48Z
 ---
 # Web Composer Quick-Actions Strip
 
 **Type:** Concept  
-**Description:** Configurable quick-action chips below the web/desktop composer with three click modes (`send` dispatches, `fill` replaces the draft, `append` inserts at the caret); LLM suggestions insert at the caret and never auto-send.  
+**Description:** Configurable quick-action chips below the web/desktop composer (`send`, `fill` or `append`; suggestions insert at the caret, never auto-send) and on the terminal key bar, typed without Enter.  
 
 ---
 
@@ -60,8 +60,17 @@ The `<ocode:suggestions>` row above the strip has **no mode field**: its fixed b
 
 The gate applies **only** to the pill strip. The slash commands themselves — `/compact`, `/recap`, and typing `continue` — remain fully available on an empty session via the composer and its slash autocomplete. The pills were simply mid-conversation nudges with nothing to act on in an empty session, where they were noise; the commands had a legitimate use there from the start.
 
+## The same chips on the terminal key bar
+
+The terminal panel's key bar (`web/src/components/Terminal/TerminalKeyboardPad.tsx`) renders the same chips, read through the same `useQuickActions()` hook, after its navigation keys and before the voice mic. Wiring and layout are in `web-terminal-ghostty-web.md`, "On-screen keyboard pad".
+
+A tap types the chip's `message` into the shell line through `term.input(text, true)`. It never sends Enter, so the user reviews the text and presses Enter. Chips are disabled until the shell is attached, like the other terminal keys.
+
+The `send`/`fill`/`append` mode does not apply on the terminal. A chip there is always typed, never dispatched as a chat message and never written into the composer draft.
+
 ## Tests
 
+- `web/src/components/Terminal/TerminalKeyboardPad.test.tsx` — a tap on a chip types its message into the shell without Enter.
 - `web/src/components/Chat/QuickActionsBar.test.tsx` — toolbar render; disabled entries ignore clicks.
 - `web/src/components/Chat/ChatInput.quickActions.test.tsx` — routes `/compact` and `/recap`; sends the literal `continue` and preserves the draft; Resume-not-send when interrupted; queues `/compact` while streaming and runs it on the busy→idle edge; Compact disabled while compacting; strip renders below the send row (DOM order); **hides the whole strip on a new or empty session**; **reveals the strip once the session has conversation content**; **`append` mode inserts at the caret without replacing the draft**.
 - `web/src/components/Chat/ChatInput.suggestedResponses.test.tsx` — clicking a suggestion inserts at the caret and never sends.

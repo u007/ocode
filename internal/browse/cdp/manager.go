@@ -156,13 +156,16 @@ type ManagerOptions struct {
 	// Empty launches with an ephemeral temp profile (removed on exit).
 	ProfileDir string
 	// NoSandbox passes --no-sandbox to Chrome (browser.no_sandbox config).
-	NoSandbox  bool
-	Supervisor *tool.ProcessSupervisor
-	Dialer     *net.Dialer
-	EmitNav    func(NavEvent)
-	EmitTitle  func(TitleEvent)
-	EmitNewTab func(NewTabEvent)
-	Log        *log.Logger
+	NoSandbox bool
+	// RemoteDebugging adds --remote-debugging-port=0 so Chrome exposes a
+	// loopback-only DevTools port next to the pipe (browser.remote_debugging).
+	RemoteDebugging bool
+	Supervisor      *tool.ProcessSupervisor
+	Dialer          *net.Dialer
+	EmitNav         func(NavEvent)
+	EmitTitle       func(TitleEvent)
+	EmitNewTab      func(NewTabEvent)
+	Log             *log.Logger
 }
 
 // DefaultScreencastQuality is the CDP screencast JPEG quality used when
@@ -195,6 +198,9 @@ type Manager struct {
 	exited  <-chan int
 	cleanup func()
 	proxy   *EgressProxy
+	// debugPort is the DevTools port of the live Chrome (0 when
+	// RemoteDebugging is off or no Chrome is running). Guarded by mu.
+	debugPort int
 
 	// attachMode is set by NewAttachManager. The browser belongs to someone
 	// else: no proxyServer, no proxy auth handler, one shared browser context,
@@ -344,6 +350,7 @@ func (m *Manager) ensureChrome(ctx context.Context) error {
 	if m.proxy == nil && !m.attachMode {
 		p, perr := NewEgressProxy(m.opts.Dialer)
 		if perr != nil {
+			m.debugPort = 0
 			m.mu.Unlock()
 			// cleanup chrome
 			_ = conn.Close()
@@ -369,12 +376,27 @@ func (m *Manager) defaultLaunch(ctx context.Context) (*Conn, <-chan int, func(),
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return launchChromeWithOptions(ctx, path, m.opts.Supervisor, m.opts.Log, htrLaunchConfig{
+	conn, exited, cleanup, port, err := launchChromeWithOptions(ctx, path, m.opts.Supervisor, m.opts.Log, htrLaunchConfig{
 		ExtensionDir:   resolveExtensionDir(m.opts.HTRExtensionDir),
 		SocketPath:     m.opts.HTRSocketPath,
 		NativeHostName: m.opts.HTRNativeHostName,
 		SharedMode:     m.opts.HTRSharedMode,
-	}, m.opts.ProfileDir, m.opts.NoSandbox)
+	}, m.opts.ProfileDir, m.opts.NoSandbox, m.opts.RemoteDebugging)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	m.mu.Lock()
+	m.debugPort = port
+	m.mu.Unlock()
+	return conn, exited, cleanup, nil
+}
+
+// DebugPort returns the loopback DevTools port of the running Chrome, or 0
+// when remote debugging is off or Chrome is not running.
+func (m *Manager) DebugPort() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.debugPort
 }
 
 func (m *Manager) watchExited(conn *Conn, exited <-chan int) {
@@ -411,6 +433,7 @@ func (m *Manager) handleChromeExit(conn *Conn) {
 	}
 	m.conn = nil
 	m.exited = nil
+	m.debugPort = 0
 	// sharedBC is kept: the next connection checks whether the browser still
 	// has it. Only its owner is cleared.
 	m.sharedBCOwner = nil

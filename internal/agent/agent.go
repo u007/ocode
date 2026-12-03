@@ -553,6 +553,9 @@ type Agent struct {
 	// so the content guardrail never judges a result the host wrote in place
 	// of one (a policy denial, a permission ask). See guardExecutedToolResult.
 	guardExecuted sync.Map
+	// peerBrowserMu serialises peer browser actions on this agent (see
+	// PeerBrowserAction); a second one is refused, never queued.
+	peerBrowserMu sync.Mutex
 	// disco holds discovery (skill/MCP retrieval) state when /discovery is on.
 	// nil means discovery is off → no gating, today's behavior.
 	disco *discoveryState

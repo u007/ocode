@@ -28,6 +28,9 @@ const (
 	OpPause  = "pause"
 	OpResume = "resume"
 	OpWait   = "wait"
+	// OpBrowser runs one allowlisted browser action on a tab of the session's
+	// project strip, through the target's own permission path. See browser_action.go.
+	OpBrowser = "browser"
 )
 
 // Host kinds reported in SessionInfo.Kind.
@@ -50,6 +53,11 @@ type Request struct {
 	From       string `json:"from,omitempty"`
 	Content    string `json:"content,omitempty"`
 	TimeoutSec int    `json:"timeout_sec,omitempty"`
+	// Tab, Action and Args carry an OpBrowser call: the strip tab id, the
+	// peer-facing action name and its key=value arguments.
+	Tab    string            `json:"tab,omitempty"`
+	Action string            `json:"action,omitempty"`
+	Args   map[string]string `json:"args,omitempty"`
 }
 
 // Response is the single reply to a Request. Error is set on failure.
@@ -58,6 +66,8 @@ type Response struct {
 	Sessions []SessionInfo `json:"sessions,omitempty"`
 	Session  *SessionInfo  `json:"session,omitempty"`
 	Answer   string        `json:"answer,omitempty"`
+	// Result is the text a browser action returned (OpBrowser only).
+	Result string `json:"result,omitempty"`
 }
 
 // SessionInfo describes one live session. List fills the identity and state
@@ -84,6 +94,26 @@ type SessionInfo struct {
 	Goal         any      `json:"goal,omitempty"`
 	LastMessage  string   `json:"last_message,omitempty"`
 	TouchedFiles []string `json:"touched_files,omitempty"`
+
+	// Browser is the embedded-browser tab strip of the session's project (Info
+	// only, read-only). BrowserNote says why Browser could not be read, or that
+	// the strip has no tabs, so an empty Browser is never ambiguous.
+	Browser     []BrowserTab `json:"browser,omitempty"`
+	BrowserNote string       `json:"browser_note,omitempty"`
+	// CanApprove reports that the session has a blocking permission asker, so a
+	// browser action's own permission prompt can reach a human. Info only; absent
+	// means false, which refuses a browser call.
+	CanApprove bool `json:"can_approve,omitempty"`
+}
+
+// BrowserTab is one tab of a project's embedded browser: its id, strip title,
+// current URL and whether it is the active tab. It carries no page content,
+// cookies or form values.
+type BrowserTab struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	URL    string `json:"url"`
+	Active bool   `json:"active"`
 }
 
 var fromPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)

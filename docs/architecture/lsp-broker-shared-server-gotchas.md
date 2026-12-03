@@ -15,7 +15,7 @@ tags:
   - split-brain
   - spec-violation
   - review-finding
-timestamp: 2026-08-20T03:21:23Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Shared LSP Broker Server-State and Routing Gotchas
 
@@ -117,7 +117,7 @@ When a second client sends `didOpen` for a URI already held by another client, `
 
 ### Daemon inherits terminal file descriptors
 
-`spawnDaemonProcess` (`manager.go:396-398`) sets `cmd.Stdin = nil`, `cmd.Stdout = nil`, `cmd.Stderr = nil`. In Go's `exec` package, nil values cause the child to inherit the parent's file descriptors. The daemon runs `log.Printf` (e.g. in `broadcastDiagnostics`, line 144), which writes to stderr by default.
+`spawnDaemonProcess` (`manager.go:418-420`) sets `cmd.Stdin = nil`, `cmd.Stdout = nil`, `cmd.Stderr = nil`. In Go's `exec` package, nil values cause the child to inherit the parent's file descriptors. The daemon runs `log.Printf` (e.g. in `broadcastDiagnostics`, line 144), which writes to stderr by default.
 
 **Impact:** The daemon's log output paints directly over the TUI's alt-screen, causing the "hairwire" rendering corruption described in CLAUDE.md's TUI Output Safety section. This is a recurring bug class: any process spawned while the TUI is live that inherits stderr will corrupt the terminal.
 
@@ -125,7 +125,7 @@ When a second client sends `didOpen` for a URI already held by another client, `
 
 ### A `root` under the OS temp dir can never be shared — it must not spawn a daemon
 
-`discoverOrSpawnDaemon` (`manager.go:340`) keys the daemon's broker identity on `(root, cmd, args, langID)` via `broker.NewIdentity`. Any caller that constructs a `Manager` against a fresh `t.TempDir()` (or any other one-shot temp directory) generates a `root` that is guaranteed unique to that single process run — no future daemon lookup can ever match that identity again, since nothing will ever reconstruct that exact path.
+`discoverOrSpawnDaemon` (`manager.go:346`) keys the daemon's broker identity on `(root, cmd, args, langID)` via `broker.NewIdentity`. Any caller that constructs a `Manager` against a fresh `t.TempDir()` (or any other one-shot temp directory) generates a `root` that is guaranteed unique to that single process run — no future daemon lookup can ever match that identity again, since nothing will ever reconstruct that exact path.
 
 **Impact (observed 2026-08-20):** Before `NewManager` defaulted to `sharedBroker=false`, every call to `ClientForExt` — including from `internal/tool/ast_test.go`'s `TestAstTool_ReferencesByName`, which builds its `Manager` over `t.TempDir()` — went through `discoverOrSpawnDaemon` unconditionally. Each test run spawned a brand-new detached `lsp-daemon` process (by design, detached so it outlives the spawning process) that could never be reused by any other run. Repeated test invocations outpaced the daemon's 5-minute idle self-exit (`DefaultDaemonIdleTimeout`, `cmd_daemon.go:18`) and left over 1,000 orphaned `lsp-daemon`/`gopls`/`go list` processes running on the machine. The idle-timeout and connection-refcounting logic in `daemon.go`/`broker/rpc.go` were not at fault — they worked correctly; the daemons were simply structurally unshareable from the moment they were spawned.
 

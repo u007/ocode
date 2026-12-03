@@ -8,7 +8,7 @@ tags:
   - mcp-apps
   - plugins
   - web
-timestamp: 2026-11-30T16:22:17Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # MCP Apps widgets and plugin MCP servers
 
@@ -47,11 +47,11 @@ A tool whose visibility lacks `"model"` is not registered for the model at all
    a tool with a UI resource, `recordCallOutcome` stores the raw result under that
    call ID (`internal/mcp/client.go:1301`).
 3. **Attach to the tool message.** `handleToolCallWithContext` calls
-   `keepMCPAppRef` (`internal/agent/agent.go:4269`). `keepMCPAppRef` keeps a
+   `keepMCPAppRef` (`internal/agent/agent.go:4272`). `keepMCPAppRef` keeps a
    `MCPAppRef` only when the call ran (`internal/agent/mcp_app.go:17`).
    `takeMCPAppRef` then puts it on the tool message as `Message.MCPApp`, and gives
    none when the result is a pending ask (`internal/agent/mcp_app.go:54`). The
-   tool message takes the ref at `internal/agent/agent.go:2332`.
+   tool message takes the ref at `internal/agent/agent.go:2335`.
 4. **Stream.** The live path broadcasts a `tool_result` event carrying the ref
    (`internal/server/handler.go:1271`). Stream replay sends the same
    `ToolResultEvent` (`internal/server/handler_sse.go:289`; the type is at
@@ -112,9 +112,9 @@ An MCP tool result that contains an image block keeps its first decodable image
 under the call ID: `summarizeToolResult` decodes it (`internal/mcp/client.go:1270`) and
 `recordCallOutcome` stores it (`internal/mcp/client.go:1301`).
 `handleToolCallWithImages` consumes the per-call image on every path, so nothing
-is retained (`internal/agent/agent.go:4135`). It attaches the image to the tool
+is retained (`internal/agent/agent.go:4138`). It attaches the image to the tool
 message only when the current model supports vision
-(`internal/agent/agent.go:4142`). Otherwise the text result alone is returned.
+(`internal/agent/agent.go:4145`). Otherwise the text result alone is returned.
 
 Which provider builders carry the image, verified in `internal/agent/client.go`:
 

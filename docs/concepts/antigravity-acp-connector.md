@@ -10,7 +10,7 @@ tags:
   - provider
   - claude-code
   - subprocess
-timestamp: 2026-11-29T06:35:36Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Antigravity ACP connector (Gemini CLI as a main model)
 
@@ -56,11 +56,11 @@ do not run inside those turns. This is not the ocode-as-ACP-server work for Zed
   - `Agent.RekeySession` (`agent.go:155`, hook at `:171`), the `/reset-id` path.
   - `Agent.RekeyOpenCodeSession` (`agent.go:185`, hook at `:197`).
   - `Agent.SetOpenCodeSessionID` (`agent.go:292`, hook at `:305`).
-  - Client replacement in `applySpecModel` (`agent.go:6842` calls
+  - Client replacement in `applySpecModel` (`agent.go:6931` calls
     `closeAntigravityOnSwap`, defined at `antigravity_client.go:376`). A swap
     keeps the process only when the new client is the same antigravity model and
     conversation.
-  - `Agent.Shutdown` (`agent.go:7101`, call at `:7111`). Its comment covers
+  - `Agent.Shutdown` (`agent.go:7118`, call at `:7111`). Its comment covers
     `/new`, `/clear`, idle eviction and the reset-id release.
   - `closeAntigravityOnRekey` (`antigravity_client.go:367`) kills only when the
     conversation key actually moved.

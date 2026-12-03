@@ -10,7 +10,7 @@ tags:
   - chrome
   - titles
   - sse
-timestamp: 2026-11-22T01:45:00+08:00
+timestamp: 2026-12-03T12:19:16Z
 status: active
 ---
 
@@ -126,11 +126,11 @@ Delivery chain:
 1. `Target.probeTitle` (`internal/browse/cdp/target.go`, called by `handleLoadEvent` and by
    `watchTitle`) → `Target.emitTitleIfChanged` (same file) → `Manager.emitTitle`
    (`internal/browse/cdp/manager.go`) → `ManagerOptions.EmitTitle`.
-2. Wired in `internal/browse/server.go:328` → `Server.emitTitle`
-   (`internal/browse/server.go:583`). This also records the last non-empty
+2. Wired in `internal/browse/server.go:330` → `Server.emitTitle`
+   (`internal/browse/server.go:586`). This also records the last non-empty
    title and last non-empty URL per stateKey (`procTitle`/`procURL`), which label
    `BrowserProcesses` rows — a clear does not delete that label.
-3. `SetTitlePublisher` (`internal/browse/server.go:573`, wired in the server's browse setup in
+3. `SetTitlePublisher` (`internal/browse/server.go:587`, wired in the server's browse setup in
    `internal/server/server.go`) → `publishBrowseTitle` (`internal/server/server.go`) →
    `bus.Publish("browse_title", "", "", ev)`.
 4. `browse_title` is a **global/project-scoped** event: it must never be added to

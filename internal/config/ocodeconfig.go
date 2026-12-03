@@ -794,6 +794,10 @@ type BrowserConfig struct {
 	// not live. Default true.
 	HTRRemoteAutoStart bool `json:"htr_remote_autostart"`
 	NoSandbox          bool `json:"no_sandbox"`
+	// RemoteDebugging exposes a Chrome DevTools remote-debugging port on
+	// 127.0.0.1 (ephemeral, read back from DevToolsActivePort) in addition to
+	// the --remote-debugging-pipe ocode drives. Loopback-only, on by default.
+	RemoteDebugging bool `json:"remote_debugging"`
 }
 
 // DefaultBrowserConfig returns the canonical embedded-browser defaults. Callers
@@ -1779,7 +1783,7 @@ func defaultOcodeConfig() OcodeConfig {
 		Advisor:                   defaultAdvisorConfig(),
 		Git:                       defaultGitConfig(),
 		Permissions:               defaultPermissionConfig(),
-		Browser:                   BrowserConfig{IdleTimeoutMinutes: 10, ScreencastQuality: DefaultScreencastQuality, HTREnabled: true, HTRRemoteAutoStart: true, HTRPort: 3846, HTRNativeHostName: "com.ocode.htrcontrol", HTRShared: true, NoSandbox: true},
+		Browser:                   BrowserConfig{IdleTimeoutMinutes: 10, ScreencastQuality: DefaultScreencastQuality, HTREnabled: true, HTRRemoteAutoStart: true, HTRPort: 3846, HTRNativeHostName: "com.ocode.htrcontrol", HTRShared: true, NoSandbox: true, RemoteDebugging: true},
 		TTS:                       TTSConfig{Engine: "browser-native", Mode: "manual"},
 		ChatVerbosity:             defaultChatVerbosityConfig(),
 		QuickActions:              SeedQuickActions(),

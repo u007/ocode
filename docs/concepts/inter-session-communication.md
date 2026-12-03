@@ -1,14 +1,14 @@
 ---
 type: Concept
 title: Inter-session communication — shared tools and HTTP surface for agents to inspect and drive other sessions
-description: 'How a normal (non-Pulse) ocode session inspects and acts on other sessions: the sessionCommTools() subset of the Pulse tool set, the allow/ask permission split, session_send queue semantics, GET /api/sessions/{id}/comm-status, POST /api/sessions/{id}/queue, and the caller-context, remote-host and cross-process limits. Terminal, memory and activation tools stay Pulse-only.'
+description: 'How a normal (non-Pulse) ocode session inspects and acts on other sessions: the sessionCommTools() subset of the Pulse tool set, the allow/ask permission split, session_send queue semantics, GET /api/sessions/{id}/comm-status, POST /api/sessions/{id}/queue, the caller-context, remote-host and cross-process limits, and the peer control socket (ocode session info reports the project browser tabs; ocode session browser runs one allowlisted browser action). Terminal, memory and activation tools stay Pulse-only.'
 tags:
   - sessions
   - tools
   - server
   - api
   - permissions
-timestamp: 2026-11-28T06:31:59Z
+timestamp: 2026-12-03T12:44:00Z
 ---
 # Inter-session communication — shared tools and HTTP surface for agents to inspect and drive other sessions
 
@@ -117,6 +117,28 @@ without loading the whole transcript.
   until it persists, the same limitation as the Pulse assistant.
 - **`session_read` prefers live state.** It takes `as.mu.TryLock()` and falls back to
   disk rather than blocking behind a running turn.
+
+## Peer control socket: `ocode session`
+
+Other local agent processes (for example Claude Code through the ocode-peers plugin) use a
+separate control socket, not the HTTP surface above. It is one Unix socket per ocode
+process, owned by the same user. It has no HTTP route.
+
+- **`info` reports browser tabs.** The session info carries `browser` (tab `id`, `title`,
+  `url`, `active`) and, when the strip cannot be read or has no tabs, a `browser_note`
+  (`no_tabs` or `browser_unavailable`). The `ls` listing does not fill these fields. Tabs come from the shared browser-tab
+  strip keyed by project root, so every session in one project reports the same strip. A
+  remote project's strip lives on its host, and the note says so.
+- **`ocode session browser --as <name> --yes [--timeout <s>] <session_id> <tab_id> <action> [key=value ...]`**
+  runs one allowlisted browser action in the target session's browser. The allowlist, the
+  argument rules, the gates, the 32 KB result cap and the permission path are in
+  [browser-agent-tools.md](browser-agent-tools.md) (section "Peer sessions").
+- **Peers never answer asks.** A browser action goes through the target's normal permission
+  path, auto-permission judge included, and the judge may approve it. This is a user decision
+  ("just allow for now"), not an invariant. When the judge does not allow it, the target's
+  human is asked. An unanswered ask returns `needs_approval`, and the peer answers nothing.
+- **The peer `ask` allowlist is unchanged.** `PeerAskToolNames` (`read`, `glob`, `grep`,
+  `rgrep`, `list`) does not include `browser`; the browser op is a separate path.
 
 ## Relation to the Pulse assistant
 

@@ -10,7 +10,7 @@
 - `func (b *EventBus) Publish(event, project, sessionID string, data any)` (`event_bus.go:129`) fans every envelope out to **all** subscribers non-blockingly; there is no server-side project filtering inside `Publish`, so a global event with an empty `project` reaches every open SSE client.
 - `Envelope` fields: `Event, Project, SessionID string; Seq uint64; Data any` (`event_bus.go`).
 - `func (b *EventBus) Subscribe(projects []string) chan Envelope` (`event_bus.go:79`) and `func (b *EventBus) Unsubscribe(ch chan Envelope)` (`event_bus.go:98`) — the test uses these directly.
-- The SSE endpoint is `GET /api/events` → `handleEvents` (`server.go:133`), already streaming every bus envelope to the SPA.
+- The SSE endpoint is `GET /api/events` → `handleEvents` (`server.go:2175`), already streaming every bus envelope to the SPA.
 - `sessionScopedEvents` (`event_bus.go`) gates events that MUST carry a session id and logs a loud error otherwise. `browse_nav` is **project/global-scoped** — it must **NOT** be added to that map. The `stateKey` travels inside the payload, not as the bus `sessionID`.
 
 ## Interfaces

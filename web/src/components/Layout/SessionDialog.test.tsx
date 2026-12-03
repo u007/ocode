@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SessionDialog, { SESSION_DIALOG_PAGE_SIZE } from "./SessionDialog";
+import { tabFocusActions, tabFocusStore } from "../../lib/tabFocus";
 
 const mocks = vi.hoisted(() => ({
   closeSessionBackend: vi.fn(),
@@ -252,5 +253,13 @@ describe("SessionDialog remote open", () => {
     fireEvent.click(screen.getByText("Alpha session"));
 
     expect(mocks.openSessionTab).toHaveBeenCalledWith("session-1", "Alpha session", "/srv", "dev@box");
+  });
+
+  it("queues a chat reveal so the opened tab takes focus from Files, terminal or browser", () => {
+    tabFocusActions.clear();
+    render(<SessionDialog />);
+    fireEvent.click(screen.getByText("Alpha session"));
+
+    expect(tabFocusStore.state.pending).toEqual({ kind: "chat", projectPath: "/srv", host: "dev@box" });
   });
 });

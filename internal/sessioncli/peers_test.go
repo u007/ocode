@@ -37,6 +37,9 @@ func (h *cliFakeHost) Queue(id, from, text string) error {
 func (h *cliFakeHost) Stop(id, from string) error   { return nil }
 func (h *cliFakeHost) Pause(id, from string) error  { return nil }
 func (h *cliFakeHost) Resume(id, from string) error { return nil }
+func (h *cliFakeHost) Browser(_ context.Context, id string, call peerctl.BrowserCall) (string, error) {
+	return call.Action + " " + call.Tab + " from " + call.Peer, nil
+}
 
 // repoWithWorktree lays out a main checkout and one linked worktree without
 // spawning git.

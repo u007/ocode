@@ -48,6 +48,7 @@ import { createTerminalInputGuard, isTerminalGeneratedReply } from "./terminalIn
 import { ctrlByteFor, softKeyboardBackspace, softKeyboardNavigationSequence } from "./terminalSoftKeyboard";
 import TerminalFindBar from "./TerminalFindBar";
 import { TerminalKeyboardPad } from "./TerminalKeyboardPad";
+import { useQuickActions } from "../../lib/quickActions";
 import { restoreTerminalHistory, TerminalHistoryError } from "./terminalHistory";
 import { noteRemoteHostReachable, remoteHostRetryInMs } from "@/lib/remoteHostGate";
 import { apiPath, apiWsPath, remoteApiBase, authHeaders, authToken, isRemoteSession } from "@/api/client";
@@ -580,6 +581,7 @@ export default function TerminalPanel({
   // state because the socket's onData closure reads it outside React.
   const [ctrlArmed, setCtrlArmedState] = useState(false);
   const ctrlArmedRef = useRef(false);
+  const quickActionsState = useQuickActions();
   const setCtrlArmed = useCallback((next: boolean) => {
     ctrlArmedRef.current = next;
     setCtrlArmedState(next);
@@ -2654,6 +2656,7 @@ export default function TerminalPanel({
         inputGuard={inputGuard}
         ctrlArmed={ctrlArmed}
         onToggleCtrl={() => setCtrlArmed(!ctrlArmedRef.current)}
+        quickActions={quickActionsState.chips}
       >
         {voice.state !== "idle" && (
           <span

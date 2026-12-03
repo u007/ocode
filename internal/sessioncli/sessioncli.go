@@ -32,6 +32,7 @@ live sessions on this machine (TUI, serve, desktop), over local sockets:
   ocode session stop   --as <name> --yes <session_id>
   ocode session pause  --as <name> --yes <session_id>
   ocode session resume --as <name> --yes <session_id>
+  ocode session browser --as <name> --yes [--timeout <s>] <session_id> <tab_id> <action> [key=value ...]
 
   ls lists the current project's sessions; a checkout and its linked worktrees
   are one project. <session_id> takes a unique prefix. ask is read-only and
@@ -62,6 +63,8 @@ func Run(args []string) error {
 		return postCmd("queue", args[1:], true)
 	case "ls", "info", "wait", "ask", "tell", "stop", "pause", "resume":
 		return peerCmd(args[0], args[1:], os.Stdout)
+	case "browser":
+		return browserCmd(args[1:], os.Stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q\n%s", args[0], usageText)
 	}

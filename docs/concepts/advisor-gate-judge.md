@@ -10,7 +10,7 @@ tags:
   - agent-loop
   - checkpoints
   - commit
-timestamp: 2026-11-17T06:36:58Z
+timestamp: 2026-12-03T12:19:16Z
 status: active
 ---
 # Advisor gate judge (`advisor_gate`)
@@ -39,10 +39,10 @@ Advisor reviews are no longer fired by a fixed rule alone. The `advisor_gate` de
 
 There are three loop-enforced advisor moments, not one. The `"plan"` trigger is a **design review of the first write batch** and is NOT gated by `advisor_gate`; `"done"` (completion) and the before-commit hold ARE gated by it. Normalization keeps both names as valid, independent triggers:
 
-- `config.NormalizeAdvisorCheckpoints` (`internal/config/ocodeconfig.go:889`) canonicalizes `"plan"` as a valid design-trigger name (case-insensitive, lowercased), keeps `"done"`, drops blank and duplicate entries, leaves `nil` as `nil`, and leaves an explicit empty list empty. It no longer rewrites `"plan"` to `"done"`.
+- `config.NormalizeAdvisorCheckpoints` (`internal/config/ocodeconfig.go:893`) canonicalizes `"plan"` as a valid design-trigger name (case-insensitive, lowercased), keeps `"done"`, drops blank and duplicate entries, leaves `nil` as `nil`, and leaves an explicit empty list empty. It no longer rewrites `"plan"` to `"done"`.
 - It is called from `agent.AdvisorConfigFromConfig` (`internal/agent/advisor_config.go:37`), `Agent.SetAdvisorConfig` (`internal/agent/advisor_config.go:57`) and `advisorCheckpointsFromMeta` (`internal/server/advisor_session.go:214`), so the process-wide default, an in-session config change and a stored session pin all keep the two names. The session reader reads back both `"plan"` and `"done"`.
-- The `AdvisorConfig.Checkpoints` field comment (`internal/config/ocodeconfig.go:862`) now documents `"plan"` (first-write review, ungated) alongside `"done"` (judge-gated completion and commit review); an empty list still disables every checkpoint.
-- The default checkpoint list remains `["done"]` (`internal/config/ocodeconfig.go:1847`) and the web AdvisorForm still offers only `"done"`, so enabling the design review needs `"plan"` in the list explicitly (the user config already has `["plan","done"]`). Regression: `TestAdvisorCheckpoint_PlanValueIsValid` (`internal/agent/advisor_checkpoint_test.go:689`); the restored behavior is pinned by `TestAdvisorPlanCheckpoint_*` (`internal/agent/advisor_checkpoint_test.go:140`).
+- The `AdvisorConfig.Checkpoints` field comment (`internal/config/ocodeconfig.go:866`) now documents `"plan"` (first-write review, ungated) alongside `"done"` (judge-gated completion and commit review); an empty list still disables every checkpoint.
+- The default checkpoint list remains `["done"]` (`internal/config/ocodeconfig.go:1851`) and the web AdvisorForm still offers only `"done"`, so enabling the design review needs `"plan"` in the list explicitly (the user config already has `["plan","done"]`). Regression: `TestAdvisorCheckpoint_PlanValueIsValid` (`internal/agent/advisor_checkpoint_test.go:689`); the restored behavior is pinned by `TestAdvisorPlanCheckpoint_*` (`internal/agent/advisor_checkpoint_test.go:140`).
 
 ## The restored plan checkpoint (ungated)
 

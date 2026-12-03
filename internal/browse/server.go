@@ -71,6 +71,8 @@ type Options struct {
 	ProfileDir string
 	// NoSandbox passes --no-sandbox to Chrome (browser.no_sandbox config).
 	NoSandbox bool
+	// RemoteDebugging exposes Chrome's loopback-only DevTools port (browser.remote_debugging).
+	RemoteDebugging bool
 	// RemoteMode is true when this server backs a `ocode serve --remote`
 	// workspace: there is no guarantee Chrome is even installed on this host,
 	// and the whole point of a remote workspace is that browsing should
@@ -330,6 +332,7 @@ func (s *Server) initManager(opts Options) {
 		HTRSharedMode:     htrSharedMode,
 		ProfileDir:        opts.ProfileDir,
 		NoSandbox:         opts.NoSandbox,
+		RemoteDebugging:   opts.RemoteDebugging,
 		Supervisor:        opts.Supervisor,
 		Dialer:            NewSafeDialer(false),
 		Log:               s.log,

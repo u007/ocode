@@ -8,7 +8,7 @@ tags:
   - undo
   - file-edit
   - safety
-timestamp: 2026-11-27T16:04:13Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # File-Edit Snapshot & Undo Mechanism
 
@@ -24,7 +24,7 @@ Every modifying tool backs up *before* mutating:
 - Write/edit/multi_edit/multi_file_edit/replace_lines/delete — `internal/tool/file.go` reads `prev` then calls `store.Backup(safe, tcID)` before `os.WriteFile`, and `store.RegisterWrite` after success (see `file.go:997-1040`, `:1145-1155`; RegisterWrite call sites at lines 1040, 1155, 1219, 1305, 1434, 1590).
 - Patch tool — `internal/tool/patch.go:464` calls `snapshot.Backup` before applying.
 - Formatter — `internal/tool/formatter.go:149` backs up before formatting.
-- Config write-back — `internal/config/ocodeconfig.go:3470`.
+- Config write-back — `internal/config/ocodeconfig.go:3474`.
 
 ## Undo
 - `internal/tool/undo.go` exposes **`undo_file_change`** (name `undo_file_change`). Pass the original `tool_call_id` of a write/edit/multi_edit/multi_file_edit/replace_lines/delete; it restores all affected files to their pre-edit state via `Store.UndoByToolCallID`.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,7 +89,7 @@ func FindChrome(configured string) (string, error) {
 }
 
 func chromeArgs(tmpDir string) []string {
-	return chromeArgsFor(tmpDir, "", true)
+	return chromeArgsFor(tmpDir, "", true, true)
 }
 
 // chromeArgsFor builds the Chrome argument list. When extDir points at an
@@ -103,13 +104,21 @@ func chromeArgs(tmpDir string) []string {
 // (a warning is logged at launch).
 // noSandbox adds --no-sandbox (browser.no_sandbox in ocode config, default
 // true for remote/WSL/container compatibility).
-func chromeArgsFor(tmpDir, extDir string, noSandbox bool) []string {
+// remoteDebugging adds --remote-debugging-port=0 next to the pipe
+// (browser.remote_debugging, default on). Port 0 is an ephemeral port on
+// Chrome's loopback default bind; the bound port is read back from the
+// DevToolsActivePort file (see waitDevToolsActivePort). The pipe stays the
+// transport ocode drives.
+func chromeArgsFor(tmpDir, extDir string, noSandbox, remoteDebugging bool) []string {
 	args := []string{
 		"--headless=new",
 		"--remote-debugging-pipe",
 		"--user-data-dir=" + tmpDir,
 		"--no-first-run",
 		"--no-default-browser-check",
+	}
+	if remoteDebugging {
+		args = append(args, "--remote-debugging-port=0")
 	}
 	if hasExtensionDir(extDir) {
 		args = append(args, "--load-extension="+extDir)
@@ -181,7 +190,11 @@ func launchChrome(ctx context.Context, chromePath string, sup *tool.ProcessSuper
 	if len(extDir) > 0 {
 		ext = extDir[0]
 	}
-	return launchChromeWithOptions(ctx, chromePath, sup, lg, htrLaunchConfig{ExtensionDir: ext}, "", true)
+	// The DevTools port is off here: this entry point is also driven by fake
+	// Chrome binaries in tests that speak only the pipe. The Manager's
+	// defaultLaunch passes browser.remote_debugging from config.
+	conn, exited, cleanup, _, err := launchChromeWithOptions(ctx, chromePath, sup, lg, htrLaunchConfig{ExtensionDir: ext}, "", true, false)
+	return conn, exited, cleanup, err
 }
 
 // htrSharedModeShared is the only SharedMode value that suppresses the launch
@@ -240,25 +253,34 @@ func filterSharedLaunchEnv(env []string, mode string) []string {
 }
 
 // profileDir is the persistent --user-data-dir ("" = ephemeral temp profile);
-// see prepareProfileDir for lock handling.
-func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.ProcessSupervisor, lg *log.Logger, htrCfg htrLaunchConfig, profileDir string, noSandbox bool) (*Conn, <-chan int, func(), error) {
+// see prepareProfileDir for lock handling. remoteDebugging adds the loopback
+// DevTools port; the returned int is that port (0 when off).
+func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.ProcessSupervisor, lg *log.Logger, htrCfg htrLaunchConfig, profileDir string, noSandbox, remoteDebugging bool) (*Conn, <-chan int, func(), int, error) {
 	ext, socketPath, nativeHostName := htrCfg.ExtensionDir, htrCfg.SocketPath, htrCfg.NativeHostName
 	tmpDir, cleanupDir, err := prepareProfileDir(profileDir, lg)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("launch failed: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
+	}
+	if remoteDebugging {
+		// A persistent profile keeps the previous Chrome's DevToolsActivePort;
+		// remove it so the wait below can only ever read this launch's port.
+		if err := os.Remove(filepath.Join(tmpDir, devToolsActivePortFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupDir()
+			return nil, nil, nil, 0, fmt.Errorf("launch failed: remove stale %s: %w", devToolsActivePortFile, err)
+		}
 	}
 
 	r3Read, r3Write, err := os.Pipe()
 	if err != nil {
 		cleanupDir()
-		return nil, nil, nil, fmt.Errorf("launch failed: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
 	}
 	r4Read, r4Write, err := os.Pipe()
 	if err != nil {
 		_ = r3Read.Close()
 		_ = r3Write.Close()
 		cleanupDir()
-		return nil, nil, nil, fmt.Errorf("launch failed: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
 	}
 	// Child reads from r3Read (fd 3), writes to r4Write (fd 4).
 	// Parent keeps r3Write (write end) and r4Read (read end).
@@ -279,7 +301,7 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 			lg.Printf("browse: branded Google Chrome may ignore --load-extension (removed 2025); prefer Chromium/Canary/Edge for extension preload: %s", ext)
 		}
 	}
-	cmd := exec.Command(chromePath, chromeArgsFor(tmpDir, ext, noSandbox)...)
+	cmd := exec.Command(chromePath, chromeArgsFor(tmpDir, ext, noSandbox, remoteDebugging)...)
 	if socketPath != "" {
 		env := append(os.Environ(), "HTR_SOCKET_PATH="+socketPath)
 		if nativeHostName != "" {
@@ -307,7 +329,7 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 		_ = r4Read.Close()
 		_ = r4Write.Close()
 		cleanupDir()
-		return nil, nil, nil, fmt.Errorf("launch failed: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
 	}
 	// Parent no longer needs the child ends.
 	_ = r3Read.Close()
@@ -370,7 +392,31 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 	if err := conn.Call(hctx, "", "Browser.getVersion", nil, &ver); err != nil {
 		cleanup()
 		// Drain exited if needed
-		return nil, nil, nil, fmt.Errorf("launch failed: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
+	}
+
+	debugPort := 0
+	if remoteDebugging {
+		// The port file is written once Chrome's DevTools server is up. Waiting
+		// after the pipe handshake means a Chrome that answers the pipe but not
+		// the port still fails the launch; cleanup kills it.
+		p, err := waitDevToolsActivePort(ctx, tmpDir)
+		if err != nil {
+			cleanup()
+			return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
+		}
+		if err := hardenDevToolsPortFile(tmpDir); err != nil {
+			cleanup()
+			return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
+		}
+		debugPort = p
+		// The port itself is deliberately not logged: it is an attack surface
+		// locator and only the in-process DebugPort accessor needs it.
+		if lg != nil {
+			lg.Printf("browse: chrome remote-debugging endpoint ready (loopback)")
+		} else {
+			log.Printf("browse: chrome remote-debugging endpoint ready (loopback)")
+		}
 	}
 
 	// Register real Browser.close callback now that we have a live conn.
@@ -380,7 +426,81 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 		_ = conn.Call(bctx, "", "Browser.close", nil, nil)
 	})
 
-	return conn, exited, cleanup, nil
+	return conn, exited, cleanup, debugPort, nil
+}
+
+// devToolsActivePortFile is the file Chrome writes into its --user-data-dir
+// once --remote-debugging-port is listening. Line 1 is the bound port, line 2
+// the browser websocket path.
+const devToolsActivePortFile = "DevToolsActivePort"
+
+const (
+	devToolsPortTimeout  = 10 * time.Second
+	devToolsPortInterval = 100 * time.Millisecond
+)
+
+// readDevToolsActivePort returns the port named on the first line of a
+// DevToolsActivePort file. The line must be newline-terminated, so a file
+// caught mid-write reads as not ready instead of as a truncated port.
+func readDevToolsActivePort(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	line, _, found := strings.Cut(string(data), "\n")
+	if !found {
+		return 0, fmt.Errorf("devtools port file %s: first line not terminated", path)
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, fmt.Errorf("devtools port file %s: invalid port %q", path, line)
+	}
+	return port, nil
+}
+
+// hardenDevToolsPortFile sets the DevToolsActivePort file to 0600 so other local
+// users cannot read the port. It leaves the profile dir alone: an ephemeral dir
+// is already 0700 from MkdirTemp, and a user-supplied profile dir keeps its mode.
+// Chrome's own --remote-allow-origins default is left untouched, so browser pages
+// still cannot attach over WebSocket.
+func hardenDevToolsPortFile(dir string) error {
+	if err := enforceMode(filepath.Join(dir, devToolsActivePortFile), 0o600); err != nil {
+		return fmt.Errorf("%s mode: %w", devToolsActivePortFile, err)
+	}
+	return nil
+}
+
+// enforceMode chmods path to want when its permission bits differ.
+func enforceMode(path string, want os.FileMode) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm() == want {
+		return nil
+	}
+	return os.Chmod(path, want)
+}
+
+// waitDevToolsActivePort polls dir's DevToolsActivePort until Chrome writes a
+// valid port, the deadline passes, or ctx is cancelled.
+func waitDevToolsActivePort(ctx context.Context, dir string) (int, error) {
+	path := filepath.Join(dir, devToolsActivePortFile)
+	deadline := time.Now().Add(devToolsPortTimeout)
+	for {
+		port, err := readDevToolsActivePort(path)
+		if err == nil {
+			return port, nil
+		}
+		if time.Now().After(deadline) {
+			return 0, fmt.Errorf("chrome did not expose a remote-debugging port within %s: %w", devToolsPortTimeout, err)
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(devToolsPortInterval):
+		}
+	}
 }
 
 type logWriter struct {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useChatDispatch } from "../../stores/chatStore";
 import { useProjectState } from "../../stores/projectStore";
 import { isNewSessionTabEmpty } from "../../lib/tabDrafts";
+import { tabFocusActions } from "../../lib/tabFocus";
 import { clearQueue } from "../../lib/tabQueue";
 import { cancelLiveDeltas, closeSessionBackend } from "../../lib/sessionEvents";
 import { prefetchSession } from "../../lib/sessionPrefetch";
@@ -100,8 +101,11 @@ export default function SessionDialog() {
 
   // Open a session tab and switch to it. Message loading is handled centrally
   // by SessionTabSync (it watches activeTabId).
+  // The picker sits outside App's tree, so it queues the chat reveal; App then
+  // switches off Files, terminal or browser and onto the chat.
   const handleSessionClick = useCallback((sessionId: string, title: string) => {
     openSessionTab(sessionId, title, activeProject?.path, activeProject?.host);
+    tabFocusActions.request({ kind: "chat", projectPath: activeProject?.path ?? "", host: activeProject?.host });
     toggleSessionPicker();
     setSearchQuery("");
   }, [openSessionTab, toggleSessionPicker, activeProject?.path, activeProject?.host]);
@@ -124,9 +128,10 @@ export default function SessionDialog() {
   // Create a new session
   const handleNewSession = useCallback(() => {
     openNewSessionTab(isNewSessionTabEmpty(activeTabId));
+    tabFocusActions.request({ kind: "chat", projectPath: activeProject?.path ?? "", host: activeProject?.host });
     toggleSessionPicker();
     setSearchQuery("");
-  }, [activeTabId, openNewSessionTab, toggleSessionPicker]);
+  }, [activeTabId, activeProject?.path, activeProject?.host, openNewSessionTab, toggleSessionPicker]);
 
   // Close a session tab immediately. Middle-click uses this path; the X button
   // goes through the confirmation flow below.

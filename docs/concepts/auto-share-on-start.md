@@ -9,7 +9,7 @@ tags:
   - serve
   - boot
   - config
-timestamp: 2026-11-25T17:20:34Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Auto-share-on-start (tailnet-only boot exposure)
 
@@ -20,14 +20,14 @@ Takes effect on the next launch.
 ## Config key
 
 `auto_share_on_start` — a top-level bool in `ocodeconfig.json`. **DEFAULT OFF**
-(explicit opt-in). Defined at `internal/config/ocodeconfig.go:900`
+(explicit opt-in). Defined at `internal/config/ocodeconfig.go:904`
 (`AutoShareOnStart bool`).
 
 Deliberately **NOT** part of `ProfileDelta`: boot-time network exposure is a
 property of the machine, not of a model/provider profile, so switching profiles
 must never publish or un-publish the instance.
 
-Persisted via `config.SaveAutoShareOnStart` (`internal/config/ocodeconfig.go:4145`),
+Persisted via `config.SaveAutoShareOnStart` (`internal/config/ocodeconfig.go:4149`),
 a targeted load-modify-write that never clobbers concurrent writers' unrelated keys.
 
 ## Serve-only, never funnel
@@ -249,7 +249,7 @@ propose changing the shared loader.
 ## Teardown
 
 `Server.Shutdown` calls `tsShare.cleanup()`
-(`internal/server/server.go:2624` → `internal/server/tailscale_share.go:251`),
+(`internal/server/server.go:2628` → `internal/server/tailscale_share.go:251`),
 which kills the process and removes **only** the `--set-path /desktop` mount —
 never a global reset, which would tear down TUI `/rc` sessions on the same node.
 

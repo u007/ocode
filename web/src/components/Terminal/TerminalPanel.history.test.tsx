@@ -59,6 +59,14 @@ vi.mock("./terminalLinkProvider", () => ({
   registerUrlLinkProvider: vi.fn(() => ({ dispose: vi.fn() })),
 }));
 
+// The key bar reads the composer quick actions on mount, which would consume
+// one of the restore fetches this file queues in order. Quick actions are not
+// under test here, so the hook returns an empty strip.
+vi.mock("@/lib/quickActions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/quickActions")>()),
+  useQuickActions: () => ({ chips: [], loading: false, error: null, revision: "" }),
+}));
+
 vi.mock("@/api/client", () => ({
   // TerminalPanel mounts the voice recorder; its lifecycle reads these.
   api: {

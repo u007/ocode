@@ -653,6 +653,21 @@ Plan and rationale: `PLAN-peer-control/`.
   deliberately not `[ocode:`, so hooks and auto-continue treat it as human input.
 - **Peers never answer asks.** No op resolves a permission or question; `info`
   only reports `pending_ask`.
+- **`browser` is a socket op, never an HTTP route** (`OpBrowser`, `peerctl/browser_action.go`).
+  It runs through the target's `handleToolCallWithContext` (`Agent.PeerBrowserAction`), so the
+  target's own permission prompt reaches its human. A session with no blocking asker
+  (`Agent.CanPeerApprove` false, `info.can_approve`) is refused with `needs_approval`, and the
+  tool never runs.
+- **Peer-origin browser asks go through the target's normal permission path, auto-judge included.**
+  The judge may approve a peer's click (user decision, "just allow for now"). Revisit if that changes.
+- **The browser allowlist is explicit, keyed on peer names** (`browserPeerActions`): list→tabs,
+  read→text, press→key. An action not in that map is refused in `dispatch` before any host is
+  reached. Arg keys are allowlisted too: `tab` comes only from the request, and `frames`,
+  `then_text`, `backend`, `url` and `command` are refused.
+- **A peer browser call appends no transcript row.** It builds no `Message` and never runs
+  `Step`, so there is no tool_call to orphan. Its result is text only, capped at 32 KB.
+- **`PeerAskToolNames` never includes `browser`.** The `ask` op is read-only; `browser` is a
+  separate, asker-gated op.
 - **Pause holds after the current turn.** Server gates: `queueWorkRemains`, the
   `executeTurnJob` pending loop (after the first item), and the auto-continue/goal
   branch of `runTurn`. TUI gates: `queueDrainBlocked`, `autoContinueLive`,

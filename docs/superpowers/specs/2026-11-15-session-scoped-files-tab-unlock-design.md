@@ -10,7 +10,7 @@ tags:
   - remote-ssh
   - web
   - design-spec
-timestamp: 2026-11-15T12:23:20Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 
 # Session-scoped Files-tab unlock (design)
@@ -51,7 +51,7 @@ The user wants to browse and edit any directory from the Files tab, for the curr
 - **Every remote file operation branches to the SSH handlers** (`handler_files.go:39`, `:710`, `:1152`, `:1274`, `:1341`, `:1391`, `:1577`, `:1739`; `remoteFileTree` at `handler_remote_files.go:199`). None of them consults a grant list.
 - **The SPA already sends grants to the remote host's own server** (`web/src/api/client.ts:3757-3787`, via `remoteApiBase(host)`; documented at `docs/concepts/file-editor-grants.md:164`). Because the SSH read path never consults that list, **a remote grant is stored and then unusable today** — a pre-existing defect this design resolves.
 - File reads and saves on a remote project travel over the local server's SSH transport, not through the `/api/remote/{host}/api/{rest}` proxy (`server.go:579`).
-- `/rc` starts the same Handler and binds the TUI session through `RegisterExternalSession` (`server.go:2647`) and `BindNewOrVerify`. Session ids are transport-independent.
+- `/rc` starts the same Handler and binds the TUI session through `RegisterExternalSession` (`server.go:2735`) and `BindNewOrVerify`. Session ids are transport-independent.
 - `SessionManager.Rekey` (`session_manager.go:418`) moves the registry entry only; it has no hook for other session-keyed maps. `handler_reset_id.go` orders a reset as: 409 while a turn is active, `session.FlushForDir(..., 10s)`, `sessions.ReleaseAgent(id)`, then the rekey.
 - Media tokens: `HandleMediaToken` (`handler_files.go:1500`) admits via `resolveEditorFilePath`, then issues a token that `/api/files/raw` re-validates at use time.
 - The agent-scope separation is already pinned by `TestFileGrant_DoesNotWidenAgentScope` (`internal/server/handler_file_grants_test.go`).

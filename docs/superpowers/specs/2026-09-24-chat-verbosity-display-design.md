@@ -10,7 +10,7 @@ tags:
   - settings
   - verbosity
   - superpowers
-timestamp: 2026-10-09T02:52:06Z
+timestamp: 2026-12-03T12:19:16Z
 ---
 # Chat Verbosity Display — Design Spec
 
@@ -327,7 +327,7 @@ Preset defaults (what `preset` resolves to per category; overrides replace a cel
 | Running tool under `quiet` | Header shows `running…`; live partial output follows `tool_output` (hidden while collapsed); the always-visible status keeps the turn from looking stalled. |
 | Empty / no-message session | Nothing to style; resolver output unused; no errors. |
 | TUI running against the same config file | Ignores `chat_verbosity` in v1 — zero TUI behavior change. |
-| Downgrade to an older ocode | Key survives via `Extra` round-trip (ocodeconfig.go:1561, 2068); older builds render as today. |
+| Downgrade to an older ocode | Key survives via `Extra` round-trip (ocodeconfig.go:1565, 2068); older builds render as today. |
 | Desktop + web attached to one server | Both receive `chat_verbosity_changed` over their SSE streams and re-fetch (invalidation-only, §5) without reload; a missed event is covered by the reconnect re-fetch. |
 
 ## 13. Accessibility and performance

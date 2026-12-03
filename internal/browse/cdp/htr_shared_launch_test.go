@@ -165,7 +165,7 @@ func launchAndReadChildHTREnv(t *testing.T, htr htrLaunchConfig) []string {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, _, cleanup, err := launchChromeWithOptions(ctx, exe, sup, nil, htr, "", true)
+	_, _, cleanup, _, err := launchChromeWithOptions(ctx, exe, sup, nil, htr, "", true, false)
 	if err != nil {
 		t.Fatalf("launchChromeWithOptions: %v", err)
 	}
