@@ -4,7 +4,7 @@ title: "Discoverable Command & Skills Catalog (JEV reference)"
 description: Structured reference list of all available ocode slash commands, built-in skills, and plugin capabilities intended for JEV (TypeSafe/relevance judge) discovery and doc-search indexing.
 okf_version: "0.1"
 tags: [jev, discovery, skills, commands, reference, catalog]
-timestamp: 2026-11-08T12:49:58Z
+timestamp: 2026-12-03T06:03:53Z
 resource: internal/commands/loader.go, skills/
 ---
 # Discoverable Command & Skills Catalog
@@ -26,7 +26,7 @@ Commands are loaded via `internal/commands/loader.go`. Key categories:
 - `/sandbox` — permission sandbox mode (`docs/concepts/sandbox-permission-mode.md`)
 - `/compact` — conversation compaction (`concepts/compaction-cancellation.md`)
 - `/changes`, `/git` — session change tracking (`docs/changes-tab.md`)
-- `/review-changes` — change-set review (`skills/code-review`)
+- `/review-changes` — change-set review (`skills/review-changes`; the general checklist is `skills/code-review`). Findings whose fix undoes a change are tagged `(reversal)`, and findings whose fix otherwise changes behaviour `(changes-logic)`, each with `+ Adds:` / `- Removes:` lines. The `/review` prompt (`internal/commandctx/commandctx.go`) uses the same tags.
 - `/setup-metrics`, `/plan-okrs`, `/write-prd`, etc. — strategic/planning skills
 
 Full command list is derived from `skills/*/SKILL.md` and `internal/commands/loader.go`.
