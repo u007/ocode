@@ -307,9 +307,10 @@ func parseGitHubRemote(url string) (string, string) {
 //     orchestrator dedups, ranks severity, resolves
 //     contradictions, and surfaces unreviewed partitions.
 //
-// The interactive SEVERITY/FILE/LINE/MESSAGE/SUGGESTION
-// report format is preserved so the existing TUI overlay
-// can still parse findings.
+// The report keeps the SEVERITY/FILE/LINE/MESSAGE/SUGGESTION
+// block shape. Nothing in Go parses it today: the TUI review
+// overlay has no producer, so the shape is a readable output
+// contract, not a parser contract.
 func BuildReviewPrompt(target ReviewTarget, context string, description string) string {
 	var b strings.Builder
 
@@ -327,6 +328,7 @@ func BuildReviewPrompt(target ReviewTarget, context string, description string) 
 	b.WriteString("- A caller map for the modified symbols (who depends on them), with `file:line` for each caller.\n")
 	b.WriteString("- Any doc-rule digest the agents need (e.g. the project's API conventions).\n")
 	b.WriteString("- For every changed hunk: its `file:start-end` range and its `logic`/`non-logic` tag. When unsure, tag `logic`. A changed constant or default is `logic`.\n")
+	b.WriteString("- Intent of each logic change: one plain sentence per logic change saying what the code now does and why the author likely wants it. Judge each change against this intent, never against the code it replaced. A difference from the previous code is not a defect, and the author may want exactly that logic.\n")
 	b.WriteString("This is context the agents will all need; compute it once and seed it. Agents must still re-read the cited lines before reporting (evidence gate).\n\n")
 
 	b.WriteString("### Step 2 — Spawn a grouped fan-out with shared_notes: true\n\n")
@@ -351,21 +353,35 @@ func BuildReviewPrompt(target ReviewTarget, context string, description string) 
 	b.WriteString("- Dedup exact-duplicate notes (keep all authors in provenance).\n")
 	b.WriteString("- Resolve contradictions (cluster by file/symbol, decide severity).\n")
 	b.WriteString("- For a contradiction you cannot settle from notes alone, spawn ONE focused verify agent that re-reads the actual code (medium tier acceptable, narrow scope).\n")
-	b.WriteString("- Flag any partition whose agent failed or was cancelled as UNREVIEWED — never imply full coverage when an agent died.\n\n")
+	b.WriteString("- Flag any partition whose agent failed or was cancelled as UNREVIEWED — never imply full coverage when an agent died.\n")
+	b.WriteString("- Tag every finding: exactly one `[logic]` or `[non-logic]` as the first token of MESSAGE. Never merge a logic finding into a non-logic one.\n")
+	b.WriteString("- A finding whose suggested fix would undo a logic change in the diff (restore removed or replaced logic, or invert a condition, default, branch order or comparison the change made) also gets `(reversal)` right after the tag. Tag it even when the fix is for a real bug. It is always `[logic]`.\n")
+	b.WriteString("- A reversal needs a concrete case showing the new logic gives a wrong result against the change's intent (input X gives B; intent is A). Without that case, drop it. If the change matches its intent, propose a fix that keeps the change, never an undo.\n")
+	b.WriteString("- A finding whose suggested fix changes runtime behaviour without undoing a change in the diff gets `(changes-logic)` instead. A fix that changes no behaviour (a test, comment, rename or pure refactor) gets neither marker. Never both. Mark by what the SUGGESTION does, not by the finding's tag.\n")
+	b.WriteString("- Every finding marked `(reversal)` or `(changes-logic)` also lists the logic its fix changes: one `+ Adds: …` line per behaviour the fix adds and one `- Removes: …` line per behaviour it removes, in plain words. Replaced logic gets both lines. Unmarked findings have no such list.\n")
+	b.WriteString("- Put every `(reversal)` finding in one group at the END of Findings, after all others, and renumber across both groups. Within each group keep severity order, with `[logic]` before `[non-logic]`.\n")
+	b.WriteString("- Recount the summary: `Changes-logic: J of M findings.` (J = count of (changes-logic)), `Reversal-related: K of M findings.` and `Logic-related: N of M findings.` (K = count of (reversal), N = count of [logic]), after dedup and regrouping; never copy a sub-agent's count.\n\n")
 
-	b.WriteString("## Output Format (preserved — the TUI parses this)\n\n")
-	b.WriteString("After reconcile, emit findings in this exact format so the TUI can render them:\n\n")
+	b.WriteString("## Output Format\n\n")
+	b.WriteString("After reconcile, emit the report in this exact format.\n\n")
 	b.WriteString("### Summary\n")
-	b.WriteString("[Your summary here]\n\n")
-	b.WriteString("### Findings\n\n")
-	b.WriteString("For each finding, use this format:\n")
-	b.WriteString("```\n")
+	b.WriteString("[Overall summary of findings — what was reviewed, the overall verdict, and any UNREVIEWED partition. End with: \"Changes-logic: J of M findings.\" then \"Reversal-related: K of M findings.\" then \"Logic-related: N of M findings.\"]\n")
+	b.WriteString("Changes-logic: J of M findings.\n")
+	b.WriteString("Reversal-related: K of M findings.\n")
+	b.WriteString("Logic-related: N of M findings.\n\n")
+	b.WriteString("### Findings\n")
+	b.WriteString("One entry per finding in this shape:\n")
 	b.WriteString("SEVERITY: [error|warning|info|suggestion]\n")
 	b.WriteString("FILE: [file path]\n")
 	b.WriteString("LINE: [line number or 0]\n")
-	b.WriteString("MESSAGE: [description]\n")
+	b.WriteString("MESSAGE: [logic|non-logic] [(reversal)|(changes-logic)] [(pre-existing)] [description]\n")
 	b.WriteString("SUGGESTION: [suggested fix, if applicable]\n")
-	b.WriteString("```\n\n")
+	b.WriteString("FIX LOGIC: (only on marked findings)\n")
+	b.WriteString("+ Adds: [behaviour the fix adds]\n")
+	b.WriteString("- Removes: [behaviour the fix removes]\n")
+	b.WriteString("Rules for MESSAGE: the tag is first; `(reversal)` only after a `[logic]` tag; `(pre-existing)` for a bug this diff did not introduce.\n\n")
+	b.WriteString("### Logic Changes\n")
+	b.WriteString("Always the last section. One short bullet per behaviour the diff adds or changes, marked `Added` or `Changed`, in plain words a non-author can follow. No file paths, line numbers, symbol names or code. Only logic hunks; leave out renames, formatting, comments, docs, test-only edits. If nothing changes behaviour, write `No logic changes.`\n\n")
 	b.WriteString("Focus the final reconciled report on:\n")
 	b.WriteString("- Behavioral bugs and logic errors\n")
 	b.WriteString("- Security vulnerabilities\n")

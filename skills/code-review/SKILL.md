@@ -8,6 +8,22 @@ allowed-tools: Read, Grep, Glob, Bash
 
 Perform comprehensive code reviews following industry best practices.
 
+## 0. Scope and Intent (do this first)
+
+When the review targets a change set (`git diff HEAD`, a commit, a branch or a PR):
+
+- Tag each changed hunk `logic` or `non-logic`. `logic` can change runtime behaviour (control flow, state, data shape, ordering, defaults, error handling, side effects, validation, permissions). `non-logic` is naming, formatting, comments, docs or a pure move. When unsure, tag `logic`.
+- State the intent of each logic change in one sentence: what the code now does and why the author likely wants it.
+- Judge each change against that intent, never against the code it replaced. A difference from the old code is not a defect.
+
+A finding is a **reversal** when its suggested fix would undo a logic change in the diff: restore removed or replaced logic, or invert a condition, default, branch order or comparison the change made. Tag it even when the fix is for a real bug. A reversal needs a concrete case: with input X the result is B, and the intent is A. Without that case, drop the finding.
+
+Mark each finding by what its recommended fix does. A finding whose suggested fix changes runtime behaviour without undoing a change in the diff gets `(changes-logic)` instead. A fix that changes no behaviour (a test, comment, rename or pure refactor) gets neither marker. Never both.
+
+Every finding marked `(reversal)` or `(changes-logic)` also lists the logic its fix changes: one `+ Adds: …` line per behaviour the fix adds and one `- Removes: …` line per behaviour it removes, in plain words. Replaced logic gets both lines. Unmarked findings have no such list.
+
+A whole-repo audit has no change set, so it reports no reversals and says so.
+
 ## 1. Security Review
 
 Check for OWASP Top 10 vulnerabilities:
@@ -291,24 +307,48 @@ Provide feedback in this structure:
 - Critical issues: X
 - Warnings: X
 - Suggestions: X
+- Changes-logic: J of M findings.
+- Reversal-related: K of M findings.
+- Logic-related: N of M findings.
 
 ## Critical Issues
-1. [File:Line] Security: SQL Injection risk in user input
-2. [File:Line] Security: Hardcoded API key
+1. [File:Line] [logic] (changes-logic) Security: SQL Injection risk in user input
+   + Adds: query values are passed as parameters
+   - Removes: query text built from user input
+2. [File:Line] [logic] (changes-logic) (pre-existing) Security: Hardcoded API key
+   + Adds: the key is read from the environment
+   - Removes: the key written in the source
 
 ## Warnings
-1. [File:Line] Performance: N+1 query in loop
-2. [File:Line] Code Quality: Function too complex (CC: 15)
+3. [File:Line] [logic] (changes-logic) Performance: N+1 query in loop
+   + Adds: one batched query for all rows
+   - Removes: one query per row
 
 ## Suggestions
-1. [File:Line] Consider extracting method for better readability
-2. [File:Line] Add error handling for edge case
+4. [File:Line] [non-logic] Rename variable to match surrounding code
+
+## Reversals (the fix would undo a change in this diff)
+5. [File:Line] [logic] (reversal) Warning: new default skips validation; empty input is saved, intent was to reject it
+   + Adds: empty input is rejected again
+   - Removes: saving empty input by default
 
 ## Positive Observations
 - Good test coverage
 - Well-documented functions
 - Proper error handling
+
+## Logic Changes
+- Changed: empty input is now accepted by default
 ```
+
+Tag rules:
+- Every finding carries exactly one `[logic]` or `[non-logic]` tag, based on the hunk it is about, not its severity.
+- `(pre-existing)` marks a problem the diff did not introduce.
+- `(changes-logic)` follows the tag on findings whose fix changes behaviour without undoing a change. It does not move the finding.
+- `(reversal)` goes only on `[logic]` findings. List them all in the Reversals section, after every other finding, each with its severity, and continue the numbering.
+- Within each severity, list `[logic]` findings first.
+- `Logic Changes` is the last section: one `Added` or `Changed` bullet per behaviour the diff changes, in plain words, with no paths, line numbers, symbols or code. If none, write `No logic changes.`
+- For a whole-repo audit, omit `(pre-existing)`, write `Reversal-related: not applicable (no change set).` and omit `Logic Changes`.
 
 ## 10. Common Review Patterns
 

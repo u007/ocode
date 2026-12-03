@@ -125,9 +125,10 @@ func getReviewContext(target reviewTarget, arg string, workDir string) (string, 
 //     orchestrator dedups, ranks severity, resolves
 //     contradictions, and surfaces unreviewed partitions.
 //
-// The interactive SEVERITY/FILE/LINE/MESSAGE/SUGGESTION
-// report format is preserved so the existing TUI overlay
-// can still parse findings.
+// The report keeps the SEVERITY/FILE/LINE/MESSAGE/SUGGESTION
+// block shape. Nothing in Go parses it today: the TUI review
+// overlay has no producer, so the shape is a readable output
+// contract, not a parser contract.
 func buildReviewPrompt(target reviewTarget, context string, description string) string {
 	return commandctx.BuildReviewPrompt(reviewTargetToCtx(target), context, description)
 }

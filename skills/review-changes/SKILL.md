@@ -18,6 +18,7 @@ Before spawning agents, the orchestrator (main agent) computes a **shared brief*
 - Any doc-rule digest the agents need (e.g., project's API conventions)
 - The assumed load, read from the README or deploy config: one person running a tool, or many users and processes at once. Scale and performance findings are judged against it, and the summary names it.
 - For every changed hunk: its `file:start-end` range and its `logic`/`non-logic` tag (when unsure, tag `logic`). Agents still re-read cited lines before reporting.
+- Intent of each logic change: one plain sentence per logic change saying what the code now does and why the user likely wants it. Reviewers judge each change against this intent (see §4).
 
 This brief is seeded into all child agents so they have consistent context.
 
@@ -65,6 +66,24 @@ Tie-breakers (apply in order — they close the usual loopholes):
 3. **Pre-existing does not mean non-logic.** A bug that already existed but was found in a logic hunk stays `logic`; append `(pre-existing)` to the message so triage can separate it from what this diff introduced.
 4. **Never downgrade to `non-logic` because the logic change looks intentional.** Severity records intent and risk; the tag only records origin.
 
+### Understand the Change Before Fixing
+
+A logic change is the user's intent until evidence shows it is a bug. Reviewers judge each change against its stated intent (§1), never against the code it replaced. A difference from the previous code is not a defect, and a user may want exactly that logic.
+
+### Reversal Fixes (tag on the proposed fix)
+
+A finding is a reversal when its suggested fix would undo a logic change in the diff: restore removed or replaced logic, or invert a condition, default, branch order or comparison that the change made. Tag it `reversal` even when the fix is for a real bug, because it asks the user to undo their change.
+
+- A reversal needs a case that shows the new logic gives a wrong result against its intent: with input X the result is B, and the intent is A. Cite the intent sentence and the lines. Without that case it is not a finding.
+- If the change matches its intent, do not propose undoing it. Propose a fix that keeps the change, or drop the finding.
+- A reversal finding is always `[logic]`, and it sits in the last group of Findings.
+
+### Logic-Changing Fixes (tag on the proposed fix)
+
+A finding whose suggested fix changes runtime behaviour without undoing a change in the diff gets `(changes-logic)` instead. A fix that changes no behaviour (a test, comment, rename or pure refactor) gets neither marker. Never both. Mark by what the SUGGESTION does, not by the finding's `[logic]`/`[non-logic]` tag.
+
+Every finding marked `(reversal)` or `(changes-logic)` also lists the logic its fix changes: one `+ Adds: …` line per behaviour the fix adds and one `- Removes: …` line per behaviour it removes, in plain words. Replaced logic gets both lines. Unmarked findings have no such list.
+
 ### 5. Evidence Gate: No Case, No Finding
 
 Every reviewer applies this before reporting, in every dimension:
@@ -99,7 +118,8 @@ When the group finishes, run reconcile on the bus:
 - Flag any partition whose agent failed or was cancelled as **UNREVIEWED**
 - Require exactly one `[logic]` / `[non-logic]` tag on every finding; retag a missing or ambiguous tag yourself (ambiguous ⇒ `logic`)
 - Never merge a `[logic]` finding into a `[non-logic]` one — if one hunk yields both, report them separately
-- Recount the `Logic-related: N of M findings.` line after dedup and merges; never copy an agent's count
+- Move every `(reversal)` finding into the last group of Findings (see Tag rules), then renumber
+- Recount the `Changes-logic: J of M findings.`, `Reversal-related: K of M findings.` and `Logic-related: N of M findings.` lines after dedup, merges and the regroup; never copy an agent's count
 - Drop any finding that fails the evidence gate; do not soften it to `info`
 
 ## Tools Beyond Grep
@@ -117,15 +137,18 @@ The final reconciled report uses this format (parsed by the TUI):
 
 ```
 ### Summary
-[Overall summary of findings — end with: "Logic-related: N of M findings."]
+[Overall summary of findings — end with: "Changes-logic: J of M findings." then "Reversal-related: K of M findings." then "Logic-related: N of M findings."]
 
 ### Findings
 
 SEVERITY: [error|warning|info|suggestion]
 FILE: [file path]
 LINE: [line number or 0]
-MESSAGE: [logic|non-logic] [description]
+MESSAGE: [logic|non-logic] [(reversal)|(changes-logic)] [(pre-existing)] [description]
 SUGGESTION: [suggested fix, if applicable]
+FIX LOGIC: (only on marked findings)
++ Adds: [behaviour the fix adds]
+- Removes: [behaviour the fix removes]
 
 ### Logic Changes
 - [Added|Changed] [one plain sentence per behaviour the diff adds or changes]
@@ -138,11 +161,14 @@ SUGGESTION: [suggested fix, if applicable]
 - Cover only `logic` hunks as defined in section 4; leave out everything `non-logic`.
 - If nothing changes behaviour, write `No logic changes.`
 
-The tag lives **inside** MESSAGE on purpose: it adds no key to the parsed block, so consumers that expect only SEVERITY/FILE/LINE/MESSAGE/SUGGESTION keep working.
+The tags live **inside** MESSAGE; `FIX LOGIC` is the only extra key.
 
 Tag rules:
 - Exactly one tag, as the first token of MESSAGE, lowercase, brackets included. No `[logic-fix]`, `[refactor]`, `[functional]` synonyms and no severity word as a substitute.
 - Order findings by severity; within one severity, put `[logic]` before `[non-logic]` so logic issues are visible at a glance without reordering triage.
+- `(reversal)` follows the tag and goes only on `[logic]` findings whose suggested fix undoes a logic change: `MESSAGE: [logic] (reversal) …`.
+- `(changes-logic)` follows the tag and goes on findings whose suggested fix changes behaviour without undoing a change in the diff. It does not move the finding.
+- Reversal findings form one group at the END of Findings, after every other finding. Inside the group, keep the severity and `[logic]` order. This overrides the plain severity order above only for the reversal group. Renumber across both groups.
 - A finding that cannot be tagged is not ready to report — retag it or drop it.
 - Lean findings follow the same tag rules and are `suggestion` by default; a `dry` finding is `warning`, because the copies will drift.
 - `MESSAGE: [logic] (pre-existing) parse drops the last row` — the `(pre-existing)` marker follows the tag, never replaces it.
@@ -151,8 +177,12 @@ Tag rules:
 
 - [ ] Every finding's MESSAGE starts with exactly one `[logic]` / `[non-logic]` tag.
 - [ ] Findings this diff did not introduce carry `(pre-existing)` after the tag.
-- [ ] Summary ends with `Logic-related: N of M findings.` and N equals the count of `[logic]` findings.
+- [ ] Summary ends with `Logic-related: N of M findings.` and N equals the count of `[logic]` findings. Its line before reads `Reversal-related: K of M findings.` and K equals the count of `(reversal)` findings.
+- [ ] Every fix that changes behaviour carries `(reversal)` or `(changes-logic)`, and `Changes-logic: J of M findings.` sits before the reversal line with J equal to the `(changes-logic)` count.
+- [ ] Every marked finding has a `FIX LOGIC` list with `+ Adds:` and/or `- Removes:` lines.
 - [ ] Every finding names its concrete case, and the lines were re-read to confirm it.
+- [ ] Every `(reversal)` finding is `[logic]`, names the change its fix would undo, shows a wrong result against that change's intent, and sits in the last group of Findings.
+- [ ] No fix undoes a logic change unless its finding carries `(reversal)` and a case showing a wrong result.
 - [ ] Within each severity, `[logic]` findings come first.
 - [ ] The report ends with `### Logic Changes`, in plain words, with no file paths, line numbers, symbol names or code.
 - [ ] No finding was retagged to `[non-logic]` merely because the fix is cosmetic or the change looked intentional.
