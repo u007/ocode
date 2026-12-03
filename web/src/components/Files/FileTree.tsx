@@ -1244,9 +1244,6 @@ export default function FileTree({
   const [contentIncludeIgnored, setContentIncludeIgnored] = useState(() => loadFileSearchFilters(projectPath).includeIgnored);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
-  // While streaming, results are auto-followed (scroll pinned to the newest
-  // batch) until the user scrolls up to inspect earlier matches.
-  const followTailRef = useRef(true);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchGenRef = useRef(0);
   const fullTreeAbortRef = useRef<AbortController | null>(null);
@@ -1739,21 +1736,6 @@ export default function FileTree({
     [activeRoot, contentQuery, fetchColumnChildren, onOpenFile, searchMode],
   );
 
-// Scroll helpers for the streamed results list: while following the tail,
-  // each incoming batch jumps the viewport to the newest results (after the
-  // DOM updates); scrolling up disengages the follow so earlier matches stay
-  // in view.
-  const onSearchScroll = useCallback(() => {
-    const vp = scrollViewportRef.current;
-    if (!vp) return;
-    followTailRef.current = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 40;
-  }, []);
-
-  const scrollSearchToBottom = useCallback(() => {
-    const vp = scrollViewportRef.current;
-    if (vp) vp.scrollTop = vp.scrollHeight;
-  }, []);
-
   // Starts a streamed content search. Matches arrive as SSE `result` batches
   // the moment the backend finds them and are appended incrementally, so the
   // first results render long before the full scan finishes — no more waiting
@@ -1770,7 +1752,7 @@ export default function FileTree({
     setContentLoading(true);
     setContentCapped(false);
     setContentRipgrepMissing(null);
-    followTailRef.current = true;
+    if (scrollViewportRef.current) scrollViewportRef.current.scrollTop = 0;
     const params = new URLSearchParams({ path: root, query: q });
     if (projectHost) params.set("host", projectHost);
     if (contentExts.trim()) params.set("exts", contentExts.trim());
@@ -1800,9 +1782,6 @@ export default function FileTree({
               const batch = data.results ?? [];
               if (batch.length === 0) return;
               setContentResults((prev) => [...(prev ?? []), ...batch]);
-              if (followTailRef.current) {
-                requestAnimationFrame(scrollSearchToBottom);
-              }
             },
             done: (data) => {
               if (gen !== searchGenRef.current || controller.signal.aborted) return;
@@ -1833,7 +1812,7 @@ export default function FileTree({
         }
       }
     })();
-  }, [activeRoot, projectPath, projectHost, contentQuery, contentExts, contentIgnore, contentRegex, contentCaseSensitive, contentWholeWord, contentIncludeIgnored, scrollSearchToBottom]);
+  }, [activeRoot, projectPath, projectHost, contentQuery, contentExts, contentIgnore, contentRegex, contentCaseSensitive, contentWholeWord, contentIncludeIgnored]);
 
   useEffect(() => {
     if (searchMode !== "content") {
@@ -2969,16 +2948,8 @@ export default function FileTree({
             onDrop={onTreeFileDrop}
           >
       <ScrollArea className="flex-1" ref={useCallback((el: HTMLDivElement | null) => {
-        const prev = scrollViewportRef.current;
-        if (prev) prev.removeEventListener("scroll", onSearchScroll);
-        if (el) {
-          const vp = el.querySelector("[data-radix-scroll-area-viewport]") as HTMLDivElement | null;
-          scrollViewportRef.current = vp;
-          vp?.addEventListener("scroll", onSearchScroll);
-        } else {
-          scrollViewportRef.current = null;
-        }
-      }, [onSearchScroll])}>
+        scrollViewportRef.current = el ? el.querySelector<HTMLDivElement>("[data-radix-scroll-area-viewport]") : null;
+      }, [])}>
         {searchMode === "content" && contentQuery.trim().length >= 2 ? (
           contentLoading && (!contentResults || contentResults.length === 0) ? (
             <div className="flex items-center justify-center py-12 text-xs text-muted-foreground gap-2">

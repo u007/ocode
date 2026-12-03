@@ -11,7 +11,7 @@ tags:
   - file picker
   - truncation
   - index
-timestamp: 2026-11-16T02:34:00Z
+timestamp: 2026-12-03T03:09:08Z
 ---
 # File search result ordering: shortest path first
 
@@ -52,7 +52,10 @@ The picker's **"Outside this project"** row is a SEPARATE `CommandGroup`, outsid
 
 ## Deliberately NOT changed
 
-Content-search results (TUI Ctrl+F `startContentSearchCmd`; web Content mode `contentResults` SSE stream) still arrive in filesystem walk order. Sorting a streamed batch list would fight the auto-follow-tail behavior and reorder rows mid-search.
+Content-search results keep filesystem walk order on both surfaces. Sorting a streamed batch list would reorder rows mid-search, so the order is not changed while results arrive.
+
+- **TUI Ctrl+F** (`startContentSearchCmd`): rows are appended in walk order as batches arrive.
+- **Web/Desktop Content mode** (`contentResults` SSE stream, `web/src/components/Files/FileTree.tsx`): rows are appended in walk order. The list has no auto-follow-tail. Each new search resets the results viewport to the top once (`FileTree.tsx:1755`), and later batches never move the scroll position, so a user who scrolls down while results stream keeps their place.
 
 ## What the index contains — and why a filter can return fewer matches than you expect
 
