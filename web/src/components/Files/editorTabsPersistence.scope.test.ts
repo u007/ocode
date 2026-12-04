@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  bucketContextPaths,
+  contextToggleHidden,
   editorTabProjectKey,
   resolveVisibleEditorTabId,
   tabIncludedInContext,
   visibleEditorTabs,
+  visibleEditorTabsWithGrants,
 } from "./editorTabsPersistence";
 import { projectSessionKey } from "../../stores/projectStore";
 
@@ -70,5 +73,124 @@ describe("resolveVisibleEditorTabId", () => {
 
   it("returns null when nothing is visible", () => {
     expect(resolveVisibleEditorTabId([], remote.id)).toBeNull();
+  });
+});
+
+describe("visibleEditorTabsWithGrants", () => {
+  // A granted file's tab is rooted at the granted folder, not the project.
+  const granted: Tab = { id: "editor-/grant::shot.png", path: "shot.png", projectRoot: "/grant" };
+
+  it("keeps a granted folder's tab visible under the active project", () => {
+    const grants = new Set(["/grant"]);
+    expect(visibleEditorTabsWithGrants([local, granted, otherLocal], { path: "/proj" }, grants)).toEqual([local, granted]);
+  });
+
+  it("hides a granted tab when its folder is not granted", () => {
+    expect(visibleEditorTabsWithGrants([local, granted], { path: "/proj" }, new Set())).toEqual([local]);
+  });
+
+  it("shows another project's tab that shares a granted root (grants are server-global)", () => {
+    // Same host as the active project, different project root: the project key
+    // differs, but the tab's projectRoot is granted, so it stays visible.
+    const sameHostGranted: Tab = { ...granted, id: "editor-me@ssh::/grant::shot.png", projectHost: "me@ssh" };
+    const grants = new Set(["/grant"]);
+    expect(
+      visibleEditorTabsWithGrants([remote, sameHostGranted, otherLocal], { path: "/proj", host: "me@ssh" }, grants),
+    ).toEqual([remote, sameHostGranted]);
+  });
+
+  it("shows another host's tab that shares a granted root (grants are server-global)", () => {
+    // Different host from the active project: grants carry no host, so the
+    // granted root alone is enough to keep the tab visible.
+    const otherHostGranted: Tab = { ...granted, id: "editor-other@ssh::/grant::shot.png", projectHost: "other@ssh" };
+    const grants = new Set(["/grant"]);
+    expect(visibleEditorTabsWithGrants([local, otherHostGranted, otherLocal], { path: "/proj" }, grants)).toEqual([
+      local,
+      otherHostGranted,
+    ]);
+  });
+});
+
+describe("contextToggleHidden", () => {
+  const active = { path: "/proj" };
+  const granted = new Set(["/grant"]);
+
+  it("shows the toggle for a tab of the active project", () => {
+    expect(contextToggleHidden(local, active, granted)).toBe(false);
+  });
+
+  it("shows the toggle for a granted tab outside the active project", () => {
+    expect(contextToggleHidden({ projectRoot: "/grant" }, active, granted)).toBe(false);
+  });
+
+  it("hides the toggle for a non-granted tab of another project", () => {
+    expect(contextToggleHidden(otherLocal, active, granted)).toBe(true);
+  });
+
+  it("hides a remote tab on the active root when the hosts differ and the root is not granted", () => {
+    // The project key includes the host, so this is a different project.
+    expect(contextToggleHidden(remote, { path: "/proj", host: undefined }, new Set())).toBe(true);
+  });
+
+  it("hides nothing when no project is active", () => {
+    expect(contextToggleHidden(otherLocal, null, granted)).toBe(false);
+    expect(contextToggleHidden(otherLocal, { path: "" }, granted)).toBe(false);
+  });
+
+  it("hides the toggle for a granted image, since the server embeds images without a prompt", () => {
+    expect(contextToggleHidden({ path: "shot.PNG", projectRoot: "/grant" }, active, granted)).toBe(true);
+    expect(contextToggleHidden({ path: "notes.md", projectRoot: "/grant" }, active, granted)).toBe(false);
+  });
+});
+
+describe("bucketContextPaths", () => {
+  it("keeps same-project entries under their root, unchanged", () => {
+    const out = bucketContextPaths(
+      [{ path: "src/a.ts", projectRoot: "/proj" }, { path: "src/b.ts", projectRoot: "/proj" }],
+      "/proj",
+      new Set(),
+    );
+    expect(out).toEqual({ "/proj": ["src/a.ts", "src/b.ts"] });
+  });
+
+  it("adds a granted entry to the active bucket as an absolute path", () => {
+    const out = bucketContextPaths(
+      [{ path: "notes.md", projectRoot: "/grant" }],
+      "/proj",
+      new Set(["/grant"]),
+    );
+    expect(out).toEqual({ "/grant": ["notes.md"], "/proj": ["/grant/notes.md"] });
+  });
+
+  it("does not double the slash when the granted root ends with one", () => {
+    const out = bucketContextPaths(
+      [{ path: "notes.md", projectRoot: "/grant/" }],
+      "/proj",
+      new Set(["/grant/"]),
+    );
+    expect(out["/proj"]).toEqual(["/grant/notes.md"]);
+  });
+
+  it("adds nothing extra when there is no active project", () => {
+    const out = bucketContextPaths([{ path: "notes.md", projectRoot: "/grant" }], undefined, new Set(["/grant"]));
+    expect(out).toEqual({ "/grant": ["notes.md"] });
+  });
+
+  it("does not list a granted entry twice under the active project", () => {
+    const out = bucketContextPaths(
+      [{ path: "a.md", projectRoot: "/grant" }, { path: "a.md", projectRoot: "/grant/" }],
+      "/proj",
+      new Set(["/grant", "/grant/"]),
+    );
+    expect(out["/proj"]).toEqual(["/grant/a.md"]);
+  });
+
+  it("never sends a granted image as a reference", () => {
+    const out = bucketContextPaths(
+      [{ path: "shot.png", projectRoot: "/grant" }, { path: "notes.md", projectRoot: "/grant" }],
+      "/proj",
+      new Set(["/grant"]),
+    );
+    expect(out).toEqual({ "/grant": ["notes.md"], "/proj": ["/grant/notes.md"] });
   });
 });

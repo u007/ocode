@@ -13,6 +13,9 @@ export interface EditorTabInfo {
   /** Root this tab's path is relative to (or lives under). Needed to locate the
    *  file in the file tree when it is not the project's own root. */
   projectRoot?: string;
+  /** True for a tab granted from outside the active project. Its context
+   *  checkbox is hidden: chat never matches such a tab to a session. */
+  hideContextToggle?: boolean;
 }
 
 interface Props {
@@ -80,21 +83,23 @@ export default function EditorTabBar({
                   }
                 }}
               >
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={included}
-                  aria-label={`${fileNameFromPath(et.path)} — ${included ? "included in chat context" : "excluded from chat context"}`}
-                  title={included ? "Included in chat context — click to exclude from the LLM loop" : "Excluded from chat context — click to include in the LLM loop"}
-                  onClick={() => onToggleInclude?.(et.id)}
-                  className={`shrink-0 w-3.5 h-3.5 rounded-sm border flex items-center justify-center transition-colors ${
-                    included
-                      ? "border-blue-500/60 text-blue-400"
-                      : "border-border text-transparent hover:text-muted-foreground"
-                  }`}
-                >
-                  {included && <Check className="w-3 h-3" />}
-                </button>
+                {!et.hideContextToggle && (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={included}
+                    aria-label={`${fileNameFromPath(et.path)} — ${included ? "included in chat context" : "excluded from chat context"}`}
+                    title={included ? "Included in chat context — click to exclude from the LLM loop" : "Excluded from chat context — click to include in the LLM loop"}
+                    onClick={() => onToggleInclude?.(et.id)}
+                    className={`shrink-0 w-3.5 h-3.5 rounded-sm border flex items-center justify-center transition-colors ${
+                      included
+                        ? "border-blue-500/60 text-blue-400"
+                        : "border-border text-transparent hover:text-muted-foreground"
+                    }`}
+                  >
+                    {included && <Check className="w-3 h-3" />}
+                  </button>
+                )}
                 <button
                   onClick={() => onSelectTab(et.id)}
                   className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 border ${

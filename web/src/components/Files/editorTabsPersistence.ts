@@ -44,6 +44,85 @@ export function visibleEditorTabs<T extends { projectRoot?: string; projectHost?
   return tabs.filter((t) => editorTabProjectKey(t) === key);
 }
 
+/** As `visibleEditorTabs`, plus tabs under a folder the user granted to the
+ *  editor. A granted file's tab is rooted at the granted folder, so the project
+ *  filter alone hides it and the Files tab shows "No file open". Grants carry
+ *  no host, so the match is on the root only. */
+export function visibleEditorTabsWithGrants<T extends { projectRoot?: string; projectHost?: string }>(
+  tabs: T[],
+  activeProject: { path?: string; host?: string } | null | undefined,
+  grantedRoots: ReadonlySet<string>,
+): T[] {
+  if (!activeProject?.path) return tabs;
+  const key = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
+  // intentional: grants are server-global by design, so a granted root matches
+  // tabs from any project or host that shares it.
+  return tabs.filter((t) => editorTabProjectKey(t) === key || grantedRoots.has(t.projectRoot ?? ""));
+}
+
+/** Whether a tab's include-in-chat checkbox is hidden. A tab of another project
+ *  is hidden unless it sits under a granted folder: a granted tab is rooted at
+ *  its granted folder, and its checkbox adds the absolute path to the active
+ *  chat (see `bucketContextPaths`). No active project means nothing is hidden. */
+export function contextToggleHidden(
+  tab: { path?: string; projectRoot?: string; projectHost?: string },
+  activeProject: { path?: string; host?: string } | null | undefined,
+  grantedRoots: ReadonlySet<string>,
+): boolean {
+  if (!activeProject?.path) return false;
+  const activeKey = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
+  const granted = grantedRoots.has(tab.projectRoot ?? "");
+  if (granted) return isGrantedImage(tab.path ?? "");
+  return editorTabProjectKey(tab) !== activeKey;
+}
+
+// Mirrors `imageExtensions` in internal/agent/images.go. The server embeds these
+// into the request with no permission check, so a granted image must never be
+// sent as an `@path` reference.
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tiff", ".ico"]);
+
+function isGrantedImage(path: string): boolean {
+  const dot = path.lastIndexOf(".");
+  return dot >= 0 && IMAGE_EXTENSIONS.has(path.slice(dot).toLowerCase());
+}
+
+/** Joins a granted tab's root-relative path onto its granted root. The result is
+ *  the absolute path the LLM receives as an `@path` reference. */
+function absoluteGrantedPath(root: string, path: string): string {
+  if (path.startsWith("/")) return path;
+  if (root.endsWith("/") || root.endsWith("\\")) return `${root}${path}`;
+  return `${root}/${path}`;
+}
+
+/** Opted-in context files bucketed by the project they are attached to. A tab's
+ *  own root keeps its relative path (unchanged). A granted entry is also added to
+ *  the active project's bucket as an absolute path, so the active chat session
+ *  sees it as an `@path` reference. Each granted file is added once. */
+export function bucketContextPaths(
+  entries: ReadonlyArray<{ path: string; projectRoot?: string }>,
+  activePath: string | undefined,
+  grantedRoots: ReadonlySet<string>,
+): Record<string, string[]> {
+  const byProject: Record<string, string[]> = {};
+  const push = (key: string, value: string) => {
+    if (byProject[key]) byProject[key].push(value);
+    else byProject[key] = [value];
+  };
+  const grantedAdded = new Set<string>();
+  for (const e of entries) {
+    const root = e.projectRoot ?? "";
+    const granted = grantedRoots.has(root);
+    if (granted && isGrantedImage(e.path)) continue;
+    push(root, e.path);
+    if (!activePath || root === activePath || !granted) continue;
+    const absolute = absoluteGrantedPath(root, e.path);
+    if (grantedAdded.has(absolute)) continue;
+    grantedAdded.add(absolute);
+    push(activePath, absolute);
+  }
+  return byProject;
+}
+
 /** The active tab id constrained to a visible set: the requested id when it is
  *  visible, else the most recently opened visible tab, else null. Prevents a
  *  hidden tab from another project from being "active" for save/close/context. */

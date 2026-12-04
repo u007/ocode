@@ -58,6 +58,7 @@ import { parseKeywords, matchesKeywords, scoreMatch } from "@/lib/keywordFilter"
 import { pathSegmentCount } from "@/lib/filePathOrder";
 import { dispatchOpenPreview, previewKindForPath } from "../../lib/previewKind";
 import SecretActionDialog from "./SecretActionDialog";
+import OpenFolderDialog from "./OpenFolderDialog";
 import { loadFileTreeView, saveFileTreeView, type FileTreeViewMode } from "./fileTreeViewPersistence";
 import { loadFileSearchFilters, saveFileSearchFilters } from "./fileSearchFiltersPersistence";
 import { fileTreeRootKey, loadExpandedDirs, saveExpandedDirs } from "./fileTreeExpansionPersistence";
@@ -1166,6 +1167,10 @@ function PromptDialog({ state, onCancel }: { state: PromptState | null; onCancel
 }
 
 
+// Root-selector item that opens the Open-folder dialog instead of switching
+// roots. A real root is always an absolute path, so this value cannot collide.
+const OPEN_FOLDER_ITEM = "__open_folder__";
+
 export default function FileTree({
   onOpenFile,
   onRequestOpenOutsideProject,
@@ -1226,6 +1231,21 @@ export default function FileTree({
   // fetch resolves, which the label helper maps to a neutral "File Manager".
   const [serverPlatform, setServerPlatform] = useState<string | undefined>(undefined);
   const [activeRoot, setActiveRoot] = useState<string | undefined>(projectPath);
+  const [openFolderOpen, setOpenFolderOpen] = useState(false);
+  // "Open folder…": grant the typed folder to the file editor (editor-only, in
+  // memory on the server, same as the outside-project flow), then switch this
+  // tree to it. Failures are logged and rethrown so the dialog shows them.
+  const openFolderGrant = async (path: string) => {
+    try {
+      const grant = await api.grantFilePath(path, projectHost);
+      if (!grant.root) throw new Error("The server returned no folder for this path.");
+      window.dispatchEvent(new CustomEvent("ocode:file-grants-changed"));
+      setActiveRoot(grant.root);
+    } catch (err) {
+      console.error("File tree open folder error:", err);
+      throw err;
+    }
+  };
   const [keyword, setKeyword] = useState("");
   const [searchMode, setSearchMode] = useState<"path" | "content">("path");
   const [contentQuery, setContentQuery] = useState("");
@@ -2698,6 +2718,14 @@ export default function FileTree({
 
   return (
     <div className="flex flex-col h-full">
+      {openFolderOpen && (
+        <OpenFolderDialog
+          open
+          onOpenChange={setOpenFolderOpen}
+          onSubmit={openFolderGrant}
+          projectHost={projectHost}
+        />
+      )}
       {(uploadProgress ?? notice) && (
         <div className="px-3 py-1 text-[11px] bg-accent text-accent-foreground border-b border-border shrink-0">
           {uploadProgress ?? notice}
@@ -2715,20 +2743,24 @@ export default function FileTree({
             {selectedPaths.size} selected ✕
           </button>
         )}
-        {rootOptions.length > 1 && (
-          <Select value={activeRoot} onValueChange={setActiveRoot}>
-            <SelectTrigger className="h-6 w-auto min-w-0 max-w-[45%] text-xs px-2 gap-1 border-none bg-transparent">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {rootOptions.map((o) => (
-                <SelectItem key={o.path} value={o.path} className="text-xs">
-                  {o.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
+        <Select
+          value={activeRoot}
+          onValueChange={(v) => (v === OPEN_FOLDER_ITEM ? setOpenFolderOpen(true) : setActiveRoot(v))}
+        >
+          <SelectTrigger className="h-6 w-auto min-w-0 max-w-[45%] text-xs px-2 gap-1 border-none bg-transparent">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {rootOptions.map((o) => (
+              <SelectItem key={o.path} value={o.path} className="text-xs">
+                {o.label}
+              </SelectItem>
+            ))}
+            <SelectItem value={OPEN_FOLDER_ITEM} className="text-xs">
+              Open folder…
+            </SelectItem>
+          </SelectContent>
+        </Select>
         <div className="flex-1" />
         {clipboard && (
           <button

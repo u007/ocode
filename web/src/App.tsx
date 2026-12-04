@@ -86,9 +86,11 @@ import { useTheme } from "./hooks/useTheme";
 import { useResizableSidebar } from "./hooks/useResizableSidebar";
 import { useEditorTabs } from "./hooks/useEditorTabs";
 import {
+  bucketContextPaths,
+  contextToggleHidden,
   resolveVisibleEditorTabId,
   tabIncludedInContext,
-  visibleEditorTabs as visibleEditorTabsForProject,
+  visibleEditorTabsWithGrants,
 } from "./components/Files/editorTabsPersistence";
 import { useChat } from "./hooks/useChat";
 import { dispatchCommand } from "./components/Chat/commands";
@@ -646,9 +648,38 @@ function HomeApp() {
   // "PDF re-rendered from the start" bug. `visibleEditorTabs` still drives the
   // tab bar, the active id, context attachments, and Cmd+S/Cmd+W; only the
   // pane rendering below iterates the full `editorTabs`.
+  // Folders the user granted to the editor. A granted file's tab is rooted at
+  // its granted folder, so it is shown with the active project's tabs. The list
+  // is re-read on every grant change and when the active host changes.
+  const [grantedRoots, setGrantedRoots] = useState<ReadonlySet<string>>(() => new Set());
+  const grantHost = projectState.activeProject?.host;
+  useEffect(() => {
+    // A response from a previous host (or a previous effect run) must not land
+    // on the current host's roots, so each run ignores its own late results.
+    let cancelled = false;
+    const load = () => {
+      api
+        .listFileGrants(grantHost)
+        .then((res) => {
+          if (!cancelled) setGrantedRoots(new Set(res.roots));
+        })
+        .catch((err) => {
+          if (!cancelled) console.error("Failed to list file grants:", { host: grantHost, err });
+        });
+    };
+    // Clear first so a host switch never shows the previous host's roots while
+    // the new host loads or after its load fails.
+    setGrantedRoots(new Set());
+    load();
+    window.addEventListener("ocode:file-grants-changed", load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ocode:file-grants-changed", load);
+    };
+  }, [grantHost]);
   const visibleEditorTabs = useMemo(
-    () => visibleEditorTabsForProject(editorTabs, projectState.activeProject),
-    [editorTabs, projectState.activeProject],
+    () => visibleEditorTabsWithGrants(editorTabs, projectState.activeProject, grantedRoots),
+    [editorTabs, projectState.activeProject, grantedRoots],
   );
   // The globally-active tab id may point at a tab that belongs to another
   // project (hidden). Everything user-facing (tab bar, panes, Cmd+S/Cmd+W,
@@ -1599,15 +1630,13 @@ function HomeApp() {
   // ChatInput receives a stable array reference across renders. Filtering
   // inline in the tab map produced a fresh array per render per tab, which
   // would defeat the memo on every one of them.
-  const contextFilePathsByProject = useMemo(() => {
-    const byProject: Record<string, string[]> = {};
-    for (const e of contextFileEntries) {
-      const key = e.projectRoot ?? "";
-      if (byProject[key]) byProject[key].push(e.path);
-      else byProject[key] = [e.path];
-    }
-    return byProject;
-  }, [contextFileEntries]);
+  // A granted file is also listed under the active project as its absolute path,
+  // so the active chat session receives an `@path` reference for it. The content
+  // is never injected: the LLM reads the file through its normal permission prompt.
+  const contextFilePathsByProject = useMemo(
+    () => bucketContextPaths(contextFileEntries, activeProjectPath, grantedRoots),
+    [contextFileEntries, activeProjectPath, grantedRoots],
+  );
 
   // Every project that owns a terminal, so the project-scoped TerminalTabs
   // instances stay mounted across both session-tab and project switches (their
@@ -1626,17 +1655,21 @@ function HomeApp() {
   // Stable prop array for EditorTabBar (which is a plain child of App, so a
   // fresh array each render is a needless prop change). Scoped to the active
   // project so another project's tab never appears in the Files tab.
-  const editorTabBarItems = useMemo(
-    () =>
-      visibleEditorTabs.map((t) => ({
-        id: t.id,
-        path: t.path,
-        isDirty: t.isDirty,
-        includeInContext: t.includeInContext,
-        projectRoot: t.projectRoot,
-      })),
-    [visibleEditorTabs],
-  );
+  // A granted tab (rooted at a granted folder, not the active project) keeps its
+  // include checkbox: its absolute path reaches the active chat (see
+  // `contextFilePathsByProject`). Only a non-granted tab of another project is
+  // hidden. No active project means nothing is hidden.
+  const editorTabBarItems = useMemo(() => {
+    const activeProject = projectState.activeProject;
+    return visibleEditorTabs.map((t) => ({
+      id: t.id,
+      path: t.path,
+      isDirty: t.isDirty,
+      includeInContext: t.includeInContext,
+      projectRoot: t.projectRoot,
+      hideContextToggle: contextToggleHidden(t, activeProject, grantedRoots),
+    }));
+  }, [visibleEditorTabs, projectState.activeProject, grantedRoots]);
 
   // Computed once per tab-set change instead of six times per render (one per
   // sub-tab block below) — each `Object.values(...).flat()` over every open tab
