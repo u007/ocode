@@ -800,7 +800,17 @@ export default function SQLiteViewer({ path, projectRoot, projectHost, revision 
             {t}
           </button>
         ))}
-        <div className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+        <button
+          type="button"
+          onClick={() => setBump((b) => b + 1)}
+          aria-label="Refresh"
+          title="Reload tables, rows and schema"
+          data-testid="sqlite-refresh"
+          className="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+        <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
           {tables.length} {tables.length === 1 ? "table" : "tables"}
         </div>
       </div>

@@ -242,8 +242,10 @@ var (
 var htrHolderProbeTimeout = 5 * time.Second
 
 // htrStaleReapTimeout bounds the stale-forward reap. It runs once, only after a
-// busy-port failure whose holder is invisible to the probe.
-var htrStaleReapTimeout = 10 * time.Second
+// busy-port failure whose holder is invisible to the probe. It makes about four
+// sequential ssh checks plus up to ten port polls, each a full round trip, so
+// 10 s timed out on a high-latency link.
+var htrStaleReapTimeout = 60 * time.Second
 
 func (reg *portMapRegistry) htrHost(target remote.Target) *htrHost {
 	key := target.String()
@@ -315,11 +317,9 @@ func (h *Handler) reapStaleHTRForward(target remote.Target, port int) bool {
 	tr := remote.NewSSHTransport(target, h.portMaps.sup)
 	st, err := reapStaleReverseForward(ctx, tr, port)
 	if err != nil {
-		// ErrNoStaleForward is the ordinary "not provably stale" answer (a live
-		// squatter, or a port that freed itself); only a real failure is logged.
-		if !errors.Is(err, remote.ErrNoStaleForward) {
-			log.Printf("htr: reap stale forward on %s port %d: %v", target, port, err)
-		}
+		// Logged even for ErrNoStaleForward: a refusal (live peer, shell in the
+		// session, port freed itself) is the only evidence of why the port stays held.
+		log.Printf("htr: no stale forward reaped on %s port %d: %v", target, port, err)
 		return false
 	}
 	log.Printf("htr: reaped stale forward session %s (peer %s, pids %v) holding %s port %d",

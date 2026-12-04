@@ -45,6 +45,7 @@ const dbTable = vi.mocked(api.dbTable);
 const dbRow = vi.mocked(api.dbRow);
 const dbMaintenance = vi.mocked(api.dbMaintenance);
 const download = vi.mocked(api.dbBlobDownload);
+const dbExec = vi.mocked(api.dbExec);
 
 const INFO = {
   is_sqlite: true,
@@ -245,6 +246,17 @@ describe("inline cell editing", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(dbTable.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it("refresh reloads the table list, rows and schema without a write", async () => {
+    await openTable();
+    const infoBefore = dbInfo.mock.calls.length;
+    const tableBefore = dbTable.mock.calls.length;
+    fireEvent.click(screen.getByTestId("sqlite-refresh"));
+
+    await waitFor(() => expect(dbInfo.mock.calls.length).toBeGreaterThan(infoBefore));
+    await waitFor(() => expect(dbTable.mock.calls.length).toBeGreaterThan(tableBefore));
+    expect(dbExec).not.toHaveBeenCalled();
   });
 });
 

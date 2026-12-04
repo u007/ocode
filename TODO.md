@@ -1,3 +1,7 @@
+## Open: htr stale-reverse-forward reap refuses on a shared peer IP (2026-12-04)
+
+- **The reap matches the vanished client by peer IP, not by its own connection.** `checkPeerDead` (`internal/remote/staleforward.go`) refuses when any healthy `:22` connection shares the peer IP. Every `ssh -L` forward from the same Mac counts, so the port stays held until sshd times out the dead session. Upgrade: attribute the session's own socket (non-root sshd pid or per-connection ss owner) so a healthy sibling connection cannot block the reap. Recorded refusals now log as `htr: no stale forward reaped`.
+
 ## Open: content search follow-ups (2026-12-02)
 
 - **Local project content search still ignores `.gitignore`.** Remote project search now honours it (ripgrep in the remote script); the local path does not yet.
