@@ -2,7 +2,7 @@
 type: Concept
 title: File Editor Grants — Out-of-Project Access
 description: The editor/preview opens files outside the active project through per-request, in-memory grants separated from the agent's file scope; records the LFI-shaped hole the scope split fixed, the three grant entry points (including the ⌘P picker's lexically decided "Outside this project" row), and the tree-anchor rule that the Files tree is anchored to a nested grant rather than a broader saved root.
-resource: internal/server/handler_file_grants.go, internal/server/handler_files.go, internal/server/handler_open.go, web/src/lib/outOfProjectFiles.ts
+resource: internal/server/handler_file_grants.go, internal/server/handler_files.go, internal/server/handler_open.go, internal/server/handler_config.go, web/src/lib/outOfProjectFiles.ts, web/src/components/Layout/CoworkSidebar.tsx
 tags:
   - security
   - file-access
@@ -10,7 +10,7 @@ tags:
   - editor
   - agent-scope
   - grants
-timestamp: 2026-12-04T12:00:00Z
+timestamp: 2026-12-04T12:37:17Z
 ---
 # File Editor Grants — Out-of-Project Access
 
@@ -55,6 +55,42 @@ user re-grants. A persisted grant would be a standing capability the user did
 not ask for; the intent is "open *this* file", not "open this directory
 forever". Do not move them into config without re-opening the agent-scope
 question.
+
+## The sidebar edits `extra_allowed_paths`, not grants
+
+The chat sidebar's Extra Dirs section (`web/src/components/Layout/CoworkSidebar.tsx`)
+edits `extra_allowed_paths`, the agent-scope list in the table above. It does not
+create or revoke editor grants. It uses two single-root routes, not the Settings
+form's whole-list PUT (see [the gotcha](../gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md)):
+
+- `POST /api/config/ocode/paths/extra`, body `{"path"}`, is `HandleAddExtraDir`
+  (`internal/server/handler_config.go:2115`). Only absolute or `~` paths are
+  accepted; anything else is a 400, because a relative root would resolve against
+  the server cwd, which is `/` for the Finder-launched desktop app. The stored value
+  is the trimmed input as typed. Duplicates are judged by normalized path
+  (`sameExtraRoot`, `handler_config.go:2184`, built on `tool.NormalizeRootPath`),
+  inside the locked write, so a root another writer saved under another spelling is
+  not stored twice. The write is `config.AddExtraAllowedPathGlobal`
+  (`ocodeconfig.go:5220`).
+- `DELETE /api/config/ocode/paths/extra?path=…` is `HandleRemoveExtraDir`
+  (`handler_config.go:2156`). `config.RemoveExtraAllowedPath` (`ocodeconfig.go:5235`)
+  removes every entry for the same root (normalized, as above) from the **project**
+  `.ocode/settings.json` first, then from the **global** config. Both are needed:
+  `LoadOcodeConfig` merges the project file into the runtime list, so a root removed
+  from only one file comes back on the next load. The project file goes first, so a
+  malformed file fails before anything changes, and a failure after it leaves the root
+  listed for a retry. Other keys in `settings.json` are kept.
+
+Both handlers call `applyExtraAllowedPathsToRuntime` with the full effective list
+(`tool.SetPersistentExtraAllowedPaths`, a full replace), so the permission scope and
+the file tools see the change without a restart. Both return
+`{"extra_allowed_paths": …}`. The web client is `addExtraAllowedPath` and
+`removeExtraAllowedPath` (`web/src/api/client.ts:2275`, `:2281`). Both take the
+session host, so a remote (SSH/WSL) project writes the remote host's config. A
+remote host still running an older binary has no such routes and returns 404, so
+add and remove fail loudly until the host is restarted onto the new binary. See
+[Remote config sync clobbers `extra_allowed_paths`](../gotchas/remote-config-sync-clobbers-extra-allowed-paths.md),
+"Rollout caveat".
 
 ## Decision: agent scope stays separate (2026-12-04)
 

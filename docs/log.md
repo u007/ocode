@@ -2,6 +2,11 @@
 
 ## 2026-12-04
 
+* **Update**: Re-derived anchors; remove is project-then-global and matches roots by normalized path. ([gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md](/gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md))
+* **Update**: Sidebar remove now matches equivalent spellings and edits the project settings file first; add dedupes by normalized root inside the locked write. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
+* **Update**: Re-derived stale line anchors against current source and added the sidebar's single-root add/remove routes to the endpoint table. ([concepts/office-addin-path-presets.md](/concepts/office-addin-path-presets.md))
+* **Creation**: Sidebar Extra Dirs must use the single-root endpoints; the whole-list PUT can erase a concurrently saved root. ([gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md](/gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md))
+* **Update**: Documented the sidebar Extra Dirs single-root endpoints and the remove rule (global config plus project settings.json). ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
 * **Update**: Replaced the stale EDITOR-ONLY editor-grant wording in the Editor file-access grants section with the 2026-12-04 rule: grants never widen agent roots, and a checked granted text file reaches the chat as an @path reference read through the normal permission prompt, with images excluded. ([concepts/web-server-project-scoping.md](/concepts/web-server-project-scoping.md))
 * **Update**: Reversed the agent-scope split for checked granted files: a checked granted text file is sent to the chat as an @path reference that the LLM reads through the normal permission prompt; granted images are excluded and the agent's allowed roots are unchanged. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
 * **Update**: Recorded the 2026-12-04 decision that editor file grants stay out of the agent's file scope, with the open-folder scope and the hidden include-in-context checkbox for granted tabs. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))

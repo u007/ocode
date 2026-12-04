@@ -8,6 +8,8 @@ import { reportActionError } from "../../lib/actionErrors";
 import { truncateTitle } from "../../lib/title";
 import { matchesKeywords, parseKeywords } from "../../lib/keywordFilter";
 import { Input } from "../ui/input";
+import { Button } from "../ui/button";
+import ConfirmDialog from "../common/ConfirmDialog";
 import { setSpeechSummaryConfig, speechSummaryDisplay } from "../../lib/speechSummaryConfig";
 import { useSpeechOptional } from "../Speech/SpeechProvider";
 import type { AgentInfo, LSPStatus, MCPStatus, ManageableSkill } from "../../api/types";
@@ -28,6 +30,7 @@ import {
   Radio,
   Loader2,
   BookOpen,
+  X,
 } from "lucide-react";
 
 interface Props {
@@ -137,6 +140,9 @@ export default function CoworkSidebar({
   const [explorerLoading, setExplorerLoading] = useState(false);
   const [contextLoading, setContextLoading] = useState(false);
   const [autoContinueLoading, setAutoContinueLoading] = useState(false);
+  const [newExtraDir, setNewExtraDir] = useState("");
+  const [addingExtraDir, setAddingExtraDir] = useState(false);
+  const [extraDirToRemove, setExtraDirToRemove] = useState<string | null>(null);
   const [speechSummaryLoading, setSummaryLoading] = useState(false);
   // Full discovery config (not just the enabled flag): the PUT replaces the
   // whole block, so a sidebar toggle must round-trip embedding model/backend,
@@ -520,11 +526,45 @@ export default function CoworkSidebar({
   // column reclaims the space (push layout).
   if (!isOpen && !isMobile) return null;
 
+  // The effective list is the server's answer. A live session's snapshot wins
+  // over config while it exists, so patch it too or the row shows stale data.
+  const applyExtraDirs = (list: string[]) => {
+    setConfig((prev) => ({ ...prev, extraDirs: list }));
+    if (sessionId && !isDraftTab && tuiStatus) {
+      dispatch({ type: "SET_TUI_STATUS", sessionId, status: { ...tuiStatus, extra_allowed_paths: list } });
+    }
+  };
+
+  const addExtraDir = async () => {
+    const path = newExtraDir.trim();
+    if (path === "") return;
+    setAddingExtraDir(true);
+    try {
+      const res = await api.addExtraAllowedPath(path, sessionHost);
+      setNewExtraDir("");
+      applyExtraDirs(res.extra_allowed_paths);
+    } catch (e) {
+      console.error("add extra dir error", e);
+      reportActionError(e, "Adding an extra dir");
+    } finally {
+      setAddingExtraDir(false);
+    }
+  };
+
+  // Rejects on failure: ConfirmDialog then keeps itself open and shows the error.
+  const removeExtraDir = async () => {
+    if (extraDirToRemove === null) return;
+    const res = await api.removeExtraAllowedPath(extraDirToRemove, sessionHost);
+    setExtraDirToRemove(null);
+    applyExtraDirs(res.extra_allowed_paths);
+  };
+
   // Current permission mode for THIS tab. A real session's own status snapshot
   // is authoritative; a draft ("new-*") tab has none yet, so fall back to its
   // locally-picked mode, then the process default. Never read another tab's
   // mode: that is what made yolo look global.
   const isDraftTab = !!sessionId && sessionId.startsWith("new-");
+
   const currentMode =
     tuiStatus?.permission_mode ||
     draftPermissionMode ||
@@ -1786,15 +1826,52 @@ title="Sandbox: shell commands run without prompts, but the OS blocks writes out
           </button>
           {expandedSections.extra_dirs && (
             <div className="px-4 pb-3">
+              <form
+                className="flex gap-2 mb-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void addExtraDir();
+                }}
+              >
+                <Input
+                  value={newExtraDir}
+                  onChange={(e) => setNewExtraDir(e.target.value)}
+                  placeholder="/absolute/path"
+                  aria-label="Extra dir path"
+                  className="h-9 text-xs font-mono"
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  size="sm"
+                  disabled={addingExtraDir || newExtraDir.trim() === ""}
+                >
+                  Add
+                </Button>
+              </form>
+              <div className="text-[11px] text-muted-foreground mb-2">
+                The agent may access these folders without asking.
+              </div>
               {extraDirs.length > 0 ? (
                 <ul className="space-y-1">
                   {extraDirs.map((p) => (
-                    <li
-                      key={p}
-                      className="text-xs font-mono text-muted-foreground break-all"
-                      title={p}
-                    >
-                      {p}
+                    <li key={p} className="flex items-center gap-1">
+                      <span
+                        className="flex-1 min-w-0 text-xs font-mono text-muted-foreground break-all"
+                        title={p}
+                      >
+                        {p}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 shrink-0"
+                        aria-label={`Remove ${p}`}
+                        onClick={() => setExtraDirToRemove(p)}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </Button>
                     </li>
                   ))}
                 </ul>
@@ -1803,6 +1880,23 @@ title="Sandbox: shell commands run without prompts, but the OS blocks writes out
               )}
             </div>
           )}
+          <ConfirmDialog
+            open={extraDirToRemove !== null}
+            title="Remove extra dir?"
+            description={
+              <>
+                The agent loses access to{" "}
+                <span className="font-mono break-all">{extraDirToRemove}</span>{" "}
+                without asking. The folder itself is not deleted. It is also
+                removed from <span className="font-mono">.ocode/settings.json</span>{" "}
+                when listed there.
+              </>
+            }
+            confirmLabel="Remove"
+            pendingLabel="Removing…"
+            onConfirm={removeExtraDir}
+            onCancel={() => setExtraDirToRemove(null)}
+          />
         </div>
       </div>
 

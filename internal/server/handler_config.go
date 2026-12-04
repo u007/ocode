@@ -7,7 +7,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/u007/ocode/internal/agent"
@@ -2105,6 +2107,87 @@ func (h *Handler) HandleSetPathsConfig(w http.ResponseWriter, r *http.Request) {
 		"extra_allowed_paths": req.ExtraAllowedPaths,
 		"upload_dir":          req.UploadDir,
 	})
+}
+
+// HandleAddExtraDir adds one root to extra_allowed_paths. A relative path is
+// refused: it would resolve against the server's cwd, which is "/" for a
+// Finder-launched desktop app.
+func (h *Handler) HandleAddExtraDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	p := strings.TrimSpace(req.Path)
+	if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+		writeError(w, http.StatusBadRequest, "path must be absolute")
+		return
+	}
+	if _, ok := tool.NormalizeRootPath(p); !ok {
+		writeError(w, http.StatusBadRequest, "path cannot be resolved")
+		return
+	}
+	h.mu.Lock()
+	loaded := h.cfg != nil
+	h.mu.Unlock()
+	if !loaded {
+		writeError(w, http.StatusInternalServerError, "config not loaded")
+		return
+	}
+	if err := config.AddExtraAllowedPathGlobal(p, sameExtraRoot); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	if !slices.ContainsFunc(h.cfg.Ocode.ExtraAllowedPaths, func(e string) bool { return sameExtraRoot(e, p) }) {
+		h.cfg.Ocode.ExtraAllowedPaths = append(h.cfg.Ocode.ExtraAllowedPaths, p)
+	}
+	list := slices.Clone(h.cfg.Ocode.ExtraAllowedPaths)
+	h.mu.Unlock()
+	applyExtraAllowedPathsToRuntime(list)
+	writeJSON(w, http.StatusOK, map[string]any{"extra_allowed_paths": list})
+}
+
+// HandleRemoveExtraDir removes every entry for one root from extra_allowed_paths,
+// from both the global config and the project .ocode/settings.json that the
+// runtime list merges.
+func (h *Handler) HandleRemoveExtraDir(w http.ResponseWriter, r *http.Request) {
+	p := strings.TrimSpace(r.URL.Query().Get("path"))
+	if p == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	h.mu.Lock()
+	loaded := h.cfg != nil
+	h.mu.Unlock()
+	if !loaded {
+		writeError(w, http.StatusInternalServerError, "config not loaded")
+		return
+	}
+	if err := config.RemoveExtraAllowedPath(p, sameExtraRoot); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	h.cfg.Ocode.ExtraAllowedPaths = slices.DeleteFunc(slices.Clone(h.cfg.Ocode.ExtraAllowedPaths), func(e string) bool { return sameExtraRoot(e, p) })
+	list := slices.Clone(h.cfg.Ocode.ExtraAllowedPaths)
+	h.mu.Unlock()
+	applyExtraAllowedPathsToRuntime(list)
+	writeJSON(w, http.StatusOK, map[string]any{"extra_allowed_paths": list})
+}
+
+// sameExtraRoot reports whether two extra_allowed_paths entries name one root,
+// comparing normalized paths (tilde, symlinks). An entry that cannot be
+// normalized, such as one whose parent is gone, matches only its exact string.
+func sameExtraRoot(a, b string) bool {
+	if a == b {
+		return true
+	}
+	na, okA := tool.NormalizeRootPath(a)
+	nb, okB := tool.NormalizeRootPath(b)
+	return okA && okB && na == nb
 }
 
 // HandleGetLimitsConfig reports the execution limits.

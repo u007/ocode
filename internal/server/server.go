@@ -691,6 +691,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/ocode/audiogen", s.authMiddleware(s.handleSetAudioGenConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/paths", s.authMiddleware(s.handleGetPathsConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/paths", s.authMiddleware(s.handleSetPathsConfig))
+	s.mux.HandleFunc("POST /api/config/ocode/paths/extra", s.authMiddleware(s.handleAddExtraDir))
+	s.mux.HandleFunc("DELETE /api/config/ocode/paths/extra", s.authMiddleware(s.handleRemoveExtraDir))
 	s.mux.HandleFunc("POST /api/config/ocode/paths/request", s.authMiddleware(s.handleRequestOfficeAddinAccess))
 	s.mux.HandleFunc("GET /api/config/ocode/autocontinue", s.authMiddleware(s.handleGetAutoContinue))
 	s.mux.HandleFunc("PUT /api/config/ocode/autocontinue", s.authMiddleware(s.handleSetAutoContinue))
@@ -3233,6 +3235,12 @@ func (s *Server) handleGetPathsConfig(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) handleSetPathsConfig(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleSetPathsConfig(w, r)
+}
+func (s *Server) handleAddExtraDir(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleAddExtraDir(w, r)
+}
+func (s *Server) handleRemoveExtraDir(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleRemoveExtraDir(w, r)
 }
 func (s *Server) handleRequestOfficeAddinAccess(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleRequestOfficeAddinAccess(w, r)

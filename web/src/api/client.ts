@@ -2269,6 +2269,21 @@ export const api = {
         body: JSON.stringify({ extra_allowed_paths, upload_dir }),
       },
     ),
+  // Single-root add/remove for the sidebar's Extra Dirs section. Unlike the
+  // PUT above these change one entry on the server, so they cannot erase a root
+  // another writer saved in the meantime. Both return the effective list.
+  addExtraAllowedPath: (path: string, host?: string) =>
+    fetchJSON<{ extra_allowed_paths: string[] }>(
+      "/api/config/ocode/paths/extra",
+      { method: "POST", body: JSON.stringify({ path }) },
+      host,
+    ),
+  removeExtraAllowedPath: (path: string, host?: string) =>
+    fetchJSON<{ extra_allowed_paths: string[] }>(
+      `/api/config/ocode/paths/extra?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+      host,
+    ),
   // Requests OS access for the named Office add-in folders. Runs after the
   // save so a denied consent dialog never undoes the persisted grant.
   requestOfficeAddinAccess: (apps: string[]) =>

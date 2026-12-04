@@ -5213,6 +5213,44 @@ func SaveOcodeEditorConfig(editor, editorMode, ideMode string) error {
 	})
 }
 
+// AddExtraAllowedPathGlobal appends one root to the global extra_allowed_paths
+// under the config lock, so it cannot erase a root another writer just saved.
+// same reports whether two entries name one root; the caller normalizes paths
+// because config cannot import tool. A root already present is a no-op.
+func AddExtraAllowedPathGlobal(path string, same func(a, b string) bool) error {
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		if !slices.ContainsFunc(c.ExtraAllowedPaths, func(e string) bool { return same(e, path) }) {
+			c.ExtraAllowedPaths = append(c.ExtraAllowedPaths, path)
+		}
+		return nil
+	})
+}
+
+// RemoveExtraAllowedPath deletes every entry naming the same root as path from
+// the project .ocode/settings.json and then from the global list. The runtime
+// list merges both files (LoadOcodeConfig), so removing from only one would
+// bring the root back on the next load. The project file goes first: a
+// malformed file fails before anything changes, and a failure after it leaves
+// the root still listed, so a retry completes the removal.
+func RemoveExtraAllowedPath(path string, same func(a, b string) bool) error {
+	matches := func(e string) bool { return same(e, path) }
+	if projectPath := getProjectSettingsPath(); projectPath != "" {
+		projectPaths, err := loadProjectSettings(projectPath)
+		if err != nil {
+			return fmt.Errorf("load project settings: %w", err)
+		}
+		if slices.ContainsFunc(projectPaths, matches) {
+			if err := saveProjectSettings(projectPath, slices.DeleteFunc(slices.Clone(projectPaths), matches)); err != nil {
+				return err
+			}
+		}
+	}
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.ExtraAllowedPaths = slices.DeleteFunc(slices.Clone(c.ExtraAllowedPaths), matches)
+		return nil
+	})
+}
+
 // SaveOcodePathsConfig persists the extra-allowed-paths and upload-directory settings.
 func SaveOcodePathsConfig(extraAllowedPaths []string, uploadDir string) error {
 	return withOcodeConfigLock(func(c *OcodeConfig) error {

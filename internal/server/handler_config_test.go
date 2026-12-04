@@ -1508,3 +1508,211 @@ func TestLiveReapplyKeepsPII(t *testing.T) {
 		t.Fatalf("client PIICategories = %v, want [contact legal]", gc.PIICategories)
 	}
 }
+
+// isolatedProject moves the test into an empty project root (a bare .git dir),
+// so the merged runtime view reads no real .ocode/settings.json. config caches
+// the work dir override process-wide, so it is pointed at the project too and
+// reset after the test.
+func isolatedProject(t *testing.T) string {
+	t.Helper()
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	config.SetWorkDir(project)
+	t.Cleanup(func() { config.SetWorkDir("") })
+	return project
+}
+
+// effectiveExtraPaths reads the runtime view (global config merged with the
+// project .ocode/settings.json) from disk, the way a fresh process would.
+func effectiveExtraPaths(t *testing.T) ([]string, string) {
+	t.Helper()
+	var cfg config.Config
+	if err := config.LoadOcodeConfig(&cfg); err != nil {
+		t.Fatalf("LoadOcodeConfig: %v", err)
+	}
+	return cfg.Ocode.ExtraAllowedPaths, cfg.Ocode.UploadDir
+}
+
+func postAddExtraDir(t *testing.T, h *Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.HandleAddExtraDir(w, httptest.NewRequest("POST", "/api/config/ocode/paths/extra", strings.NewReader(body)))
+	return w
+}
+
+func TestHandleAddExtraDirKeepsRootAndUploadDirWrittenByAnotherWriter(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	if err := config.SaveOcodePathsConfig(nil, "/data/uploads"); err != nil {
+		t.Fatal(err)
+	}
+	// Another writer (a permission "always" answer, or the TUI) adds a root
+	// after this handler loaded its config snapshot.
+	if err := config.AddExtraAllowedPathGlobal("/concurrent", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+	if w := postAddExtraDir(t, h, `{"path":"/scratch"}`); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	got, upload := effectiveExtraPaths(t)
+	if !slicesEqualSet(got, "/concurrent", "/scratch") {
+		t.Errorf("extra paths on disk = %v, want /concurrent and /scratch", got)
+	}
+	if upload != "/data/uploads" {
+		t.Errorf("upload_dir = %q, want /data/uploads (add must not touch it)", upload)
+	}
+}
+
+func TestHandleAddExtraDirRefusesRelativeAndEmptyPaths(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	for _, body := range []string{`{"path":"scratch"}`, `{"path":"  "}`, `{"path":"./x"}`} {
+		if w := postAddExtraDir(t, h, body); w.Code != http.StatusBadRequest {
+			t.Errorf("body %s: status = %d, want 400", body, w.Code)
+		}
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 0 {
+		t.Errorf("refused paths were saved: %v", got)
+	}
+}
+
+func TestHandleAddExtraDirIsIdempotentForTheSameRoot(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	postAddExtraDir(t, h, `{"path":"/scratch"}`)
+	w := postAddExtraDir(t, h, `{"path":"/scratch/"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 1 {
+		t.Errorf("extra paths = %v, want one entry", got)
+	}
+}
+
+func TestHandleRemoveExtraDirClearsGlobalAndProjectFile(t *testing.T) {
+	h := testConfigHandler(t)
+	project := isolatedProject(t)
+	settings := filepath.Join(project, ".ocode", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"extra_allowed_paths":["/proj"],"keep":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.AddExtraAllowedPathGlobal("/glob", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	remove := func(p string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path="+p, nil))
+		return w
+	}
+	if w := remove("/proj"); w.Code != http.StatusOK {
+		t.Fatalf("remove /proj: status = %d, body=%s", w.Code, w.Body.String())
+	}
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "/proj") || !strings.Contains(string(raw), `"keep"`) {
+		t.Errorf("project settings after remove = %s, want /proj gone and other keys kept", raw)
+	}
+	if got, _ := effectiveExtraPaths(t); !slicesEqualSet(got, "/glob") {
+		t.Errorf("effective paths = %v, want only /glob", got)
+	}
+
+	if w := remove("/glob"); w.Code != http.StatusOK {
+		t.Fatalf("remove /glob: status = %d", w.Code)
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 0 {
+		t.Errorf("effective paths after removing both = %v, want none", got)
+	}
+}
+
+func TestHandleAddExtraDirDedupesEquivalentSpellingFromAnotherWriter(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	// Another writer saved "/scratch" after this handler loaded its snapshot.
+	if err := config.AddExtraAllowedPathGlobal("/scratch", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+	if w := postAddExtraDir(t, h, `{"path":"/scratch/"}`); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 1 {
+		t.Errorf("extra paths on disk = %v, want one entry for the root", got)
+	}
+}
+
+func TestHandleRemoveExtraDirMatchesEquivalentSpelling(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	postAddExtraDir(t, h, `{"path":"/scratch"}`)
+	w := httptest.NewRecorder()
+	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path=/scratch/", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 0 {
+		t.Errorf("extra paths after removing an equivalent spelling = %v, want none", got)
+	}
+}
+
+func TestHandleRemoveExtraDirMalformedProjectFileChangesNothing(t *testing.T) {
+	h := testConfigHandler(t)
+	project := isolatedProject(t)
+	if err := config.AddExtraAllowedPathGlobal("/glob", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(project, ".ocode", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path=/glob", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	// Repair the project file; the global entry must still be there, because
+	// the failed removal must not have touched it.
+	if err := os.WriteFile(settings, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := effectiveExtraPaths(t); !slicesEqualSet(got, "/glob") {
+		t.Errorf("extra paths = %v, want /glob still listed", got)
+	}
+}
+
+func TestHandleRemoveExtraDirRequiresPath(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	w := httptest.NewRecorder()
+	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", w.Code)
+	}
+}
+
+// slicesEqualSet reports whether got holds exactly the want entries, in any order.
+func slicesEqualSet(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := make(map[string]bool, len(got))
+	for _, g := range got {
+		seen[g] = true
+	}
+	for _, w := range want {
+		if !seen[w] {
+			return false
+		}
+	}
+	return true
+}
