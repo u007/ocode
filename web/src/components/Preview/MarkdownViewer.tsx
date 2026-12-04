@@ -8,6 +8,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import type { editor } from "monaco-editor";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
@@ -33,6 +34,7 @@ import {
 import { useViewerController, useViewerReport, VIEWER_VISIBLE_MAX } from "../../lib/viewerContext";
 import { collectVisibleText, throttleTrailing } from "../../lib/viewerDom";
 import { useMonacoViewerReport } from "./useMonacoViewerReport";
+import { TextSaveBar, useTextFileSave } from "./useTextFileSave";
 
 /**
  * The mermaid source a fenced block holds, or null for any other code block.
@@ -156,6 +158,82 @@ function MarkdownImage({
     <span ref={holderRef} className="inline-block">
       <img src={url} alt={alt} title={title} width={width} height={height} />
     </span>
+  );
+}
+
+/**
+ * "Edit as text" for a Markdown file: the raw source in Monaco, saved the same
+ * way as the text preview. Mounted only in edit mode, so its Cmd/Ctrl+S listener
+ * never exists while the file is read.
+ */
+function MarkdownSourceEditor({
+  path,
+  projectRoot,
+  projectHost,
+  source,
+  monaco,
+}: {
+  path: string;
+  projectRoot?: string;
+  projectHost?: string;
+  /** Disk text the viewer last loaded or refreshed. */
+  source: string;
+  monaco: ReturnType<typeof useMonacoViewerReport>;
+}) {
+  const { dirty, saving, error, conflict, savedTick, setBaseline, onChange, recordEditorMount, save, reload } =
+    useTextFileSave({ path, projectRoot, projectHost });
+  // What FileEditor shows. It follows the disk text only while the buffer is
+  // clean: a refresh over a draft would overwrite the reader's edits (the same
+  // rule as TextViewer's revision refresh).
+  const [shown, setShown] = useState(source);
+  const [reloadCount, setReloadCount] = useState(0);
+  const { onEditorMount: reportEditorMount } = monaco;
+  useEffect(() => {
+    if (dirty) return;
+    setBaseline(source);
+    setShown(source);
+    // Deliberately keyed on the disk text only: keystrokes never move the baseline.
+  }, [source]);
+  const handleEditorMount = useCallback(
+    (ed: editor.IStandaloneCodeEditor) => {
+      recordEditorMount(ed);
+      reportEditorMount(ed);
+    },
+    [recordEditorMount, reportEditorMount],
+  );
+  // Remounts FileEditor so the disk text is pushed into Monaco (its value is set at mount).
+  const reloadFromDisk = () =>
+    reload((c) => {
+      setShown(c.content);
+      setReloadCount((n) => n + 1);
+    });
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <TextSaveBar
+        dirty={dirty}
+        saving={saving}
+        error={error}
+        conflict={conflict}
+        savedTick={savedTick}
+        onSave={save}
+        onReloadFromDisk={reloadFromDisk}
+      />
+      <div className="min-h-0 flex-1">
+        <FileEditor
+          key={reloadCount}
+          path={path}
+          projectRoot={projectRoot}
+          projectHost={projectHost}
+          content={shown}
+          language="plaintext"
+          onChange={onChange}
+          onEditorMount={handleEditorMount}
+          onSelectionChange={monaco.onSelectionChange}
+          onViewportChange={monaco.onViewportChange}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -457,16 +535,7 @@ export default function MarkdownViewer({
   if (forceEdit) {
     return (
       <div className="min-h-0 flex-1 overflow-hidden">
-        <FileEditor
-          path={path}
-          projectRoot={projectRoot}
-          projectHost={projectHost}
-          content={md || ""}
-          language="plaintext"
-          onEditorMount={monaco.onEditorMount}
-          onSelectionChange={monaco.onSelectionChange}
-          onViewportChange={monaco.onViewportChange}
-        />
+        <MarkdownSourceEditor path={path} projectRoot={projectRoot} projectHost={projectHost} source={md || ""} monaco={monaco} />
       </div>
     );
   }
