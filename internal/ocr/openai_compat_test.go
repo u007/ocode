@@ -111,3 +111,12 @@ func TestOpenAICompatExecuteUsesLMStudioNativeChatFormat(t *testing.T) {
 		t.Fatalf("unexpected image input: %#v", gotPayload.Input[1])
 	}
 }
+
+func TestOcrKeywordMatchPaddleOCRVL18(t *testing.T) {
+	// Regression: a locally-served PaddleOCR-VL-1.8 (vLLM/LM Studio/llama.cpp)
+	// is detected as a vision/OCR model by the openai-compat backend without a
+	// code change, so it is selectable in the OCR model picker.
+	if !ocrKeywordMatch("paddleocr-vl-1.8") {
+		t.Fatal("expected paddleocr-vl-1.8 to match an OCR/vision keyword")
+	}
+}
