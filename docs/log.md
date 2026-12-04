@@ -1,5 +1,14 @@
 # Directory Update Log
 
+## 2026-12-04
+
+* **Update**: Replaced the stale EDITOR-ONLY editor-grant wording in the Editor file-access grants section with the 2026-12-04 rule: grants never widen agent roots, and a checked granted text file reaches the chat as an @path reference read through the normal permission prompt, with images excluded. ([concepts/web-server-project-scoping.md](/concepts/web-server-project-scoping.md))
+* **Update**: Reversed the agent-scope split for checked granted files: a checked granted text file is sent to the chat as an @path reference that the LLM reads through the normal permission prompt; granted images are excluded and the agent's allowed roots are unchanged. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
+* **Update**: Recorded the 2026-12-04 decision that editor file grants stay out of the agent's file scope, with the open-folder scope and the hidden include-in-context checkbox for granted tabs. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
+* **Update**: Markdown edit mode now saves on Cmd/Ctrl+S through the shared useTextFileSave hook; corrected the save table row, the save bullets and the MarkdownViewer and App.tsx line anchors, and noted that Markdown read mode does not save. ([concepts/web-keyboard-shortcuts.md](/concepts/web-keyboard-shortcuts.md))
+* **Update**: Cross-referenced Cmd/Ctrl+S saving the focused preview's Monaco text buffer from the preview-tab page, pointing at the keyboard-shortcuts mechanism. ([concepts/web-preview-top-strip-tab.md](/concepts/web-preview-top-strip-tab.md))
+* **Update**: Documented the preview/sidebar Monaco Cmd/Ctrl+S save: capture-phase window listener in TextViewer, focus-gated on hasTextFocus, stopImmediatePropagation so the App-level onSave cannot save a hidden Files tab, and its tests; refreshed the read-only-surface wording. ([concepts/web-keyboard-shortcuts.md](/concepts/web-keyboard-shortcuts.md))
+
 ## 2026-12-03
 
 * **Update**: Peer browser asks now follow the target's normal permission path, auto-permission judge included (judge may approve; user decision, just allow for now). The human is asked when the judge does not allow; peers still never answer asks. ([concepts/inter-session-communication.md](/concepts/inter-session-communication.md))
