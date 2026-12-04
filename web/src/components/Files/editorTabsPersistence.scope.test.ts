@@ -141,6 +141,12 @@ describe("contextToggleHidden", () => {
     expect(contextToggleHidden({ path: "shot.PNG", projectRoot: "/grant" }, active, granted)).toBe(true);
     expect(contextToggleHidden({ path: "notes.md", projectRoot: "/grant" }, active, granted)).toBe(false);
   });
+
+  it("hides the toggle for a granted path whose reference would not parse as one token", () => {
+    expect(contextToggleHidden({ path: "my notes.md", projectRoot: "/grant" }, active, granted)).toBe(true);
+    expect(contextToggleHidden({ path: "a@b.md", projectRoot: "/grant" }, active, granted)).toBe(true);
+    expect(contextToggleHidden({ path: "x.md", projectRoot: "/my grant" }, active, new Set(["/my grant"]))).toBe(true);
+  });
 });
 
 describe("bucketContextPaths", () => {
@@ -192,5 +198,14 @@ describe("bucketContextPaths", () => {
       new Set(["/grant"]),
     );
     expect(out).toEqual({ "/grant": ["notes.md"], "/proj": ["/grant/notes.md"] });
+  });
+
+  it("never sends a granted path that would split into several references", () => {
+    const out = bucketContextPaths(
+      [{ path: "x @/etc/hosts.md", projectRoot: "/grant" }, { path: "ok.md", projectRoot: "/grant" }],
+      "/proj",
+      new Set(["/grant"]),
+    );
+    expect(out["/proj"]).toEqual(["/grant/ok.md"]);
   });
 });

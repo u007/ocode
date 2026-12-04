@@ -72,7 +72,7 @@ export function contextToggleHidden(
   if (!activeProject?.path) return false;
   const activeKey = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
   const granted = grantedRoots.has(tab.projectRoot ?? "");
-  if (granted) return isGrantedImage(tab.path ?? "");
+  if (granted) return !isGrantedReferenceable(tab.projectRoot ?? "", tab.path ?? "");
   return editorTabProjectKey(tab) !== activeKey;
 }
 
@@ -84,6 +84,15 @@ const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bm
 function isGrantedImage(path: string): boolean {
   const dot = path.lastIndexOf(".");
   return dot >= 0 && IMAGE_EXTENSIONS.has(path.slice(dot).toLowerCase());
+}
+
+// The `@path` reference is split on whitespace and `@` by the chat parser, so a
+// granted path containing either could carry extra or different references into
+// the message. Such files are not sent (shortcut: rejects names with spaces, quotes
+// or `@`; upgrade to escaping once the server's reference parser is confirmed).
+function isGrantedReferenceable(root: string, path: string): boolean {
+  if (isGrantedImage(path)) return false;
+  return !/[\s@"'`]/.test(absoluteGrantedPath(root, path));
 }
 
 /** Joins a granted tab's root-relative path onto its granted root. The result is
@@ -112,7 +121,7 @@ export function bucketContextPaths(
   for (const e of entries) {
     const root = e.projectRoot ?? "";
     const granted = grantedRoots.has(root);
-    if (granted && isGrantedImage(e.path)) continue;
+    if (granted && !isGrantedReferenceable(root, e.path)) continue;
     push(root, e.path);
     if (!activePath || root === activePath || !granted) continue;
     const absolute = absoluteGrantedPath(root, e.path);
