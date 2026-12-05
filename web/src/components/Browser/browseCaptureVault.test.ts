@@ -139,6 +139,8 @@ beforeAll(() => {
   // so the redaction case can drive the postData path synchronously.
   Object.defineProperty(navigator, "sendBeacon", { configurable: true, writable: true, value: () => true });
   window.fetch = fetchStub as unknown as typeof window.fetch;
+  // The bundle reads the served route once, at evaluation: boot on the bank page.
+  window.history.replaceState(null, "", BANK_PAGE);
   (window as unknown as { __OCODE_BROWSE__: { stateKey: string; spaOrigin: string } }).__OCODE_BROWSE__ = {
     stateKey: STATE,
     spaOrigin: SPA,
@@ -277,35 +279,18 @@ describe("fill receiver", () => {
     expect(byId<HTMLInputElement>("user").value).toBe("");
   });
 
-  it("refuses a fill whose origin is not the page's site, though the browse origin matches (prefix mode)", () => {
+  it("refuses a fill for another site's origin, though the browse origin matches (prefix mode)", () => {
     // The real attack: every site is served from the same browse origin, and the
-    // route names the site the frame is on. A picker for another site must not fill here.
-    window.history.replaceState(null, "", "/b/side:chat:abc/https/evil.example/login");
+    // served route names the site the frame is on. A picker for another site must not fill here.
     mountFormLogin();
-    sendToCapture(fillMessage("alice", "correct-horse", STATE, BANK_ORIGIN));
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://evil.example"));
     expect(byId<HTMLInputElement>("pw").value).toBe("");
     expect(byId<HTMLInputElement>("user").value).toBe("");
   });
 
-  it("refuses when the page has no known site route", () => {
-    window.history.replaceState(null, "", "/not-a-route");
+  it("normalizes the claimed origin's host case and default port", () => {
     mountFormLogin();
-    sendToCapture(fillMessage("alice", "correct-horse"));
-    expect(byId<HTMLInputElement>("pw").value).toBe("");
-  });
-
-  it("fills when the claimed origin names the page's site with an explicit port", () => {
-    window.history.replaceState(null, "", "/b/side:chat:abc/http/localhost:3000/app");
-    mountFormLogin();
-    sendToCapture(fillMessage("alice", "correct-horse", STATE, "http://localhost:3000"));
-    expect(byId<HTMLInputElement>("pw").value).toBe("correct-horse");
-    expect(byId<HTMLInputElement>("user").value).toBe("alice");
-  });
-
-  it("normalizes host case and the default port on both sides", () => {
-    window.history.replaceState(null, "", "/b/side:chat:abc/https/Bank.Example:443/login");
-    mountFormLogin();
-    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://bank.example"));
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://BANK.example:443"));
     expect(byId<HTMLInputElement>("pw").value).toBe("correct-horse");
   });
 
@@ -325,8 +310,62 @@ describe("fill receiver", () => {
   });
 });
 
+describe("site pinned at bootstrap (prefix mode)", () => {
+  // The page pushState's its own URL to another site's /b/ route. The bootstrap
+  // site (the route the server served, BANK_ORIGIN here) must not follow it.
+  function pushToOtherSite(): void {
+    window.history.pushState(null, "", "/b/side:chat:abc/https/evil.example/login");
+  }
+
+  it("refuses a fill for the other site after the page pushState'd to that site's route", () => {
+    pushToOtherSite();
+    mountFormLogin();
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://evil.example"));
+    expect(byId<HTMLInputElement>("pw").value).toBe("");
+    expect(byId<HTMLInputElement>("user").value).toBe("");
+  });
+
+  it("still fills the original site after the page pushState'd away from it", () => {
+    pushToOtherSite();
+    mountFormLogin();
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, BANK_ORIGIN));
+    expect(byId<HTMLInputElement>("pw").value).toBe("correct-horse");
+    expect(byId<HTMLInputElement>("user").value).toBe("alice");
+  });
+
+  it("refuses a foreign claim after the page replaces window.URL with one that parses everything to the boot site", () => {
+    // The bundle parses claims with the URL constructor it saved at bootstrap, so a
+    // replacement the page installs afterwards cannot make a foreign origin match.
+    const realURL = window.URL;
+    class FakeURL {
+      origin = BANK_ORIGIN;
+    }
+    window.URL = FakeURL as unknown as typeof URL;
+    try {
+      mountFormLogin();
+      sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://evil.example"));
+      expect(byId<HTMLInputElement>("pw").value).toBe("");
+      expect(byId<HTMLInputElement>("user").value).toBe("");
+    } finally {
+      window.URL = realURL;
+    }
+  });
+
+  it("names the bootstrap site, not the live route, in a capture made after pushState", async () => {
+    pushToOtherSite();
+    mountFormLogin();
+    // Its own pair: the capture dedupe window is shared across this file.
+    byId<HTMLInputElement>("user").value = "erin";
+    byId<HTMLInputElement>("pw").value = "erin-horse";
+    byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(await capturedLogins()).toEqual([
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: BANK_ORIGIN, username: "erin", password: "erin-horse" },
+    ]);
+  });
+});
+
 describe("capture on submit", () => {
-  it("sends credentials-captured with only username and password (plus stateKey) on the login port", async () => {
+  it("sends credentials-captured with the bootstrap site, username and password (plus stateKey) on the login port", async () => {
     mountFormLogin();
     // Credentials unlike the earlier cases: the capture dedupe window is shared
     // across this file, so a repeated pair inside 5 s would be suppressed.
@@ -334,7 +373,7 @@ describe("capture on submit", () => {
     byId<HTMLInputElement>("pw").value = "dana-horse";
     byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
     expect(await capturedLogins()).toEqual([
-      { type: "ocode:browse:credentials-captured", stateKey: STATE, username: "dana", password: "dana-horse" },
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: BANK_ORIGIN, username: "dana", password: "dana-horse" },
     ]);
     expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
   });

@@ -308,9 +308,18 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
   // post for the same submit cannot move the save to another page. A page that is
   // not http(s) (about:blank, chrome-error://) has no host to save against: ignored.
   // Reads the URL through the ref, so a port's long-lived handler never snapshots a stale page.
-  const rememberLogin = useCallback((cred: CapturedCredential) => {
+  // `site` is the origin the submitting document was served for (capture.js bootSite). A
+  // local-mode capture passes it: a page that pushState'd to another site since then is not
+  // offered for saving against that site. Chrome mode passes none: its page origin is the
+  // browser's own and cannot change under the page.
+  const rememberLogin = useCallback((cred: CapturedCredential, site?: string) => {
     const pageUrl = currentURLRef.current;
-    if (!vaultPageOf(pageUrl)) return;
+    const page = vaultPageOf(pageUrl);
+    if (!page) return;
+    if (site !== undefined && page.origin !== site) {
+      console.warn("browse: the page's address no longer matches the site that submitted the login; not offered for saving");
+      return;
+    }
     setPendingLogin((cur) =>
       cur && cur.username === cred.username && cur.password === cred.password
         ? cur
@@ -339,7 +348,8 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
       // Never routed to the console/network stores and never logged: the vault UI owns the password.
       const password = d.password == null ? "" : String(d.password);
       if (!password) return;
-      rememberLogin({ username: d.username == null ? "" : String(d.username), password });
+      if (typeof d.site !== "string") return;
+      rememberLogin({ username: d.username == null ? "" : String(d.username), password }, d.site);
     };
     vaultPortRef.current = channel.port1;
     frame.postMessage({ type: "ocode:browse:vault-port", stateKey }, origin, [channel.port2]);

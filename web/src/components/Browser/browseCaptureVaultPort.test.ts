@@ -93,6 +93,8 @@ async function settle(): Promise<void> {
 }
 
 beforeAll(() => {
+  // The bundle reads the served route once, at evaluation: boot on a bank page.
+  window.history.replaceState(null, "", "/b/side:chat:abc/https/bank.example/login");
   (window as unknown as { __OCODE_BROWSE__: { stateKey: string; spaOrigin: string } }).__OCODE_BROWSE__ = {
     stateKey: STATE,
     spaOrigin: SPA,
@@ -145,7 +147,7 @@ describe("private login port", () => {
     sendToCapture(vaultPortMessage(), { ports: [valid.port2] });
     await settle();
     expect(valid.received).toEqual([
-      { type: "ocode:browse:credentials-captured", stateKey: STATE, username: "held", password: "held-pass" },
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: "https://bank.example", username: "held", password: "held-pass" },
     ]);
     expect(wrongOrigin.received).toHaveLength(0);
     expect(wrongSource.received).toHaveLength(0);
@@ -156,6 +158,7 @@ describe("private login port", () => {
     expect(valid.received[1]).toEqual({
       type: "ocode:browse:credentials-captured",
       stateKey: STATE,
+      site: "https://bank.example",
       username: "later",
       password: "later-pass",
     });
@@ -184,7 +187,7 @@ describe("private login port", () => {
     submitLogin("port-user", "port-pass");
     await settle();
     expect(port.received).toEqual([
-      { type: "ocode:browse:credentials-captured", stateKey: STATE, username: "port-user", password: "port-pass" },
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: "https://bank.example", username: "port-user", password: "port-pass" },
     ]);
     expect(posts.filter((m) => m.type === "ocode:browse:credentials-captured")).toHaveLength(0);
   });
@@ -196,7 +199,7 @@ describe("private login port", () => {
     submitLogin("patched-user", "patched-pass");
     await settle();
     expect(port.received).toEqual([
-      { type: "ocode:browse:credentials-captured", stateKey: STATE, username: "patched-user", password: "patched-pass" },
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: "https://bank.example", username: "patched-user", password: "patched-pass" },
     ]);
     expect(spy).not.toHaveBeenCalled();
   });

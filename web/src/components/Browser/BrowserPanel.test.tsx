@@ -916,21 +916,37 @@ describe("BrowserPanel login autofill", () => {
   it("shows the save banner after a login capture on the private port", async () => {
     const { iframe } = await renderLocal();
     const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
 
     expect(await screen.findByRole("region", { name: "Save login" })).toBeInTheDocument();
     expect(screen.getByText("Save login?")).toBeInTheDocument();
     expect(screen.getByText("localhost:3000")).toBeInTheDocument();
   });
 
+  it("shows no save banner for a capture whose site is not the page the panel shows", async () => {
+    // The page pushState'd to another site's route, so the panel's URL moved on; the
+    // login was submitted on the site the frame was served for (bank.example).
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "https://bank.example", username: "alice", password: "pw-1" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("shows no save banner for a capture that names no site", async () => {
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
   it("ignores the port's messages after a second load: the old port is closed", async () => {
     const { iframe } = await renderLocal();
     const first = loadFrame(iframe).port;
     const second = loadFrame(iframe).port;
-    await fromPage(first, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "old", password: "pw-old" });
+    await fromPage(first, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "old", password: "pw-old" });
     expect(screen.queryByText("Save login?")).toBeNull();
 
-    await fromPage(second, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "new", password: "pw-new" });
+    await fromPage(second, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "new", password: "pw-new" });
     expect(await screen.findByText("Save login?")).toBeInTheDocument();
   });
 
@@ -946,7 +962,7 @@ describe("BrowserPanel login autofill", () => {
   it("keeps the host the login was submitted from even after the panel's url moves on", async () => {
     const { iframe, rerender } = await renderLocal();
     const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
     expect(await screen.findByText("Save login?")).toBeInTheDocument();
 
     // A login submit can navigate the page to another host (SSO redirect).
@@ -988,7 +1004,7 @@ describe("BrowserPanel login autofill", () => {
   it("drops a pending login when the user navigates", async () => {
     const { iframe } = await renderLocal();
     const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
     expect(await screen.findByText("Save login?")).toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText("Reload"));

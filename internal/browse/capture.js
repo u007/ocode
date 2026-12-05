@@ -24,6 +24,7 @@
   var reflectApply = Reflect.apply;
   var portPost = MessagePort.prototype.postMessage;
   var eventStop = Event.prototype.stopImmediatePropagation;
+  var URLCtor = URL;
   function msgGetter(name) { return Object.getOwnPropertyDescriptor(MessageEvent.prototype, name).get; }
   var getData = msgGetter("data");
   var getOrigin = msgGetter("origin");
@@ -45,6 +46,11 @@
   var rootMode = cfg.rootMode === true;
   var upScheme = String(cfg.scheme || "");
   var upHost = String(cfg.host || "");
+  // The site this document was SERVED for, read once at bootstrap from the route
+  // the server actually routed. Later location changes (a page's pushState to
+  // another site's /b/ route) never move it: fills and captured logins use this,
+  // not the live location. "" when the served route is unknown.
+  var bootSite = originOf(originalURL());
   // sameUpstream reports whether a URL's scheme and host are the bound upstream.
   function sameUpstream(scheme, host) {
     return scheme === upScheme && host.toLowerCase() === upHost.toLowerCase();
@@ -1087,7 +1093,7 @@
     var now = Date.now();
     if (key === lastCapture.key && now - lastCapture.at < CAPTURE_DEDUPE_MS) return;
     lastCapture = { key: key, at: now };
-    sendCapture({ type: "ocode:browse:credentials-captured", stateKey: stateKey, username: username, password: password });
+    sendCapture({ type: "ocode:browse:credentials-captured", stateKey: stateKey, site: bootSite, username: username, password: password });
   }
 
   // --- private login channel ---
@@ -1223,20 +1229,19 @@
   // URL().origin of a URL string, or "" when it does not parse.
   function originOf(raw) {
     try {
-      return new URL(raw).origin;
+      return new URLCtor(raw).origin;
     } catch (err) {
       // intentionally not logged: an unparseable URL has no origin to match
       return "";
     }
   }
-  // A fill is refused unless the SPA named this page's exact site. In prefix
-  // mode every site shares the browse origin, so only the /b/ route tells them
-  // apart. originalURL() is "" when that route is unknown, which refuses too.
+  // A fill is refused unless the SPA named this document's bootstrap site. In
+  // prefix mode every site shares the browse origin, so only the served /b/ route
+  // tells them apart. bootSite is "" when that route was unknown, which refuses too.
+  // Never re-read the live location here: a page can pushState to another site's route.
   function fillSiteMatches(claimed) {
-    var current = originalURL();
-    if (typeof claimed !== "string" || !current) return false;
-    var site = originOf(current);
-    return site !== "" && originOf(claimed) === site;
+    if (typeof claimed !== "string" || bootSite === "") return false;
+    return originOf(claimed) === bootSite;
   }
   window.addEventListener("message", function (e) {
     if (!isPageFrame()) return;

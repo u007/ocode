@@ -524,9 +524,19 @@ Each item is a shipped behaviour, not a plan.
   not intercept them. A capture made before the port arrives is held and sent once.
   Tests: `browseCaptureVaultPort.test.ts`, `BrowserPanel.test.tsx` (login autofill),
   `useBrowserMessages.vault.test.tsx`.
-- **Residual (not changed here).** The save banner's host is the panel's current
-  URL, and page-reported `pushState`/`replaceState` hints move that URL. Since the
-  route can be rewritten within the shared browse origin, a page can use
-  `pushState` to point the URL at another site, then submit a login that the
-  banner offers to save against that site. Closing it needs the banner to take
-  its host from the proxy-known surface, not the store URL.
+- **Site pinned at bootstrap (prefix mode).** Every proxied site shares one browse
+  origin, so the route is the only thing that tells sites apart, and page script can
+  `pushState` its URL onto another site's `/b/` route. `capture.js` reads the route it
+  was served for once, at bootstrap (`bootSite`), before page script runs. `fillSiteMatches`
+  compares the SPA's claimed origin to `bootSite` and refuses when `bootSite` is empty, never
+  re-reading the live location. A captured login carries `site: bootSite`. In
+  `BrowserPanel`, a port capture is offered for saving only when `site` equals the origin of
+  the panel's current URL; a mismatch or a missing `site` is dropped with a console warning.
+  The pushState hint still moves the panel's URL, but it can no longer make a login offered
+  against another site. Chrome mode is unaffected: its page origin is the browser's own and
+  cannot change under the page, so its captures pass no site. Tests:
+  `browseCaptureVault.test.ts` (pushState cases), `browseCaptureVaultBoot.test.ts`,
+  `browseCaptureVaultNoRoute.test.ts`, `browseCaptureVaultPort.test.ts`, `BrowserPanel.test.tsx`.
+  `originOf` parses with the `URL` constructor saved at bootstrap (`URLCtor`), like the other
+  intrinsics, so a page that replaces `window.URL` after bootstrap cannot change what a claim
+  parses to (`browseCaptureVault.test.ts`).

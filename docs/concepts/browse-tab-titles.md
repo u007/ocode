@@ -30,20 +30,20 @@ same store action, `browserStore.setPageTitle` (`web/src/lib/browserStore.ts:461
 
 Proxied pages get `internal/browse/capture.js` injected into `<head>`
 (`injectCapture`, `internal/browse/capture.go:44`). Its `watchTitle`
-(`internal/browse/capture.js:913`) reports the title once at
+(`internal/browse/capture.js:919`) reports the title once at
 `DOMContentLoaded`, then observes `document.head` for `childList`,
-`characterData` and `subtree` changes (`:923`). Setting `document.title`
+`characterData` and `subtree` changes (`:929`). Setting `document.title`
 mutates the existing `<title>` text node, so no setter wrapping is needed.
 
-`reportTitle` (`:906`) dedupes on the last reported title and posts
+`reportTitle` (`:912`) dedupes on the last reported title and posts
 `{type: "ocode:browse:title", title, url: originalURL()}` to the SPA origin
-(`:911`). `originalURL` (`:891`) reconstructs the **upstream** URL
+(`:917`). `originalURL` (`:897`) reconstructs the **upstream** URL
 (`scheme://host/path…`) from the proxy path, because `location` inside the iframe
 is the browse route, not the upstream page.
 
 SPA side: `useBrowserMessages` handles the message
 (`web/src/components/Browser/useBrowserMessages.ts:126`), which calls the
-`onTitle` callback wired in `BrowserPanel.tsx:362` — ultimately
+`onTitle` callback wired in `BrowserPanel.tsx:372` — ultimately
 `setPageTitle(key, title, url)`. The local path carries the reconstructed
 upstream URL whenever the proxy path parses, so it goes through the stale-event
 guard described below; an unparseable path posts `""`, which the panel turns
