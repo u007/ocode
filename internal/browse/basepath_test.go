@@ -78,12 +78,12 @@ func TestInjectedCaptureScriptIsPrefixed(t *testing.T) {
 	in := []byte(`<!doctype html><html><head><title>x</title></head><body>hi</body></html>`)
 	out := string(injectCapture(in, target{StateKey: "tab:abc"}, "http://127.0.0.1:5000", mountPrefix))
 
-	want := `src="` + mountPrefix + `/__ocode_capture.js"`
+	want := `src="` + mountPrefix + `/__ocode_capture.js?v=`
 	if !strings.Contains(out, want) {
 		t.Fatalf("capture script not prefixed with the mount: %s", out)
 	}
 	// The unprefixed path must NOT remain, or the browser would prefer it.
-	if strings.Contains(out, `src="/__ocode_capture.js"`) {
+	if strings.Contains(out, `src="/__ocode_capture.js?`) {
 		t.Fatalf("capture script still carries the unprefixed root path: %s", out)
 	}
 }

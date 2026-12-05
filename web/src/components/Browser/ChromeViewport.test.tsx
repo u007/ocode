@@ -49,6 +49,18 @@ const mockApi = {
   getDocument: vi.fn((): Promise<unknown> => new Promise(() => {})),
   getBoxModel: vi.fn((_nodeId: number): Promise<unknown> => new Promise(() => {})),
   pushNodesByBackendIds: vi.fn((_ids: number[]): Promise<{ nodeIds?: number[] }> => new Promise(() => {})),
+  vaultCapturedCbs: new Set<(cred: { username: string; password: string }) => void>(),
+  onVaultCaptured: (cb: (cred: { username: string; password: string }) => void) => {
+    mockApi.vaultCapturedCbs.add(cb);
+    return () => mockApi.vaultCapturedCbs.delete(cb);
+  },
+  vaultRequestFillCbs: new Set<() => void>(),
+  onVaultRequestFill: (cb: () => void) => {
+    mockApi.vaultRequestFillCbs.add(cb);
+    return () => mockApi.vaultRequestFillCbs.delete(cb);
+  },
+  sendVaultFill: vi.fn((_username: string, _password: string, _origin: string): boolean => true),
+  sendVaultCollect: vi.fn(),
 };
 
 const mockUpload = vi.hoisted(() => vi.fn(async (_key: string, _files: File[]) => {}));
@@ -60,7 +72,7 @@ vi.mock("./useCdpSocket", () => ({
   useCdpSocket: () => mockApi,
 }));
 
-import { ChromeViewport } from "./ChromeViewport";
+import { ChromeViewport, type VaultFillSender } from "./ChromeViewport";
 import { browserStore, browserActions } from "../../lib/browserStore";
 import { BROWSER_ANNOTATION_EVENT, type BrowserAnnotationDetail } from "./annotation";
 
@@ -1218,3 +1230,46 @@ describe("ChromeViewport find-in-page", () => {
 async function flushPromises() {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 }
+
+describe("ChromeViewport login autofill", () => {
+  beforeEach(() => {
+    mockApi.vaultCapturedCbs.clear();
+    mockApi.vaultRequestFillCbs.clear();
+    mockApi.sendVaultFill.mockClear();
+  });
+
+  it("forwards a captured login and a request-fill to the panel's handlers", () => {
+    const onVaultCaptured = vi.fn();
+    const onVaultRequestFill = vi.fn();
+    render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} onVaultCaptured={onVaultCaptured} onVaultRequestFill={onVaultRequestFill} />,
+    );
+    act(() => {
+      for (const cb of mockApi.vaultCapturedCbs) cb({ username: "alice", password: "pw-1" });
+      for (const cb of mockApi.vaultRequestFillCbs) cb();
+    });
+    expect(onVaultCaptured).toHaveBeenCalledWith({ username: "alice", password: "pw-1" });
+    expect(onVaultRequestFill).toHaveBeenCalledTimes(1);
+  });
+
+  it("registers its socket's sendVaultFill into vaultFillRef and clears it on unmount", () => {
+    const vaultFillRef = { current: null as VaultFillSender | null };
+    const view = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} vaultFillRef={vaultFillRef} />,
+    );
+    expect(vaultFillRef.current).toBe(mockApi.sendVaultFill);
+    view.unmount();
+    expect(vaultFillRef.current).toBeNull();
+  });
+
+  it("does not clear a ref that a newer viewport has since registered", () => {
+    const vaultFillRef = { current: null as VaultFillSender | null };
+    const first = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} vaultFillRef={vaultFillRef} />,
+    );
+    const other: VaultFillSender = () => true;
+    vaultFillRef.current = other;
+    first.unmount();
+    expect(vaultFillRef.current).toBe(other);
+  });
+});

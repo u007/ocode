@@ -147,7 +147,15 @@ func TestManager_MaybeRegisterNewTabEmitsSpontaneousPageOnce(t *testing.T) {
 	}
 
 	for _, method := range []string{"Page.enable", "Runtime.enable", "Network.enable", "Performance.enable", "Page.addScriptToEvaluateOnNewDocument"} {
-		calls := stub.CallsFor(method)
+		var calls []stubCall
+		for _, c := range stub.CallsFor(method) {
+			// The vault observer registers its own script under a worldName; this
+			// check counts only the select picker's document script.
+			if method == "Page.addScriptToEvaluateOnNewDocument" && paramOf(c, "worldName") != "" {
+				continue
+			}
+			calls = append(calls, c)
+		}
 		if len(calls) != 1 {
 			t.Errorf("%s call count: got %d, want 1", method, len(calls))
 			continue

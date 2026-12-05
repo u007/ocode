@@ -253,7 +253,7 @@ func TestRemoteTabForwardsRootMountedPageThroughHost(t *testing.T) {
 	if doc.StatusCode != http.StatusOK {
 		t.Fatalf("document status = %d body %q", doc.StatusCode, body)
 	}
-	for _, want := range []string{`rootMode:true`, `src="/__ocode_capture.js"`, `href="/next"`, `src="/src/main.js"`, `href="/__ocode/b/http/` + foreignHost + `/x"`} {
+	for _, want := range []string{`rootMode:true`, `src="/__ocode_capture.js?v=`, `href="/next"`, `src="/src/main.js"`, `href="/__ocode/b/http/` + foreignHost + `/x"`} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("root-mounted document lacks %q:\n%s", want, body)
 		}

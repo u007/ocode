@@ -822,19 +822,28 @@ func removeLoginSeedScript(ctx context.Context, conn *Conn, sessionID, identifie
 		map[string]string{"identifier": identifier}, nil)
 }
 
-// handleLoginBinding reads the restore script's reports from one tab. Each one
-// goes to the Manager, which validates it.
-func (t *Target) handleLoginBinding(ch <-chan json.RawMessage) {
+// handleBindingCalled is the one consumer of Runtime.bindingCalled on a tab. It
+// reads the login-state restore script's reports, which go to the Manager
+// which validates them, and the vault observer's bindings (vault_observer.go).
+// The name picks the branch. The login branch keeps its attach-mode gate and
+// takes no context check, so the vault branch never reaches it.
+func (t *Target) handleBindingCalled(ch <-chan json.RawMessage) {
 	for raw := range ch {
 		var ev struct {
-			Name    string `json:"name"`
-			Payload string `json:"payload"`
+			Name               string `json:"name"`
+			Payload            string `json:"payload"`
+			ExecutionContextID int64  `json:"executionContextId"`
 		}
-		if json.Unmarshal(raw, &ev) != nil || ev.Name != loginSeedBinding {
+		if json.Unmarshal(raw, &ev) != nil {
 			continue
 		}
-		if t.manager != nil && t.manager.attachMode {
-			t.manager.loginOriginApplied(t, ev.Payload)
+		switch ev.Name {
+		case loginSeedBinding:
+			if t.manager != nil && t.manager.attachMode {
+				t.manager.loginOriginApplied(t, ev.Payload)
+			}
+		case vaultCaptureBinding, vaultRequestFillBinding:
+			t.handleVaultBinding(ev.Name, ev.Payload, ev.ExecutionContextID)
 		}
 	}
 }

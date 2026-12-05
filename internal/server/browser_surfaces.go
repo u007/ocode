@@ -172,7 +172,9 @@ func (c cdpAgentSurface) TypedAction(ctx context.Context, req browserTypedReques
 		if err != nil {
 			return "", err
 		}
-		out, err := c.Target.EvaluateValue(ctx, expr)
+		// The read runs through the password mask (cdp.MaskedReadExpression), so a
+		// value, attribute or markup read cannot return a password field's value.
+		out, err := c.Target.EvaluateValue(ctx, cdp.MaskedReadExpression(expr))
 		if err != nil {
 			return "", err
 		}

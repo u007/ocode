@@ -139,7 +139,7 @@ func TestRootModeHostServesRootMountedPage(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`rootMode:true`,
-		`src="/__ocode_capture.js"`,
+		`src="/__ocode_capture.js?v=`,
 		`href="/next"`,
 		`src="/src/main.js"`,
 		`href="/__ocode/b/http/` + foreignHost + `/x"`,

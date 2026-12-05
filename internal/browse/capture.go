@@ -2,7 +2,9 @@ package browse
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -13,6 +15,23 @@ var captureJS []byte
 
 //go:embed capture_lib.js
 var captureLibJS []byte
+
+// captureJSVersion and captureLibVersion cache-bust the two capture bundles by
+// content. A browse tab origin keeps the same 127.0.0.1:<port> across server
+// restarts, so a browser can hold a pre-upgrade capture.js for the whole
+// max-age window. The URL changes whenever the bytes change, so the max-age is
+// safe. The version of capture_lib.js travels in the bootstrap (libV) because
+// capture.js builds the lazy library URL from it.
+var (
+	captureJSVersion  = contentVersion(captureJS)
+	captureLibVersion = contentVersion(captureLibJS)
+)
+
+// contentVersion is the first 12 hex chars of sha256(b).
+func contentVersion(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:12]
+}
 
 // injectCapture inserts the bootstrap + capture <script> as the first children
 // of <head> so wrapping happens before any page script runs. Falls back to
@@ -31,6 +50,8 @@ func injectCapture(html []byte, t target, spaOrigin string, basePath string) []b
 	b.Write(sk)
 	b.WriteString(",spaOrigin:")
 	b.Write(so)
+	// Hex digits only, so no JSON escaping is needed.
+	b.WriteString(`,libV:"` + captureLibVersion + `"`)
 	if t.RootMounted {
 		// Root mode: the script needs the binding to tell same-upstream URLs
 		// (routable by path) from foreign ones. Prefix mode omits these.
@@ -43,7 +64,7 @@ func injectCapture(html []byte, t target, spaOrigin string, basePath string) []b
 		b.Write(sh)
 	}
 	b.WriteString("};</script>")
-	b.WriteString(`<script src="` + withBasePath(basePath, "/__ocode_capture.js") + `"></script>`)
+	b.WriteString(`<script src="` + withBasePath(basePath, "/__ocode_capture.js") + "?v=" + captureJSVersion + `"></script>`)
 	snippet := []byte(b.String())
 
 	lower := bytes.ToLower(html)

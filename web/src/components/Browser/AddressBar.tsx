@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { KeyRound } from "lucide-react";
 import type { BrowseMode } from "../../lib/browserStore";
 import { LoadingSpinner } from "./LoadingSpinner";
 
@@ -18,6 +19,8 @@ export interface AddressBarProps {
   onReload: () => void;
   onOpenExternal: () => void;
   onResetZoom?: () => void;
+  /** Opens the saved-login picker. Omitted where autofill is not wired (chrome mode), which hides the key button. */
+  onVaultClick?: () => void;
 }
 
 // The displayed URL is authoritative store state (fed by server nav events),
@@ -67,6 +70,11 @@ export function AddressBar(props: AddressBarProps) {
         </button>
       )}
       {error && <span className="px-1 text-xs text-red-500 truncate max-w-48">{error}</span>}
+      {props.onVaultClick && (
+        <button aria-label="Fill saved login" title="Fill saved login" onClick={props.onVaultClick} className="px-1">
+          <KeyRound className="w-3.5 h-3.5" />
+        </button>
+      )}
       <button aria-label="Open externally" onClick={props.onOpenExternal} className="px-1">↗</button>
     </div>
   );

@@ -4463,18 +4463,35 @@ Plan: `docs/superpowers/plans/2026-09-21-persistent-shell-session.md`
   reaper. A future fix would defer shell creation until the tab has a real id, or
   send an explicit rekey from the client.
 
-- **(password-vault) Phase 2: local iframe autofill.** Detect login fields in
-  the embedded browse origin (`internal/browse/capture.js` — the same injected
-  bundle that already rewrites script/asset URLs), show an in-field credential
-  icon, and fill/capture through `useBrowserMessages` handlers. Needs a
-  `BrowserPanel` save banner, a `CredentialPicker`, and a key button in
-  `AddressBar`. Plan/spec live under
-  `docs/superpowers/{plans,specs}/2026-09-24-browser-password-vault-*`.
-- **(password-vault) Phase 3: Chrome/CDP autofill.** Fill and collect via
-  `Target.Evaluate` with `vaultFill` / `vaultCollect` messages, plus a
-  `Page.addScriptToEvaluateOnNewDocument` field observer and
-  `Runtime.addBinding`; guard the observer with an `executionContextId` frame
-  check so it only acts on the main frame.
+- **(password-vault) Chrome-mode network log still records typed passwords.**
+  Local mode redacts password-field values from `postData` in `capture.js`
+  (`requestBodyText`), but the CDP network path (`internal/browse/cdp/target.go`
+  `postData` copies) does not know the field values, so a Chrome-mode login POST
+  lands verbatim in the DevConsole network rows the agent can read.
+- **(password-vault) Chrome-mode observer duplicates capture.js login logic.**
+  `internal/browse/cdp/vault_observer.go` re-implements detection, icon, fill and
+  capture from `capture.js`; the two can drift. Share one source if it stays simple.
+- **(password-vault) Chrome-mode fill failures are silent.** `vaultFill` has no
+  reply, so a failed fill only closes the picker. `vaultCollect` (manual "save
+  this login") is wired server- and socket-side but has no UI button.
+- **(password-vault) Page script can still raise a save prompt via `requestSubmit()`.**
+  Synthetic clicks/submits are ignored (`isTrusted`), but a main-world
+  `form.requestSubmit()` dispatches a trusted `submit`. Closing it needs a
+  `navigator.userActivation` requirement on capture.
+- **(password-vault) Passwords under 4 characters stay in local request bodies.**
+  `redactPasswordValues` in capture.js skips them to avoid garbling bodies; a
+  targeted fix would redact only the form-field value (`name=value` / JSON key)
+  belonging to the password input.
+- **(password-vault) Shadow-root login submitted by Enter is not captured.**
+  `submit` is not composed, so only the click path sees a form inside a shadow root.
+- **(password-vault) Agent read masking gaps.** The AX `Snapshot` masks password
+  textboxes only, so page text that repeats the password shows in plain text; a
+  `fill_form` row whose selector never resolved echoes the agent's own requested
+  value; a show-password toggle (type flips to text) unmasks the field.
+- **(password-vault) Save prompt also fires on non-submit buttons.** capture.js
+  treats any `button` click inside a filled login as a submit (for SPA logins
+  without a submit event), so a show-password or "forgot password" button can
+  raise the save banner.
 
 
 ## Planning tool path bug (from advisor checkpoint: 2026-09-24)

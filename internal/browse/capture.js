@@ -247,12 +247,69 @@
     if (typeof ReadableStream !== "undefined" && b instanceof ReadableStream) return "[stream]";
     return JSON.stringify(b);
   }
+  // application/x-www-form-urlencoded, as URLSearchParams serialises it: space
+  // becomes "+", and the marks encodeURIComponent leaves bare (!'()~) are escaped.
+  function formEncode(v) {
+    return encodeURIComponent(v)
+      .replace(/[!'()~]/g, function (c) { return "%" + c.charCodeAt(0).toString(16).toUpperCase(); })
+      .replace(/%20/g, "+");
+  }
+
+  // Every value of a password input in the document, in the spellings a request
+  // body may carry it in (raw, percent-encoded, form-encoded, JSON-escaped), is
+  // replaced before a body is recorded: the recorded telemetry is readable by
+  // the agent, so a typed password must never reach it. Values under 4
+  // characters are skipped; they would mangle unrelated text far more often
+  // than they hide a secret.
+  // Every element matching selector in the document and in every open shadow
+  // root beneath it. A document query stops at a shadow boundary, so a password
+  // field inside a shadow root would otherwise be missed by redaction.
+  function queryDeep(selector) {
+    var out = [];
+    (function walk(root) {
+      var found = root.querySelectorAll(selector);
+      for (var i = 0; i < found.length; i++) out.push(found[i]);
+      var hosts = root.querySelectorAll("*");
+      for (var j = 0; j < hosts.length; j++) {
+        if (hosts[j].shadowRoot) walk(hosts[j].shadowRoot);
+      }
+    })(document);
+    return out;
+  }
+
+  // The element an event came from: e.target is retargeted to a shadow host,
+  // composedPath()[0] is the input inside an open shadow root.
+  function eventTarget(e) {
+    var path = typeof e.composedPath === "function" ? e.composedPath() : null;
+    return path && path.length ? path[0] : e.target;
+  }
+
+  // The focused element, looking into open shadow roots.
+  function deepActiveElement() {
+    var a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+
+  function redactPasswordValues(s) {
+    var inputs = queryDeep('input[type="password"]');
+    for (var i = 0; i < inputs.length; i++) {
+      var v = String(inputs[i].value || "");
+      if (v.length < 4) continue;
+      var spellings = [v, encodeURIComponent(v), formEncode(v), JSON.stringify(v).slice(1, -1)];
+      for (var j = 0; j < spellings.length; j++) s = s.split(spellings[j]).join("[redacted]");
+    }
+    return s;
+  }
+
   // Request body text, capped. `what` names the request in the debug line. A
   // body the renderer cannot stringify (a circular object, a BigInt) leaves the
-  // row without a request body, which the row already shows as absent.
+  // row without a request body, which the row already shows as absent. Every
+  // postData path goes through here, so redaction is applied once, before the
+  // cap, and a failure drops the body rather than recording it unredacted.
   function requestBodyText(b, what) {
     if (b == null) return undefined;
-    try { return bodyText(b).slice(0, MAX_POST_DATA); } catch (e) {
+    try { return redactPasswordValues(bodyText(b)).slice(0, MAX_POST_DATA); } catch (e) {
       console.debug("ocode capture: could not render the request body of " + what, e);
       return undefined;
     }
@@ -601,6 +658,10 @@
       // Record both the page URL and the URL actually fetched (Resource Timing
       // reports the latter).
       var rec = beginWrapped(url, routed);
+      // Rendered now, while the request is being made, not when the response
+      // lands: a form that unmounts or clears its password meanwhile would leave
+      // redaction nothing to match. Same timing as the XHR path.
+      var postData = postDataOf(init, input, what);
       return origFetch(arg, init).then(
         function (res) {
           endWrapped(rec);
@@ -609,7 +670,7 @@
             status: res.status, duration: Date.now() - start, durationMs: Date.now() - start, ts: start,
             requestHeaders: reqHeadersOf(init, input),
             responseHeaders: headersToObj(res.headers),
-            postData: postDataOf(init, input, what),
+            postData: postData,
             size: responseSize(res),
           };
           // A readable body exists for same-origin ("basic") and CORS-enabled
@@ -630,7 +691,7 @@
         },
         function (err) {
           endWrapped(rec);
-          post({ type: "ocode:browse:network", requestId: id, method: method, url: url, status: 0, duration: Date.now() - start, durationMs: Date.now() - start, ts: start, requestHeaders: reqHeadersOf(init, input), postData: postDataOf(init, input, what) });
+          post({ type: "ocode:browse:network", requestId: id, method: method, url: url, status: 0, duration: Date.now() - start, durationMs: Date.now() - start, ts: start, requestHeaders: reqHeadersOf(init, input), postData: postData });
           throw err;
         }
       );
@@ -887,6 +948,241 @@
       lastScrollY = y;
     } catch (err) { /* benign teardown/restriction noise */ }
   });
+  // --- login autofill (LOCAL MODE, TOP FRAME ONLY) ---
+  // A visible password field plus its username field is a login. The key icon
+  // is a hint: its click asks the SPA to start a fill (request-fill carries no
+  // values), and the fill itself is still the SPA's to start. Capture happens
+  // on submit, or on a submit-like click, never on a bare input or change. Only
+  // the top frame detects, shows the icon, fills or captures, so an embedded
+  // frame cannot make a login of its own fill or report.
+  var TEXT_LIKE = { text: true, email: true, tel: true };
+  var CAPTURE_DEDUPE_MS = 5000;
+  var lastCapture = { key: "", at: 0 };
+  var autofillHost = null;
+  var autofillTarget = null;
+  var autofillHideTimer = null;
+  var ICON_SIZE = 20;
+  var ICON_INSET = 4;
+  var ICON_STYLE = "button{position:absolute;left:0;top:0;width:20px;height:20px;margin:0;padding:0;border:0;border-radius:4px;background:#2563eb;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;}svg{pointer-events:none;}";
+  var ICON_KEY_PATH = "M7 14a5 5 0 1 1 4.9-6H22v3h-2v2h-2v-2h-2.1A5 5 0 0 1 7 14zm0-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z";
+
+  // The page document the SPA embeds directly: a direct child of the top-level
+  // SPA window, not a sub-frame nested inside the page. Capture, the key icon
+  // and the fill receiver run only there. A document with no parent at all
+  // (window.parent === window) is not framed and is not a page frame.
+  function isPageFrame() { return window.parent !== window && window.parent === window.top; }
+
+  // Shown in the layout sense: no hidden attribute and no display:none or
+  // visibility:hidden on the element or any ancestor.
+  function isShown(el) {
+    for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
+      if (n.hidden) return false;
+      var cs = window.getComputedStyle(n);
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+    }
+    return true;
+  }
+
+  function isTextLike(el) {
+    return el.tagName === "INPUT" && TEXT_LIKE[el.type] === true;
+  }
+
+  // Visible password fields inside `scope` (a form, or document for all).
+  function passwordFields(scope) {
+    var out = [];
+    var all = queryDeep('input[type="password"]');
+    for (var i = 0; i < all.length; i++) {
+      if (scope && scope !== document && !scope.contains(all[i])) continue;
+      if (isShown(all[i])) out.push(all[i]);
+    }
+    return out;
+  }
+
+  // The username field of a password field: the first visible text-like input
+  // in its form, else the nearest preceding visible text-like input in
+  // document order.
+  function usernameFor(pw) {
+    if (pw.form) {
+      var inForm = pw.form.querySelectorAll("input");
+      for (var i = 0; i < inForm.length; i++) {
+        if (inForm[i] !== pw && isTextLike(inForm[i]) && isShown(inForm[i])) return inForm[i];
+      }
+    }
+    // The password's own tree (a shadow root, or the document).
+    var root = pw.getRootNode ? pw.getRootNode() : document;
+    var all = root.querySelectorAll("input");
+    var idx = Array.prototype.indexOf.call(all, pw);
+    for (var j = idx - 1; j >= 0; j--) {
+      if (isTextLike(all[j]) && isShown(all[j])) return all[j];
+    }
+    return null;
+  }
+
+  // The login an element belongs to: a visible password field, or the username
+  // field of one. Null for anything else.
+  function loginFor(el) {
+    if (!el || el.tagName !== "INPUT") return null;
+    if (el.type === "password") return isShown(el) ? { password: el, username: usernameFor(el) } : null;
+    if (!isTextLike(el)) return null;
+    var pws = passwordFields(null);
+    for (var i = 0; i < pws.length; i++) {
+      if (usernameFor(pws[i]) === el) return { password: pws[i], username: el };
+    }
+    return null;
+  }
+
+  // The login a fill goes to: the one the user is focused in, else the first
+  // visible login on the page.
+  function activeLogin() {
+    var fromFocus = loginFor(deepActiveElement());
+    if (fromFocus) return fromFocus;
+    var pws = passwordFields(null);
+    return pws.length ? { password: pws[0], username: usernameFor(pws[0]) } : null;
+  }
+
+  // The native setter bypasses a framework's value tracker, so React or Vue
+  // see the change when the bubbling input and change events fire.
+  function setFieldValue(el, value) {
+    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function fillLogin(username, password) {
+    if (typeof password !== "string") return;
+    var login = activeLogin();
+    if (!login) return;
+    if (login.username && typeof username === "string" && username !== "") setFieldValue(login.username, username);
+    setFieldValue(login.password, password);
+  }
+
+  // Posts a submitted login. The same (username, password) pair is not posted
+  // again within CAPTURE_DEDUPE_MS, so a form whose click and submit both fire
+  // produces one save prompt.
+  function captureLogin(scope) {
+    if (!isPageFrame()) return;
+    var pws = passwordFields(scope);
+    var pw = null;
+    for (var i = 0; i < pws.length; i++) {
+      if (pws[i].value !== "") { pw = pws[i]; break; }
+    }
+    if (!pw) return;
+    var user = usernameFor(pw);
+    var username = user ? String(user.value || "") : "";
+    var password = String(pw.value);
+    var key = username + "\u0000" + password;
+    var now = Date.now();
+    if (key === lastCapture.key && now - lastCapture.at < CAPTURE_DEDUPE_MS) return;
+    lastCapture = { key: key, at: now };
+    post({ type: "ocode:browse:credentials-captured", username: username, password: password });
+  }
+
+  // The icon lives in a closed shadow root on a host appended to body, so page
+  // CSS cannot restyle it and page script cannot reach it. It is created once
+  // and then only shown or hidden, so the body's child indexes stay stable.
+  function ensureIcon() {
+    if (!document.body) return null;
+    if (autofillHost) {
+      if (autofillHost.parentNode !== document.body) document.body.appendChild(autofillHost);
+      return autofillHost;
+    }
+    var host = document.createElement("div");
+    host.setAttribute("data-ocode-autofill", "");
+    host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;margin:0;padding:0;border:0;overflow:visible;z-index:2147483647;display:none;";
+    var root = host.attachShadow({ mode: "closed" });
+    var style = document.createElement("style");
+    style.textContent = ICON_STYLE;
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.title = "Fill from saved login";
+    btn.setAttribute("aria-label", "Fill from saved login");
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute("d", ICON_KEY_PATH);
+    svg.appendChild(path);
+    btn.appendChild(svg);
+    // A press must not take focus from the field: the blur would hide the icon
+    // before its click lands.
+    btn.addEventListener("mousedown", function (e) { e.preventDefault(); });
+    btn.addEventListener("click", function (e) {
+      // Page script can dispatch a click; only the user's own click opens the picker.
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      post({ type: "ocode:browse:request-fill" });
+    });
+    root.appendChild(style);
+    root.appendChild(btn);
+    document.body.appendChild(host);
+    autofillHost = host;
+    return host;
+  }
+
+  function placeIcon() {
+    if (!autofillHost || !autofillTarget) return;
+    var r = autofillTarget.getBoundingClientRect();
+    autofillHost.style.left = Math.round(r.right - ICON_SIZE - ICON_INSET) + "px";
+    autofillHost.style.top = Math.round(r.top + (r.height - ICON_SIZE) / 2) + "px";
+    autofillHost.style.display = "block";
+  }
+
+  function hideIcon() {
+    clearTimeout(autofillHideTimer);
+    autofillTarget = null;
+    if (autofillHost) autofillHost.style.display = "none";
+  }
+
+  function showIconFor(el) {
+    if (!isPageFrame() || !loginFor(el) || !ensureIcon()) return;
+    clearTimeout(autofillHideTimer);
+    autofillTarget = el;
+    placeIcon();
+  }
+
+  document.addEventListener("focusin", function (e) { showIconFor(eventTarget(e)); }, true);
+  document.addEventListener("focusout", function (e) {
+    if (!autofillTarget || eventTarget(e) !== autofillTarget) return;
+    // Short delay so a click on the icon lands before the icon goes away.
+    clearTimeout(autofillHideTimer);
+    autofillHideTimer = setTimeout(hideIcon, 150);
+  }, true);
+  window.addEventListener("scroll", placeIcon, true);
+  window.addEventListener("resize", placeIcon);
+  window.addEventListener("pagehide", hideIcon);
+
+  // Only the user's own submit and click capture a login. A page script can
+  // dispatch a synthetic event (isTrusted false), which must not post a login.
+  document.addEventListener("submit", function (e) {
+    if (!e.isTrusted) return;
+    captureLogin(e.target);
+  }, true);
+  // A click on a button or submit input inside a login (or anywhere on a
+  // formless page with a filled login) is the login being submitted, for SPA
+  // logins that never fire a submit event. Picker mode owns clicks: a pick must
+  // not post a login, and this listener runs before the picker's own.
+  document.addEventListener("click", function (e) {
+    if (pickOn) return;
+    if (!e.isTrusted) return;
+    var t = eventTarget(e);
+    var btn = t && t.closest ? t.closest('button, input[type="submit"]') : null;
+    if (!btn) return;
+    captureLogin(btn.form || document);
+  }, true);
+
+  window.addEventListener("message", function (e) {
+    if (!isPageFrame()) return;
+    if (e.origin !== spaOrigin || e.source !== window.parent) return;
+    var d = e.data;
+    if (!d || typeof d !== "object" || d.stateKey !== stateKey) return;
+    if (d.type !== "ocode:browse:fill-credentials") return;
+    fillLogin(d.username, d.password);
+  });
+
   // --- DOM inspector + annotations (LOCAL MODE) ---
   // The SPA's DOM tab, element picker and annotation screenshot read the page
   // through these messages. Node paths ("0/3/1") are indices into childNodes
@@ -900,6 +1196,10 @@
   var libState = 0; // 0 = untouched, 1 = loading, 2 = ready, 3 = failed
   var libWaiters = [];
   var libURL = scriptSrc.replace(/\/__ocode_capture\.js(\?[^#]*)?$/, "/__ocode_capture_lib.js");
+  // Cache-bust the lazy library by its own content hash (libV, injected with
+  // the bootstrap). Only when the URL was actually rewritten: an empty
+  // scriptSrc must stay "" so loadLib's "URL unresolved" guard still fires.
+  if (libURL !== scriptSrc && cfg.libV) libURL += "?v=" + encodeURIComponent(cfg.libV);
 
   function elOf(node) {
     if (!node) return null;
@@ -910,6 +1210,9 @@
   // is "0", and each further segment is the index in parent.childNodes (text
   // and comment nodes included), so a path resolves to the SAME node later.
   function pathOf(node) {
+    // The login key icon is ours, not the page's: it has no address, so the
+    // picker and context menu can never target it.
+    if (autofillHost && (node === autofillHost || autofillHost.contains(node))) return "";
     var segs = [];
     while (node && node !== document.documentElement) {
       var parent = node.parentNode;
@@ -977,7 +1280,7 @@
       for (var i = 0; i < node.childNodes.length; i++) {
         var kid = node.childNodes[i];
         if (kid.nodeType !== 1 && !(kid.nodeType === 3 && String(kid.nodeValue || "").trim() !== "")) continue;
-        if (isInjectedScript(kid)) continue;
+        if (isInjectedScript(kid) || kid === autofillHost) continue;
         count++;
         kids.push(walk(kid, path + "/" + i));
         if (count >= INSPECT_MAX_NODES) { truncated = true; break; }

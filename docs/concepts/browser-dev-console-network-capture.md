@@ -9,7 +9,7 @@ tags:
   - browser
   - devtools
   - network
-timestamp: 2026-11-29T20:13:06Z
+timestamp: 2026-12-05T13:59:00Z
 ---
 # Browser DevConsole network capture (local vs CDP)
 
@@ -18,7 +18,7 @@ and they have very different fidelity. In **Chrome/CDP mode** the browser's own
 network stack reports `cdp.NetworkEvent` values (`internal/browse/cdp/manager.go:67`)
 with request/response headers, post data, size and content type, and response
 **bodies are fetched lazily** via `Network.getResponseBody` (`Target.GetResponseBody`,
-`internal/browse/cdp/target.go:1006`) only when a row is expanded. In **local mode**
+`internal/browse/cdp/target.go:989`) only when a row is expanded. In **local mode**
 (the reverse-proxy iframe) there is no CDP session at all, so
 `internal/browse/capture.js`, injected into the page, is the only source: it wraps
 `fetch`/`XMLHttpRequest`, reports response bodies (fetch: as a follow-up message;
@@ -32,7 +32,7 @@ display state pushed to `browserStore`; nothing is persisted.
 | Request ID | CDP `RequestID` | `local-<ts>-<seq>` (`capture.js:176`) |
 | Headers | request + response, bounded/redacted in `target.go` | read by page JS, bounded/redacted in `capture.js` |
 | Body | fetched on demand via `Network.getResponseBody` | fetch: a later `ocode:browse:networkbody` message; XHR: inline `responseBody` on the row |
-| Timing / size | event fields | wrapper timing; Size also reads `content-length` (fetch and XHR) when present (`capture.js:613`, `capture.js:676`), else `transferSize`/`encodedBodySize` |
+| Timing / size | event fields | wrapper timing; Size also reads `content-length` (fetch and XHR) when present (`capture.js:674`, `capture.js:737`); otherwise the cell stays `—` (`headerSize`, `capture.js:342`). A Resource Timing row takes `transferSize` (`capture.js:632`) |
 | No-JS-visible traffic | fully visible (beacons, `<img>`, `<script>`) | `<img>`/`<script>` markup and any request the page's JS did not issue: only via Resource Timing, method `-`; `sendBeacon` is wrapped and shows method `POST` + request body, but no status/headers/response body |
 
 ## Rules that are easy to get wrong
@@ -45,21 +45,21 @@ display state pushed to `browserStore`; nothing is persisted.
   trigger a CDP request for an id the backend never saw.
 - **A fetch body is a second message, never a second row.** `capture.js` posts the
   `ocode:browse:network` row as soon as the response headers arrive
-  (`capture.js:625`), before any body is read. The body follows as
-  `ocode:browse:networkbody` with the same `requestId` (`capture.js:332`), handled
-  by its own case in `useBrowserMessages.ts` (`:98`), which calls only
+  (`capture.js:686`), before any body is read. The body follows as
+  `ocode:browse:networkbody` with the same `requestId` (`capture.js:389`), handled
+  by its own case in `useBrowserMessages.ts` (`:104`), which calls only
   `pushResponseBody` and never creates a row. A response that never settles (SSE,
   a long stream) therefore still shows its row. XHR is the exception: it has no
   async read, so its `responseBody` travels inline on the network row
-  (`capture.js:682`) and `useBrowserMessages.ts` (`:89`) stores it from there.
-- **Which bodies are read** (`capturesBody`, `capture.js:295`). Only `res.type`
+  (`capture.js:743`) and `useBrowserMessages.ts` (`:95`) stores it from there.
+- **Which bodies are read** (`capturesBody`, `capture.js:352`). Only `res.type`
   `basic`/`cors`/`default`, and never for `text/event-stream`,
   `multipart/x-mixed-replace`, ndjson/jsonl, `stream+json` or gRPC/gRPC-web
-  (`STREAMING_TYPE`, `capture.js:281`), since those never end and a tee would
+  (`STREAMING_TYPE`, `capture.js:338`), since those never end and a tee would
   buffer without bound. Otherwise a textual or untyped content type qualifies.
-  Every length reads `clone().body` through `readCapped` (`capture.js:304`), never
+  Every length reads `clone().body` through `readCapped` (`capture.js:361`), never
   `clone().text()`: a text read buffers the whole body, and the page's own branch
-  of the tee holds the same bytes. `captureBody` (`capture.js:328`) runs it; it
+  of the tee holds the same bytes. `captureBody` (`capture.js:385`) runs it; it
   stops after the chunk that crosses 256K, cancels the clone, and marks
   `truncated` exactly. A null body (204/304) is skipped, and a read that fails
   mid-stream is logged with `console.debug` while the row keeps no body.
@@ -79,24 +79,24 @@ display state pushed to `browserStore`; nothing is persisted.
   body, so they show the same two sections.
 - **Dedupe absolute URLs, both sides of the reroute.** A wrapped `fetch`/XHR also
   appears in Resource Timing under the *rerouted* `/b/…` URL, so `beginWrapped`
-  (`capture.js:492`) records BOTH the page URL and the routed URL, absolutized with
-  `absUrl` (`capture.js:485`). A raw string comparison never matches and duplicates
+  (`capture.js:549`) records BOTH the page URL and the routed URL, absolutized with
+  `absUrl` (`capture.js:542`). A raw string comparison never matches and duplicates
   every request — this was a real bug, now fixed.
-  - A record is in flight until the fetch settles (`endWrapped`, `capture.js:513`)
-    or the XHR fires `loadend`, then lives `WRAP_GRACE_MS` (2 s, `capture.js:482`)
+  - A record is in flight until the fetch settles (`endWrapped`, `capture.js:570`)
+    or the XHR fires `loadend`, then lives `WRAP_GRACE_MS` (2 s, `capture.js:539`)
     because the timing entry is queued at response end.
-  - A timing entry matches with `consumeWrapped` (`capture.js:518`), which removes
+  - A timing entry matches with `consumeWrapped` (`capture.js:575`), which removes
     the record, so a later request to the same URL is still shown. Only
     `initiatorType` `fetch`, `xmlhttprequest` or `beacon` can match
-    (`isWrapperInitiated`, `capture.js:536`), so an `<img>` or `<script>` for the
+    (`isWrapperInitiated`, `capture.js:593`), so an `<img>` or `<script>` for the
     same URL is never swallowed, and a beacon's own timing entry cannot duplicate
-    its wrapped row. The observer calls it at `capture.js:559`.
+    its wrapped row. The observer calls it at `capture.js:616`.
   - Known gap: a body that streams for more than 2 s after its headers can outlive
     the grace window, so its timing entry arrives unmatched and the request shows a
     second row.
 - **Resource Timing has no method.** Observer-sourced rows (`<img>`/`<script>`
   markup, anything the wrappers cannot see) are reported with method `-` on
-  purpose (`capture.js:569`); guessing from `initiatorType` would invent a verb.
+  purpose (`capture.js:626`); guessing from `initiatorType` would invent a verb.
   A wrapped beacon row is not observer-sourced and keeps its real `POST` verb.
 - **The page document is reported once, from its FINISHED navigation entry.**
   Chromium delivers the one navigation entry to a buffered observer more than
@@ -104,7 +104,7 @@ display state pushed to `browserStore`; nothing is persisted.
   already set) and the finished one — so a naive per-entry post renders the
   page's own document as several rows and a first-delivery post shows 0 ms.
   `capture.js` posts a `navigation` entry only when `loadEventEnd > 0` and at
-  most once per document (`navPosted`, `capture.js:547`). Regression:
+  most once per document (`navPosted`, `capture.js:604`). Regression:
   `browseCaptureNetwork.test.ts` "reports the document once". Deliberate gap: a
   document whose `load` event never fires (a hung subresource) gets no document
   row at all — better than a duplicate or a 0 ms lie.
@@ -114,10 +114,10 @@ display state pushed to `browserStore`; nothing is persisted.
   Resource Timing by `initiatorType === "beacon"` (`isWrapperInitiated`).
 - **Readability is not negotiable.** Bodies are only read when the response is
   readable (see the gating rule above), and XHR reads `responseText` only for
-  `responseType` `""`/`text` (`capture.js:680`). An opaque cross-origin response is
+  `responseType` `""`/`text` (`capture.js:741`). An opaque cross-origin response is
   reported with status and timing and NO headers/body — never invented.
 - **Bounds and redaction** (header rule mirrors the CDP side,
-  `target.go:386` `redactHeaders`; local copy `redactHeader`, `capture.js:187`):
+  `target.go:394` `redactHeaders`; local copy `redactHeader`, `capture.js:187`):
   20 headers per side, 200-char values, and
   `authorization`/`proxy-authorization`/`cookie`/`set-cookie`/`x-api-key`/
   `x-auth-token`/`x-csrf-token` → `[redacted]`. Request bodies cap at 64K
@@ -136,14 +136,17 @@ display state pushed to `browserStore`; nothing is persisted.
   - `clearNetwork` drops rows and bodies together.
 - **Trust boundary is page → parent SPA only.** `capture.js` posts only to
   `spaOrigin` (`capture.js:44`). `useBrowserMessages.ts` drops any message whose
-  `stateKey` differs (`:56`) and applies `isTrustedBrowseMessage` first
-  (`:53`), which requires the exact document origin AND `event.source`
+  `stateKey` differs (`:62`) and applies `isTrustedBrowseMessage` first
+  (`:59`), which requires the exact document origin AND `event.source`
   (`web/src/components/Browser/browseOrigin.ts:33`). Everything downstream is
   display state, held in memory only and never persisted.
-- **Body text is not redacted (decision recorded 2026-11-05).** Redaction would
-  hurt auth debugging, and the body is data the page already holds, shown only to
-  the parent SPA in an in-memory ring buffer. Sensitive headers are still redacted
-  at capture (see Bounds above); this decision does not change that rule. If body
+- **Body text is not redacted (decision recorded 2026-11-05), except password
+  fields in local mode.** Redaction would hurt auth debugging, and the body is
+  data the page already holds, shown only to the parent SPA in an in-memory ring
+  buffer. Sensitive headers are still redacted at capture (see Bounds above); this
+  decision does not change that rule. The exception was added with the password
+  vault: local mode blanks the values of password fields from captured form postData
+  (`requestBodyText` in `capture.js`). CDP mode does not do this yet (TODO). Only passwords of four or more characters are matched (`redactPasswordValues`, `capture.js:294`, which skips a shorter value): a password under four characters is not blanked from a local request body at all, with no whole-string fallback. If body
   redaction is ever wanted, do it at display time in `DevConsole` behind a reveal
   toggle, so CDP mode is covered as well.
 - **Request bodies are not secret-scanned** (header values are) in local mode, and

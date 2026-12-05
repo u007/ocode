@@ -138,6 +138,9 @@ func (t *Target) axNodesFor(ctx context.Context, verb, frame string) ([]axNode, 
 	if len(res.Nodes) == 0 {
 		return nil, fmt.Errorf("%s: the accessibility tree is empty", verb)
 	}
+	// Every AX consumer (snapshot, controls) reads through here, so masking here
+	// covers them all. See maskPasswordAX.
+	t.maskPasswordAX(ctx, res.Nodes)
 	return res.Nodes, nil
 }
 

@@ -32,6 +32,13 @@ export type CdpClientMessage =
   | { t: "find"; query: string; backwards?: boolean; caseSensitive?: boolean }
   /** Clear the remote find selection/state (no reply). */
   | { t: "findClose" }
+  /** Type a saved login into the page's login form. The password is a secret:
+   *  it is sent only when the socket is open, never queued. `origin` is the page
+   *  origin the picker was opened for; the server refuses a fill whose origin is
+   *  not the main frame's current security origin. */
+  | { t: "vaultFill"; username: string; password: string; origin: string }
+  /** Ask the server to read the page's current login (replies {t:"vaultCaptured"}). */
+  | { t: "vaultCollect" }
   /** Page zoom factor (1 = 100%), applied like browser zoom. */
   | { t: "zoom"; factor: number }
   /** Touch contacts that changed (Input.dispatchTouchEvent). */
@@ -162,6 +169,10 @@ export type CdpServerMessage =
    *  one sink per target). NOT fatal: the panel stays and offers "Take over".
    *  The socket closes right after this frame and does not auto-reconnect. */
   | { t: "detached"; reason: string }
+  /** A login the page submitted, or the reply to vaultCollect. */
+  | { t: "vaultCaptured"; username?: string; password?: string }
+  /** The user clicked the in-field key icon in Chrome: open the credential picker. */
+  | { t: "vaultRequestFill" }
   | { t: "error"; message: string };
 
 /** Decoded screencast frame header: CSS-pixel dimensions of the JPEG body. */

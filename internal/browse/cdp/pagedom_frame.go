@@ -33,6 +33,51 @@ type frameContexts struct {
 	// byID holds every context Chrome announced, isolated worlds included, since
 	// a console call can come from any realm.
 	byID map[int64]string
+	// meta holds the frame and world name of every context, so a binding call
+	// can be tied to the isolated world it came from (vault_observer.go).
+	meta map[int64]ctxMeta
+}
+
+// ctxMeta is where an execution context lives: its frame id and its world name
+// ("" for a frame's main world).
+type ctxMeta struct {
+	frameID string
+	name    string
+}
+
+// recordMeta remembers the frame and world name of one execution context.
+func (f *frameContexts) recordMeta(contextID int64, frameID, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.meta == nil {
+		f.meta = make(map[int64]ctxMeta)
+	}
+	f.meta[contextID] = ctxMeta{frameID: frameID, name: name}
+}
+
+// metaOf returns the frame and world of contextID, if it was announced and not
+// yet destroyed.
+func (f *frameContexts) metaOf(contextID int64) (ctxMeta, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.meta[contextID]
+	return m, ok
+}
+
+// isolatedIn returns the context of the named isolated world in frameID. During
+// a navigation the old document's context can still be listed, so the newest
+// (highest id) wins, which keeps the choice independent of map order.
+func (f *frameContexts) isolatedIn(frameID, name string) (int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var best int64
+	found := false
+	for id, m := range f.meta {
+		if m.frameID == frameID && m.name == name && name != "" && (!found || id > best) {
+			best, found = id, true
+		}
+	}
+	return best, found
 }
 
 // recordOrigin remembers the security origin of one execution context.
@@ -75,6 +120,7 @@ func (f *frameContexts) forget(contextID int64) {
 		}
 	}
 	delete(f.byID, contextID)
+	delete(f.meta, contextID)
 }
 
 func (f *frameContexts) clear() {
@@ -82,6 +128,7 @@ func (f *frameContexts) clear() {
 	defer f.mu.Unlock()
 	f.byFrame = nil
 	f.byID = nil
+	f.meta = nil
 }
 
 func (f *frameContexts) lookup(frameID string) (int64, bool) {
@@ -112,6 +159,7 @@ func (t *Target) handleExecutionContextCreated(ch <-chan json.RawMessage) {
 			Context struct {
 				ID      int64  `json:"id"`
 				Origin  string `json:"origin"`
+				Name    string `json:"name"`
 				AuxData struct {
 					FrameID   string `json:"frameId"`
 					IsDefault bool   `json:"isDefault"`
@@ -125,6 +173,7 @@ func (t *Target) handleExecutionContextCreated(ch <-chan json.RawMessage) {
 		// Every context's origin is kept: the origin is set by the browser, not the
 		// page, so a console entry can be attributed to it.
 		t.frameCtx.recordOrigin(ev.Context.ID, ev.Context.Origin)
+		t.frameCtx.recordMeta(ev.Context.ID, ev.Context.AuxData.FrameID, ev.Context.Name)
 		// Only the main world answers for a frame; isolated worlds (extensions,
 		// devtools) carry isDefault=false and are never the page's realm.
 		if !ev.Context.AuxData.IsDefault || ev.Context.AuxData.FrameID == "" {

@@ -16,6 +16,12 @@ export interface NodeResult {
   error?: string;
 }
 
+/** A login the page submitted. Held only in React state by the panel. */
+export interface CapturedCredential {
+  username: string;
+  password: string;
+}
+
 export interface NodeDescription {
   nodeId: number;
   backendNodeId?: number;
@@ -51,6 +57,15 @@ export interface CdpSocketApi {
   onSelection(cb: (text: string) => void): () => void;
   /** Subscribe to "findResult" replies (find-in-page bar). Returns an unsubscribe fn. */
   onFindResult(cb: (res: { query?: string; found: boolean; active: number; total: number }) => void): () => void;
+  /** Subscribe to a login the page submitted, or the reply to sendVaultCollect. Returns an unsubscribe fn. */
+  onVaultCaptured(cb: (cred: CapturedCredential) => void): () => void;
+  /** Subscribe to the key-icon click inside Chrome's page (open the picker). Returns an unsubscribe fn. */
+  onVaultRequestFill(cb: () => void): () => void;
+  /** Type a saved login into the page. Returns false and sends nothing unless the socket is open:
+   *  a password is never queued, because a queued one would flush onto a later socket. */
+  sendVaultFill(username: string, password: string, origin: string): boolean;
+  /** Ask the server to read the page's current login (replies through onVaultCaptured). */
+  sendVaultCollect(): void;
   /** Ask the page for the deepest node at (x,y). Resolves with node info; rejects with timeout/disconnected/error. */
   getNodeAt(x: number, y: number): Promise<NodeResult>;
   /** Describe a node by the backendNodeId returned by getNodeAt. */
@@ -107,6 +122,8 @@ export function useCdpSocket(
   const fileChooserCbsRef = useRef(new Set<(multiple: boolean) => void>());
   const selectionCbsRef = useRef(new Set<(text: string) => void>());
   const findResultCbsRef = useRef(new Set<(res: { query?: string; found: boolean; active: number; total: number }) => void>());
+  const vaultCapturedCbsRef = useRef(new Set<(cred: CapturedCredential) => void>());
+  const vaultRequestFillCbsRef = useRef(new Set<() => void>());
   // Pending cdp_request → resolver. Tracked so ws close / stale responses
   // can reject or ignore them instead of leaking or double-resolving.
   const pendingRef = useRef<Map<string, PendingRequest>>(new Map());
@@ -254,6 +271,17 @@ export function useCdpSocket(
 				for (const cb of findResultCbsRef.current) cb({ query: m.query, found: !!m.found, active: m.active ?? 0, total: m.total ?? 0 });
 				break;
 			}
+			case "vaultCaptured": {
+				// String(...) of a missing field is "undefined", a non-empty password: coerce
+				// the absent case to "" first so the empty-password drop below still applies.
+				const cred = { username: String(msg.username ?? ""), password: String(msg.password ?? "") };
+				if (!cred.password) break;
+				for (const cb of vaultCapturedCbsRef.current) cb(cred);
+				break;
+			}
+			case "vaultRequestFill":
+				for (const cb of vaultRequestFillCbsRef.current) cb();
+				break;
 			case "responseBody":
 				// Store response body for the requesting row.
 				browserActions.setResponseBody(key, msg.requestId, {
@@ -393,6 +421,19 @@ export function useCdpSocket(
     queueRef.current.push(msg);
   }, []);
 
+  // Never queued: a queued password would flush onto a later socket, which can
+  // belong to another tab or to a page the user has since navigated to.
+  const sendVaultFill = useCallback((username: string, password: string, origin: string): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ t: "vaultFill", username, password, origin }));
+    return true;
+  }, []);
+
+  const sendVaultCollect = useCallback(() => {
+    send({ t: "vaultCollect" });
+  }, [send]);
+
   const onFrame = useCallback((cb: (bitmap: ImageBitmap, w: number, h: number) => void) => {
     frameCbsRef.current.add(cb);
     return () => {
@@ -418,6 +459,20 @@ export function useCdpSocket(
     selectionCbsRef.current.add(cb);
     return () => {
       selectionCbsRef.current.delete(cb);
+    };
+  }, []);
+
+  const onVaultCaptured = useCallback((cb: (cred: CapturedCredential) => void) => {
+    vaultCapturedCbsRef.current.add(cb);
+    return () => {
+      vaultCapturedCbsRef.current.delete(cb);
+    };
+  }, []);
+
+  const onVaultRequestFill = useCallback((cb: () => void) => {
+    vaultRequestFillCbsRef.current.add(cb);
+    return () => {
+      vaultRequestFillCbsRef.current.delete(cb);
     };
   }, []);
   /** Send one context-menu CDP request, correlated by string requestId with
@@ -494,5 +549,5 @@ export function useCdpSocket(
     [requestCdp],
   );
 
-  return { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds };
+  return { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured, onVaultRequestFill, sendVaultFill, sendVaultCollect, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds };
 }

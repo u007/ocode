@@ -16,13 +16,16 @@ type fakeEl struct {
 	probe     elementProbe
 	count     int // matches of path in the top document (default 1 when present)
 	value     string
-	checked   bool
-	files     []string
-	options   []selectOption
-	selValue  string
-	combo     [][]string // successive comboOptions replies; the last one repeats
-	comboIdx  int
-	comboText string // what comboValue reports
+	// passwordStateErr makes the kit's passwordState fail, as a page whose
+	// read-back breaks mid-check would.
+	passwordStateErr bool
+	checked          bool
+	files            []string
+	options          []selectOption
+	selValue         string
+	combo            [][]string // successive comboOptions replies; the last one repeats
+	comboIdx         int
+	comboText        string // what comboValue reports
 }
 
 // fakePage answers the page-side calls the interact code makes, from a small
@@ -297,6 +300,12 @@ func (p *fakePage) evaluate(expr string) (any, string) {
 			return nil, "fake: form kit call on an unknown element " + path
 		}
 		switch method {
+		case "passwordState":
+			if el.passwordStateErr {
+				return nil, "fake: passwordState failed"
+			}
+			text := argString(callArgs, 1)
+			return envelope(map[string]any{"length": len(el.value), "has": strings.Contains(el.value, text), "eq": el.value == text})
 		case "comboPrepare":
 			return envelope(map[string]any{"focused": true})
 		case "comboOptions":
