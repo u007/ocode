@@ -7,7 +7,7 @@ export interface VaultPage {
   host: string;
   /** origin + path, with no query or fragment: the stored login's `url`. */
   url: string;
-  /** The page's security origin (scheme + host + port). Sent with a chrome-mode fill. */
+  /** The page's security origin (scheme + host + port). Sent with a fill, which the frame verifies against its own page. */
   origin: string;
 }
 

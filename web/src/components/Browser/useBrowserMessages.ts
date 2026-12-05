@@ -24,11 +24,9 @@ interface Handlers {
   /** The page document (re)loaded: any local DOM tree/pick state is now stale. */
   onReset?: (key: StateKey) => void;
   /** Local-mode in-field key icon clicked: a request to open the SPA's fill
-   *  picker. It carries no credentials and fills nothing by itself. */
+   *  picker. It carries no credentials and fills nothing by itself. Captured
+   *  logins never arrive here: they come over the panel's private port. */
   onRequestFill?: (key: StateKey) => void;
-  /** Local-mode login submit. Only the username and password reach the handler:
-   *  the page-reported URL is never used (the panel supplies its own). */
-  onCredentialsCaptured?: (key: StateKey, cred: { username: string; password: string }) => void;
 }
 
 /** The hint kind capture.js sent. Anything unrecognised is a replace, the
@@ -50,7 +48,7 @@ export interface BrowseMessageSource {
 // tabs' origins, other frames — is dropped. "ocode:browse:nav" is a same-document
 // hint only: the receiver accepts it solely for the tab's current origin.
 export function useBrowserMessages(stateKey: StateKey, browseBase: string | null, source: BrowseMessageSource, h: Handlers) {
-  const { pushConsole, pushNetwork, pushResponseBody, fillNetworkStatus, onTitle, onScroll, onNav, onContextMenu, onPicked, onReset, onRequestFill, onCredentialsCaptured } = h;
+  const { pushConsole, pushNetwork, pushResponseBody, fillNetworkStatus, onTitle, onScroll, onNav, onContextMenu, onPicked, onReset, onRequestFill } = h;
   const { originRef, frameRef } = source;
   useEffect(() => {
     if (!browseBase) return;
@@ -156,20 +154,11 @@ export function useBrowserMessages(stateKey: StateKey, browseBase: string | null
         case "ocode:browse:request-fill":
           onRequestFill?.(stateKey);
           break;
-        case "ocode:browse:credentials-captured": {
-          // Never routed to the console/network stores and never logged: the
-          // password is handed straight to the vault UI, which owns it.
-          const password = d.password == null ? "" : String(d.password);
-          if (!password) break;
-          const username = d.username == null ? "" : String(d.username);
-          onCredentialsCaptured?.(stateKey, { username, password });
-          break;
-        }
         default:
           break;
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [stateKey, browseBase, originRef, frameRef, pushConsole, pushNetwork, pushResponseBody, fillNetworkStatus, onTitle, onScroll, onNav, onContextMenu, onPicked, onReset, onRequestFill, onCredentialsCaptured]);
+  }, [stateKey, browseBase, originRef, frameRef, pushConsole, pushNetwork, pushResponseBody, fillNetworkStatus, onTitle, onScroll, onNav, onContextMenu, onPicked, onReset, onRequestFill]);
 }
