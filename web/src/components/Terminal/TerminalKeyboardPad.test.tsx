@@ -195,6 +195,69 @@ describe("TerminalKeyboardPad", () => {
     expect(inputGuard.noteInput).not.toHaveBeenCalled();
   });
 
+  it("disarms an armed Ctrl when the bar collapses", () => {
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term, { ctrlArmed: true });
+
+    fireEvent.click(toggle());
+
+    expect(key("esc")).toBeNull();
+    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves an unarmed Ctrl alone when the bar collapses", () => {
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term);
+
+    fireEvent.click(toggle());
+
+    expect(onToggleCtrl).not.toHaveBeenCalled();
+  });
+
+  it("does not touch Ctrl when the bar expands", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term);
+
+    fireEvent.click(toggle());
+
+    expect(key("esc")).not.toBeNull();
+    expect(onToggleCtrl).not.toHaveBeenCalled();
+  });
+
+  it("disarms an armed Ctrl when the bar is already hidden on mount", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term, { ctrlArmed: true });
+
+    expect(key("ctrl")).toBeNull();
+    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the voice mic rendered while collapsed", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    const { term } = makeTerm();
+    render(
+      <TerminalKeyboardPad
+        getTerm={() => term}
+        enabled
+        inputGuard={{ noteInput: vi.fn() }}
+        ctrlArmed={false}
+        onToggleCtrl={vi.fn()}
+        quickActions={[]}
+        pinOpen={false}
+      >
+        <button type="button" data-testid="voice-mic">Mic</button>
+      </TerminalKeyboardPad>,
+    );
+
+    expect(key("esc")).toBeNull();
+    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+    const mic = document.querySelector('[data-testid="voice-mic"]');
+    expect(mic).not.toBeNull();
+    expect(document.querySelector('[data-testid="terminal-keyboard-pad"]')!.contains(mic)).toBe(true);
+  });
+
   it("types a quick-action message into the shell line without pressing Enter", () => {
     const { term, input } = makeTerm();
     const chip = { id: "recap", label: "Recap", icon: "file-text", message: "/recap", mode: "send" as const };

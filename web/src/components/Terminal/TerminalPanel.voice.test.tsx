@@ -303,3 +303,34 @@ describe("TerminalPanel voice input", () => {
     expect(reportError).toHaveBeenCalledWith(VOICE_UNAVAILABLE_MESSAGE);
   });
 });
+
+describe("voice pin and sticky Ctrl", () => {
+  it("disarms Ctrl when the voice pin releases hides the keys, so the next key is literal", async () => {
+    window.localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    transcribeSpeech.mockResolvedValue({ text: "", model: "m" });
+    const sock = await mountAttached();
+    expect(document.querySelector('[data-testid="terminal-keyboard-ctrl"]')).toBeNull();
+
+    // Recording pins the bar open, which reveals the keys even though collapsed.
+    await act(async () => {
+      fireEvent.click(micButton("Start voice input"));
+    });
+    await waitFor(() => expect(FakeMediaRecorder.instances).toHaveLength(1));
+    const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
+    fireEvent.click(ctrl);
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
+
+    // Releasing the pin hides the keys again; the armed Ctrl must go with them.
+    await act(async () => {
+      fireEvent.click(micButton("Stop recording"));
+    });
+    await waitFor(() => expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull());
+
+    sock.send.mockClear();
+    act(() => {
+      FakeTerminal.instances[0].input("c", true);
+    });
+    expect(sock.send).toHaveBeenCalledWith("c");
+    expect(sock.send).not.toHaveBeenCalledWith("\x03");
+  });
+});

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import { softKeySequence } from "./terminalSoftKeyboard";
 import { quickActionIconComponent } from "../../lib/quickActions";
@@ -107,9 +107,17 @@ interface TerminalKeyboardPadProps {
 export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, onToggleCtrl, quickActions, pinOpen, children }: TerminalKeyboardPadProps) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const open = !collapsed || pinOpen;
+  // However the keys region gets hidden (collapse, or a voice pin releasing),
+  // the Ctrl key goes with it. Disarm, or the user's next typed character
+  // silently goes out as a control byte. Only fires while armed, so the
+  // toggle's own state update ends the loop.
+  useEffect(() => {
+    if (!open && ctrlArmed) onToggleCtrl();
+  }, [open, ctrlArmed, onToggleCtrl]);
   const toggleCollapsed = () => {
-    saveCollapsed(!collapsed);
-    setCollapsed(!collapsed);
+    const next = !collapsed;
+    saveCollapsed(next);
+    setCollapsed(next);
   };
   const ToggleIcon = open ? ChevronDown : ChevronUp;
 
@@ -209,24 +217,23 @@ export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, o
         onPointerDown={(e) => e.preventDefault()}
         onMouseDown={(e) => e.preventDefault()}
         onClick={toggleCollapsed}
-        className={`flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${
-          open ? "h-8 w-6 rounded-md" : "h-5 w-full"
+        className={`flex items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${
+          open ? "h-8 w-6 shrink-0 rounded-md" : "h-5 min-w-0 flex-1"
         }`}
       >
         <ToggleIcon className="h-4 w-4" aria-hidden="true" />
       </button>
+      {/* The scroll region excludes `children`: its overflow would clip the voice status bubble. */}
       {open && (
-        <>
-          {/* The scroll region excludes `children`: its overflow would clip the voice status bubble. */}
-          <div data-testid="terminal-keyboard-keys" className="scrollbar-hide flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {CTRL_SHORTCUTS.map(renderKey)}
-            {ARROW_SHORTCUTS.map(renderKey)}
-            {NAV_SHORTCUTS.map(renderKey)}
-            {quickActions.map(renderQuickAction)}
-          </div>
-          {children}
-        </>
+        <div data-testid="terminal-keyboard-keys" className="scrollbar-hide flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {CTRL_SHORTCUTS.map(renderKey)}
+          {ARROW_SHORTCUTS.map(renderKey)}
+          {NAV_SHORTCUTS.map(renderKey)}
+          {quickActions.map(renderQuickAction)}
+        </div>
       )}
+      {/* Outside the keys region so the voice mic stays reachable while the bar is collapsed. */}
+      {children}
     </div>
   );
 }
