@@ -19,7 +19,7 @@ function makeTerm() {
 function renderPad(
   enabled: boolean,
   term: ReturnType<typeof makeTerm>["term"],
-  opts: { ctrlArmed?: boolean; quickActions?: QuickActionChip[] } = {},
+  opts: { ctrlArmed?: boolean; quickActions?: QuickActionChip[]; pinOpen?: boolean } = {},
 ) {
   const inputGuard = { noteInput: vi.fn() };
   const onToggleCtrl = vi.fn();
@@ -34,6 +34,7 @@ function renderPad(
         ctrlArmed={opts.ctrlArmed ?? false}
         onToggleCtrl={onToggleCtrl}
         quickActions={opts.quickActions ?? []}
+        pinOpen={opts.pinOpen ?? false}
       />,
     ),
   };
@@ -46,6 +47,37 @@ function key(id: string): HTMLElement {
 describe("TerminalKeyboardPad", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  const toggle = () => document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-toggle"]')!;
+
+  it("keeps the keys on one sideways-scrolling row", () => {
+    renderPad(true, makeTerm().term);
+    const keys = document.querySelector('[data-testid="terminal-keyboard-keys"]')!;
+    expect(keys.className).toContain("overflow-x-auto");
+    expect(keys.className).not.toContain("flex-wrap");
+    expect(keys.contains(key("esc"))).toBe(true);
+  });
+
+  it("collapses to a handle and remembers it", () => {
+    const first = renderPad(true, makeTerm().term);
+    fireEvent.click(toggle());
+    expect(key("esc")).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    first.render.unmount();
+
+    renderPad(true, makeTerm().term);
+    expect(key("esc")).toBeNull();
+    fireEvent.click(toggle());
+    expect(key("esc")).not.toBeNull();
+  });
+
+  it("stays expanded while pinned open, even when collapsed", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    renderPad(true, makeTerm().term, { pinOpen: true });
+    expect(key("esc")).not.toBeNull();
+    expect(toggle().hasAttribute("disabled")).toBe(true);
   });
 
   it("renders every key and disables them all until the shell is attached", () => {
@@ -53,7 +85,8 @@ describe("TerminalKeyboardPad", () => {
     const { render: r } = renderPad(false, term);
     const bar = r.container.querySelector('[data-testid="terminal-keyboard-pad"]');
     expect(bar).not.toBeNull();
-    const buttons = r.container.querySelectorAll("button");
+    // The collapse handle is not a key: it works before the shell attaches.
+    const buttons = r.container.querySelectorAll('[data-testid="terminal-keyboard-keys"] button');
     // Esc, Tab, Ctrl, ^C, ^D, ^Z, ^L, ^R, ^A, 4 arrows, Home, End, PgUp,
     // PgDn, Del, |, ~, /, -
     expect(buttons.length).toBe(22);

@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-05
+
+* **Update**: On-screen key bar no longer wraps: it is one row with the keys and quick-action chips in a sideways-scrolling region, and it collapses to a slim handle (localStorage ocode.terminal.keybar.collapsed); pinOpen keeps the bar open during a voice recording. Removed the flex-wrap, 2-3 row and 3-row browser measurement claims; the one-row layout is not yet measured in a real browser. Re-derived the TerminalPanel.tsx and TerminalKeyboardPad.tsx anchors. ([concepts/web-terminal-ghostty-web.md](/concepts/web-terminal-ghostty-web.md))
+
 ## 2026-12-04
 
 * **Update**: Re-derived anchors; remove is project-then-global and matches roots by normalized path. ([gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md](/gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md))
