@@ -346,3 +346,95 @@ func llamaServerArtifact(m ServerManifest) (Artifact, bool) {
 	}
 	return Artifact{}, false
 }
+
+// TestChatManifestExpectedServeIDPinned pins the id each built-in chat manifest
+// must report in /v1/models, per platform. Written before the llama-server
+// pin was factored out of manifest.go: the refactor must not change any value.
+func TestChatManifestExpectedServeIDPinned(t *testing.T) {
+	want := map[string]string{
+		"local/bonsai-8b-1bit/darwin/arm64":         "prism-ml/Bonsai-8B-mlx-1bit",
+		"local/bonsai-8b-1bit/darwin/amd64":         "bonsai-8b-1bit.gguf",
+		"local/bonsai-8b-1bit/linux/amd64":          "bonsai-8b-1bit.gguf",
+		"local/qwen3-4b-instruct-4bit/darwin/arm64": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+		"local/qwen3.8-4b-distill/darwin/arm64":     "qwen3.8-4b-distill-q4_k_m.gguf",
+		"local/qwen3.8-4b-distill/darwin/amd64":     "qwen3.8-4b-distill-q4_k_m.gguf",
+		"local/qwen3.8-4b-distill/linux/amd64":      "qwen3.8-4b-distill-q4_k_m.gguf",
+		"local/qwen3-0.6b-q8/darwin/arm64":          "qwen3-0.6b-q8_0.gguf",
+		"local/qwen3-0.6b-q8/darwin/amd64":          "qwen3-0.6b-q8_0.gguf",
+		"local/qwen3-0.6b-q8/linux/amd64":           "qwen3-0.6b-q8_0.gguf",
+	}
+	seen := map[string]bool{}
+	for _, m := range localManifests {
+		if m.Kind != "chat" {
+			continue
+		}
+		key := m.ModelID + "/" + m.OS + "/" + m.Arch
+		w, ok := want[key]
+		if !ok {
+			t.Errorf("chat manifest %s has no pinned ExpectedServeID; add it here", key)
+			continue
+		}
+		seen[key] = true
+		if got := m.ExpectedServeID(); got != w {
+			t.Errorf("%s ExpectedServeID = %q, want %q", key, got, w)
+		}
+	}
+	for key := range want {
+		if !seen[key] {
+			t.Errorf("pinned chat manifest %s not found in localManifests", key)
+		}
+	}
+}
+
+// TestLlamaServerPinIsUniformPerPlatform pins the llama-server artifact (URL,
+// SHA, Dest, Exec, Archive) and the argv[0] every llama.cpp manifest uses, for
+// each platform. Every row of one platform must agree, and the values are
+// pinned here so the factoring of the pin cannot change them.
+func TestLlamaServerPinIsUniformPerPlatform(t *testing.T) {
+	type pin struct {
+		url, sha string
+	}
+	want := map[string]pin{
+		"darwin/arm64": {
+			"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-arm64.tar.gz",
+			"3784919bd0ebde85854d16efbf8b2240403358965d61ae8f7e2743cf4763a818",
+		},
+		"darwin/amd64": {
+			"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-x64.tar.gz",
+			"6271bffb4aa142351f63fff1cb8e42bd16e7b9877f2b5bc5e49037f91f3f0897",
+		},
+		"linux/amd64": {
+			"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-ubuntu-x64.tar.gz",
+			"f1994e1d9904f318c8347b000e7ef5dfd49fa4a24de044887da85d9bbfe84811",
+		},
+	}
+	count := map[string]int{}
+	for _, m := range localManifests {
+		if m.Backend != BackendLlamaCpp {
+			continue
+		}
+		plat := m.OS + "/" + m.Arch
+		w, ok := want[plat]
+		if !ok {
+			t.Errorf("%s %s: llama.cpp row on an unpinned platform", m.ModelID, plat)
+			continue
+		}
+		count[plat]++
+		a, ok := llamaServerArtifact(m)
+		if !ok {
+			t.Errorf("%s %s: no llama-server artifact", m.ModelID, plat)
+			continue
+		}
+		if a.URL != w.url || a.SHA256 != w.sha || a.Dest != "llama-server" || !a.Exec || a.Archive != ArchiveGZ {
+			t.Errorf("%s %s: llama-server artifact = %+v, want url %s sha %s", m.ModelID, plat, a, w.url, w.sha)
+		}
+		if len(m.LaunchArgv) == 0 || m.LaunchArgv[0] != "{bin}/llama-b9777/llama-server" {
+			t.Errorf("%s %s: LaunchArgv[0] = %v, want {bin}/llama-b9777/llama-server", m.ModelID, plat, m.LaunchArgv)
+		}
+	}
+	for plat := range want {
+		if count[plat] == 0 {
+			t.Errorf("no llama.cpp manifest row for %s", plat)
+		}
+	}
+}

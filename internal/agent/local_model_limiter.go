@@ -14,7 +14,6 @@ import (
 
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/crashguard"
-	"github.com/u007/ocode/internal/discovery"
 	"github.com/u007/ocode/internal/filelock"
 )
 
@@ -41,7 +40,7 @@ const localSlotPollInterval = 100 * time.Millisecond
 // their own — mlx_lm.server (used for Bonsai on Apple Silicon, see
 // manifest.go) accepts no --parallel/--decode-concurrency equivalent, so
 // nothing in the launched process enforces the configured limit. Since the
-// deterministic port assignment (discovery.AssignChatPort) means every
+// persisted per-model port (config.LocalModelPort) means every
 // ocode process talks to the SAME physical server for a given model id, a
 // per-process in-memory semaphore would undercount total concurrency once
 // more than one ocode process is active — hence the file-lock-based cross-
@@ -52,6 +51,13 @@ const localSlotPollInterval = 100 * time.Millisecond
 // unchanged.
 type localConcurrencyTransport struct {
 	next http.RoundTripper
+}
+
+// NewLocalConcurrencyTransport wraps next with the per-model max_parallel gate
+// above. The local compatible-API gateway uses it so its upstream requests
+// share the same slots as the agent's own chat traffic.
+func NewLocalConcurrencyTransport(next http.RoundTripper) http.RoundTripper {
+	return &localConcurrencyTransport{next: next}
 }
 
 func (t *localConcurrencyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -142,22 +148,11 @@ func resolveLocalModelForRequest(req *http.Request) (modelID string, maxParallel
 	if err != nil {
 		return "", 0, false
 	}
-	registeredIDs, err := config.RegisteredLocalModelIDs()
-	if err != nil || len(registeredIDs) == 0 {
+	id, lm, ok, err := config.LocalModelForPort(port)
+	if err != nil || !ok || lm.MaxParallel <= 0 {
 		return "", 0, false
 	}
-	for _, id := range registeredIDs {
-		p, err := discovery.AssignChatPort(id, registeredIDs)
-		if err != nil || p != port {
-			continue
-		}
-		lm, lmOK, lmErr := config.LocalModelConfigFor(id)
-		if lmErr != nil || !lmOK || lm.MaxParallel <= 0 {
-			return "", 0, false
-		}
-		return id, lm.MaxParallel, true
-	}
-	return "", 0, false
+	return id, lm.MaxParallel, true
 }
 
 // acquireLocalModelSlot blocks until one of modelID's maxParallel slots is

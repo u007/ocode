@@ -877,6 +877,34 @@ func TestHandleSetPluginsEnabledConfigPersists(t *testing.T) {
 	}
 }
 
+// The Models view registers models straight to disk. GET must report them even
+// when the in-memory mirror does not have them, or the web client's PUT of the
+// stale map erases them.
+func TestHandleGetLocalModelsConfigReadsDisk(t *testing.T) {
+	h := testConfigHandler(t)
+	const id = "local/models-view-registered"
+	if err := config.SaveLocalModelConfig(id, false, 1, config.DefaultLocalChatContextSize); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.HandleGetLocalModelsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/local-models", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	var got map[string]config.LocalModelConfig
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	lm, ok := got[id]
+	if !ok {
+		t.Fatalf("GET omitted %s, which is registered on disk: %s", id, w.Body.String())
+	}
+	if lm.Port < config.LocalModelPortRangeStart {
+		t.Fatalf("GET port = %d, want the assigned port", lm.Port)
+	}
+}
+
 func TestHandleSetLocalModelsConfigPersists(t *testing.T) {
 	h := testConfigHandler(t)
 
@@ -894,6 +922,10 @@ func TestHandleSetLocalModelsConfigPersists(t *testing.T) {
 	lm, ok := got["local/bonsai-8b-1bit"]
 	if !ok || !lm.Enabled || lm.MaxParallel != 2 {
 		t.Errorf("in-memory cfg not updated: %+v", got)
+	}
+	// The mirror must hold the port as persisted, not the request's (absent) port.
+	if lm.Port < config.LocalModelPortRangeStart || lm.Port >= config.LocalModelPortRangeStart+config.LocalModelPortRangeSize {
+		t.Errorf("in-memory port = %d, want one inside the local-model range", lm.Port)
 	}
 }
 

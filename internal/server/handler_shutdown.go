@@ -28,6 +28,9 @@ func (h *Handler) Shutdown(ctx context.Context) {
 	// session teardown does not reach them: close them here or every local MCP
 	// subprocess outlives the server that spawned it.
 	agent.CloseAllMCPClients()
+	// The loopback gateway only proxies to model servers this process does not
+	// own, so stopping it does not depend on the agents above.
+	h.stopLocalGateway()
 	h.shutdownTerminals(ctx)
 	// Persistent `!` shells are independent of any turn, so they are closed
 	// alongside the terminals rather than through the agent teardown.

@@ -194,8 +194,9 @@ func strayServerArgsMatch(args []string, token string, port int) bool {
 		if strings.HasPrefix(arg, "-m=") && modelArgMatches(strings.TrimPrefix(arg, "-m="), token) {
 			return true
 		}
-		// This is used only by the controlled test helper. Real chat manifests
-		// put the model behind --model or -m.
+		// Exact-argument match. The controlled test helper uses it, and so does
+		// an installed model's --alias value: its ExpectedServeID is that alias,
+		// while its -m path basename ends in .gguf and never equals it.
 		if arg == token {
 			return true
 		}

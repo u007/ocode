@@ -2,8 +2,12 @@ import { useCallback, useRef, useState } from "react";
 import { type ActiveView } from "./viewPersistence";
 import { type PendingJumpView } from "./viewPersistence";
 
-/** The merged Sessions tab plus the cross-project Pulse dashboard. */
-export type AppView = ActiveView | "pulse";
+/**
+ * The merged Sessions tab plus the app-wide global views: the cross-project
+ * Pulse dashboard and the Models (local model hub) view. Neither is persisted
+ * per project; see App's view-state persist effect.
+ */
+export type AppView = ActiveView | "pulse" | "models";
 
 export interface PulseViewState {
   activeView: AppView;

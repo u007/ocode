@@ -4997,7 +4997,7 @@ func NewClientWithProfile(cfg *config.Config, model string, profile string) LLMC
 
 	// "local" (/localmodel-managed instances) has no static baseURL — unlike
 	// every other provider, each model runs on its OWN port
-	// (discovery.AssignChatPort), so it must be resolved per full model id,
+	// (config.LocalModelPort), so it must be resolved per full model id,
 	// not per provider. GetModelInstance covers a server this process
 	// started or already adopted; ProbeModelInstance covers one warmed up by
 	// a DIFFERENT ocode process (config says Enabled=true, this process
@@ -5017,8 +5017,8 @@ func NewClientWithProfile(cfg *config.Config, model string, profile string) LLMC
 		var port int
 		if info, ok := discovery.GetModelInstance(fullModelID); ok && info.Port != 0 {
 			port = info.Port
-		} else if registeredIDs, err := config.RegisteredLocalModelIDs(); err == nil {
-			port, _ = discovery.AssignChatPort(fullModelID, registeredIDs)
+		} else if p, err := config.LocalModelPort(fullModelID); err == nil {
+			port = p
 		}
 		if port != 0 {
 			if info, ok := discovery.ProbeModelInstance(fullModelID, port); ok {

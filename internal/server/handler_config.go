@@ -2847,14 +2847,19 @@ func (h *Handler) HandleSetPluginsEnabledConfig(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, req)
 }
 
-// HandleGetLocalModelsConfig reports the registered local model instances.
+// HandleGetLocalModelsConfig reports the registered local model instances. It
+// reads disk, not the in-memory mirror: the Models view writes the config
+// without going through this handler, so the mirror can be stale, and a web
+// client PUTs back whatever this returns.
 func (h *Handler) HandleGetLocalModelsConfig(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	models := map[string]config.LocalModelConfig{}
-	if h.cfg != nil && h.cfg.Ocode.LocalModels != nil {
-		models = h.cfg.Ocode.LocalModels
+	models, err := config.LocalModelConfigs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read local models config: "+err.Error())
+		return
 	}
-	h.mu.Unlock()
+	if models == nil {
+		models = map[string]config.LocalModelConfig{}
+	}
 	writeJSON(w, http.StatusOK, models)
 }
 
@@ -2865,16 +2870,19 @@ func (h *Handler) HandleSetLocalModelsConfig(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := config.SaveOcodeLocalModels(req); err != nil {
+	// saved carries the ports as persisted (a caller-supplied port is ignored),
+	// so the in-memory mirror and the response match what is on disk.
+	saved, err := config.SaveOcodeLocalModels(req)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
 		return
 	}
 	h.mu.Lock()
 	if h.cfg != nil {
-		h.cfg.Ocode.LocalModels = req
+		h.cfg.Ocode.LocalModels = saved
 	}
 	h.mu.Unlock()
-	writeJSON(w, http.StatusOK, req)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 // HandleSetMaskAdvanced persists the advanced redaction fields
@@ -2984,10 +2992,8 @@ func (h *Handler) buildRedactionScanner(rc config.RedactionConfig) *redact.LLMSc
 	if strings.HasPrefix(model, "local/") {
 		if live := discovery.LocalModelBaseURL(model); live != "" {
 			baseURL = live
-		} else if registeredIDs, err := config.RegisteredLocalModelIDs(); err == nil {
-			if port, err := discovery.AssignChatPort(model, registeredIDs); err == nil {
-				baseURL = fmt.Sprintf("http://localhost:%d/v1", port)
-			}
+		} else if port, err := config.LocalModelPort(model); err == nil {
+			baseURL = fmt.Sprintf("http://localhost:%d/v1", port)
 		}
 	} else if baseURL == "" {
 		// Auto-detect the default base URL for known local providers when a model

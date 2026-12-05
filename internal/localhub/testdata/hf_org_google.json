@@ -1,0 +1,18 @@
+{
+ "_id": "5e6aca39878b8b2bf9806447",
+ "avatarUrl": "https://cdn-avatars.huggingface.co/v1/production/uploads/5dd96eb166059660ed1ee413/WtA3YYitedOr9n02eHfJe.png",
+ "fullname": "Google",
+ "name": "google",
+ "details": "Google \u2764\ufe0f Open Source AI",
+ "isVerified": true,
+ "isFollowing": false,
+ "plan": "enterprise",
+ "numUsers": 3748,
+ "numModels": 1139,
+ "numSpaces": 26,
+ "numDatasets": 77,
+ "numKernels": 0,
+ "numBuckets": 0,
+ "numPapers": 127,
+ "numFollowers": 75948
+}

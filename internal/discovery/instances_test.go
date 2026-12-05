@@ -8,35 +8,6 @@ import (
 	"github.com/u007/ocode/internal/tool"
 )
 
-func TestAssignChatPortDeterministicBySortedID(t *testing.T) {
-	ids := []string{"local/bonsai-8b-1bit", "local/aardvark-1b", "local/zeta-70b"}
-	// Sorted: aardvark-1b(0), bonsai-8b-1bit(1), zeta-70b(2) -> ports 11458,11459,11460
-	port, err := AssignChatPort("local/bonsai-8b-1bit", ids)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if port != chatPortRangeStart+1 {
-		t.Fatalf("port = %d, want %d", port, chatPortRangeStart+1)
-	}
-}
-
-func TestAssignChatPortUnknownModelErrors(t *testing.T) {
-	ids := []string{"local/aardvark-1b"}
-	if _, err := AssignChatPort("local/not-registered", ids); err == nil {
-		t.Fatal("expected error for a modelID not present in registeredIDs")
-	}
-}
-
-func TestAssignChatPortRejectsMoreThanRangeSize(t *testing.T) {
-	ids := make([]string, chatPortRangeSize+1)
-	for i := range ids {
-		ids[i] = string(rune('a' + i))
-	}
-	if _, err := AssignChatPort(ids[chatPortRangeSize], ids); err == nil {
-		t.Fatal("expected 'no free local-model port' error beyond the reserved range")
-	}
-}
-
 func TestStartModelInstanceUnknownManifestErrors(t *testing.T) {
 	spawn := func(string) (ChatLiveness, error) { return nil, nil }
 	err := StartModelInstance(spawn, "local/does-not-exist", 19999, 1, 50000, t.TempDir(), "")
@@ -52,9 +23,69 @@ func TestGetModelInstanceUnknownReturnsFalse(t *testing.T) {
 }
 
 func TestStopModelInstanceNotRunningIsNoop(t *testing.T) {
-	procs := tool.NewProcessRegistry()
-	if err := StopModelInstance(procs, "local/never-started"); err != nil {
+	if err := StopModelInstance("local/never-started"); err != nil {
 		t.Fatalf("stopping a never-started instance should be a no-op, got: %v", err)
+	}
+}
+
+// TestStopModelInstanceKillsThroughSpawningRegistry guards the cross-surface
+// stop: a server spawned through one registry (a chat session's agent) must be
+// stopped by StopModelInstance(modelID) from any caller, including one that
+// holds a different registry (the Models view). The old API killed through the
+// caller's registry, which never held the process and returned an error.
+func TestStopModelInstanceKillsThroughSpawningRegistry(t *testing.T) {
+	const id = "local/test-stop-through-spawner"
+	t.Cleanup(func() {
+		instMu.Lock()
+		delete(instances, id)
+		instMu.Unlock()
+	})
+	spawner := tool.NewProcessRegistry()
+	p := spawner.StartBackground("sleep 30")
+	if p == nil {
+		t.Fatal("StartBackground returned nil")
+	}
+	t.Cleanup(func() { _, _ = spawner.Kill(p.ID) })
+
+	SetModelInstanceStateForTest(id, InstanceReady)
+	SetModelInstanceProcessID(id, p.ID, spawner)
+	if !OwnsModelInstance(id) {
+		t.Fatal("instance should be owned after SetModelInstanceProcessID")
+	}
+	if err := StopModelInstance(id); err != nil {
+		t.Fatalf("StopModelInstance through the spawning registry: %v", err)
+	}
+	if OwnsModelInstance(id) {
+		t.Fatal("instance still owned after StopModelInstance")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for p.SnapshotStatus() == tool.ProcRunning && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if p.SnapshotStatus() == tool.ProcRunning {
+		t.Fatal("process is still running after StopModelInstance")
+	}
+}
+
+// TestStopModelInstanceWithoutRegistryErrorsAndKeepsRecord guards the stop that
+// cannot reach its process: a record with a process id but no owning registry
+// must not report success, because the server would keep running and holding
+// its port. The record stays so the instance is still visible as owned.
+func TestStopModelInstanceWithoutRegistryErrorsAndKeepsRecord(t *testing.T) {
+	const id = "local/test-stop-no-registry"
+	t.Cleanup(func() {
+		instMu.Lock()
+		delete(instances, id)
+		instMu.Unlock()
+	})
+
+	SetModelInstanceStateForTest(id, InstanceReady)
+	SetModelInstanceProcessID(id, "proc-without-registry", nil)
+	if err := StopModelInstance(id); err == nil {
+		t.Fatal("StopModelInstance with no owning registry must return an error, not report success")
+	}
+	if !OwnsModelInstance(id) {
+		t.Fatal("record must be kept when the process could not be killed")
 	}
 }
 
@@ -79,6 +110,24 @@ func TestWaitForChatHealthFailsFastWhenProcessAlreadyExited(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("expected the liveness check to fail fast, took %s", elapsed)
+	}
+}
+
+// A start the user stopped must not count toward the failure breaker. The
+// process died because StopModelInstance killed it (and removed the record);
+// counting that as a failure would make the next start fail fast for ten
+// minutes.
+func TestWaitForChatHealthUserStopDoesNotTripBreaker(t *testing.T) {
+	const id = "local/test-user-stop-breaker"
+	chatBreakerReset(id)
+	t.Cleanup(func() { chatBreakerReset(id) })
+	man := ServerManifest{HealthPath: "/v1/models"}
+	dead := func() (bool, string) { return false, "exit code -15" }
+	if err := waitForChatHealth(id, "http://127.0.0.1:1", man, dead); err == nil {
+		t.Fatal("expected an error for a stopped start")
+	}
+	if blocked, failures, _ := chatBreakerBlocked(id); blocked || failures != 0 {
+		t.Fatalf("a user stop counted as a failed start: blocked=%v failures=%d", blocked, failures)
 	}
 }
 

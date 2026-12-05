@@ -11,7 +11,7 @@ import (
 )
 
 // TestDefaultRedactionBaseURL_LocalModel verifies that a /localmodel-managed
-// model gets its deterministic chat port as the tier-2 scanner base URL
+// model gets its persisted chat port as the tier-2 scanner base URL
 // (with the /v1 suffix, since the scanner appends "/chat/completions").
 func TestDefaultRedactionBaseURL_LocalModel(t *testing.T) {
 	tmp := t.TempDir()
@@ -113,7 +113,7 @@ func TestSetRedactionModel_RefreshesAutoAssignedLocalURL(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 
-	// Register two local models so each has a deterministic chat port.
+	// Register two local models so each has a persisted chat port.
 	if err := config.SaveLocalModelConfig("local/bonsai-8b-1bit", true, 1, 50000); err != nil {
 		t.Fatalf("SaveLocalModelConfig: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestSetRedactionModel_RefreshesAutoAssignedLocalURL(t *testing.T) {
 	cfg := config.Config{}
 	m := model{config: &cfg}
 
-	// First pick: bonsai sorts first → first reserved port (11458).
+	// First pick: bonsai was registered first → first reserved port (11458).
 	if err := m.setRedactionModel("local/bonsai-8b-1bit"); err != nil {
 		t.Fatalf("setRedactionModel(bonsai): %v", err)
 	}

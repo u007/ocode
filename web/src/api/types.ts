@@ -2145,3 +2145,148 @@ export interface UmlStatusResponse {
   error?: string;
   building: boolean;
 }
+
+// ── Local models (the app-wide Models view; contract: /api/local/*) ──
+
+export type LocalCatalogFormat = "gguf" | "mlx";
+export type LocalCatalogSort = "downloads" | "likes" | "trending";
+export type LocalCatalogTrust = "verified" | "official" | "converter";
+
+export interface LocalCatalogQuery {
+  q?: string;
+  format?: LocalCatalogFormat;
+  sort?: LocalCatalogSort;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface CatalogModel {
+  /** "owner/name" */
+  id: string;
+  author: string;
+  downloads: number;
+  likes: number;
+  gated: boolean;
+  trust: LocalCatalogTrust[];
+  tags: string[];
+  pipeline_tag: string;
+  /** RFC 3339 */
+  last_modified: string;
+}
+
+/** `next` is "" on the last page. */
+export interface CatalogPage {
+  models: CatalogModel[];
+  next: string;
+}
+
+export interface CatalogFile {
+  path: string;
+  size: number;
+  sha256: string;
+  downloadable: boolean;
+  installed: boolean;
+  mmproj: boolean;
+}
+
+export interface CatalogFilesResponse {
+  files: CatalogFile[];
+}
+
+export type LocalDownloadState =
+  | "queued"
+  | "downloading"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface LocalDownloadJob {
+  id: string;
+  repo: string;
+  file: string;
+  /** The vision projector downloaded with the model, or "" when there is none. */
+  mmproj_file: string;
+  done: number;
+  total: number;
+  state: LocalDownloadState;
+  error: string;
+  /** Set when the job completed. */
+  model_id: string;
+}
+
+export interface LocalDownloadsResponse {
+  /** Newest first. */
+  jobs: LocalDownloadJob[];
+}
+
+export interface StartLocalDownloadRequest {
+  repo: string;
+  file: string;
+  /** Omitted entirely (never "") when the repo has no single projector file. */
+  mmproj_file?: string;
+}
+
+export type LocalModelState = "stopped" | "starting" | "ready";
+
+export interface LocalModel {
+  /** "local/..." */
+  id: string;
+  source: "builtin" | "installed";
+  repo: string;
+  file: string;
+  size: number;
+  engine: "llamacpp" | "mlx";
+  registered: boolean;
+  enabled: boolean;
+  port: number;
+  max_parallel: number;
+  context_size: number;
+  state: LocalModelState;
+  error: string;
+}
+
+export interface LocalModelsResponse {
+  /** Sorted by id. */
+  models: LocalModel[];
+}
+
+/**
+ * Payload of the `local_model_state` SSE event. `removed` is sent after a
+ * model is removed; it is an event state only, not a LocalModel state.
+ */
+export interface LocalModelStateEvent {
+  id: string;
+  state: LocalModelState | "removed";
+  error: string;
+}
+
+/** Whether the local OpenAI/Anthropic-compatible API server is running. */
+export type LocalServerStatus = "stopped" | "listening" | "port_in_use" | "error";
+
+/** GET/PUT /api/local/server. `api_key` itself is never part of this shape. */
+export interface LocalServerInfo {
+  enabled: boolean;
+  /** 1024..65535. */
+  port: number;
+  /** 1..16. */
+  max_loaded: number;
+  api_key_set: boolean;
+  status: LocalServerStatus;
+  /** Set when status is "error"; empty otherwise. */
+  error: string;
+  /** Origin the server listens on, e.g. http://127.0.0.1:8080. Empty when not listening. */
+  base_url: string;
+}
+
+/** PUT /api/local/server body. Exactly these three fields. */
+export interface UpdateLocalServerRequest {
+  enabled: boolean;
+  port: number;
+  max_loaded: number;
+}
+
+/** POST /api/local/server/key. The key is returned once and never again. */
+export interface LocalServerKeyResponse {
+  api_key: string;
+}

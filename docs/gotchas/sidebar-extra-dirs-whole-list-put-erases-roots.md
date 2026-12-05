@@ -9,7 +9,7 @@ tags:
   - sidebar
   - concurrency
   - settings
-timestamp: 2026-12-04T12:37:17Z
+timestamp: 2026-12-05T12:49:48Z
 status: active
 ---
 # Sidebar Extra Dirs must use the single-root endpoints, not the whole-list PUT
@@ -25,7 +25,7 @@ and send it with `api.setPathsConfig` (PUT `/api/config/ocode/paths`, `:2264`).
 ## Why
 
 `HandleSetPathsConfig` (`internal/server/handler_config.go:2084`) calls
-`config.SaveOcodePathsConfig` (`internal/config/ocodeconfig.go:5255`). That
+`config.SaveOcodePathsConfig` (`internal/config/ocodeconfig.go:5424`). That
 function sets `c.ExtraAllowedPaths` and `c.UploadDir` from the request body inside
 `withOcodeConfigLock`. The lock serialises the write but not its content: the body
 is the client's whole list. A client that loaded the list before another writer
@@ -34,8 +34,8 @@ also overwrites `upload_dir` with whatever the request carries, so a stale clien
 does the same to that key.
 
 The single-root writes are load-modify-write under the same lock.
-`AddExtraAllowedPathGlobal` (`ocodeconfig.go:5220`) appends one root and
-`RemoveExtraAllowedPath` (`ocodeconfig.go:5235`) deletes one root's entries from the
+`AddExtraAllowedPathGlobal` (`ocodeconfig.go:5389`) appends one root and
+`RemoveExtraAllowedPath` (`ocodeconfig.go:5404`) deletes one root's entries from the
 project file, then the global list. Neither touches the others, and neither touches
 `upload_dir`. Both match roots by normalized path, passed in from the server as
 `sameExtraRoot` (`handler_config.go:2184`), because `config` cannot import `tool`.

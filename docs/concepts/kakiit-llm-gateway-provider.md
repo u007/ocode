@@ -10,7 +10,7 @@ tags:
   - gateway
   - models-registry
   - auth
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T12:49:48Z
 ---
 # kakiit LLM Gateway Provider
 
@@ -49,7 +49,7 @@ live end-to-end call has been made yet** (the gateway is not deployed — see
   `https://hub.mercstudio.com/api/llm` (`internal/agent/client_kakiit.go:25`).
   `KakiitBaseURL()` (`client_kakiit.go:233-241`) resolves:
   `KAKIIT_BASE_URL` env > `kakiit_base_url` (ocodeconfig.json,
-  `internal/config/ocodeconfig.go:1269-1274`) > default.
+  `internal/config/ocodeconfig.go:1283-1288`) > default.
 - **The two base-URL paths disagree on where the auth.json per-credential
   override sits — deliberately.**
   - *Chat* (`NewClientWithProfile`, `client.go:4922-4930`): the standard
@@ -281,7 +281,7 @@ commit `8ab8d978` touched, in the order that matters:
    `allProviderModelsFromRegistry` (`internal/agent/models_registry.go:1412`,
    `:1267`) — live-only here, snapshot-fallback for models.dev providers.
 6. **Optional env/config overrides**: `KakiitBaseURL()` +
-   `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1275`) and
+   `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1289`) and
    the `NewClientWithProfile` override branch (`client.go:4922-4930`).
 
 Tests live in `internal/agent/{client_kakiit_test.go,

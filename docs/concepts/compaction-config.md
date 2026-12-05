@@ -12,7 +12,7 @@ tags:
   - web
   - cancellation
   - failure-handling
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T12:49:48Z
 ---
 # Compaction Config: First-Token/Idle Timeouts, Operation Cap, and Timeout Classification
 
@@ -49,7 +49,7 @@ So the semantics of an explicit `0` **for the two timeouts** are *"use the runti
 
 `summary_max_retries` is the third knob and behaves differently:
 
-- **Default `1`** comes from `defaultCompactConfig` (`internal/config/ocodeconfig.go:1743`); `LoadOcodeConfig` starts from `defaultOcodeConfig()` (`ocodeconfig.go:1780`, `Compact: defaultCompactConfig()` at `:1776`) and overlays the file, so an absent key → `1`.
+- **Default `1`** comes from `defaultCompactConfig` (`internal/config/ocodeconfig.go:1757`); `LoadOcodeConfig` starts from `defaultOcodeConfig()` (`ocodeconfig.go:1794`, `Compact: defaultCompactConfig()` at `:1776`) and overlays the file, so an absent key → `1`.
 - `resolveCompactRuntime` only clamps **negatives** to `0` (`agent.go:2748-2717`) — there is no `<= 0 → default` normalization — so an explicit `0` really means **no retries**.
 - Semantics live entirely in `runSummaryCall` (`internal/agent/compact.go:891`), which the batched (`runSummary`) and inline (`runInlineSummary`) paths both call; `runSummary` (`compact.go:859`) only caps `max_tokens` and delegates to it. `maxAttempts := maxRetries + 1` (`compact.go:896`), and **one additional attempt is reserved for a malformed (template-violating) summary** even when `maxRetries` is `0` (`compact.go:899-900` — the extra attempt is only taken when a malformed summary was already recorded). Backoff between attempts is `attempt × 500 ms` (`compact.go:905`).
 - A malformed summary that survives all attempts is returned as a **degraded success** (`compact.go:948-952`) — the batch and the pass succeed and the transcript shrinks, so (relevant to §5) a degraded success does **not** arm the stop-after-failure latch.
@@ -138,7 +138,7 @@ Because a failed pass leaves the transcript untouched (§2 property 4), the cont
 ### Backend latch (`internal/agent`)
 
 - `Agent.compactFailed` (atomic.Bool, `internal/agent/agent.go:934`) latches **ON** when a pass returns a non-nil `CompactResult.Err` and **OFF** when a pass returns `OK: true` — both recorded by `recordCompactOutcome` (`agent.go:2860-2835`). A pass with `OK=false, Err=nil` (the "nothing to compact" short-circuit, §4's 422 row) does **not** touch the latch — otherwise a session that briefly had no compactible middle would silently lose auto-compaction forever. A user-initiated cancel (`ErrCompactionCanceled`) also leaves the latch alone — see `concepts/compaction-cancellation.md` §6.
-- While latched, `MaybeCompactAsync` (`agent.go:2857`) declines (returns false) after the enabled gate, logging `skipped: auto-compaction stopped after a failed pass; run /compact to retry` (`agent.go:2801`). That single gate covers **every** auto trigger: the TUI `askAgent` pre-flight (`internal/tui/model.go:16761`), the TUI post-turn stream-done check (`model.go:5661`), the server's post-turn checks (`internal/server/agent_session.go:1703`, `handler_sse.go:337`), and the permission/question continuations (`handler_permissions_resolve.go:505`, `handler_questions.go:375`).
+- While latched, `MaybeCompactAsync` (`agent.go:2857`) declines (returns false) after the enabled gate, logging `skipped: auto-compaction stopped after a failed pass; run /compact to retry` (`agent.go:2801`). That single gate covers **every** auto trigger: the TUI `askAgent` pre-flight (`internal/tui/model.go:16755`), the TUI post-turn stream-done check (`model.go:5661`), the server's post-turn checks (`internal/server/agent_session.go:1703`, `handler_sse.go:337`), and the permission/question continuations (`handler_permissions_resolve.go:505`, `handler_questions.go:375`).
 - `Agent.CompactFailed() bool` (`agent.go:2875-2843`) exposes the latch so a UI can explain why the session stopped compacting instead of leaving the user to guess.
 - **Re-arm:** any successful pass clears the latch (`recordCompactOutcome`, called from the async result path `agent.go:2948`, the panic/abort fallback `agent.go:2923`, and the synchronous manual paths `Compact`/`CompactWithFocus` at `agent.go:2970`/`:2947`). A manual `/compact` additionally re-arms unconditionally: `CompactAsync` → `startCompactAsync(force=true)` stores `false` (`agent.go:2899`) **after** the "no LLM client" and `compactMu.TryLock` guards (`agent.go:2884-2858`) — deliberately after them, so a `/compact` that could not start does not resume the loop it was meant to escape. The panic/abort fallback inside `startCompactAsync` (`agent.go:2922-2892`) latches instead, since that pass did not shrink the context either. The web/desktop HTTP path (`CompactWithFocus`, `agent.go:2988-2959`) records its outcome the same way, so a successful manual pass clears the latch there too.
 

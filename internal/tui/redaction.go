@@ -180,7 +180,7 @@ func (m *model) setRedactionPIICategories(cats []redact.PIICategory) error {
 // provider is a known local server (e.g. lmstudio → http://localhost:1234/v1).
 // Returns "" when the provider has no local default. The "local" provider's
 // port is derived from the registered local-model set (see
-// discovery.AssignChatPort), which the redact package cannot compute, so the
+// config.LocalModelPort), which the redact package cannot compute, so the
 // lmstudio static default is delegated and the local/* port is resolved here.
 func defaultRedactionBaseURL(modelName string) string {
 	if modelName == "" {
@@ -192,17 +192,14 @@ func defaultRedactionBaseURL(modelName string) string {
 	case "lmstudio":
 		return redact.DefaultRedactionBaseURL(modelName)
 	case "local":
-		// /localmodel-managed chat models serve OpenAI-compatible /v1 on a
-		// deterministic per-model port (discovery.AssignChatPort, 11458+).
-		// The tier-2 scanner appends "/chat/completions" to the base URL, so
-		// the "/v1" suffix is required to reach /v1/chat/completions. The
-		// registered-id set is loaded fresh from disk (same source as
-		// StartLocalModelInstance) so the port matches whatever another ocode
-		// process would assign.
-		if registeredIDs, err := config.RegisteredLocalModelIDs(); err == nil {
-			if port, err := discovery.AssignChatPort(modelName, registeredIDs); err == nil {
-				return fmt.Sprintf("http://localhost:%d/v1", port)
-			}
+		// /localmodel-managed chat models serve OpenAI-compatible /v1 on their
+		// persisted per-model port (config.LocalModelPort, inside the 11458+
+		// range). The tier-2 scanner appends "/chat/completions" to the base
+		// URL, so the "/v1" suffix is required to reach /v1/chat/completions.
+		// The port is read from disk (same source as StartLocalModelInstance)
+		// so it matches whatever another ocode process would use.
+		if port, err := config.LocalModelPort(modelName); err == nil {
+			return fmt.Sprintf("http://localhost:%d/v1", port)
 		}
 	}
 	return ""
@@ -337,19 +334,17 @@ func buildLLMScanner(baseURL, model string, allowRemote bool) *redact.LLMScanner
 	}
 	// "local" (/localmodel-managed) models are served on a port owned by the
 	// instance manager, not a user-configured endpoint — so resolve the base
-	// URL from the running server (live) or, failing that, the deterministic
-	// AssignChatPort the instance manager will bind. This avoids trusting a
+	// URL from the running server (live) or, failing that, the persisted port
+	// the instance manager will bind. This avoids trusting a
 	// (possibly stale) persisted base_url. A server that is not yet running
-	// yields the deterministic port (scanner still constructed); the scan-time
+	// yields its persisted port (scanner still constructed); the scan-time
 	// resolver (resolveLiveScanner) returns nil when no live server answers, so
 	// the tier-2 pass is skipped rather than blocking sends under fail_mode=block.
 	if strings.HasPrefix(model, "local/") {
 		if live := discovery.LocalModelBaseURL(model); live != "" {
 			baseURL = live
-		} else if registeredIDs, err := config.RegisteredLocalModelIDs(); err == nil {
-			if port, err := discovery.AssignChatPort(model, registeredIDs); err == nil {
-				baseURL = fmt.Sprintf("http://localhost:%d/v1", port)
-			}
+		} else if port, err := config.LocalModelPort(model); err == nil {
+			baseURL = fmt.Sprintf("http://localhost:%d/v1", port)
 		}
 	}
 	if baseURL == "" {
@@ -392,7 +387,7 @@ func buildLLMScanner(baseURL, model string, allowRemote bool) *redact.LLMScanner
 		if !ok {
 			// Fail closed: a local/* id with no chat manifest for this host
 			// cannot be served by the /localmodel lifecycle, so the base URL
-			// (auto-assigned from AssignChatPort) is stale or the id was
+			// (persisted in ocodeconfig.json) is stale or the id was
 			// hand-typed. Sending the raw "local/<id>" would make an MLX server
 			// attempt a live model-switch to a model it doesn't have and fail
 			// the scan confusingly — skip the tier-2 pass instead (regex
