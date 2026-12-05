@@ -487,6 +487,25 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/appearance/theme/{id...}", s.authMiddleware(s.handler.HandleAppearanceTheme))
 	s.mux.HandleFunc("GET /api/appearance/settings", s.authMiddleware(s.handler.HandleGetAppearanceSettings))
 	s.mux.HandleFunc("PUT /api/appearance/settings", s.authMiddleware(s.handler.HandleSetAppearanceSettings))
+
+	// Models view (handler_localhub.go). App-wide: acts on this machine only,
+	// with no project, session or ?host= scope.
+	s.mux.HandleFunc("GET /api/local/catalog", s.authMiddleware(s.handler.handleLocalCatalog))
+	s.mux.HandleFunc("GET /api/local/catalog/files", s.authMiddleware(s.handler.handleLocalCatalogFiles))
+	s.mux.HandleFunc("POST /api/local/downloads", s.authMiddleware(s.handler.handleLocalDownloadStart))
+	s.mux.HandleFunc("GET /api/local/downloads", s.authMiddleware(s.handler.handleLocalDownloadList))
+	s.mux.HandleFunc("DELETE /api/local/downloads/{id}", s.authMiddleware(s.handler.handleLocalDownloadCancel))
+	s.mux.HandleFunc("GET /api/local/models", s.authMiddleware(s.handler.handleLocalModelsList))
+	s.mux.HandleFunc("POST /api/local/models/start", s.authMiddleware(s.handler.handleLocalModelStart))
+	s.mux.HandleFunc("POST /api/local/models/stop", s.authMiddleware(s.handler.handleLocalModelStop))
+	s.mux.HandleFunc("POST /api/local/models/remove", s.authMiddleware(s.handler.handleLocalModelRemove))
+
+	// Local compatible-API gateway settings (local_gateway.go). The gateway
+	// itself is a separate loopback listener and is not on this mux.
+	s.mux.HandleFunc("GET /api/local/server", s.authMiddleware(s.handler.handleLocalServerGet))
+	s.mux.HandleFunc("PUT /api/local/server", s.authMiddleware(s.handler.handleLocalServerPut))
+	s.mux.HandleFunc("POST /api/local/server/key", s.authMiddleware(s.handler.handleLocalServerKeyCreate))
+	s.mux.HandleFunc("DELETE /api/local/server/key", s.authMiddleware(s.handler.handleLocalServerKeyDelete))
 	// CLI-utility detection/install (the web/desktop `/tools` command). Install
 	// is async: POST starts a job and the client polls its status.
 	s.mux.HandleFunc("GET /api/cli-tools", s.authMiddleware(s.handler.HandleListCliTools))
@@ -2560,6 +2579,12 @@ func (s *Server) Serve(ln net.Listener) error {
 	// ACTIVE project only — so a saved project that was not active at launch
 	// came up with its tunnels down until the user clicked it.
 	s.handler.portMapAutoStartAll()
+	// Start the local compatible-API gateway when its settings enable it. Skipped
+	// under go test, so a developer's real settings cannot bind the port from the
+	// suite; the gateway tests call applyLocalGateway themselves.
+	if !testing.Testing() {
+		s.handler.applyLocalGateway()
+	}
 	// Forward new debug-log entries onto the unified event bus exactly once,
 	// process-wide (never per SSE connection).
 	go s.handler.logBusForwardLoop(stop)

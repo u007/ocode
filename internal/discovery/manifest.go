@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -58,6 +59,16 @@ type ServerManifest struct {
 	// CompletionPath is the OpenAI-compatible chat completions path (chat-kind
 	// manifests only), e.g. "/v1/chat/completions".
 	CompletionPath string
+	// ModelPath and MMProjPath are absolute paths of an installed GGUF and its
+	// optional vision projector (see installed.go). Set only on manifests
+	// synthesized for installed models, where the GGUF is already on disk and
+	// therefore not an Artifact. Built-in manifests leave both empty.
+	ModelPath  string
+	MMProjPath string
+	// ServeAlias is the name an installed model is launched under
+	// (llama-server --alias), so the server reports it in /v1/models instead
+	// of the GGUF path. Set only on installed-model manifests.
+	ServeAlias string
 }
 
 // localManifests pin concrete llama.cpp release tarballs (b9777) per supported
@@ -95,13 +106,7 @@ var localManifests = []ServerManifest{
 		ModelID: "local/bge-m3", Dim: 1024, Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
 			// llama.cpp b9777 — macOS Apple Silicon.
-			{
-				URL:     "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-arm64.tar.gz",
-				SHA256:  "3784919bd0ebde85854d16efbf8b2240403358965d61ae8f7e2743cf4763a818",
-				Dest:    "llama-server",
-				Exec:    true,
-				Archive: ArchiveGZ,
-			},
+			pinnedLlamaArtifact("darwin", "arm64"),
 			// BGE-M3, Q4_K_M quant (bbvch-ai/bge-m3-GGUF, MIT). 1024-d, 100+
 			// languages, MTEB ~63. Auto-detects pooling from GGUF metadata
 			// so no --pooling flag is needed.
@@ -111,7 +116,7 @@ var localManifests = []ServerManifest{
 				Dest:   "bge-m3-q4_k_m.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{llamaServerArgv0,
 			"-m", "{bin}/bge-m3-q4_k_m.gguf",
 			"--port", "{port}",
 			"--embeddings",
@@ -124,20 +129,14 @@ var localManifests = []ServerManifest{
 		ModelID: "local/bge-m3", Dim: 1024, Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
 			// llama.cpp b9777 — macOS Intel.
-			{
-				URL:     "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-x64.tar.gz",
-				SHA256:  "6271bffb4aa142351f63fff1cb8e42bd16e7b9877f2b5bc5e49037f91f3f0897",
-				Dest:    "llama-server",
-				Exec:    true,
-				Archive: ArchiveGZ,
-			},
+			pinnedLlamaArtifact("darwin", "amd64"),
 			{
 				URL:    "https://huggingface.co/bbvch-ai/bge-m3-GGUF/resolve/main/bge-m3-q4_k_m.gguf",
 				SHA256: "d164fe641fe8aecc9da3592b5f1ca46e9c97923959661a5f815bbc8e72704fb2",
 				Dest:   "bge-m3-q4_k_m.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{llamaServerArgv0,
 			"-m", "{bin}/bge-m3-q4_k_m.gguf",
 			"--port", "{port}",
 			"--embeddings",
@@ -150,20 +149,14 @@ var localManifests = []ServerManifest{
 		ModelID: "local/bge-m3", Dim: 1024, Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
 			// llama.cpp b9777 — Linux x86_64 (Ubuntu glibc build).
-			{
-				URL:     "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-ubuntu-x64.tar.gz",
-				SHA256:  "f1994e1d9904f318c8347b000e7ef5dfd49fa4a24de044887da85d9bbfe84811",
-				Dest:    "llama-server",
-				Exec:    true,
-				Archive: ArchiveGZ,
-			},
+			pinnedLlamaArtifact("linux", "amd64"),
 			{
 				URL:    "https://huggingface.co/bbvch-ai/bge-m3-GGUF/resolve/main/bge-m3-q4_k_m.gguf",
 				SHA256: "d164fe641fe8aecc9da3592b5f1ca46e9c97923959661a5f815bbc8e72704fb2",
 				Dest:   "bge-m3-q4_k_m.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{llamaServerArgv0,
 			"-m", "{bin}/bge-m3-q4_k_m.gguf",
 			"--port", "{port}",
 			"--embeddings",
@@ -181,13 +174,7 @@ var localManifests = []ServerManifest{
 		OS: "darwin", Arch: "arm64",
 		ModelID: "local/lfm2.5-embedding", Dim: 1024, Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
-			{
-				URL:     "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-arm64.tar.gz",
-				SHA256:  "3784919bd0ebde85854d16efbf8b2240403358965d61ae8f7e2743cf4763a818",
-				Dest:    "llama-server",
-				Exec:    true,
-				Archive: ArchiveGZ,
-			},
+			pinnedLlamaArtifact("darwin", "arm64"),
 			// LFM2.5-Embedding-350M, official Q4_K_M GGUF (LiquidAI). 1024-d,
 			// lfm2-bidir arch, CLS pooling baked into the GGUF metadata.
 			{
@@ -196,7 +183,7 @@ var localManifests = []ServerManifest{
 				Dest:   "lfm2.5-embedding-350m-q4_k_m.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{llamaServerArgv0,
 			"-m", "{bin}/lfm2.5-embedding-350m-q4_k_m.gguf",
 			"--port", "{port}",
 			"--embeddings",
@@ -272,20 +259,14 @@ var localManifests = []ServerManifest{
 		OS: "darwin", Arch: "amd64",
 		ModelID: "local/bonsai-8b-1bit", Kind: "chat", Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
-			{
-				URL:     "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-x64.tar.gz",
-				SHA256:  "6271bffb4aa142351f63fff1cb8e42bd16e7b9877f2b5bc5e49037f91f3f0897",
-				Dest:    "llama-server",
-				Exec:    true,
-				Archive: ArchiveGZ,
-			},
+			pinnedLlamaArtifact("darwin", "amd64"),
 			{
 				URL:    "https://huggingface.co/prism-ml/Bonsai-8B-gguf/resolve/main/Bonsai-8B-Q1_0.gguf",
 				SHA256: "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54",
 				Dest:   "bonsai-8b-1bit.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{llamaServerArgv0,
 			"-m", "{bin}/bonsai-8b-1bit.gguf",
 			"--port", "{port}",
 			"--parallel", "{parallel}",
@@ -304,20 +285,14 @@ var localManifests = []ServerManifest{
 		OS: "linux", Arch: "amd64",
 		ModelID: "local/bonsai-8b-1bit", Kind: "chat", Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
-			{
-				URL:     "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-ubuntu-x64.tar.gz",
-				SHA256:  "f1994e1d9904f318c8347b000e7ef5dfd49fa4a24de044887da85d9bbfe84811",
-				Dest:    "llama-server",
-				Exec:    true,
-				Archive: ArchiveGZ,
-			},
+			pinnedLlamaArtifact("linux", "amd64"),
 			{
 				URL:    "https://huggingface.co/prism-ml/Bonsai-8B-gguf/resolve/main/Bonsai-8B-Q1_0.gguf",
 				SHA256: "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54",
 				Dest:   "bonsai-8b-1bit.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{llamaServerArgv0,
 			"-m", "{bin}/bonsai-8b-1bit.gguf",
 			"--port", "{port}",
 			"--parallel", "{parallel}",
@@ -326,41 +301,71 @@ var localManifests = []ServerManifest{
 		HealthPath:     "/v1/models",
 		CompletionPath: "/v1/chat/completions",
 	},
-	qwen38Manifest("darwin", "arm64",
-		"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-arm64.tar.gz",
-		"3784919bd0ebde85854d16efbf8b2240403358965d61ae8f7e2743cf4763a818"),
-	qwen38Manifest("darwin", "amd64",
-		"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-x64.tar.gz",
-		"6271bffb4aa142351f63fff1cb8e42bd16e7b9877f2b5bc5e49037f91f3f0897"),
-	qwen38Manifest("linux", "amd64",
-		"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-ubuntu-x64.tar.gz",
-		"f1994e1d9904f318c8347b000e7ef5dfd49fa4a24de044887da85d9bbfe84811"),
-	qwen06bManifest("darwin", "arm64",
-		"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-arm64.tar.gz",
-		"3784919bd0ebde85854d16efbf8b2240403358965d61ae8f7e2743cf4763a818"),
-	qwen06bManifest("darwin", "amd64",
-		"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-x64.tar.gz",
-		"6271bffb4aa142351f63fff1cb8e42bd16e7b9877f2b5bc5e49037f91f3f0897"),
-	qwen06bManifest("linux", "amd64",
-		"https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-ubuntu-x64.tar.gz",
-		"f1994e1d9904f318c8347b000e7ef5dfd49fa4a24de044887da85d9bbfe84811"),
+	qwen38Manifest("darwin", "arm64"),
+	qwen38Manifest("darwin", "amd64"),
+	qwen38Manifest("linux", "amd64"),
+	qwen06bManifest("darwin", "arm64"),
+	qwen06bManifest("darwin", "amd64"),
+	qwen06bManifest("linux", "amd64"),
+}
+
+// pinnedLlamaServer returns the llama-server artifact pinned for (goos, goarch)
+// and the argv[0] that runs it out of the bin dir, or false when the platform
+// has no pinned build. This is the ONE place the llama.cpp release lives for
+// the builders below; bump the release here and every builder follows.
+// Values are pinned by TestLlamaServerPinIsUniformPerPlatform.
+func pinnedLlamaServer(goos, goarch string) (Artifact, string, bool) {
+	var url, sha string
+	switch goos + "/" + goarch {
+	case "darwin/arm64":
+		url = "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-arm64.tar.gz"
+		sha = "3784919bd0ebde85854d16efbf8b2240403358965d61ae8f7e2743cf4763a818"
+	case "darwin/amd64":
+		url = "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-macos-x64.tar.gz"
+		sha = "6271bffb4aa142351f63fff1cb8e42bd16e7b9877f2b5bc5e49037f91f3f0897"
+	case "linux/amd64":
+		url = "https://github.com/ggml-org/llama.cpp/releases/download/b9777/llama-b9777-bin-ubuntu-x64.tar.gz"
+		sha = "f1994e1d9904f318c8347b000e7ef5dfd49fa4a24de044887da85d9bbfe84811"
+	default:
+		return Artifact{}, "", false
+	}
+	return Artifact{URL: url, SHA256: sha, Dest: "llama-server", Exec: true, Archive: ArchiveGZ}, llamaServerArgv0, true
+}
+
+// llamaServerArgv0 is argv[0] for every llama.cpp manifest: the pinned
+// llama-server inside the bin dir (the release tarball keeps its
+// "llama-bNNNN/" prefix, see Artifact.Dest).
+const llamaServerArgv0 = "{bin}/llama-b9777/llama-server"
+
+// pinnedLlamaArtifact is the pinned llama-server Artifact for a platform. It
+// is for the literal localManifests rows; pinnedLlamaServer is the source.
+func pinnedLlamaArtifact(goos, goarch string) Artifact {
+	a, _, _ := pinnedLlamaServer(goos, goarch)
+	return a
+}
+
+// hostLlamaServer is pinnedLlamaServer for the running host.
+func hostLlamaServer() (Artifact, string, bool) {
+	return pinnedLlamaServer(runtime.GOOS, runtime.GOARCH)
 }
 
 // qwen38Manifest builds the per-platform Qwen3.8-4B-Distill manifest (Q4_K_M GGUF).
-// Shared helper so SHA or LaunchArgv bumps require one edit, not three.
-func qwen38Manifest(goos, goarch, llamaURL, llamaSHA string) ServerManifest {
+// The llama-server pin comes from pinnedLlamaServer; goos/goarch must be a
+// platform that has one (every call site in localManifests is).
+func qwen38Manifest(goos, goarch string) ServerManifest {
+	llama, argv0, _ := pinnedLlamaServer(goos, goarch)
 	return ServerManifest{
 		OS: goos, Arch: goarch,
 		ModelID: "local/qwen3.8-4b-distill", Kind: "chat", Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
-			{URL: llamaURL, SHA256: llamaSHA, Dest: "llama-server", Exec: true, Archive: ArchiveGZ},
+			llama,
 			{
 				URL:    "https://huggingface.co/empero-ai/Qwen3.8-4B-Distill-GGUF/resolve/main/Qwen3.8-4B-Q4_K_M.gguf",
 				SHA256: "dec96e8cf2e11b613bb46513dec485377f9ca5a351e71712ee0e244f287c6790",
 				Dest:   "qwen3.8-4b-distill-q4_k_m.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{argv0,
 			"-m", "{bin}/qwen3.8-4b-distill-q4_k_m.gguf",
 			"--port", "{port}",
 			"--parallel", "{parallel}",
@@ -372,7 +377,7 @@ func qwen38Manifest(goos, goarch, llamaURL, llamaSHA string) ServerManifest {
 }
 
 // qwen06bManifest builds the per-platform Qwen3-0.6B manifest (Q8_0 GGUF).
-// Shared helper so SHA or LaunchArgv bumps require one edit, not three.
+// The llama-server pin comes from pinnedLlamaServer.
 // The model artifact is Qwen/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q8_0.gguf; the SHA is
 // the Hugging Face LFS oid of the file. llama.cpp reports the GGUF path in
 // /v1/models, so ExpectedServeID() resolves to the Dest basename.
@@ -380,19 +385,20 @@ func qwen38Manifest(goos, goarch, llamaURL, llamaSHA string) ServerManifest {
 // default, so a small max_tokens budget is spent entirely on reasoning_content
 // and the answer comes back empty (verified live 2026-11-18). The budget flag
 // ends thinking immediately; the qwen3.8 distill does not need it.
-func qwen06bManifest(goos, goarch, llamaURL, llamaSHA string) ServerManifest {
+func qwen06bManifest(goos, goarch string) ServerManifest {
+	llama, argv0, _ := pinnedLlamaServer(goos, goarch)
 	return ServerManifest{
 		OS: goos, Arch: goarch,
 		ModelID: "local/qwen3-0.6b-q8", Kind: "chat", Backend: BackendLlamaCpp,
 		Artifacts: []Artifact{
-			{URL: llamaURL, SHA256: llamaSHA, Dest: "llama-server", Exec: true, Archive: ArchiveGZ},
+			llama,
 			{
 				URL:    "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf",
 				SHA256: "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
 				Dest:   "qwen3-0.6b-q8_0.gguf",
 			},
 		},
-		LaunchArgv: []string{"{bin}/llama-b9777/llama-server",
+		LaunchArgv: []string{argv0,
 			"-m", "{bin}/qwen3-0.6b-q8_0.gguf",
 			"--port", "{port}",
 			"--parallel", "{parallel}",
@@ -475,7 +481,9 @@ func LocalManifestsForHost() []ServerManifest {
 }
 
 // ChatManifestsForHost returns every chat/completion manifest that can run on
-// this host (used by /localmodel to list catalog entries available to add).
+// this host (used by /localmodel to list catalog entries available to add):
+// the built-in host manifests, then one synthesized manifest per installed
+// model (see installed.go).
 func ChatManifestsForHost() []ServerManifest {
 	var out []ServerManifest
 	for _, m := range localManifests {
@@ -483,7 +491,7 @@ func ChatManifestsForHost() []ServerManifest {
 			out = append(out, m)
 		}
 	}
-	return out
+	return append(out, installedChatManifestsFor(runtime.GOOS, runtime.GOARCH)...)
 }
 
 // ChatManifestForHost returns the chat-kind manifest for modelID that matches
@@ -502,12 +510,18 @@ func ChatManifestForHost(modelID string) (ServerManifest, bool) {
 			return m, true
 		}
 	}
+	for _, m := range installedChatManifestsFor(runtime.GOOS, runtime.GOARCH) {
+		if m.ModelID == modelID {
+			return m, true
+		}
+	}
 	return ServerManifest{}, false
 }
 
 // ExpectedServeID is the model id the running server must report in
 // /v1/models for us to adopt it. llama.cpp reports the GGUF path, so we match
-// on the GGUF basename; the MLX server reports the served model id — the HF
+// on the GGUF basename, or on the --alias an installed model is launched
+// under (ServeAlias); the MLX server reports the served model id — the HF
 // repo id (mlx_lm.server, chat manifests) or the discovery ModelID verbatim
 // (the bundled mlx_embed_server.py, which is handed the ModelID via --model-id).
 func (m ServerManifest) ExpectedServeID() string {
@@ -516,6 +530,14 @@ func (m ServerManifest) ExpectedServeID() string {
 			return m.MLXRepo
 		}
 		return m.ModelID
+	}
+	if m.ModelPath != "" {
+		// Installed model: the GGUF is not an artifact. It is launched under
+		// ServeAlias, so match that; the basename is the fallback.
+		if m.ServeAlias != "" {
+			return m.ServeAlias
+		}
+		return filepath.Base(m.ModelPath)
 	}
 	for _, a := range m.Artifacts {
 		if strings.HasSuffix(a.Dest, ".gguf") {

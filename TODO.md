@@ -1,3 +1,11 @@
+## Open: local compatible-API gateway follow-ups (2026-12-05)
+
+- No idle unload of models the gateway started (`internal/server/local_gateway.go`). Models stay loaded until stopped, and `max_loaded` only caps how many can be loaded at once.
+- Embeddings and rerank routes are not exposed on the gateway (`/v1/embeddings` and similar). Only chat, responses and messages are.
+- LM Studio native `/api/v1/*` is not implemented. The gateway speaks the OpenAI and Anthropic wire formats only.
+- MLX translation layer: MLX models serve only `/v1/chat/completions`, so `/v1/responses` and `/v1/messages*` return 501 for them. A translation layer would open those routes (`// shortcut:` in `localGatewayProxy`).
+- Port range: `local_api.port` accepts any port from 1024 to 65535, including 11457 to 11713, which overlaps the embedder (11457) and the per-model range (11458 and up). Narrowing the accepted range would need the web settings contract changed too.
+
 ## Open: htr stale-reverse-forward reap refuses on a shared peer IP (2026-12-04)
 
 - **The reap matches the vanished client by peer IP, not by its own connection.** `checkPeerDead` (`internal/remote/staleforward.go`) refuses when any healthy `:22` connection shares the peer IP. Every `ssh -L` forward from the same Mac counts, so the port stays held until sshd times out the dead session. Upgrade: attribute the session's own socket (non-root sshd pid or per-connection ss owner) so a healthy sibling connection cannot block the reap. Recorded refusals now log as `htr: no stale forward reaped`.
@@ -7537,3 +7545,12 @@ From the peer browser work: `ocode session browser`, the loopback DevTools port,
 - **Stale `agent.go` line anchors.** Several docs cite old lines. `docs/concepts/webfetch-websearch-guardrails.md` cites 4502 for `Decide`, which is now 4501. About 74 anchors in 31 pages were kept by content mapping only, and 12 reversed ranges were already wrong at HEAD. Re-derive them once the checker below is fixed.
 - **Quick-action chip ignores `mode` (review nit, other session's web change).** `renderQuickAction` in `web/src/components/Terminal/TerminalKeyboardPad.tsx` never sends Enter for a `send` chip.
 - **Decided: the DevTools port is on by default (2026-12-03).** Any local user can reach `127.0.0.1:<port>`, which skips the eval and cdp human gates. Accepted, so do not re-raise it unless the default changes.
+
+## Local model hub — known limits
+
+- **Download jobs are in memory and lost on restart.** Partial files resume when the same file is downloaded again. Code: `internal/server/handler_localhub.go` (`localDownloads`, `startLocalDownloadJob`).
+- **Split multi-part GGUF files are not downloadable.** Only single-file GGUFs can be installed. Code: `classifyLocalFile`.
+- **MLX repos are browse-only.** The catalog lists them, but there is no download or start path. Code: `handleLocalCatalog`.
+- **No free-disk-space check before a download.** A large download can fill the volume. Code: `handleLocalDownloadStart`.
+- **No cap on models started from the Models view and no idle unload.** Every enabled model keeps its server running; only the local API gateway enforces `max_loaded`, on its own starts. Code: `handleLocalModelStart`.
+- **Built-in llama.cpp models still report their cache file path as the model id through the gateway.** Installed models are launched with `--alias` (see `synthesizeChatManifest`); giving the built-in rows an alias changes the id other running ocode versions use to adopt a server, so it needs a coordinated change. Code: `internal/discovery/manifest.go` (`ExpectedServeID`).

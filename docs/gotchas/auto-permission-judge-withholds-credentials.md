@@ -4,7 +4,7 @@ title: Auto-Permission Judge — Credential Material Is Withheld from the Judge 
 description: |-
   buildPermissionContext never embeds credential-bearing file contents in the LLM permission judge's prompt: a sensitive target file gets a "(contents withheld: sensitive file)" marker, while executed custom scripts and referenced files are skipped entirely. Documents the full judge context inventory (project_context), the withholding invariant, and the side-task-client redaction chokepoint Agent.bindSideClient (nine call sites, the askPermissionModel registry-gated exception, the open permission_interpreter.go leak).
 resource: internal/agent/agent.go:5745; internal/agent/agent.go:4919
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T12:49:48Z
 tags:
   - security
   - permissions
@@ -51,7 +51,7 @@ Source sections (counted against `maxSources`):
 7. `Fetch target:` (`Domain:` / `Path:`) for webfetch.
 
 Defaults: `MaxContextBytes` 4096 / `MaxContextSources` 2 /
-`MaxContextLinesPerSource` 80 (`internal/config/ocodeconfig.go:1908-1908`);
+`MaxContextLinesPerSource` 80 (`internal/config/ocodeconfig.go:1922-1922`);
 the TypeSafe state builder uses 2048/3/40 unless overridden
 (`internal/agent/permission_typesafe.go:657`). When nothing is collected the
 function returns `"(no context available)"`.

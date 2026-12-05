@@ -11,7 +11,7 @@ tags:
   - gotcha
   - stderr
   - truncation
-timestamp: 2026-09-16T06:56:57Z
+timestamp: 2026-12-05T13:01:46Z
 ---
 # Git action errors "come out then disappear by themselves"
 
@@ -93,13 +93,35 @@ spam the notification centre; the on-screen 5s status message is the toast. `not
 `load()` began with `setError(null)` and ran on a **10-second `REFRESH_INTERVAL` poll** and on every
 `git_status` eventBus event — so a failed push's error was wiped within seconds.
 
-**Fix:** `load({ background: true })` for the poll and bus-driven refreshes (`GitPanel.tsx:412` poll, `:434` bus-driven). Background loads never clear a user-visible error (`if (!background) setError(null)` at `GitPanel.tsx:344` and `:365`),
-`:165`) and never surface a transient poll failure (`:189-191`). Added a green success notice
-(`data-testid="git-notice"`, `:527`) that auto-clears after 5 seconds.
+**Fix:** `load({ background: true })` for the poll and bus-driven refreshes (`GitPanel.tsx:526` poll, `:557-558` bus-driven). Background loads never clear a user-visible error (`if (!background) setError(null)` at `GitPanel.tsx:439` and `:464`) and never surface a transient poll failure (`GitPanel.tsx:512`). Added a green success notice
+(`data-testid="git-notice"`, `GitPanel.tsx:1573`) that auto-clears after 5 seconds (`showNotice`, `GitPanel.tsx:416-422`).
 
 **Test:** web regression `"keeps a failed push error visible across background refreshes"` — verified
 to fail at the old code via `emitGitStatus()` (invokes the real registered `git_status` handler), and
 `GitPanel.test.tsx` is 11/11.
+
+## 6. WEB — sidebar git actions share the toast (`web/src/lib/projectGitActions.ts`)
+
+The sidebar right-click Git fetch / pull / push run `runProjectGitAction(op, target)` outside the Git
+tab, so they report through the global `ActionErrorToast`, not the panel's `error` / `notice` state.
+
+- **Not-a-repo pre-check:** `api.getGitStatus` runs first. `is_repo: false` reports
+  `"<name> is not a git repo"` as a sticky error and stops before any mutation. Without the check the
+  user would get the server's `400 "not a git repository"` (`internal/server/handler_git_actions.go`)
+  shown as a git failure.
+- **Errors stay, successes clear:** `reportActionError` / `reportActionErrorMessage` set tone `error`
+  (no timer). `reportActionNotice` sets tone `success`, which `ActionErrorToast` clears after 5 s. The
+  "already running" refusal also uses the success tone, so it clears too. There is one slot: a new
+  report replaces the current one.
+- **Re-entry:** an in-flight `Set` keyed by host and path refuses a second run on the same project.
+- **Refresh without the server round trip:** the `finally` block calls
+  `eventBus.emitLocal({ event: "git_status", project: target.path, ... })` on success and on failure.
+  `emitLocal` (`web/src/lib/eventBus.ts:142`) calls only this window's handlers for that event name.
+  Every `git_status` listener in the window receives the frame. The GitPanel handler
+  (`GitPanel.tsx:557-558`) matches on `project` only, not `host`.
+- **Shared commit-count text:** `commitsTransferred` and `networkActionMessage` live in this file.
+  `GitPanel.tsx` imports `networkActionMessage` (`GitPanel.tsx:25`), so the toast and the panel cannot
+  disagree about how many commits moved.
 
 ## Validation
 

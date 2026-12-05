@@ -22,6 +22,7 @@ import { api } from "@/api/client";
 import { eventBus } from "@/lib/eventBus";
 import { cn } from "@/lib/utils";
 import { buildCommitMessageDiff } from "@/lib/commitMessageDiff";
+import { networkActionMessage } from "@/lib/projectGitActions";
 import { useResizableSidebar } from "@/hooks/useResizableSidebar";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useKeyedLoad, type LoadingEventHandler } from "@/hooks/useKeyedLoad";
@@ -743,67 +744,6 @@ export default function GitPanel({
       skipped > 0 ? `${base} (skipped ${skipped} tracked)` : base,
     );
   };
-
-  // commitsTransferred reports how many commits the mutation moved, computed
-  // from the ahead/behind delta between the status before and after.
-  // `ahead` = local commits not yet pushed; `behind` = remote commits not yet
-  // integrated. A successful push clears ahead; a successful pull/fetch
-  // clears behind. Returns 0 when nothing changed, or when ahead/behind is
-  // unavailable (e.g. no upstream branch), so the caller can say so explicitly.
-  //
-  // DO NOT gate on `has_upstream` here. The server's HasUpstream does NOT mean
-  // "the branch has an upstream" — it means "the branch currently DIVERGES
-  // from its upstream": internal/server/handler_git.go skips the "+0"/"-0"
-  // entries of `git status --porcelain=v2 --branch`, and only falls back to
-  // `rev-parse @{upstream}` when that line is ABSENT. So HasUpstream is FALSE
-  // whenever the branch is in sync — which is exactly the state right after a
-  // successful push or pull, i.e. precisely when the `after` snapshot is
-  // taken. Gating on it therefore forced the count to 0 for every successful
-  // push and pull ("nothing to push" after pushing 2 commits).
-  //
-  // `ahead`/`behind` are real numbers in both states (0 when in sync), so the
-  // delta is computable without the flag.
-  function commitsTransferred(
-    op: "pull" | "push" | "fetch",
-    before: GitStatus | null,
-    after: GitStatus | null,
-  ): number {
-    if (!before || !after) return 0;
-    const clamp = (n: number) => Math.max(0, n);
-    switch (op) {
-      case "push":
-        return clamp(clamp(before.ahead) - clamp(after.ahead));
-      case "pull":
-        return clamp(clamp(before.behind) - clamp(after.behind));
-      case "fetch":
-        // A fetch advances the remote-tracking ref without moving HEAD, so
-        // `behind` GROWS when newly discovered remote commits appear. A fetch
-        // that discovers nothing leaves both counts unchanged → 0.
-        return clamp(clamp(after.behind) - clamp(before.behind));
-    }
-  }
-
-  // networkActionMessage builds the success notice for a network action:
-  // "pulled 3 commits" / "pushed 1 commit" / "fetched 2 commits", or an
-  // explicit "nothing to pull" / "nothing to push" / "nothing fetched" when
-  // nothing changed.
-  function networkActionMessage(
-    op: "pull" | "push" | "fetch",
-    before: GitStatus | null,
-    after: GitStatus | null,
-  ): string | null {
-    const n = commitsTransferred(op, before, after);
-    const noun = n === 1 ? "commit" : "commits";
-    switch (op) {
-      case "pull":
-        return n === 0 ? "nothing to pull" : `pulled ${n} ${noun}`;
-      case "push":
-        return n === 0 ? "nothing to push" : `pushed ${n} ${noun}`;
-      case "fetch":
-        return n === 0 ? "nothing fetched" : `fetched ${n} ${noun}`;
-    }
-    return null;
-  }
 
   // Network actions. Each surfaces a 5-second success notice on completion,
   // mirroring the TUI's status-bar toast.

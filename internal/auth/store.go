@@ -700,6 +700,21 @@ func Get(provider string) (Credential, bool) {
 	return c, ok
 }
 
+// GetChecked is Get for callers that must not treat an unreadable store as
+// "no credential" (a fail-open risk). It returns the load error instead.
+func GetChecked(provider string) (Credential, bool, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	if err := ensureLoadedLocked(); err != nil {
+		return Credential{}, false, err
+	}
+	if !cacheLoaded {
+		return Credential{}, false, fmt.Errorf("auth store is not loaded")
+	}
+	c, ok := cache[provider]
+	return c, ok, nil
+}
+
 // List returns a copy of all stored credentials keyed by provider.
 func List() map[string]Credential {
 	storeMu.Lock()

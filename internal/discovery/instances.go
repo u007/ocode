@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,45 +18,22 @@ import (
 	"github.com/u007/ocode/internal/tool"
 )
 
-// chatPortRangeStart/chatPortRangeSize reserve 11458-11465 for locally-managed
-// chat/completion model instances (separate from the embedder's fixed port
-// 11457 in localserver.go). Port assignment is deterministic: sort all
-// registered model ids and take start+index, so multiple ocode processes on
-// the same machine agree on the same port for the same model without a
-// shared allocation file.
-const (
-	chatPortRangeStart = 11458
-	chatPortRangeSize  = 8
-)
-
-// AssignChatPort returns the deterministic port for modelID given the full set
-// of currently-registered chat model ids (registeredIDs need not be
-// pre-sorted). Errors if modelID is not present in registeredIDs, or if there
-// are more than chatPortRangeSize registered ids (the reserved range is
-// exhausted).
-func AssignChatPort(modelID string, registeredIDs []string) (int, error) {
-	if len(registeredIDs) > chatPortRangeSize {
-		return 0, fmt.Errorf("no free local-model port: %d models registered, only %d ports reserved (%d-%d)",
-			len(registeredIDs), chatPortRangeSize, chatPortRangeStart, chatPortRangeStart+chatPortRangeSize-1)
-	}
-	sorted := append([]string{}, registeredIDs...)
-	sort.Strings(sorted)
-	for i, id := range sorted {
-		if id == modelID {
-			return chatPortRangeStart + i, nil
-		}
-	}
-	return 0, fmt.Errorf("model %q is not in the registered id set", modelID)
-}
+// Local chat/completion model servers listen on the per-model port persisted in
+// ocodeconfig.json (config.LocalModelPort), inside the reserved range
+// config.LocalModelPortRangeStart .. +LocalModelPortRangeSize-1 (separate from
+// the embedder's fixed port 11457 in localserver.go). A port is assigned once
+// at registration and never changes, so multiple ocode processes on the same
+// machine agree on it by reading the same config file.
 
 // LocalModelBaseURL returns the OpenAI-compatible /v1 base URL of modelID's
 // running local chat server, or "" if no live server is reachable. It mirrors
 // the liveness-hardened port resolution in agent.NewClient: prefer the
 // in-process instance record (authoritative port this process spawned), then
-// probe the deterministic AssignChatPort for a server started by another ocode
-// process. A dead or absent server yields "" so callers can fail closed to
-// regex tier-1 (the chat client) or skip the tier-2 LLM scan (the redaction
-// scanner) rather than pointing a client/scanner at a port nothing answers.
+// probe the persisted port (config.LocalModelPort) for a server started by
+// another ocode process. A dead or absent server yields "" so callers can fail
+// closed to regex tier-1 (the chat client) or skip the tier-2 LLM scan (the
+// redaction scanner) rather than pointing a client/scanner at a port nothing
+// answers.
 //
 // This is the single source of truth for where a /localmodel-managed model is
 // actually listening — a persisted redaction base_url (or any static port
@@ -75,13 +51,9 @@ func LocalModelBaseURL(modelID string) string {
 		}
 		return ""
 	}
-	// Otherwise resolve the deterministic port and probe for a live server
+	// Otherwise resolve the persisted port and probe for a live server
 	// (possibly started by a different ocode process or a previous run).
-	registeredIDs, err := config.RegisteredLocalModelIDs()
-	if err != nil {
-		return ""
-	}
-	port, err := AssignChatPort(modelID, registeredIDs)
+	port, err := config.LocalModelPort(modelID)
 	if err != nil {
 		return ""
 	}
@@ -116,8 +88,18 @@ type InstanceInfo struct {
 
 type chatInstance struct {
 	info         InstanceInfo
-	processID    string // tool.Process.ID, empty when stopped
+	processID    string                // tool.Process.ID, empty when stopped
+	procs        *tool.ProcessRegistry // the registry that spawned processID; StopModelInstance kills through it
 	warmupCancel context.CancelFunc
+}
+
+// instanceRecordExists reports whether modelID has an in-process instance
+// record. StopModelInstance deletes it, so its absence means a stop ran.
+func instanceRecordExists(modelID string) bool {
+	instMu.Lock()
+	defer instMu.Unlock()
+	_, ok := instances[modelID]
+	return ok
 }
 
 // markInstanceState records state for modelID's in-process instance record.
@@ -263,6 +245,9 @@ func StartModelInstance(spawn func(cmdline string) (ChatLiveness, error), modelI
 	man, ok := ChatManifestForHost(modelID)
 	if !ok {
 		return fmt.Errorf("no local chat manifest for model %q on %s/%s", modelID, goos(), goarch())
+	}
+	if err := checkInstalledModelFiles(man); err != nil {
+		return err
 	}
 
 	if info, ok := ProbeModelInstance(modelID, port); ok {
@@ -429,8 +414,13 @@ func waitForChatHealth(modelID, base string, man ServerManifest, alive ChatLiven
 		}
 		if alive != nil {
 			if ok, detail := alive(); !ok {
-				markInstanceState(modelID, InstanceStopped)
-				chatBreakerRecordFailure(modelID)
+				// A record StopModelInstance already removed means the user stopped
+				// this start. That is not a failed start, so it must not trip the
+				// breaker and make the next start fail fast.
+				if instanceRecordExists(modelID) {
+					markInstanceState(modelID, InstanceStopped)
+					chatBreakerRecordFailure(modelID)
+				}
 				if detail != "" {
 					return fmt.Errorf("local chat server process for %q exited before becoming healthy: %s", modelID, detail)
 				}
@@ -839,9 +829,6 @@ func SetModelInstanceStateForTest(modelID string, state InstanceState) {
 	instances[modelID] = &chatInstance{info: InstanceInfo{ModelID: modelID, State: state}}
 }
 
-// StopModelInstance kills modelID's running process (if any) via procs and
-// clears the in-process instance record. No-op (not an error) if the model
-// was never started or is already stopped.
 // OwnsModelInstance reports whether THIS process spawned modelID's running
 // server (as opposed to having merely adopted one already running from a
 // different ocode process via ProbeModelInstance). StopModelInstance is a
@@ -857,7 +844,13 @@ func OwnsModelInstance(modelID string) bool {
 	return ok && inst.processID != ""
 }
 
-func StopModelInstance(procs *tool.ProcessRegistry, modelID string) error {
+// StopModelInstance kills modelID's running process (if any) through the
+// registry that spawned it, then clears the in-process instance record. It is
+// process-wide: a process spawned by a chat session's agent is stopped the same
+// way as one spawned by the Models view. No-op (not an error) if this process
+// never spawned the model or it is already stopped. An error (and the record
+// kept) if the process is recorded but its owning registry is not.
+func StopModelInstance(modelID string) error {
 	instMu.Lock()
 	inst, ok := instances[modelID]
 	if !ok || inst.processID == "" {
@@ -865,16 +858,20 @@ func StopModelInstance(procs *tool.ProcessRegistry, modelID string) error {
 		return nil
 	}
 	procID := inst.processID
+	procs := inst.procs
 	warmupCancel := inst.warmupCancel
 	instMu.Unlock()
+	if procs == nil {
+		// The record is kept: deleting it would tell the caller the server is
+		// gone while the process still holds its port.
+		return fmt.Errorf("stop local chat server for %q: process %s has no owning registry, so it cannot be killed", modelID, procID)
+	}
 	if warmupCancel != nil {
 		warmupCancel()
 	}
 
-	if procs != nil {
-		if _, err := procs.Kill(procID); err != nil {
-			return fmt.Errorf("stop local chat server for %q: %w", modelID, err)
-		}
+	if _, err := procs.Kill(procID); err != nil {
+		return fmt.Errorf("stop local chat server for %q: %w", modelID, err)
 	}
 	instMu.Lock()
 	delete(instances, modelID)
@@ -895,18 +892,20 @@ func SetModelInstancePID(modelID string, pid int) {
 }
 
 // SetModelInstanceProcessID records the tool.ProcessRegistry id for a running
-// instance so StopModelInstance can find it later. Must be called from inside
-// the spawn closure passed to StartModelInstance, immediately after
-// procs.StartBackground succeeds — NOT after StartModelInstance returns.
+// instance, and the registry that owns it, so StopModelInstance can kill it
+// later from any caller. Must be called from inside the spawn closure passed to
+// StartModelInstance, immediately after procs.StartBackground succeeds — NOT
+// after StartModelInstance returns.
 // StartModelInstance's health-poll loop can take minutes (cold model
 // download) and return an error on timeout even though the process is
 // genuinely running; recording the id only on success would leave that
 // process un-trackable and un-killable (StopModelInstance would report
 // nothing to stop while the real process keeps holding its port).
-func SetModelInstanceProcessID(modelID, processID string) {
+func SetModelInstanceProcessID(modelID, processID string, procs *tool.ProcessRegistry) {
 	instMu.Lock()
 	defer instMu.Unlock()
 	if inst, ok := instances[modelID]; ok {
 		inst.processID = processID
+		inst.procs = procs
 	}
 }

@@ -10,7 +10,7 @@ tags:
   - web
   - parity
   - gap-analysis
-timestamp: 2026-11-30T16:22:17Z
+timestamp: 2026-12-05T12:49:48Z
 ---
 # Sidebar TUI / Web Parity Gaps
 
@@ -26,7 +26,7 @@ The TUI sidebar and the web sidebar (`CoworkSidebar`) should present equivalent 
 
 ## TUI sidebar layout
 
-The TUI sidebar (`buildSidebarRenderData` in `internal/tui/model.go:22705`) has three zones:
+The TUI sidebar (`buildSidebarRenderData` in `internal/tui/model.go:22699`) has three zones:
 
 ### Pinned top (rendered in `topLines`)
 - Mode badge (`[CODE]`/`[PLAN]`) + model name

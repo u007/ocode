@@ -129,6 +129,8 @@ import { PulseAssistantWindow } from "./components/Pulse/PulseAssistantWindow";
 import { toggleAssistantWindow } from "./components/Pulse/pulseAssistantPrefs";
 import { PulseBadge } from "./components/Pulse/PulseBadge";
 import { PulseShellSignal } from "./components/Pulse/PulseShellSignal";
+import { ModelsView } from "./components/Models/ModelsView";
+import { ModelsButton } from "./components/Models/ModelsButton";
 import { focusDesktopWindow } from "./lib/wails";
 import { PulseJumpProvider } from "./lib/jumpToSession";
 import SpeechToolbar from "./components/Speech/SpeechToolbar";
@@ -364,6 +366,9 @@ function HomeApp() {
     },
     [dbProjectKey, markDBVisited, setActiveView],
   );
+  // Models is global like Pulse, but a plain switch: it has no Cmd+J-style
+  // return point, so it does not touch the Pulse toggle's previous-view ref.
+  const openModels = useCallback(() => setActiveView("models"), [setActiveView]);
   // "Show in file tree" from an editor/preview tab's context menu, and folder
   // picks from the ctrl/cmd+p picker: switch to the Files view, un-collapse the
   // tree pane (a reveal into a collapsed tree would be invisible), and hand the
@@ -559,7 +564,7 @@ function HomeApp() {
     // NEXT project open straight into the dashboard, stranding the user away
     // from their own sessions. Leaving it therefore also leaves the previous
     // view stored, so returning lands back where they were.
-    if (activeView === "pulse") return;
+    if (activeView === "pulse" || activeView === "models") return;
     const t = setTimeout(() => {
       saveViewStateForProject(path, { view: activeView, focusedKind });
     }, 300);
@@ -1882,6 +1887,9 @@ function HomeApp() {
                 />
               </div>
               <PulseBadge onClick={openPulse} />
+              {/* Always visible (PulseBadge hides at zero counts). Global, like
+                  Pulse: opening it is a plain switch, not a toggle. */}
+              <ModelsButton onClick={openModels} />
               {/* Desktop only: the shell signal has no meaning in a browser
                   tab, and it is inert there anyway. Rendered beside the badge
                   because both drive `openPulse`. */}
@@ -2294,6 +2302,14 @@ function HomeApp() {
                   >
                     <PulseView />
                   </PulseJumpProvider>
+                </div>
+              )}
+
+              {/* Models — the app-wide local model hub (catalog, library,
+                  downloads). Global like Pulse: never persisted per project. */}
+              {activeView === "models" && (
+                <div className="relative flex-1 min-h-0 overflow-hidden flex">
+                  <ModelsView />
                 </div>
               )}
 
