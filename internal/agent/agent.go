@@ -2135,6 +2135,11 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 		}
 
 		if len(resp.ToolCalls) == 0 {
+			// Calls an external executor ran itself (claude-code) are counted here,
+			// so the done checkpoint sees them. The plan checkpoint and the commit
+			// hold stay with ToolCalls: those tools have already run, so there is
+			// nothing left to review before they execute.
+			ckpt.countBatch(resp.ExecutedTools)
 			// The claude-code CLI returned early because a user message was queued
 			// while it waited on a background task. The loop top drains that
 			// message, and the next call sends it to the same process.

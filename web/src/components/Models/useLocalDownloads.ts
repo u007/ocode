@@ -32,17 +32,25 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
   const [jobs, setJobs] = useState<LocalDownloadJob[]>([]);
   const [status, setStatus] = useState<LocalDownloadsStore["status"]>("loading");
   const [error, setError] = useState("");
-  const jobsRef = useRef<LocalDownloadJob[]>([]);
   const onCompletedRef = useRef(options.onCompleted);
   const refreshSeq = useRef(0);
-
-  useEffect(() => {
-    jobsRef.current = jobs;
-  }, [jobs]);
+  // Ids of jobs whose completion is already accounted for. Both the SSE handler
+  // and the poll (refresh) check it, so a completion seen by both fires once.
+  const completedSeen = useRef(new Set<string>());
+  // False until the first successful list read. Jobs already completed at that
+  // point were not transitions while the view was open, so they are recorded
+  // without firing.
+  const listSeeded = useRef(false);
 
   useEffect(() => {
     onCompletedRef.current = options.onCompleted;
   }, [options.onCompleted]);
+
+  const markCompleted = useCallback((id: string) => {
+    if (completedSeen.current.has(id)) return;
+    completedSeen.current.add(id);
+    onCompletedRef.current?.();
+  }, []);
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
@@ -52,6 +60,17 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
       setJobs(res.jobs);
       setStatus("ready");
       setError("");
+      // The SSE event is the usual path to "completed", but a dropped event
+      // would leave Library stale, so the poll checks for the transition too.
+      for (const job of res.jobs) {
+        if (job.state !== "completed") continue;
+        if (listSeeded.current) {
+          markCompleted(job.id);
+        } else {
+          completedSeen.current.add(job.id);
+        }
+      }
+      listSeeded.current = true;
     } catch (err) {
       if (seq !== refreshSeq.current) return;
       console.error("Models: failed to load the download list (GET /api/local/downloads)", err);
@@ -80,15 +99,12 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
     void refresh();
     const offJob = eventBus.on("local_download", (env) => {
       const job = env.data as LocalDownloadJob;
-      const before = jobsRef.current.find((j) => j.id === job.id);
       setJobs((prev) =>
         prev.some((j) => j.id === job.id)
           ? prev.map((j) => (j.id === job.id ? job : j))
           : [job, ...prev],
       );
-      if (job.state === "completed" && before?.state !== "completed") {
-        onCompletedRef.current?.();
-      }
+      if (job.state === "completed") markCompleted(job.id);
     });
     const offReconnect = eventBus.onReconnect(() => {
       void refresh();
@@ -98,7 +114,7 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
       offReconnect();
       refreshSeq.current++;
     };
-  }, [refresh]);
+  }, [refresh, markCompleted]);
 
   return { jobs, status, error, refresh, insertIfMissing };
 }

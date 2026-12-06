@@ -8,7 +8,7 @@ tags:
   - session
   - file-tracking
   - TUI
-timestamp: 2026-10-01T06:27:17Z
+timestamp: 2026-12-06T14:08:44Z
 status: draft
 ---
 # Changes Tab
@@ -19,8 +19,9 @@ unified diff per file against its pre-session state, and offers undo for
 the entire file or for the most recent tool call on a file.
 
 The list is **not git-based** — it derives from the existing
-`internal/snapshot.Store` (every write/edit/patch/delete tool backs up the
-file before mutating) plus a small pre/post-stat hook on the bash tool that
+`internal/snapshot.Store` (ocode's write/edit/patch/delete tools back up the
+file before mutating; Claude Code's own edits are journaled from their result,
+see [Claude Code edits and writes](#claude-code-edits-and-writes)) plus a small pre/post-stat hook on the bash tool that
 detects file mutations made by the shell directly.
 
 ## How it works
@@ -28,7 +29,8 @@ detects file mutations made by the shell directly.
 1. **Snapshot store (`internal/snapshot.Store`).** Every tool that modifies
    a file (`write`, `edit`, `multi_edit`, `multi_file_edit`, `replace_lines`,
    `delete`, `patch`, `formatter`) calls `Store.Backup(path, toolCallID)`
-   **before** mutating. The backup is written to disk at
+   **before** mutating (Claude Code's own edits are the exception; see the
+   section below). The backup is written to disk at
    `<GlobalDataDir>/project/{slug}/snapshots/`. A metadata record
    (`{OriginalPath, BackupPath, ToolCallID, AgentStep, Timestamp, ...}`) is
    kept in memory.
@@ -131,6 +133,54 @@ consumes every snapshot, the row falls back to bash-only (non-undoable) and
   They have no snapshot backup to restore from. The user sees a status-bar
   message: "this file's only change came from a bash command and cannot be
   undone from the changes tab."
+
+## Claude Code edits and writes
+
+Claude Code runs Edit, Write and NotebookEdit inside its own CLI (see
+[Claude Code as a main LLM model](concepts/claude-code-main-model.md)). Its
+stream reports each successful top-level file edit with the file's result. An edit is
+undoable only when the disk verifies against that result, and the undo is taken from
+the original content the result reports:
+
+- **Edits are journaled when verified.** `recordClaudeCodeFileEdit`
+  (`internal/agent/claude_code_changes.go:231`) takes the undo only when the disk holds
+  exactly the post-edit content the result reports (`claudeCodeExpectedPost`). It stores
+  the pre-image with `Store.BackupPreImage`, then calls `Store.RegisterVerifiedWrite`,
+  which fingerprints the verified bytes and never a later read of the disk. `u` and `U`
+  restore it.
+- **Exact bytes come from a capture.** When a tool_use streams, ocode reads the target's
+  raw bytes (`claudeCodeCaptures`, `internal/agent/claude_code_changes.go:386`), within
+  4 MiB per file and 32 MiB in total. A capture is taken only when no earlier pending
+  call could have written that file first. It is released when its result arrives, and
+  every capture is cleared when the run ends. The capture is used when its normalised
+  bytes equal the result's original and the disk verifies, so CRLF line endings and the
+  UTF-8 BOM come back exactly. That is what makes a Write over an existing file, and a
+  NotebookEdit (checked against `updated_file`), undoable.
+- **Fallback from the result.** If no capture verifies, the result alone must prove the
+  undo, with the same disk check. An Edit's line endings and BOM are read from the
+  post-edit bytes on disk. If those cannot be determined, the edit is skipped and the
+  skip is logged. A Write or NotebookEdit without a verifying capture records an undo
+  only when the edit created the file.
+- **Some results record nothing.** A failed edit, a result with no object
+  `tool_use_result`, a missing path, a pre-image the CLI decoded lossily (U+FFFD), a
+  read failure after the edit, or a disk that does not match the result records no
+  snapshot. The reason goes to the debug log. Such an edit's file is still seen by the
+  stat recorder, so it is listed as a non-undoable row.
+- **Limit: batched edits.** When several edits to one file arrive in one CLI message,
+  every tool_use is emitted before any of them runs, so only the last edit keeps an undo.
+- **Created files are not undoable here.** A Write that created the file records a
+  snapshot with no backup, and the Changes tab undoes only rows that have one.
+- **Sub-agent edits and Bash writes stay stat rows.** A sub-agent's result has no
+  `tool_use_result`, and Bash writes and deletes are found by the stat recorder.
+  Both are non-undoable rows with no pre-image. A Claude Code touch never names a
+  snapshot-backed row as its last bash command (`internal/changes/registry.go:160`).
+- **Echoes are dropped.** A touch that is the post-write state of a tracked edit
+  is filtered before the write hook and the touch cap
+  (`claudeCodeUntrackedTouches`, `claude_code_changes.go:519`; `WithTouchFilter`
+  in `internal/changes/bash.go:109`).
+- **Undo refuses past a real external write.** An external write newer than an
+  edit's snapshot, from Claude Code's Bash, a sub-agent or another process, makes
+  `UndoByToolCallID` refuse that undo (`internal/snapshot/snapshot.go:601`).
 
 ## Bash detection limits (v1)
 

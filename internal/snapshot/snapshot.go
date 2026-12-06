@@ -366,8 +366,36 @@ func (s *Store) backupAtDir(path, toolCallID, baseDir string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	newFile := os.IsNotExist(err)
+	return s.recordPreImage(path, toolCallID, baseDir, data, os.IsNotExist(err))
+}
 
+// BackupPreImage records a snapshot of path from a pre-image the caller already
+// holds. It serves a write made outside ocode's tools, whose tool result carries
+// the file's original content (a Claude Code Edit or Write). newFile marks a file
+// the write created: its undo deletes the file and preImage is ignored.
+//
+// Call RegisterWrite after the write so the snapshot gets its sequence number and
+// post-write fingerprint (RegisterVerifiedWrite when the caller holds the verified
+// post-write bytes). A retired store is a no-op, so a straggler result
+// cannot leave a backup file behind.
+func (s *Store) BackupPreImage(path, toolCallID string, preImage []byte, newFile bool) error {
+	s.mu.Lock()
+	retired := s.retired
+	baseDir := s.baseDir
+	s.mu.Unlock()
+	if retired {
+		return nil
+	}
+	if newFile {
+		preImage = nil
+	}
+	return s.recordPreImage(path, toolCallID, baseDir, preImage, newFile)
+}
+
+// recordPreImage writes the pre-image of path to the backup directory (unless the
+// file is new), appends its snapshot and journals it. It is the write+journal half
+// shared by Backup and BackupPreImage.
+func (s *Store) recordPreImage(path, toolCallID, baseDir string, data []byte, newFile bool) error {
 	var backupPath string
 	dir := baseDir
 	if dir == "" {
@@ -435,6 +463,25 @@ func (s *Store) RegisterWrite(path, toolCallID string) {
 	if toolCallID != "" {
 		fingerprint = postWriteFingerprint(path)
 	}
+	s.registerWrite(path, toolCallID, fingerprint)
+}
+
+// RegisterVerifiedWrite is RegisterWrite for a write whose post-write content the
+// caller has already read and checked against what the write should produce (a
+// Claude Code edit, whose result reports that content). The fingerprint is taken
+// from post, not from the disk at call time: the disk may have changed since the
+// check, and the undo must verify against the bytes that were checked.
+func (s *Store) RegisterVerifiedWrite(path, toolCallID string, post []byte) {
+	var fingerprint string
+	if toolCallID != "" {
+		fingerprint = fingerprintBytes(post)
+	}
+	s.registerWrite(path, toolCallID, fingerprint)
+}
+
+// registerWrite is the body shared by RegisterWrite and RegisterVerifiedWrite.
+// fingerprint is the post-write state to record; "" records none.
+func (s *Store) registerWrite(path, toolCallID, fingerprint string) {
 	seq := globalWriteSeq.Add(1)
 
 	s.mu.Lock()
@@ -485,6 +532,13 @@ func (s *Store) RecordExternalWrite(path string) {
 	if s == nil || path == "" {
 		return
 	}
+	// The echo of a write this store already tracked is not a new change. A
+	// stat recorder that runs after the tracked write sees it, and recording it
+	// would block that write's own undo (UndoByToolCallID refuses any external
+	// write newer than the snapshot).
+	if s.TrackedWriteCurrent(path) {
+		return
+	}
 	seq := globalWriteSeq.Add(1)
 	s.mu.Lock()
 	if s.retired {
@@ -525,6 +579,12 @@ func postWriteFingerprint(path string) string {
 		}
 		return ""
 	}
+	return fingerprintBytes(data)
+}
+
+// fingerprintBytes is the sha256 hex digest postWriteFingerprint records for a
+// file holding data.
+func fingerprintBytes(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -742,18 +802,48 @@ func (s *Store) Snapshots() []Snapshot {
 	return out
 }
 
-// ChangedFiles returns a deduplicated sorted list of all backed-up file paths.
+// TrackedWriteCurrent reports whether path still holds the content its newest
+// snapshot recorded right after the write (RegisterWrite). It tells the echo of
+// a tracked write apart from a real change made since. A path with no tracked
+// post-write fingerprint reports false, as does an unreadable file.
+func (s *Store) TrackedWriteCurrent(path string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	want := ""
+	for i := len(s.snapshots) - 1; i >= 0; i-- {
+		if s.snapshots[i].OriginalPath == path {
+			want = s.snapshots[i].PostWriteHash
+			break
+		}
+	}
+	s.mu.Unlock()
+	if want == "" {
+		return false
+	}
+	return postWriteFingerprint(path) == want
+}
+
+// ChangedFiles returns a deduplicated sorted list of every path this store has
+// backed up or seen written from outside ocode's tools (RecordExternalWrite).
 func (s *Store) ChangedFiles() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := make(map[string]struct{})
-	files := make([]string, 0, len(s.snapshots))
-	for _, snap := range s.snapshots {
-		if _, ok := seen[snap.OriginalPath]; ok {
-			continue
+	files := make([]string, 0, len(s.snapshots)+len(s.externalWrites))
+	add := func(path string) {
+		if _, ok := seen[path]; ok {
+			return
 		}
-		seen[snap.OriginalPath] = struct{}{}
-		files = append(files, snap.OriginalPath)
+		seen[path] = struct{}{}
+		files = append(files, path)
+	}
+	for _, snap := range s.snapshots {
+		add(snap.OriginalPath)
+	}
+	for _, ext := range s.externalWrites {
+		add(ext.Path)
 	}
 	sort.Strings(files)
 	return files

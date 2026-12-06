@@ -127,8 +127,12 @@ type Message struct {
 	// Anthropic extended-thinking signature_delta. The signature is an encrypted
 	// representation of the model's internal reasoning state and MUST be
 	// re-sent on subsequent turns to maintain reasoning continuity.
-	Signature           string                   `json:"signature,omitempty"`
-	ToolCalls           []ToolCall               `json:"tool_calls,omitempty"`
+	Signature string     `json:"signature,omitempty"`
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+	// ExecutedTools lists tool calls an external executor already ran (the
+	// claude-code CLI). Display and counting only: ocode never executes them and
+	// no model reads them. They must never be copied into ToolCalls.
+	ExecutedTools       []ToolCall               `json:"-"`
 	ToolID              string                   `json:"tool_call_id,omitempty"`
 	OpenAIResponseItems []map[string]interface{} `json:"openai_response_items,omitempty"`
 	// OpenAIResponseRoute identifies the provider/model/endpoint that produced

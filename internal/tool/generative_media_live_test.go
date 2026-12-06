@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 // These are the only tests in this package that hit the real Gemini APIs and
 // cost money. They are opt-in:
 //
-//	OCODE_LIVE_MEDIA=1 go test ./internal/tool -run 'TestVideoGenLive|TestAudioGenLive' -timeout 20m -v
+//	OCODE_LIVE_MEDIA=1 go test ./internal/tool -run 'TestVideoGenLive|TestAudioGenLive|TestImageGenOpencodeLive' -timeout 20m -v
 //
 // The credential is resolved exactly like the tool does it (env, opencode
 // config, auth store); no key is ever logged.
@@ -109,4 +110,65 @@ func TestAudioGenLive(t *testing.T) {
 		t.Errorf("audio header = %q, want RIFF (the API returned non-WAV bytes)", head)
 	}
 	t.Logf("audiogen OK: %d bytes, result=%s", info.Size(), got)
+}
+
+// liveOpencodeImageConfig gates the opencode image check like liveMediaConfig,
+// but on the opencode credential only: no Gemini key is needed.
+func liveOpencodeImageConfig(t *testing.T) *config.Config {
+	t.Helper()
+	if os.Getenv("OCODE_LIVE_MEDIA") == "" {
+		t.Skip("set OCODE_LIVE_MEDIA=1 to run the live opencode image test (it costs money)")
+	}
+	_ = auth.LoadStore()
+	if auth.ResolveKey("opencode") == "" {
+		t.Skip("no opencode API key resolvable")
+	}
+	ig := config.DefaultImageGenConfig()
+	ig.Enabled = true
+	return &config.Config{Ocode: config.OcodeConfig{ImageGen: ig}}
+}
+
+// TestImageGenOpencodeLive generates one image through opencode Zen with a
+// session-scoped context and checks that a non-empty file was saved inside the
+// temp output dir.
+func TestImageGenOpencodeLive(t *testing.T) {
+	cfg := liveOpencodeImageConfig(t)
+	outDir := t.TempDir()
+
+	args, _ := json.Marshal(map[string]any{
+		"prompt":      "A single red apple on a wooden table, soft daylight.",
+		"provider":    "opencode",
+		"output_path": outDir,
+	})
+	ctx := WithTodoScope(context.Background(), TodoScope{SessionID: "ses_live_opencode_check"})
+	got, err := (&ImageGenTool{Config: cfg}).ExecuteCtx(ctx, args)
+	if err != nil {
+		t.Fatalf("opencode imagegen live call failed: %v", err)
+	}
+	if idx := strings.Index(got, SuccessNoticeSeparator); idx >= 0 {
+		got = got[idx+len(SuccessNoticeSeparator):]
+	}
+	var summary struct {
+		Count  int `json:"count"`
+		Images []struct {
+			Path  string `json:"path"`
+			Bytes int    `json:"bytes"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal([]byte(got), &summary); err != nil {
+		t.Fatalf("unmarshal summary: %v (result %s)", err, got)
+	}
+	if summary.Count != 1 || len(summary.Images) != 1 {
+		t.Fatalf("expected exactly 1 image, got %+v", summary)
+	}
+	path := summary.Images[0].Path
+	assertInsideDir(t, path, outDir)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("no image file written: %v", err)
+	}
+	if info.Size() == 0 {
+		t.Fatalf("image file is empty")
+	}
+	t.Logf("opencode imagegen OK: %s (%d bytes)", filepath.Base(path), info.Size())
 }

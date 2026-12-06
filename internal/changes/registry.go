@@ -154,8 +154,13 @@ func (r *Registry) finalizeLocked(aggs []*fileAggregate) []FileChange {
 			// snapshot write or an undo recreated the file (toFileChange
 			// already derives FileDeleted from os.Stat).
 			if !bash.UpdatedAt.Before(merged.UpdatedAt) {
-				merged.LastBashCommand = bash.LastBashCommand
-				merged.LastBashExitCode = bash.LastBashExitCode
+				// A Claude Code touch is the external tool's own write, which the
+				// snapshot row already covers. It must not name the row as a bash
+				// command.
+				if bash.LastBashCommand != ClaudeCodeCommand {
+					merged.LastBashCommand = bash.LastBashCommand
+					merged.LastBashExitCode = bash.LastBashExitCode
+				}
 				if bash.UpdatedAt.After(merged.UpdatedAt) {
 					merged.UpdatedAt = bash.UpdatedAt
 				}

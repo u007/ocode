@@ -41,7 +41,7 @@ const MODES: Array<{ value: QuickActionMode; label: string }> = [
 ];
 
 const selectClass =
-  "rounded border border-border bg-background px-2 py-1 text-xs text-foreground";
+  "rounded border border-border bg-background px-2 py-1 text-xs text-foreground shrink-0";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -67,7 +67,7 @@ function ChipRow({ chip, index, onChange, onDelete }: ChipRowProps) {
       {/* The drag handle, not the row, carries the dnd-kit listeners: the row
           holds real buttons, and dnd-kit's `attributes` set role="button",
           which would nest one interactive role inside another. */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap min-w-0">
         <button
           type="button"
           aria-label={`Reorder chip ${n}`}
@@ -83,7 +83,7 @@ function ChipRow({ chip, index, onChange, onDelete }: ChipRowProps) {
           aria-label={`Chip label for chip ${n}`}
           value={chip.label}
           onChange={(event) => onChange(index, { label: event.target.value })}
-          className="h-8 flex-1 text-xs"
+          className="h-8 flex-1 text-xs min-w-[12rem]"
         />
 
         <select

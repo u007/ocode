@@ -203,6 +203,7 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 		mode:       claudeMode,
 		turn:       newClaudeCodeTurn(messages),
 		toolNames:  map[string]string{},
+		toolInputs: map[string]map[string]any{},
 		stop:       make(chan struct{}),
 		lines:      make(chan string),
 		readerDone: make(chan struct{}),
@@ -304,6 +305,9 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 	// upgrade when the CLI exposes a tool-call file list.
 	if c.Changes != nil && c.WorkDir != "" {
 		run.recorder = changes.NewStatBashRecorder(c.WorkDir, c.Changes,
+			// A file Claude Code edited through a tracked write is not an external
+			// change: its snapshot already covers it.
+			changes.WithTouchFilter(c.claudeCodeUntrackedTouches),
 			changes.WithWriteHook(func(touches []changes.BashTouch) {
 				if c.SnapshotStore == nil {
 					return
@@ -357,7 +361,7 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 // early, parking the run, when a user message is queued while the CLI waits on
 // a background task. The next call then continues the same process.
 func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCodeRun) (*Message, error) {
-	seg := &claudeCodeSegment{toolRows: map[string]int{}}
+	seg := &claudeCodeSegment{toolRows: map[string]int{}, executedRow: map[string]int{}}
 	// waiting is set after a result while background tasks still run. The CLI
 	// then waits for input, so a queued message can be delivered to it.
 	waiting := false
@@ -445,6 +449,10 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 						id, _ := b["id"].(string)
 						if id != "" && name != "" {
 							run.toolNames[id] = name
+							input, _ := b["input"].(map[string]any)
+							run.toolInputs[id] = input
+							c.beginClaudeCodeCall(run, id, name, input)
+							seg.noteExecuted(claudeCodeExecutedCall(c.WorkDir, id, name, input), parentToolUseID != "")
 						}
 						if name != "" {
 							input, _ := b["input"].(map[string]any)
@@ -464,6 +472,9 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 				waiting = false
 				msg, _ := ev["message"].(map[string]any)
 				content, _ := msg["content"].([]any)
+				// A sub-agent's tool result carries parent_tool_use_id. It has no
+				// tool_use_result, so the stat recorder is its only record.
+				parentToolUseID, _ := ev["parent_tool_use_id"].(string)
 				for _, cb := range content {
 					b, _ := cb.(map[string]any)
 					if b["type"] != "tool_result" {
@@ -474,8 +485,21 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 					if name == "" {
 						name = "tool"
 					}
+					isErr, _ := b["is_error"].(bool)
+					seg.noteResult(id, !isErr)
+					// Every result releases its call's capture, whatever the outcome.
+					capture := run.captures.finish(id)
+					if parentToolUseID == "" && !isErr && claudeCodeIsFileEdit(name) {
+						// A failed edit reports its error as a string, not an object: there is
+						// no pre-image and nothing to undo.
+						if result, ok := ev["tool_use_result"].(map[string]any); ok {
+							c.recordClaudeCodeFileEdit(run, name, id, result, capture)
+						} else {
+							emitDebug("CLAUDE-CODE", fmt.Sprintf("undo snapshot skipped for %s %s: successful result has no object tool_use_result", name, id))
+						}
+					}
 					mark := "✓"
-					if isErr, _ := b["is_error"].(bool); isErr {
+					if isErr {
 						mark = "✗"
 					}
 					// The call's row is marked in place; a result whose call row is
@@ -562,6 +586,12 @@ type claudeCodeRun struct {
 	stderr     *strings.Builder // read only after cmd.Wait
 	turn       *claudeCodeTurn
 	toolNames  map[string]string
+	// toolInputs is each tool_use input by id. It is the fallback path of a
+	// file-edit result that does not report one.
+	toolInputs map[string]map[string]any
+	// captures holds the pre-image of each file edit taken as it streamed, until
+	// its result arrives. The run clears it when it ends.
+	captures claudeCodeCaptures
 	// bgTasks is the length of the latest background_tasks_changed list.
 	bgTasks   int
 	sessionID string
@@ -578,7 +608,11 @@ type claudeCodeSegment struct {
 	toolNotices []string
 	// toolRows maps a tool_use id to its row in toolNotices, so the matching
 	// tool_result marks that row instead of adding a second one.
-	toolRows          map[string]int
+	toolRows map[string]int
+	// executed lists the calls this segment saw run in the CLI, in stream order.
+	// executedRow maps a tool_use id to its index in executed.
+	executed          []claudeCodeCall
+	executedRow       map[string]int
 	resultText        string
 	resultIsError     bool
 	usage             *TokenUsage
@@ -651,7 +685,7 @@ func (r *claudeCodeRun) startReader(stdout io.Reader) {
 // finishChanges records the changes made since the baseline.
 func (r *claudeCodeRun) finishChanges(exitCode int) {
 	if r.recorder != nil {
-		r.recorder.Post(r.baseline, "claude-code", exitCode)
+		r.recorder.Post(r.baseline, changes.ClaudeCodeCommand, exitCode)
 	}
 }
 
@@ -672,6 +706,7 @@ func (r *claudeCodeRun) runCleanup() {
 		r.cleanup[i]()
 	}
 	r.cleanup = nil
+	r.captures.clear()
 }
 
 // kill stops a run that is not finishing normally: a cancelled call, a parked
@@ -764,6 +799,7 @@ func (c *GenericClient) buildClaudeCodeMessage(run *claudeCodeRun, seg *claudeCo
 	}
 	seg.toolNotices = c.appendClaudeJudgeNotices(seg.toolNotices, run.turn)
 	msg := &Message{Role: "assistant", Content: seg.content(), Model: modelID, Usage: usage}
+	msg.ExecutedTools = seg.ranCalls()
 	if len(seg.toolNotices) > 0 {
 		// Notice is UI-only, persisted with the transcript, and never sent to a
 		// model. It gives the web/TUI a tool-activity row without creating

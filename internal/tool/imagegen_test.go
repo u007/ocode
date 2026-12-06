@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -24,6 +25,7 @@ func TestNormalizeProvider(t *testing.T) {
 		"novita":    "novita-ai",
 		"novita-ai": "novita-ai",
 		"deepinfra": "deepinfra",
+		"opencode":  "opencode",
 	}
 	for in, want := range cases {
 		p, ok := normalizeProvider(in)
@@ -413,5 +415,260 @@ func TestOpenAIURLImageFetchGuard(t *testing.T) {
 				t.Fatalf("server received %d request(s), want %d", got, tc.wantHits)
 			}
 		})
+	}
+}
+
+var _ ContextualTool = (*ImageGenTool)(nil)
+
+// assertInsideDir fails unless path resolves to a location under dir. Symlinks
+// are resolved on both sides (on darwin t.TempDir() lives under /var, which
+// links to /private/var).
+func assertInsideDir(t *testing.T, path, dir string) {
+	t.Helper()
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolve dir: %v", err)
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("saved file missing: %v", err)
+	}
+	if !strings.HasPrefix(realPath, realDir+string(filepath.Separator)) {
+		t.Fatalf("saved file %q is outside output dir %q", realPath, realDir)
+	}
+}
+
+// TestImageGenOpencodeSessionHeader runs the opencode provider through the agent
+// path (ExecuteCtx with a session-scoped context). The URL has no /v1beta, the
+// key goes in x-goog-api-key, and the context's session id is the
+// X-Opencode-Session header.
+func TestImageGenOpencodeSessionHeader(t *testing.T) {
+	var gotURL, gotKey string
+	var gotSession []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.Path
+		gotKey = r.Header.Get("x-goog-api-key")
+		gotSession = r.Header.Values("X-Opencode-Session")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+tinyPNG+`"}}]}}]}`)
+	}))
+	defer srv.Close()
+
+	outDir := t.TempDir()
+	ctx := WithTodoScope(context.Background(), TodoScope{SessionID: "ses_opencode_test"})
+	tool := &ImageGenTool{}
+	args, _ := json.Marshal(map[string]interface{}{
+		"prompt":      "a lighthouse at dusk",
+		"provider":    "opencode",
+		"base_url":    srv.URL + "/zen/v1",
+		"api_key":     "oc-test-key",
+		"output_path": outDir,
+	})
+	res, err := tool.ExecuteCtx(ctx, args)
+	if err != nil {
+		t.Fatalf("ExecuteCtx error: %v", err)
+	}
+	if want := "/zen/v1/models/gemini-nano-banana-2.1:generateContent"; gotURL != want {
+		t.Errorf("url = %q, want %q", gotURL, want)
+	}
+	if gotKey != "oc-test-key" {
+		t.Errorf("api key header = %q", gotKey)
+	}
+	if len(gotSession) != 1 || gotSession[0] != "ses_opencode_test" {
+		t.Errorf("X-Opencode-Session = %v, want [ses_opencode_test]", gotSession)
+	}
+
+	if idx := strings.Index(res, SuccessNoticeSeparator); idx >= 0 {
+		res = res[idx+len(SuccessNoticeSeparator):]
+	}
+	var summary struct {
+		Model  string `json:"model"`
+		Count  int    `json:"count"`
+		Images []struct {
+			Path string `json:"path"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal([]byte(res), &summary); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	if summary.Model != "gemini-nano-banana-2.1" || summary.Count != 1 || len(summary.Images) != 1 {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	assertInsideDir(t, summary.Images[0].Path, outDir)
+}
+
+// TestImageGenOpencodeRefusesEmptySession: with no session id the opencode
+// provider must fail before any request. Execute (no context) and a context
+// with an empty scope are both covered.
+func TestImageGenOpencodeRefusesEmptySession(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	args, _ := json.Marshal(map[string]interface{}{
+		"prompt":      "x",
+		"provider":    "opencode",
+		"base_url":    srv.URL + "/zen/v1",
+		"api_key":     "oc-test-key",
+		"output_path": t.TempDir(),
+	})
+	cases := []struct {
+		name string
+		run  func() (string, error)
+	}{
+		{"Execute without context", func() (string, error) {
+			return (&ImageGenTool{}).Execute(args)
+		}},
+		{"context with empty session id", func() (string, error) {
+			return (&ImageGenTool{}).ExecuteCtx(WithTodoScope(context.Background(), TodoScope{}), args)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.run()
+			ne, ok := err.(*NoticedError)
+			if !ok {
+				t.Fatalf("expected NoticedError, got %T: %v", err, err)
+			}
+			if ne.Notice == "" {
+				t.Errorf("NoticedError missing Notice")
+			}
+		})
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("%d request(s) reached the server; an empty session must be refused before any request", n)
+	}
+}
+
+// TestImageGenGeminiDoesNotSendOpencodeSession: the session header is for the
+// opencode provider only. A gemini call carrying a session id keeps the /v1beta
+// path and sends no X-Opencode-Session.
+func TestImageGenGeminiDoesNotSendOpencodeSession(t *testing.T) {
+	var gotURL string
+	var gotSession []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.Path
+		gotSession = r.Header.Values("X-Opencode-Session")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+tinyPNG+`"}}]}}]}`)
+	}))
+	defer srv.Close()
+
+	outDir := t.TempDir()
+	ctx := WithTodoScope(context.Background(), TodoScope{SessionID: "ses_should_not_leak"})
+	args, _ := json.Marshal(map[string]interface{}{
+		"prompt":      "a red bicycle",
+		"provider":    "gemini",
+		"base_url":    srv.URL,
+		"api_key":     "test-key",
+		"output_path": outDir,
+	})
+	if _, err := (&ImageGenTool{}).ExecuteCtx(ctx, args); err != nil {
+		t.Fatalf("ExecuteCtx error: %v", err)
+	}
+	if want := "/v1beta/models/gemini-3.1-flash-image:generateContent"; gotURL != want {
+		t.Errorf("url = %q, want %q", gotURL, want)
+	}
+	if len(gotSession) != 0 {
+		t.Errorf("gemini request carried X-Opencode-Session = %v", gotSession)
+	}
+}
+
+// newWorkDirImageServer answers every request with one tiny PNG in the Gemini
+// response shape.
+func newWorkDirImageServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+tinyPNG+`"}}]}}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// savedImagePaths decodes the images list from an ExecuteCtx result.
+func savedImagePaths(t *testing.T, res string) []string {
+	t.Helper()
+	if idx := strings.Index(res, SuccessNoticeSeparator); idx >= 0 {
+		res = res[idx+len(SuccessNoticeSeparator):]
+	}
+	var summary struct {
+		Images []struct {
+			Path string `json:"path"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal([]byte(res), &summary); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	var paths []string
+	for _, img := range summary.Images {
+		paths = append(paths, img.Path)
+	}
+	return paths
+}
+
+// TestImageGenDefaultOutputUsesWorkDir: with no output_path the image lands in
+// the session project root carried by the context, not the process cwd (which
+// is the package directory under go test).
+func TestImageGenDefaultOutputUsesWorkDir(t *testing.T) {
+	srv := newWorkDirImageServer(t)
+	root := t.TempDir()
+	ctx := WithWorkDir(context.Background(), root)
+	args, _ := json.Marshal(map[string]interface{}{
+		"prompt":   "a cyberpunk city",
+		"provider": "gemini",
+		"model":    "gemini-3.1-flash-image",
+		"base_url": srv.URL,
+		"api_key":  "test-key",
+	})
+	res, err := (&ImageGenTool{}).ExecuteCtx(ctx, args)
+	if err != nil {
+		t.Fatalf("ExecuteCtx error: %v", err)
+	}
+	paths := savedImagePaths(t, res)
+	if len(paths) != 1 {
+		t.Fatalf("expected 1 saved image, got %v", paths)
+	}
+	assertInsideDir(t, paths[0], root)
+}
+
+// TestImageGenAbsoluteOutputPathInWorkDirHonoured: an absolute output_path that
+// sits inside the project root is written exactly there, including a missing
+// subdirectory, rather than being rebased to the bare file name.
+func TestImageGenAbsoluteOutputPathInWorkDirHonoured(t *testing.T) {
+	srv := newWorkDirImageServer(t)
+	root := t.TempDir()
+	want := filepath.Join(root, "assets", "hero.png")
+	ctx := WithWorkDir(context.Background(), root)
+	args, _ := json.Marshal(map[string]interface{}{
+		"prompt":      "a lighthouse at dusk",
+		"provider":    "gemini",
+		"model":       "gemini-3.1-flash-image",
+		"base_url":    srv.URL,
+		"api_key":     "test-key",
+		"output_path": want,
+	})
+	res, err := (&ImageGenTool{}).ExecuteCtx(ctx, args)
+	if err != nil {
+		t.Fatalf("ExecuteCtx error: %v", err)
+	}
+	paths := savedImagePaths(t, res)
+	if len(paths) != 1 {
+		t.Fatalf("expected 1 saved image, got %v", paths)
+	}
+	assertInsideDir(t, paths[0], root)
+	got, err := os.Stat(paths[0])
+	if err != nil {
+		t.Fatalf("stat saved image: %v", err)
+	}
+	wantInfo, err := os.Stat(want)
+	if err != nil {
+		t.Fatalf("requested output path was not written: %v", err)
+	}
+	if !os.SameFile(got, wantInfo) {
+		t.Errorf("saved to %q, want %q", paths[0], want)
 	}
 }

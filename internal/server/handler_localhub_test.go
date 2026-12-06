@@ -1059,6 +1059,75 @@ func TestLocalHubStartFailureIsReported(t *testing.T) {
 	}
 }
 
+// A registered model with ContextSize 0 ("loaded from model", the full native
+// context) starts with 0 and keeps 0 on disk. It must not be replaced by the
+// default cap a new model gets.
+func TestLocalHubStartKeepsZeroContextSizeForRegisteredModel(t *testing.T) {
+	hub := newLocalHubFake(t)
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+	id := firstChatModelID(t)
+	if err := config.SaveLocalModelConfig(id, false, 1, 0); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	var started atomic.Bool
+	var gotCtx atomic.Int64
+	gotCtx.Store(-1)
+	h.localHub.startFn = func(_ *tool.ProcessRegistry, _ string, _, contextSize int) error {
+		gotCtx.Store(int64(contextSize))
+		started.Store(true)
+		return nil
+	}
+	h.localHub.probeFn = func(string, int) (discovery.InstanceInfo, bool) {
+		return discovery.InstanceInfo{}, started.Load()
+	}
+	if w := doLocalHub(t, mux, http.MethodPost, "/api/local/models/start", map[string]string{"id": id}); w.Code != http.StatusAccepted {
+		t.Fatalf("start = %d: %s", w.Code, w.Body.String())
+	}
+	waitLocalModelSettled(t, h, id)
+	if got := gotCtx.Load(); got != 0 {
+		t.Fatalf("start got contextSize %d, want 0 (loaded from model)", got)
+	}
+	lm, ok, err := config.LocalModelConfigFor(id)
+	if err != nil || !ok || !lm.Enabled || lm.ContextSize != 0 {
+		t.Fatalf("config after start = %+v ok=%v err=%v, want enabled with ContextSize 0", lm, ok, err)
+	}
+}
+
+// A registered model whose port already accepts connections is never started
+// over. A start would reap a busy server that missed the probe, or replace this
+// process's record of a live server with one that has no process id.
+func TestLocalHubStartWhileServerHoldsPortDoesNotStart(t *testing.T) {
+	hub := newLocalHubFake(t)
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+	id := firstChatModelID(t)
+	if err := config.SaveLocalModelConfig(id, true, 1, 0); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	port, err := config.LocalModelPort(id)
+	if err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	// The server answers on its port, misses the probe, and this process owns it.
+	h.localGW.portHeldFn = func(_ string, p int) bool { return p == port }
+	h.localHub.ownsFn = func(string) bool { return true }
+	var starts atomic.Int32
+	h.localHub.startFn = func(*tool.ProcessRegistry, string, int, int) error {
+		starts.Add(1)
+		return nil
+	}
+
+	if w := doLocalHub(t, mux, http.MethodPost, "/api/local/models/start", map[string]string{"id": id}); w.Code != http.StatusAccepted {
+		t.Fatalf("start = %d: %s", w.Code, w.Body.String())
+	}
+	waitLocalModelSettled(t, h, id)
+	if n := starts.Load(); n != 0 {
+		t.Fatalf("start ran %d time(s) while its port was held, want 0", n)
+	}
+}
+
 func TestLocalHubStopOfNotOwnedLiveServerIs409(t *testing.T) {
 	hub := newLocalHubFake(t)
 	h := newLocalHubTestHandler(t, hub)

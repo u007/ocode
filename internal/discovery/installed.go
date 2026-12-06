@@ -7,6 +7,7 @@ package discovery
 // lock because the index is always replaced atomically (temp file + rename).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/u007/ocode/internal/filelock"
@@ -160,11 +162,75 @@ func AddInstalledModel(m InstalledModel) error {
 	})
 }
 
+// installClaims holds the destination files of downloads in progress. A
+// download claims its files (ClaimInstallPaths) before it writes them, and
+// releases them once it has registered the model or given up. The table is
+// guarded by installClaimsMu. installClaimsReleased is closed and replaced
+// whenever a claim is released, which wakes every waiting claimer.
+var (
+	installClaimsMu       sync.Mutex
+	installClaimsHeld     = map[string]bool{}
+	installClaimsReleased chan struct{}
+)
+
+// ClaimInstallPaths holds every path in paths for one download. It waits until
+// none of them is held by another claim, and gives up with ok=false when ctx
+// ends first. On success it returns the release function. Calling it again
+// does nothing. RemoveInstalledModel keeps every claimed file.
+func ClaimInstallPaths(ctx context.Context, paths []string) (release func(), ok bool) {
+	clean := make([]string, len(paths))
+	for i, p := range paths {
+		clean[i] = filepath.Clean(p)
+	}
+	for {
+		installClaimsMu.Lock()
+		free := true
+		for _, p := range clean {
+			if installClaimsHeld[p] {
+				free = false
+				break
+			}
+		}
+		if free {
+			for _, p := range clean {
+				installClaimsHeld[p] = true
+			}
+			installClaimsMu.Unlock()
+			var once sync.Once
+			return func() { once.Do(func() { releaseInstallPaths(clean) }) }, true
+		}
+		if installClaimsReleased == nil {
+			installClaimsReleased = make(chan struct{})
+		}
+		wait := installClaimsReleased
+		installClaimsMu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+}
+
+func releaseInstallPaths(paths []string) {
+	installClaimsMu.Lock()
+	defer installClaimsMu.Unlock()
+	for _, p := range paths {
+		delete(installClaimsHeld, p)
+	}
+	if installClaimsReleased != nil {
+		close(installClaimsReleased)
+		installClaimsReleased = nil
+	}
+}
+
 // RemoveInstalledModel deletes the index entry for id and its files. Every
 // file path is validated to lie inside InstalledModelsDir() before anything is
 // deleted, so a bad entry fails the whole call. Files that are already gone
 // are tolerated, so a retry after a partial failure completes the removal. A
-// file another remaining entry still references (a shared projector) is kept.
+// file another remaining entry still references (a shared projector) is kept,
+// and so is a file an active download has claimed (ClaimInstallPaths): that
+// download is about to register it.
 func RemoveInstalledModel(id string) error {
 	return withInstalledIndex(func(dir string) error {
 		models, err := readInstalledIndex(dir)
@@ -190,6 +256,12 @@ func RemoveInstalledModel(id string) error {
 				return fmt.Errorf("installed model %q: refusing to delete %q, which is outside %s", id, f, dir)
 			}
 		}
+		// Held for the whole deletion. A download that claims one of these files
+		// after this check waits until the removal ends, then finds it gone and
+		// fetches it again. It never finds it present and registers a file that
+		// was just deleted.
+		installClaimsMu.Lock()
+		defer installClaimsMu.Unlock()
 		// A vision projector can be shared by several installed models. Keep any
 		// file that a model remaining in the index still references.
 		inUse := map[string]bool{}
@@ -204,6 +276,10 @@ func RemoveInstalledModel(id string) error {
 		}
 		for _, f := range files {
 			if inUse[filepath.Clean(f)] {
+				continue
+			}
+			if installClaimsHeld[filepath.Clean(f)] {
+				log.Printf("discovery: keeping %s when removing %s: a download is registering it", f, id)
 				continue
 			}
 			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {

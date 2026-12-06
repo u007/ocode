@@ -134,7 +134,17 @@ type audioGenParams struct {
 	Timeout    int            `json:"timeout"`
 }
 
+// Execute runs the generation with a background context. Calls that carry a
+// session (the agent path) must use ExecuteCtx so the project root reaches the
+// output path resolution.
 func (t *AudioGenTool) Execute(args json.RawMessage) (string, error) {
+	return t.ExecuteCtx(context.Background(), args)
+}
+
+// ExecuteCtx generates the audio and returns a JSON summary. The request timeout
+// derives from ctx, and a default output path resolves against the project root
+// carried by ctx (tool.WithWorkDir).
+func (t *AudioGenTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string, error) {
 	var p audioGenParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -183,7 +193,7 @@ func (t *AudioGenTool) Execute(args json.RawMessage) (string, error) {
 	if p.Timeout > 0 {
 		timeout = time.Duration(p.Timeout) * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	body := map[string]any{

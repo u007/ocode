@@ -6,7 +6,7 @@ type ImageGenConfig struct {
 	// Execute returns a NoticedError directing the user to /image enable.
 	Enabled bool `json:"enabled"`
 	// Provider selects the active backend: "gemini" (default), "openai",
-	// "novita", "deepinfra", or any OpenAI-compatible endpoint via base_url.
+	// "novita", "deepinfra", "opencode", or any OpenAI-compatible endpoint via base_url.
 	Provider string `json:"provider"`
 	// Model is the model id. Empty means use the provider default
 	// (e.g. gemini-3.1-flash-image for gemini).

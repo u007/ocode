@@ -10,7 +10,7 @@ tags:
   - agent-loop
   - checkpoints
   - commit
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T18:02:23Z
 status: active
 ---
 # Advisor gate judge (`advisor_gate`)
@@ -42,7 +42,7 @@ There are three loop-enforced advisor moments, not one. The `"plan"` trigger is 
 - `config.NormalizeAdvisorCheckpoints` (`internal/config/ocodeconfig.go:893`) canonicalizes `"plan"` as a valid design-trigger name (case-insensitive, lowercased), keeps `"done"`, drops blank and duplicate entries, leaves `nil` as `nil`, and leaves an explicit empty list empty. It no longer rewrites `"plan"` to `"done"`.
 - It is called from `agent.AdvisorConfigFromConfig` (`internal/agent/advisor_config.go:37`), `Agent.SetAdvisorConfig` (`internal/agent/advisor_config.go:57`) and `advisorCheckpointsFromMeta` (`internal/server/advisor_session.go:214`), so the process-wide default, an in-session config change and a stored session pin all keep the two names. The session reader reads back both `"plan"` and `"done"`.
 - The `AdvisorConfig.Checkpoints` field comment (`internal/config/ocodeconfig.go:866`) now documents `"plan"` (first-write review, ungated) alongside `"done"` (judge-gated completion and commit review); an empty list still disables every checkpoint.
-- The default checkpoint list remains `["done"]` (`internal/config/ocodeconfig.go:1851`) and the web AdvisorForm still offers only `"done"`, so enabling the design review needs `"plan"` in the list explicitly (the user config already has `["plan","done"]`). Regression: `TestAdvisorCheckpoint_PlanValueIsValid` (`internal/agent/advisor_checkpoint_test.go:689`); the restored behavior is pinned by `TestAdvisorPlanCheckpoint_*` (`internal/agent/advisor_checkpoint_test.go:140`).
+- The default checkpoint list remains `["done"]` (`internal/config/ocodeconfig.go:1884`) and the web AdvisorForm still offers only `"done"`, so enabling the design review needs `"plan"` in the list explicitly (the user config already has `["plan","done"]`). Regression: `TestAdvisorCheckpoint_PlanValueIsValid` (`internal/agent/advisor_checkpoint_test.go:690`); the restored behavior is pinned by `TestAdvisorPlanCheckpoint_*` (`internal/agent/advisor_checkpoint_test.go:141`).
 
 ## The restored plan checkpoint (ungated)
 
@@ -70,6 +70,10 @@ The commit calls are withheld **only on a decided `review_now`** — which now m
 
 **"At most once" is per Step, not per turn.** `doneChecked` and `commitAsked` live in the per-Step state (`advisorCheckpointState`). A turn that pauses on a permission or question ask continues in a NEW Step and may consult a checkpoint again; that is intended, because the continuation starts from new state. The model-facing messages say "per step".
 
+### Blind spot: a claude-code executor
+
+When the main model is `claude-code/*`, Claude Code runs the edits, commands and commits inside its own CLI. The end-of-turn done review now reaches this judge: the calls the CLI ran are counted from `Message.ExecutedTools` (`Step` counts them in its no-ToolCalls branch, `agent.go:2142`), and its file writes reach the snapshot store, so `advisorNoSessionChanges` is false and the judge is asked. Fixed in the working tree 2026-12-06, not live-verified. The plan checkpoint and the before-commit hold stay out of scope for claude-code because they read `ToolCalls`, which holds only calls ocode runs, and the executor still has no advisor tool (a user decision). Details: [Advisor plan checkpoint, commit hold and advisor tool are blind under a claude-code executor](../gotchas/advisor-checkpoints-blind-under-claude-code-executor.md).
+
 ## The question
 
 One `choice` under the key `review`, with these answers:
@@ -94,11 +98,11 @@ The rubric is `advisorGateInstructions`. The per-choice criteria are built in `a
 
 ## Review ledger
 
-The ledger lives in memory on the agent and keeps at most 20 entries. Each entry stores the session's changed files at review time, a clipped verdict, and `Seq` — the snapshot store's write watermark at review time (`LastWriteSeq`, `snapshot.go:718`).
+The ledger lives in memory on the agent and keeps at most 20 entries. Each entry stores the session's changed files at review time, a clipped verdict, and `Seq` — the snapshot store's write watermark at review time (`LastWriteSeq`, `snapshot.go:829`).
 
 `changed_since_last_review` (`advisorChangedSinceLastReview`, `advisor_checkpoint.go:511`) unions two sources:
 
-- `snapshot.Store.ChangedSince(seq)` (`snapshot.go:734`): every tracked write newer than the last review's watermark, whatever tool made it. A post-review `apply_patch` (which carries only `patchText`), a formatter, or a bash edit therefore counts as unreviewed.
+- `snapshot.Store.ChangedSince(seq)` (`snapshot.go:850`): every tracked write, and every external write, newer than the last review's watermark, whatever tool made it. A post-review `apply_patch` (which carries only `patchText`), a formatter, or a bash edit therefore counts as unreviewed.
 - The session's changed files that the last review's `Files` list did not cover. This catches a backup the store never sequenced.
 
 Limits, corrected:
@@ -124,7 +128,7 @@ After the explicit counts were added, plus rubric lines defining "declined" (a c
 - `advisorGateDecide` recovers a panic and returns not decided. It never reaches the agent loop.
 - Every decision writes one `ADVISOR` debug line: moment, choice, probability, decided, review and detail.
 - Usage is booked with `deciderLabel`, so the ledger does not mix backends.
-- Advisor advice is passed through `redactText` before either caller persists it (`advisor_checkpoint.go:226`), in addition to the guardrail's redact → vet → truncate ordering.
+- Advisor advice is passed through `redactWithPII` before either caller persists it (`advisor_checkpoint.go:232`), in addition to the guardrail's redact → vet → truncate ordering.
 - `typesafeCapContent` now delegates to `advisorGateClip`, so every judge-state truncation shares one marker.
 - Never falls back to another backend. An unconfigured judge leaves the caller on the threshold rule (before_commit: the commit runs).
 
@@ -142,6 +146,7 @@ The AdvisorForm checkbox is labelled "Review at end of turn and before a commit 
 ## Related
 
 - [Advisor checkpoints must wait for a pending permission/question ask](../gotchas/advisor-checkpoints-must-wait-for-a-pending-ask.md)
+- [Advisor plan checkpoint, commit hold and advisor tool are blind under a claude-code executor](../gotchas/advisor-checkpoints-blind-under-claude-code-executor.md) (done review fixed, plan and commit still open)
 - [Pending ask suppresses advisor, auto-continue, and goal-resume](pending-ask-suppresses-advisor-auto-continue-goal.md)
 - [SKILL.md Frontmatter Fields](skill-frontmatter.md): the `skip_advisor` opt-out
 - [Advisor Claude Code CLI backend](advisor-claude-code-backend.md): what the advisor model is and how it is selected

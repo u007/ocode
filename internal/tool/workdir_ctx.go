@@ -1,6 +1,9 @@
 package tool
 
-import "context"
+import (
+	"context"
+	"os"
+)
 
 // workDirKey carries the agent's resolved working directory (the session's
 // project root) through the tool-execution context so path-confining helpers
@@ -35,4 +38,14 @@ func workDirFromContext(ctx context.Context) string {
 	}
 	wd, _ := ctx.Value(workDirKey{}).(string)
 	return wd
+}
+
+// workDirOrCwd returns the project root from ctx, or os.Getwd() when ctx carries
+// none. It applies the same rule as confinedPath, so a generator that writes to
+// a default location lands in the session's project root, not the process cwd.
+func workDirOrCwd(ctx context.Context) (string, error) {
+	if wd := workDirFromContext(ctx); wd != "" {
+		return wd, nil
+	}
+	return os.Getwd()
 }
