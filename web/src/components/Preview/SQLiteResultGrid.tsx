@@ -4,8 +4,19 @@ import type { DBCell, DBResultSet } from "../../api/client";
 import { cn } from "../../lib/utils";
 import { cellToInput } from "./SQLiteDialogs";
 
-/** One cell, rendered so NULL, numbers and BLOBs are visually distinct. */
-function Cell({ value, onOpenBlob }: { value: DBCell; onOpenBlob?: () => void }) {
+/**
+ * One cell, rendered so NULL, numbers and BLOBs are visually distinct. A foreign
+ * key cell passes its parent `label`; the raw key stays visible beside it.
+ */
+function Cell({
+  value,
+  label,
+  onOpenBlob,
+}: {
+  value: DBCell;
+  label?: string | null;
+  onOpenBlob?: () => void;
+}) {
   if (value === null) {
     return <span className="italic text-muted-foreground">NULL</span>;
   }
@@ -39,6 +50,13 @@ function Cell({ value, onOpenBlob }: { value: DBCell; onOpenBlob?: () => void })
     );
   }
   const text = String(value);
+  if (label != null) {
+    return (
+      <span className="text-xs" title={text}>
+        {label} <span className="font-mono text-[10px] text-muted-foreground">{text}</span>
+      </span>
+    );
+  }
   return (
     <span className="font-mono text-xs" title={text.length > 80 ? text : undefined}>
       {text.length > 200 ? `${text.slice(0, 200)}…` : text}
@@ -65,6 +83,7 @@ export function ResultGrid({
   inlineBusy,
   rowLabel,
   onOpenBlob,
+  fkLabels,
 }: {
   result: DBResultSet;
   testId: string;
@@ -85,6 +104,8 @@ export function ResultGrid({
   rowLabel?: string;
   /** Open the blob viewer for a cell (only meaningful for BLOB values). */
   onOpenBlob?: (row: number, col: number) => void;
+  /** Parent labels per foreign-key column, index-aligned with `result.rows`. */
+  fkLabels?: Record<string, (string | null)[]>;
 }) {
   if (result.columns.length === 0) {
     return (
@@ -93,6 +114,10 @@ export function ResultGrid({
       </div>
     );
   }
+  // A column with no label column, or an older host that sends no labels, has no
+  // entry, so the raw value shows.
+  const fkLabelAt = (ri: number, ci: number): string | null =>
+    fkLabels?.[result.columns[ci].name]?.[ri] ?? null;
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-testid={testId}>
       <table className="w-max min-w-full border-collapse text-left">
@@ -178,10 +203,10 @@ export function ResultGrid({
                       onDoubleClick={() => onStartEdit(ri, ci)}
                       className="block cursor-text"
                     >
-                      <Cell value={cell} onOpenBlob={() => onOpenBlob?.(ri, ci)} />
+                      <Cell value={cell} label={fkLabelAt(ri, ci)} onOpenBlob={() => onOpenBlob?.(ri, ci)} />
                     </span>
                   ) : (
-                    <Cell value={cell} onOpenBlob={() => onOpenBlob?.(ri, ci)} />
+                    <Cell value={cell} label={fkLabelAt(ri, ci)} onOpenBlob={() => onOpenBlob?.(ri, ci)} />
                   )}
                 </td>
               ))}

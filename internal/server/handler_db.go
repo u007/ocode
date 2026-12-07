@@ -364,7 +364,16 @@ func (h *Handler) HandleDBTable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	resp := map[string]any{"schema": schema, "result": page}
+	// Parent labels for the foreign-key cells, index-aligned with result.rows.
+	// Always present (an empty object when there are no foreign keys), so the
+	// field never reaches the wire as null.
+	labels, err := dbbrowse.ForeignKeyLabels(ctx, path, schema, page)
+	if err != nil {
+		logDBError("foreign key labels", path, err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	resp := map[string]any{"schema": schema, "result": page, "fk_labels": labels}
 	if withCount || opts.Filter != "" || opts.SortBy != "" {
 		resp["total"] = total
 	}
@@ -377,6 +386,56 @@ func (h *Handler) HandleDBTable(w http.ResponseWriter, r *http.Request) {
 		resp["row_keys"] = keys
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// HandleDBFKOptions lists one page of the parent rows a foreign-key column can
+// reference, for the row editor's picker. The search is bound as a parameter
+// by the dbbrowse layer, never built into the SQL here.
+func (h *Handler) HandleDBFKOptions(w http.ResponseWriter, r *http.Request) {
+	path, ok := h.resolveDBRequest(w, r)
+	if !ok {
+		return
+	}
+	table := r.URL.Query().Get("table")
+	if table == "" {
+		writeError(w, http.StatusBadRequest, "table is required")
+		return
+	}
+	column := r.URL.Query().Get("column")
+	if column == "" {
+		writeError(w, http.StatusBadRequest, "column is required")
+		return
+	}
+	limit := dbIntParam(r.URL.Query().Get("limit"), 0)
+	offset := dbIntParam(r.URL.Query().Get("offset"), 0)
+
+	ctx, cancel := context.WithTimeout(r.Context(), dbQueryTimeout)
+	defer cancel()
+
+	schema, err := dbbrowse.DescribeTable(ctx, path, table)
+	if err != nil {
+		if errors.Is(err, dbbrowse.ErrNoSuchTable) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		logDBError("describe table", path, err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	opts, err := dbbrowse.FKOptionsPage(ctx, path, schema, column, r.URL.Query().Get("q"), limit, offset)
+	if err != nil {
+		switch {
+		case errors.Is(err, dbbrowse.ErrNoSuchTable):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, dbbrowse.ErrNoForeignKey), errors.Is(err, dbbrowse.ErrUnusableForeignKey):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			logDBError("foreign key options", path, err)
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, opts)
 }
 
 // dbBoolParam reads a truthy query parameter. Only an explicit true accepts it,

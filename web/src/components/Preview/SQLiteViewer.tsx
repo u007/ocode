@@ -24,6 +24,7 @@ import {
   type DBCell,
   type DBCellInput,
   type DBColumnDef,
+  type DBFKOptions,
   type DBInfo,
   type DBResultSet,
   type DBTableResponse,
@@ -393,6 +394,21 @@ export default function SQLiteViewer({ path, projectRoot, projectHost, revision 
   // two adjacent ids become the same number and the mutation would hit the
   // neighbouring row. `row_keys` carries those values as strings; a null entry
   // means the server could not express that row's key, so we fall back.
+  // One page of the parent rows a foreign-key column references, for the picker.
+  const loadFKOptions = useCallback(
+    (column: string, query: string, offset: number, limit: number): Promise<DBFKOptions> => {
+      if (!selected) return Promise.reject(new Error("No table selected."));
+      return api.dbFKOptions(path, selected, column, {
+        projectRoot,
+        host: projectHost,
+        query,
+        offset,
+        limit,
+      });
+    },
+    [path, selected, projectRoot, projectHost],
+  );
+
   const rowKey = useCallback(
     (row: DBCell[], rowIndex?: number): Record<string, DBCell> => {
       if (rowIndex != null) {
@@ -973,6 +989,7 @@ export default function SQLiteViewer({ path, projectRoot, projectHost, revision 
                     <ResultGrid
                       result={table.result}
                       testId="sqlite-data-grid"
+                      fkLabels={table.fk_labels}
                       renderRowActions={editable ? rowActions : undefined}
                       sortable
                       sortBy={sortBy}
@@ -1178,6 +1195,7 @@ export default function SQLiteViewer({ path, projectRoot, projectHost, revision 
           busy={rowBusy}
           error={rowError}
           parseInput={inputToCell}
+          loadForeignKeyOptions={loadFKOptions}
           onCancel={() => setRowEdit(null)}
           onSubmit={saveRow}
         />

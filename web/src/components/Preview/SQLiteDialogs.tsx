@@ -9,8 +9,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog";
-import type { DBCell, DBCellInput, DBColumn, DBColumnDef, DBTableSchema } from "../../api/client";
+import type {
+  DBCell,
+  DBCellInput,
+  DBColumn,
+  DBColumnDef,
+  DBFKOptions,
+  DBTableSchema,
+} from "../../api/client";
 import { canGenerateUUID, uuidv4 } from "../../lib/dbIds";
+import { ForeignKeyPickerDialog } from "./SQLiteFKPicker";
 
 /**
  * Confirmation and editing dialogs for the SQLite browser (phases P2–P4).
@@ -181,6 +189,7 @@ export function RowEditorDialog({
   busy,
   error,
   parseInput,
+  loadForeignKeyOptions,
   onCancel,
   onSubmit,
 }: {
@@ -193,6 +202,14 @@ export function RowEditorDialog({
    *  declared type); Postgres passes its own text-preserving parser, because
    *  inputToCell would round a bigint through a JavaScript number. */
   parseInput: (text: string, declType: string) => DBCell;
+  /** Loads one page of the parent rows a foreign-key column can reference. When
+   *  absent, foreign-key fields get no picker (Postgres has no FK metadata). */
+  loadForeignKeyOptions?: (
+    column: string,
+    query: string,
+    offset: number,
+    limit: number,
+  ) => Promise<DBFKOptions>;
   onCancel: () => void;
   onSubmit: (values: Record<string, DBCellInput>) => void;
 }) {
@@ -211,6 +228,8 @@ export function RowEditorDialog({
   // NOT NULL columns with no default, left empty on insert. Reported here so a
   // missing value costs no server round trip.
   const [requiredError, setRequiredError] = useState<string[]>([]);
+  // The foreign-key column whose parent-row picker is open, if any.
+  const [pickerColumn, setPickerColumn] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -230,6 +249,7 @@ export function RowEditorDialog({
     setBlobDraft({});
     setBlobError(null);
     setRequiredError([]);
+    setPickerColumn(null);
   }, [open, isEdit, editable, initial]);
 
   const submit = () => {
@@ -276,6 +296,11 @@ export function RowEditorDialog({
     onSubmit(values);
   };
 
+  // A foreign key with a single child column gets a picker. A composite key
+  // cannot be filled from one value, so it gets none.
+  const fkOf = (c: DBColumn) =>
+    loadForeignKeyOptions ? schema.foreign_keys.find((fk) => fk.from === c.name && !fk.composite) : undefined;
+
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onCancel()}>
       <DialogContent className="max-w-lg" data-testid="sqlite-row-dialog">
@@ -296,6 +321,7 @@ export function RowEditorDialog({
                 <span className="opacity-70">{c.decl_type}</span>
                 {c.pk ? <span className="text-amber-500">pk</span> : null}
                 {c.not_null ? <span className="text-destructive">not null</span> : null}
+                {fkOf(c) ? <span className="opacity-70">→ {fkOf(c)?.table}</span> : null}
                 {columnHasDefault(c) ? (
                   <span
                     className="max-w-[14rem] truncate opacity-70"
@@ -357,6 +383,17 @@ export function RowEditorDialog({
                     data-testid={`db-field-${c.name}`}
                     className={`${INPUT} min-w-0 flex-1`}
                   />
+                  {fkOf(c) ? (
+                    <button
+                      type="button"
+                      aria-label={`Choose ${c.name} from ${fkOf(c)?.table}`}
+                      data-testid={`db-fk-choose-${c.name}`}
+                      onClick={() => setPickerColumn(c.name)}
+                      className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-muted"
+                    >
+                      Choose…
+                    </button>
+                  ) : null}
                   {canGenerateId(c) ? (
                     <button
                       type="button"
@@ -407,6 +444,18 @@ export function RowEditorDialog({
             Save
           </button>
         </DialogFooter>
+        {pickerColumn && loadForeignKeyOptions ? (
+          <ForeignKeyPickerDialog
+            column={pickerColumn}
+            load={loadForeignKeyOptions}
+            onCancel={() => setPickerColumn(null)}
+            onPick={(key) => {
+              setDraft((d) => ({ ...d, [pickerColumn]: key }));
+              setRequiredError([]);
+              setPickerColumn(null);
+            }}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   );
