@@ -103,6 +103,44 @@ func TestWireArraysAreNeverNull(t *testing.T) {
 		assertJSONArrays(t, "page", page, "columns", "rows")
 	})
 
+	t.Run("foreign key picker with no matching parent rows", func(t *testing.T) {
+		path := makeDB(t, "fkempty.db", `CREATE TABLE p(id INTEGER PRIMARY KEY, name TEXT);
+			CREATE TABLE c(id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p(id));`)
+		schema, err := DescribeTable(ctx, path, "c")
+		if err != nil {
+			t.Fatalf("DescribeTable: %v", err)
+		}
+		opts, err := FKOptionsPage(ctx, path, schema, "p_id", "nothing", 0, 0)
+		if err != nil {
+			t.Fatalf("FKOptionsPage: %v", err)
+		}
+		assertJSONArrays(t, "fk options", opts, "rows")
+	})
+
+	t.Run("foreign key labels of a table with no foreign keys", func(t *testing.T) {
+		path := makeDB(t, "nofk.db", `CREATE TABLE t(a INTEGER PRIMARY KEY)`)
+		schema, err := DescribeTable(ctx, path, "t")
+		if err != nil {
+			t.Fatalf("DescribeTable: %v", err)
+		}
+		page, err := TablePage(ctx, path, "t", 0, 0)
+		if err != nil {
+			t.Fatalf("TablePage: %v", err)
+		}
+		labels, err := ForeignKeyLabels(ctx, path, schema, page)
+		if err != nil {
+			t.Fatalf("ForeignKeyLabels: %v", err)
+		}
+		// The handler sends this map as fk_labels; it must be {} and never null.
+		raw, err := json.Marshal(labels)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if string(raw) != "{}" {
+			t.Fatalf("fk_labels = %s, want {}", raw)
+		}
+	})
+
 	t.Run("database with no tables", func(t *testing.T) {
 		// Create then drop, so the file is a valid database whose sqlite_master
 		// is empty (a 0-byte file is not a database at all).

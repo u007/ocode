@@ -9,8 +9,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog";
-import type { DBCell, DBCellInput, DBColumn, DBColumnDef, DBTableSchema } from "../../api/client";
+import type {
+  DBCell,
+  DBCellInput,
+  DBColumn,
+  DBColumnDef,
+  DBFKOptions,
+  DBForeignKey,
+  DBTableSchema,
+} from "../../api/client";
 import { canGenerateUUID, uuidv4 } from "../../lib/dbIds";
+import { ForeignKeyPickerDialog } from "./SQLiteFKPicker";
 
 /**
  * Confirmation and editing dialogs for the SQLite browser (phases P2–P4).
@@ -98,6 +107,11 @@ export function inputToCell(text: string, declType: string): DBCell {
   if (t === "") return null;
   const up = (declType || "").toUpperCase();
   if (up.includes("INT")) {
+    // Number() rounds an integer past Number.MAX_SAFE_INTEGER, so such a value
+    // is returned as its text. The server binds a string as TEXT, and SQLite's
+    // INTEGER affinity stores integer-looking text as an exact integer. That
+    // holds only within the 64-bit range: beyond it SQLite stores REAL.
+    if (/^[+-]?\d+$/.test(t) && !Number.isSafeInteger(Number(t))) return t;
     const n = Number(t);
     return Number.isFinite(n) ? Math.trunc(n) : text;
   }
@@ -112,6 +126,22 @@ export function inputToCell(text: string, declType: string): DBCell {
     return Number.isFinite(n) ? n : text;
   }
   return text;
+}
+
+/**
+ * The one rule for whether a column can label or pick parent rows. It mirrors
+ * dbbrowse.findForeignKey on the server: the column must carry exactly one
+ * foreign-key constraint, and that constraint must be single-column. A picked
+ * key has to satisfy every parent it references, so a column with several
+ * constraints, or one inside a composite key, gets no picker.
+ */
+export function usableForeignKey(
+  foreignKeys: DBForeignKey[],
+  column: string,
+): DBForeignKey | undefined {
+  const target = column.toLowerCase();
+  const on = foreignKeys.filter((fk) => fk.from.toLowerCase() === target);
+  return on.length === 1 && !on[0].composite ? on[0] : undefined;
 }
 
 export function ConfirmDialog({
@@ -181,6 +211,7 @@ export function RowEditorDialog({
   busy,
   error,
   parseInput,
+  loadForeignKeyOptions,
   onCancel,
   onSubmit,
 }: {
@@ -193,6 +224,14 @@ export function RowEditorDialog({
    *  declared type); Postgres passes its own text-preserving parser, because
    *  inputToCell would round a bigint through a JavaScript number. */
   parseInput: (text: string, declType: string) => DBCell;
+  /** Loads one page of the parent rows a foreign-key column can reference. When
+   *  absent, foreign-key fields get no picker (Postgres has no FK metadata). */
+  loadForeignKeyOptions?: (
+    column: string,
+    query: string,
+    offset: number,
+    limit: number,
+  ) => Promise<DBFKOptions>;
   onCancel: () => void;
   onSubmit: (values: Record<string, DBCellInput>) => void;
 }) {
@@ -211,6 +250,8 @@ export function RowEditorDialog({
   // NOT NULL columns with no default, left empty on insert. Reported here so a
   // missing value costs no server round trip.
   const [requiredError, setRequiredError] = useState<string[]>([]);
+  // The foreign-key column whose parent-row picker is open, if any.
+  const [pickerColumn, setPickerColumn] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -230,6 +271,7 @@ export function RowEditorDialog({
     setBlobDraft({});
     setBlobError(null);
     setRequiredError([]);
+    setPickerColumn(null);
   }, [open, isEdit, editable, initial]);
 
   const submit = () => {
@@ -276,6 +318,12 @@ export function RowEditorDialog({
     onSubmit(values);
   };
 
+  // A column gets a picker only under the usable-foreign-key rule (see
+  // usableForeignKey): one single-column constraint, so a picked key satisfies
+  // the one parent it references.
+  const fkOf = (c: DBColumn) =>
+    loadForeignKeyOptions ? usableForeignKey(schema.foreign_keys, c.name) : undefined;
+
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onCancel()}>
       <DialogContent className="max-w-lg" data-testid="sqlite-row-dialog">
@@ -296,6 +344,7 @@ export function RowEditorDialog({
                 <span className="opacity-70">{c.decl_type}</span>
                 {c.pk ? <span className="text-amber-500">pk</span> : null}
                 {c.not_null ? <span className="text-destructive">not null</span> : null}
+                {fkOf(c) ? <span className="opacity-70">→ {fkOf(c)?.table}</span> : null}
                 {columnHasDefault(c) ? (
                   <span
                     className="max-w-[14rem] truncate opacity-70"
@@ -357,6 +406,17 @@ export function RowEditorDialog({
                     data-testid={`db-field-${c.name}`}
                     className={`${INPUT} min-w-0 flex-1`}
                   />
+                  {fkOf(c) ? (
+                    <button
+                      type="button"
+                      aria-label={`Choose ${c.name} from ${fkOf(c)?.table}`}
+                      data-testid={`db-fk-choose-${c.name}`}
+                      onClick={() => setPickerColumn(c.name)}
+                      className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-muted"
+                    >
+                      Choose…
+                    </button>
+                  ) : null}
                   {canGenerateId(c) ? (
                     <button
                       type="button"
@@ -407,6 +467,18 @@ export function RowEditorDialog({
             Save
           </button>
         </DialogFooter>
+        {pickerColumn && loadForeignKeyOptions ? (
+          <ForeignKeyPickerDialog
+            column={pickerColumn}
+            load={loadForeignKeyOptions}
+            onCancel={() => setPickerColumn(null)}
+            onPick={(key) => {
+              setDraft((d) => ({ ...d, [pickerColumn]: key }));
+              setRequiredError([]);
+              setPickerColumn(null);
+            }}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   );

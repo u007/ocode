@@ -13,8 +13,9 @@ tags:
   - csv
   - server
   - security
-timestamp: 2026-11-28T12:00:00Z
-resource: "internal/tool/sqlite.go; internal/dbbrowse/dbbrowse.go; internal/dbbrowse/page.go; internal/dbbrowse/write.go; internal/dbbrowse/blob.go; internal/dbbrowse/rowkeys.go; internal/server/handler_db.go; internal/server/handler_db_blob.go; web/src/api/client.ts; web/src/components/Preview/SQLiteViewer.tsx; web/src/components/Preview/SQLiteResultGrid.tsx; web/src/components/Preview/SQLiteDialogs.tsx; web/src/components/Preview/BlobDialog.tsx; web/src/components/Preview/blobPreview.ts; web/src/components/Preview/csvExport.ts"
+  - foreign-keys
+timestamp: 2026-12-04T09:56:29Z
+resource: "internal/tool/sqlite.go; internal/dbbrowse/dbbrowse.go; internal/dbbrowse/fk.go; internal/dbbrowse/page.go; internal/dbbrowse/write.go; internal/dbbrowse/blob.go; internal/dbbrowse/rowkeys.go; internal/server/handler_db.go; internal/server/handler_db_blob.go; web/src/api/client.ts; web/src/components/Preview/SQLiteViewer.tsx; web/src/components/Preview/SQLiteResultGrid.tsx; web/src/components/Preview/SQLiteDialogs.tsx; web/src/components/Preview/SQLiteFKPicker.tsx; web/src/components/Preview/BlobDialog.tsx; web/src/components/Preview/blobPreview.ts; web/src/components/Preview/csvExport.ts"
 ---
 # SQLite Browser / DB IDE (preview pane)
 
@@ -132,6 +133,21 @@ The grid row carries only the **first 8 KB** of any value — a *prefix*, for di
 - **Output is capped for the model**, not the browser: default 100 rows, max 1000, `truncated` says more exist.
 - Not wired into sub-agent tool lists on purpose; add the names to an agent's `Tools` if a sub-agent needs DB access.
 
+## 8. Foreign-key labels and the parent picker
+
+A foreign-key cell holds a bare key, which says nothing to a reader. The grid shows the parent row's **label** with the raw key muted beside it, and the row editor offers a **Choose…** picker that writes the parent's exact key. This is **SQLite only**: the Postgres/MySQL browser has no foreign-key introspection and gets neither (tracked in `TODO.md`, "FK labels and picker are SQLite-only"; see `concepts/db-connector.md`).
+
+- **Label column (`parentLabelColumn`, `internal/dbbrowse/fk.go`).** The first of `name`, `label`, `code`, `description` (case-insensitive) that the parent has, excluding its primary key and the referenced key. Otherwise the first column with SQLite TEXT affinity. A declared type containing `INT` is INTEGER affinity even if it also contains `CHAR`, and `CHAR`/`CLOB`/`TEXT` anywhere else makes it text, so `VARCHAR(255)` counts. Otherwise the parent has no label and the raw value is shown. The grid and the picker both call this one function, so they never disagree on the label.
+- **`fk_labels` alignment contract.** `GET /api/db/table` returns `fk_labels`, an object keyed by child column name. Each value is an array **index-aligned with `result.rows`**, built by `ForeignKeyLabels`. An entry is `null` for a NULL cell, a dangling reference, or a parent row whose label is NULL. A column is **absent** when its parent has no label column. The field is always present (an empty object when there are no foreign keys), never `null`.
+- **Batched and exact.** Each foreign key costs one `IN` query per page over the distinct values, bound with the **original** values rather than strings, so the parent's type affinity applies exactly as it does in a join. Matching goes through `ExactValue`, so keys above 2^53 match exactly, the same reason `row_keys` are strings. The read-only gate applies to this query too.
+- **Failures are scoped.** A missing parent table or an unusable key is logged (`dbbrowse: labels for … skipped`) and only that foreign key is skipped, so the page still loads. Any other database error fails the request.
+- **Composite foreign keys.** `tableForeignKeys` marks every entry of a multi-column constraint `Composite` (JSON `composite`, omitted when false). Labels skip them, the picker refuses them, and the cells show raw values with no picker. The schema pane is unchanged. Tracked in `TODO.md`, "composite foreign keys have no label or picker".
+- **Picker endpoint: `GET /api/db/fk-options`** (`HandleDBFKOptions`, registered in `internal/server/server.go` behind `authMiddleware`). Query parameters: `table`, `column`, `q`, `limit`, `offset`. Response: `key_column`, `label_column`, `rows` (each `{key, label}`, with the key as an exact string) and `total`. Search is a substring match over the label and the key, folded for ASCII only as SQLite `LIKE` folds it. LIKE wildcards in the query are escaped and bound as a parameter, never built into the SQL. Results are sorted by label then key and paginated, so pages are stable. Status codes: **400** for a column with no foreign key, a composite foreign key, or a parent with no single key; **404** for a missing parent table.
+- **Client.** `SQLiteFKPicker.tsx` (`ForeignKeyPickerDialog`) searches with a 300 ms debounce, pages Previous/Next 50 rows at a time, and picks the row's exact key on click. `RowEditorDialog` (`SQLiteDialogs.tsx`) adds a **Choose…** button to each foreign-key field and renders the picker inside its own content. Escape closes only the picker, not the row editor (covered by `SQLiteFKPicker.test.tsx`).
+- **Older remote hosts.** A host that sends no `fk_labels` renders raw values, since the grid falls back per column when an entry is missing. The picker is **not** gated on the host: `RowEditorDialog` always receives the loader, so **Choose…** appears on every single-column foreign key, and on a host without `/api/db/fk-options` the request fails. Composite keys also show the button on such a host, because it sends no `composite` flag. **Known gap:** gate the button on the endpoint (or a capability field) before relying on the picker against a remote host that has not been upgraded.
+
+The picker writes the **key**, never the label: a label is display text, and the key is the identity a row edit addresses.
+
 ## Must-not-regress summary
 
 1. Engine stays server-side Go `modernc.org/sqlite`; no WASM/sql.js.
@@ -143,6 +159,7 @@ The grid row carries only the **first 8 KB** of any value — a *prefix*, for di
 7. Snapshot (`<file>.db.bak`) is taken before every mutation; there is no restore UI yet.
 8. 400 for bad caller input, 409 for write conflicts, 404 for missing reads, 204 for NULL blobs.
 9. Null lists never reach the client; normalise once at the fetch boundary.
+10. `fk_labels` stays index-aligned with `result.rows` and uses the same `parentLabelColumn` as the picker; the picker writes the exact key, never the label; composite keys are never labelled or filled from one value.
 
 ## See also
 

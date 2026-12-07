@@ -984,6 +984,8 @@ export interface DBForeignKey {
   from: string;
   table: string;
   to: string;
+  /** The constraint spans several columns, so a single value cannot pick a parent row. */
+  composite?: boolean;
 }
 
 export interface DBTableSchema {
@@ -1200,6 +1202,30 @@ export interface DBTableResponse {
    * server is older than this field.
    */
   row_keys?: (Record<string, string | null> | null)[];
+  /**
+   * Parent label for each foreign-key cell, keyed by the child column name and
+   * index-aligned with `result.rows`. A `null` entry means no label: a NULL cell,
+   * a dangling reference, or a parent with no label column. A column with no
+   * label column is absent. Absent entirely when the server is older than this field.
+   */
+  fk_labels?: Record<string, (string | null)[]>;
+}
+
+/** One parent row offered by the foreign-key picker. */
+export interface DBFKOption {
+  /** Exact key as a string: store it unchanged, never round it through a number. */
+  key: string;
+  /** Null when the parent has no label column or the label is NULL. */
+  label: string | null;
+}
+
+/** One page of the parent rows a foreign-key column can reference. */
+export interface DBFKOptions {
+  key_column: string;
+  /** Empty when the parent has no label column. */
+  label_column: string;
+  rows: DBFKOption[];
+  total: number;
 }
 
 /**
@@ -1237,7 +1263,7 @@ function normalizeDBTableSchema(schema: DBTableSchema): DBTableSchema {
 }
 
 function normalizeDBTable(res: DBTableResponse): DBTableResponse {
-  return { schema: normalizeDBTableSchema(res.schema), result: normalizeDBResult(res.result) };
+  return { ...res, schema: normalizeDBTableSchema(res.schema), result: normalizeDBResult(res.result) };
 }
 
 /** Result of a confirmed write (row op, SQL write, or DDL). */
@@ -4128,6 +4154,21 @@ export const api = {
     return fetchJSON<DBTableResponse>(`/api/db/table?${q.toString()}`, undefined, opts.host).then(
       normalizeDBTable,
     );
+  },
+
+  /** One page of the parent rows a foreign-key column can reference, for the picker. */
+  dbFKOptions: (
+    path: string,
+    table: string,
+    column: string,
+    opts: { projectRoot?: string; query?: string; limit?: number; offset?: number; host?: string } = {},
+  ) => {
+    const q = new URLSearchParams({ path, table, column });
+    if (opts.projectRoot) q.set("project_root", opts.projectRoot);
+    if (opts.query) q.set("q", opts.query);
+    if (opts.limit != null) q.set("limit", String(opts.limit));
+    if (opts.offset != null) q.set("offset", String(opts.offset));
+    return fetchJSON<DBFKOptions>(`/api/db/fk-options?${q.toString()}`, undefined, opts.host);
   },
 
   /**

@@ -535,6 +535,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/db/table", s.authMiddleware(s.handler.HandleDBTable))
 	s.mux.HandleFunc("POST /api/db/query", s.authMiddleware(s.handler.HandleDBQuery))
 	s.mux.HandleFunc("POST /api/db/row", s.authMiddleware(s.handler.HandleDBRow))
+	s.mux.HandleFunc("GET /api/db/fk-options", s.authMiddleware(s.handler.HandleDBFKOptions))
 	s.mux.HandleFunc("POST /api/db/schema", s.authMiddleware(s.handler.HandleDBSchema))
 	s.mux.HandleFunc("POST /api/db/maintenance", s.authMiddleware(s.handler.HandleDBMaintenance))
 	// BLOB cell upload/download. GET streams a value the grid only previews;

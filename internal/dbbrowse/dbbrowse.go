@@ -66,11 +66,17 @@ type Index struct {
 	Origin  string   `json:"origin"` // "c" CREATE INDEX, "u" UNIQUE constraint, "pk" primary key
 }
 
-// ForeignKey describes one foreign-key relationship.
+// ForeignKey describes one foreign-key relationship. A composite key yields one
+// entry per column, each marked Composite.
 type ForeignKey struct {
 	From  string `json:"from"`
 	Table string `json:"table"`
 	To    string `json:"to"`
+	// Composite is set when the constraint spans several columns. One value
+	// cannot address such a parent row, so labels and the picker skip it.
+	Composite bool `json:"composite,omitempty"`
+	// constraint groups the entries of one constraint (PRAGMA foreign_key_list id).
+	constraint int
 }
 
 // TableSchema is the full description of a table or view.
@@ -573,7 +579,7 @@ func indexColumns(ctx context.Context, db *sql.DB, index string) ([]string, erro
 
 // tableForeignKeys reads PRAGMA foreign_key_list.
 func tableForeignKeys(ctx context.Context, db *sql.DB, table string) ([]ForeignKey, error) {
-	rows, err := db.QueryContext(ctx, `SELECT "table", "from", "to" FROM pragma_foreign_key_list(?) ORDER BY id, seq`, table)
+	rows, err := db.QueryContext(ctx, `SELECT id, "table", "from", "to" FROM pragma_foreign_key_list(?) ORDER BY id, seq`, table)
 	if err != nil {
 		return nil, err
 	}
@@ -584,13 +590,23 @@ func tableForeignKeys(ctx context.Context, db *sql.DB, table string) ([]ForeignK
 			fk ForeignKey
 			to sql.NullString
 		)
-		if err := rows.Scan(&fk.Table, &fk.From, &to); err != nil {
+		if err := rows.Scan(&fk.constraint, &fk.Table, &fk.From, &to); err != nil {
 			return nil, err
 		}
 		fk.To = to.String
 		out = append(out, fk)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	perConstraint := map[int]int{}
+	for _, fk := range out {
+		perConstraint[fk.constraint]++
+	}
+	for i := range out {
+		out[i].Composite = perConstraint[out[i].constraint] > 1
+	}
+	return out, nil
 }
 
 // QuoteIdent quotes a SQL identifier (table/column name) so a name containing

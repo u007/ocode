@@ -407,4 +407,37 @@ func TestKeyColumns(t *testing.T) {
 	}
 }
 
+// TestRowInsertIntegerTextStoresExactInteger pins that a JSON string holding
+// an integer above 2^53, bound as TEXT, is stored as an INTEGER by the column's
+// affinity. typeof is checked, so a stored TEXT value fails the test.
+func TestRowInsertIntegerTextStoresExactInteger(t *testing.T) {
+	ctx := context.Background()
+	const big = "9007199254740993"
+	path := makeDB(t, "bigtext.db", `
+CREATE TABLE p(id INTEGER PRIMARY KEY);
+CREATE TABLE c(id INTEGER PRIMARY KEY, p_id INTEGER REFERENCES p(id));
+`)
+	if _, err := RowInsert(ctx, path, "p", RowValues{"id": big}); err != nil {
+		t.Fatalf("insert parent: %v", err)
+	}
+	if _, err := RowInsert(ctx, path, "c", RowValues{"id": int64(1), "p_id": big}); err != nil {
+		t.Fatalf("insert child: %v", err)
+	}
+	for _, q := range []string{"SELECT typeof(id), id FROM p", "SELECT typeof(p_id), p_id FROM c"} {
+		rs, err := Query(ctx, path, q, 10)
+		if err != nil {
+			t.Fatalf("query %q: %v", q, err)
+		}
+		if len(rs.Rows) != 1 {
+			t.Fatalf("query %q rows = %d, want 1", q, len(rs.Rows))
+		}
+		if typ := rs.Rows[0][0]; typ != "integer" {
+			t.Fatalf("query %q typeof = %v, want integer", q, typ)
+		}
+		if got := rs.Rows[0][1]; got != int64(9007199254740993) {
+			t.Fatalf("query %q value = %v (%T), want int64 9007199254740993", q, got, got)
+		}
+	}
+}
+
 func strptr(s string) *string { return &s }

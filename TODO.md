@@ -7568,6 +7568,18 @@ From the peer browser work: `ocode session browser`, the loopback DevTools port,
 - **Quick-action chip ignores `mode` (review nit, other session's web change).** `renderQuickAction` in `web/src/components/Terminal/TerminalKeyboardPad.tsx` never sends Enter for a `send` chip.
 - **Decided: the DevTools port is on by default (2026-12-03).** Any local user can reach `127.0.0.1:<port>`, which skips the eval and cdp human gates. Accepted, so do not re-raise it unless the default changes.
 
+## Open: FK labels and picker are SQLite-only (2026-12-04)
+
+- The Postgres/MySQL DB browser (`internal/dbconnect`, `DBTableBrowser`) has no foreign-key introspection. Its schema sends `foreign_keys: []`, so its cells show raw keys and its row editor has no picker. Upgrade: read constraints (Postgres `pg_constraint`, MySQL `information_schema.KEY_COLUMN_USAGE`) into the same `foreign_keys` shape, then reuse the label and picker code in `internal/dbbrowse/fk.go` and `SQLiteFKPicker.tsx`.
+
+## Open: composite foreign keys have no label or picker (2026-12-04)
+
+- A foreign key over several columns is skipped. Its cells show raw values, its picker is hidden, and the picker endpoint refuses it with 400. Upgrade: match a tuple of values in `ForeignKeyLabels` and accept one value per column in the picker.
+
+## Open: FK picker is not gated on remote host support (2026-12-04)
+
+- `RowEditorDialog` always gets the picker loader. On a remote host that predates `GET /api/db/fk-options`, Choose… still shows on every single-column foreign key, and the request fails. Upgrade: show the button only when the host supports the picker (the page response carries `fk_labels`, or a capability field). Documented in `docs/concepts/sqlite-browser.md` §8.
+
 ## Local model hub — known limits
 
 - **Download jobs are in memory and lost on restart.** Partial files resume when the same file is downloaded again. Code: `internal/server/handler_localhub.go` (`localDownloads`, `startLocalDownloadJob`).

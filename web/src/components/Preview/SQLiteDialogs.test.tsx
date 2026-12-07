@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { RowEditorDialog, cellToInput, columnHasDefault, inputToCell } from "./SQLiteDialogs";
-import type { DBCell, DBTableSchema } from "../../api/client";
+import {
+  RowEditorDialog,
+  cellToInput,
+  columnHasDefault,
+  inputToCell,
+  usableForeignKey,
+} from "./SQLiteDialogs";
+import type { DBCell, DBForeignKey, DBTableSchema } from "../../api/client";
 
 describe("SQLiteDialogs value codec", () => {
   it("renders cells as editable text", () => {
@@ -15,11 +21,34 @@ describe("SQLiteDialogs value codec", () => {
     expect(inputToCell("", "TEXT")).toBeNull();
     expect(inputToCell("42", "INTEGER")).toBe(42);
     expect(inputToCell("42.9", "INTEGER")).toBe(42);
+    expect(inputToCell("1.9", "INTEGER")).toBe(1);
     expect(inputToCell("4.5", "REAL")).toBe(4.5);
     expect(inputToCell("hello", "TEXT")).toBe("hello");
     // A non-numeric value in a numeric column is kept as text rather than
     // silently becoming NaN.
     expect(inputToCell("abc", "INTEGER")).toBe("abc");
+  });
+
+  it("keeps an integer above 2^53 as exact text instead of rounding it", () => {
+    // Number("9007199254740993") is 9007199254740992; the text is kept so SQLite
+    // stores the exact integer.
+    expect(inputToCell("9007199254740993", "INTEGER")).toBe("9007199254740993");
+    expect(inputToCell("-9007199254740993", "BIGINT")).toBe("-9007199254740993");
+  });
+});
+
+describe("usableForeignKey", () => {
+  const single: DBForeignKey = { from: "owner_id", table: "owners", to: "id" };
+  it("returns the one single-column constraint on a column", () => {
+    expect(usableForeignKey([single], "owner_id")).toBe(single);
+    expect(usableForeignKey([single], "OWNER_ID")).toBe(single);
+  });
+  it("refuses a composite constraint and a column with several constraints", () => {
+    expect(usableForeignKey([{ ...single, composite: true }], "owner_id")).toBeUndefined();
+    expect(
+      usableForeignKey([single, { from: "owner_id", table: "shelters", to: "id" }], "owner_id"),
+    ).toBeUndefined();
+    expect(usableForeignKey([single], "other")).toBeUndefined();
   });
 });
 
