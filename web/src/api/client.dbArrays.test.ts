@@ -90,6 +90,18 @@ describe("db client array normalization", () => {
     expect(res.tables).toEqual([]);
   });
 
+  it("keeps fk_labels and total on the table response", async () => {
+    stubFetch({
+      schema: SCHEMA_WITH_NULLS,
+      result: RESULT_WITH_NULLS,
+      total: 7,
+      fk_labels: { org_id: ["Acme"] },
+    });
+    const res = await api.dbTable("/tmp/a.db", "users");
+    expect(res.total).toBe(7);
+    expect(res.fk_labels).toEqual({ org_id: ["Acme"] });
+  });
+
   it("keeps populated arrays and their contents untouched", async () => {
     stubFetch({
       schema: {

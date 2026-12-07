@@ -1263,7 +1263,7 @@ function normalizeDBTableSchema(schema: DBTableSchema): DBTableSchema {
 }
 
 function normalizeDBTable(res: DBTableResponse): DBTableResponse {
-  return { schema: normalizeDBTableSchema(res.schema), result: normalizeDBResult(res.result) };
+  return { ...res, schema: normalizeDBTableSchema(res.schema), result: normalizeDBResult(res.result) };
 }
 
 /** Result of a confirmed write (row op, SQL write, or DDL). */

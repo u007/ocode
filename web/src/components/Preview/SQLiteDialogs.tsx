@@ -15,6 +15,7 @@ import type {
   DBColumn,
   DBColumnDef,
   DBFKOptions,
+  DBForeignKey,
   DBTableSchema,
 } from "../../api/client";
 import { canGenerateUUID, uuidv4 } from "../../lib/dbIds";
@@ -106,6 +107,11 @@ export function inputToCell(text: string, declType: string): DBCell {
   if (t === "") return null;
   const up = (declType || "").toUpperCase();
   if (up.includes("INT")) {
+    // Number() rounds an integer past Number.MAX_SAFE_INTEGER, so such a value
+    // is returned as its text. The server binds a string as TEXT, and SQLite's
+    // INTEGER affinity stores integer-looking text as an exact integer. That
+    // holds only within the 64-bit range: beyond it SQLite stores REAL.
+    if (/^[+-]?\d+$/.test(t) && !Number.isSafeInteger(Number(t))) return t;
     const n = Number(t);
     return Number.isFinite(n) ? Math.trunc(n) : text;
   }
@@ -120,6 +126,22 @@ export function inputToCell(text: string, declType: string): DBCell {
     return Number.isFinite(n) ? n : text;
   }
   return text;
+}
+
+/**
+ * The one rule for whether a column can label or pick parent rows. It mirrors
+ * dbbrowse.findForeignKey on the server: the column must carry exactly one
+ * foreign-key constraint, and that constraint must be single-column. A picked
+ * key has to satisfy every parent it references, so a column with several
+ * constraints, or one inside a composite key, gets no picker.
+ */
+export function usableForeignKey(
+  foreignKeys: DBForeignKey[],
+  column: string,
+): DBForeignKey | undefined {
+  const target = column.toLowerCase();
+  const on = foreignKeys.filter((fk) => fk.from.toLowerCase() === target);
+  return on.length === 1 && !on[0].composite ? on[0] : undefined;
 }
 
 export function ConfirmDialog({
@@ -296,10 +318,11 @@ export function RowEditorDialog({
     onSubmit(values);
   };
 
-  // A foreign key with a single child column gets a picker. A composite key
-  // cannot be filled from one value, so it gets none.
+  // A column gets a picker only under the usable-foreign-key rule (see
+  // usableForeignKey): one single-column constraint, so a picked key satisfies
+  // the one parent it references.
   const fkOf = (c: DBColumn) =>
-    loadForeignKeyOptions ? schema.foreign_keys.find((fk) => fk.from === c.name && !fk.composite) : undefined;
+    loadForeignKeyOptions ? usableForeignKey(schema.foreign_keys, c.name) : undefined;
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onCancel()}>

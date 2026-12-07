@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import {
   Dialog,
@@ -43,11 +43,19 @@ export function ForeignKeyPickerDialog({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // A new search restarts at the first page. The timer resets on every
-  // keystroke, so only a pause in typing reaches the server.
+  // The query the last debounce applied. Starts empty so mounting does not
+  // count as a search and does not reset the page.
+  const appliedQuery = useRef("");
+
+  // A changed search restarts at the first page. The timer resets on every
+  // keystroke, so only a pause in typing reaches the server. A debounce that
+  // lands on the query already applied leaves the page where it is.
   useEffect(() => {
     const t = setTimeout(() => {
-      setQuery(draft.trim());
+      const next = draft.trim();
+      if (next === appliedQuery.current) return;
+      appliedQuery.current = next;
+      setQuery(next);
       setOffset(0);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(t);

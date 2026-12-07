@@ -179,6 +179,38 @@ describe("SQLiteViewer writes (P2–P4)", () => {
     );
   });
 
+  it("offers Choose... only when the table response carries fk_labels", async () => {
+    const withFK = {
+      ...TABLE_RESPONSE,
+      schema: {
+        ...TABLE_RESPONSE.schema,
+        columns: [
+          ...TABLE_RESPONSE.schema.columns,
+          { name: "owner_id", decl_type: "INTEGER", not_null: false, pk: 0, generated: false },
+        ],
+        foreign_keys: [{ from: "owner_id", table: "owners", to: "id" }],
+      },
+    };
+
+    // An older host omits fk_labels, so the picker endpoint must not be offered.
+    dbTable.mockResolvedValue(withFK);
+    const older = render(<SQLiteViewer path="app.db" />);
+    fireEvent.click(await screen.findByText("users"));
+    await screen.findByText("alice");
+    fireEvent.click(screen.getByTestId("sqlite-add-row"));
+    await screen.findByTestId("db-field-name");
+    expect(screen.queryByTestId("db-fk-choose-owner_id")).toBeNull();
+    older.unmount();
+
+    dbTable.mockResolvedValue({ ...withFK, fk_labels: {} });
+    render(<SQLiteViewer path="app.db" />);
+    fireEvent.click(await screen.findByText("users"));
+    await screen.findByText("alice");
+    fireEvent.click(screen.getByTestId("sqlite-add-row"));
+    await screen.findByTestId("db-field-name");
+    expect(screen.getByTestId("db-fk-choose-owner_id")).not.toBeNull();
+  });
+
   it("pre-fills a UUID for a TEXT primary key whose sampled rows are UUIDs", async () => {
     const uuidTable = {
       ...TABLE_RESPONSE,

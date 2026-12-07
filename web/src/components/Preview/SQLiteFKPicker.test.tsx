@@ -104,6 +104,36 @@ describe("ForeignKeyPickerDialog", () => {
     expect(load).toHaveBeenLastCalledWith("owner_id", "", 0, 50);
   });
 
+  it("does not reset the page when the debounce fires with the query already applied", async () => {
+    const load = vi.fn((_c: string, _q: string, offset: number): Promise<DBFKOptions> =>
+      Promise.resolve({ ...OWNERS, rows: [{ key: String(offset), label: null }], total: 120 }),
+    );
+    render(
+      <ForeignKeyPickerDialog column="owner_id" load={load} onCancel={() => {}} onPick={() => {}} />,
+    );
+    await act(async () => {});
+    // Next is clicked while the mount-time debounce is still pending.
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await act(async () => {});
+    expect(load).toHaveBeenLastCalledWith("owner_id", "", 50, 50);
+
+    // The debounce fires with the empty query it already applied: no reset.
+    act(() => {
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+    });
+    await act(async () => {});
+    expect(load).toHaveBeenLastCalledWith("owner_id", "", 50, 50);
+    expect(screen.getByTestId("fk-picker-range").textContent).toBe("51–51 of 120");
+
+    // A genuinely new query still restarts at the first page.
+    fireEvent.change(screen.getByTestId("fk-picker-search"), { target: { value: "ann" } });
+    act(() => {
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+    });
+    await act(async () => {});
+    expect(load).toHaveBeenLastCalledWith("owner_id", "ann", 0, 50);
+  });
+
   it("returns the exact key string of the chosen row", async () => {
     const onPick = vi.fn();
     render(
@@ -230,5 +260,30 @@ describe("RowEditorDialog foreign-key picker", () => {
       />,
     );
     expect(screen.queryByTestId("db-fk-choose-owner_id")).toBeNull();
+  });
+
+  it("offers no picker for a column with two foreign keys", () => {
+    const twoParents: DBTableSchema = {
+      ...PETS,
+      foreign_keys: [
+        { from: "owner_id", table: "owners", to: "id" },
+        { from: "owner_id", table: "shelters", to: "id" },
+      ],
+    };
+    render(
+      <RowEditorDialog
+        open
+        schema={twoParents}
+        initial={null}
+        busy={false}
+        error={null}
+        parseInput={inputToCell}
+        loadForeignKeyOptions={() => Promise.resolve(OWNERS)}
+        onCancel={() => {}}
+        onSubmit={() => {}}
+      />,
+    );
+    expect(screen.queryByTestId("db-fk-choose-owner_id")).toBeNull();
+    expect(screen.queryByText(/→ owners/)).toBeNull();
   });
 });

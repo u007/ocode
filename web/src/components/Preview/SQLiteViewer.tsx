@@ -1205,7 +1205,9 @@ export default function SQLiteViewer({ path, projectRoot, projectHost, revision 
           busy={rowBusy}
           error={rowError}
           parseInput={inputToCell}
-          loadForeignKeyOptions={loadFKOptions}
+          /* fk_labels is always present on a host new enough to serve the
+             picker endpoint; an older host omits it, so no Choose... button. */
+          loadForeignKeyOptions={table.fk_labels !== undefined ? loadFKOptions : undefined}
           onCancel={() => setRowEdit(null)}
           onSubmit={saveRow}
         />

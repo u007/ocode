@@ -272,3 +272,78 @@ func TestFKOptionsKeyAboveTwoToThe53IsExact(t *testing.T) {
 		t.Fatalf("rows = %+v, want the exact key 9007199254740993", opts.Rows)
 	}
 }
+
+// multiFKDB is a child whose p_id references two different parents. A key
+// picked for one parent can violate the other, so the column gets no labels
+// and no picker.
+const multiFKDB = `
+CREATE TABLE p1(id INTEGER PRIMARY KEY, name TEXT);
+INSERT INTO p1 VALUES (1, 'one');
+CREATE TABLE p2(id INTEGER PRIMARY KEY, name TEXT);
+INSERT INTO p2 VALUES (1, 'uno');
+CREATE TABLE multi_child(id INTEGER PRIMARY KEY, p_id INTEGER, FOREIGN KEY(p_id) REFERENCES p1(id), FOREIGN KEY(p_id) REFERENCES p2(id));
+INSERT INTO multi_child VALUES (1, 1);
+`
+
+func TestMultiForeignKeyColumnGetsNoLabelsOrPicker(t *testing.T) {
+	ctx := context.Background()
+	path := makeDB(t, "multifk.db", multiFKDB)
+	schema, err := DescribeTable(ctx, path, "multi_child")
+	if err != nil {
+		t.Fatalf("DescribeTable: %v", err)
+	}
+	page, err := TablePage(ctx, path, "multi_child", 100, 0)
+	if err != nil {
+		t.Fatalf("TablePage: %v", err)
+	}
+	labels, err := ForeignKeyLabels(ctx, path, schema, page)
+	if err != nil {
+		t.Fatalf("ForeignKeyLabels: %v", err)
+	}
+	if _, present := labels["p_id"]; present {
+		t.Fatalf("labels[p_id] present, want none for a column with two foreign keys")
+	}
+	_, err = FKOptionsPage(ctx, path, schema, "p_id", "", 10, 0)
+	if !errors.Is(err, ErrUnusableForeignKey) {
+		t.Fatalf("FKOptionsPage err = %v, want ErrUnusableForeignKey", err)
+	}
+}
+
+// TestSkippedForeignKeysRunNoParentQuery pins that a composite or multi-key
+// column is skipped before its parent is described. A cancelled context makes
+// any DescribeTable fail, so a nil error with no label proves no query ran.
+func TestSkippedForeignKeysRunNoParentQuery(t *testing.T) {
+	ctx := context.Background()
+	path := makeDB(t, "noquery.db", `
+CREATE TABLE nq_pc(a INTEGER, b INTEGER, name TEXT, PRIMARY KEY(a, b));
+INSERT INTO nq_pc VALUES (1, 1, 'x');
+CREATE TABLE nq_comp(x INTEGER, y INTEGER, FOREIGN KEY(x, y) REFERENCES nq_pc(a, b));
+INSERT INTO nq_comp VALUES (1, 1);
+CREATE TABLE nq_p1(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE nq_p2(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE nq_multi(id INTEGER PRIMARY KEY, p_id INTEGER, FOREIGN KEY(p_id) REFERENCES nq_p1(id), FOREIGN KEY(p_id) REFERENCES nq_p2(id));
+INSERT INTO nq_multi VALUES (1, 1);
+`)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	cases := []struct{ table, column string }{{"nq_comp", "x"}, {"nq_multi", "p_id"}}
+	for _, tc := range cases {
+		t.Run(tc.table, func(t *testing.T) {
+			schema, err := DescribeTable(ctx, path, tc.table)
+			if err != nil {
+				t.Fatalf("DescribeTable: %v", err)
+			}
+			page, err := TablePage(ctx, path, tc.table, 100, 0)
+			if err != nil {
+				t.Fatalf("TablePage: %v", err)
+			}
+			labels, err := ForeignKeyLabels(cancelled, path, schema, page)
+			if err != nil {
+				t.Fatalf("ForeignKeyLabels with a cancelled context returned %v; a skipped key ran a parent query", err)
+			}
+			if _, present := labels[tc.column]; present {
+				t.Fatalf("labels[%s] present, want skipped", tc.column)
+			}
+		})
+	}
+}

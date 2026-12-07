@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 )
 
 // Foreign-key labels and the parent-row picker.
@@ -38,10 +39,10 @@ type fkTarget struct {
 
 // resolveFKTarget describes the parent of fk. It returns ErrNoSuchTable when
 // the parent is missing and ErrUnusableForeignKey when no single key exists.
+//
+// Callers must pass a foreign key that findForeignKey accepted, so a composite
+// or multi-constraint column never reaches DescribeTable.
 func resolveFKTarget(ctx context.Context, path string, fk ForeignKey) (fkTarget, error) {
-	if fk.Composite {
-		return fkTarget{}, fmt.Errorf("%w: %s.%s spans several columns", ErrUnusableForeignKey, fk.Table, fk.From)
-	}
 	parent, err := DescribeTable(ctx, path, fk.Table)
 	if err != nil {
 		return fkTarget{}, err
@@ -113,14 +114,41 @@ func hasTextAffinity(declType string) bool {
 	return strings.Contains(t, "CHAR") || strings.Contains(t, "CLOB") || strings.Contains(t, "TEXT")
 }
 
-// findForeignKey returns the first foreign key whose child column is column.
-func findForeignKey(schema TableSchema, column string) (ForeignKey, bool) {
+// findForeignKey is the one rule for whether a column can label or pick parent
+// rows. It returns the column's foreign key only when the column carries
+// exactly one foreign-key constraint and that constraint is single-column. A
+// picked key must satisfy every parent it references, so a column with several
+// constraints, or one inside a composite key, gets ErrUnusableForeignKey and no
+// labels or picker. A column with no constraint is ErrNoForeignKey.
+func findForeignKey(schema TableSchema, column string) (ForeignKey, error) {
+	var on []ForeignKey
 	for _, fk := range schema.ForeignKeys {
 		if strings.EqualFold(fk.From, column) {
-			return fk, true
+			on = append(on, fk)
 		}
 	}
-	return ForeignKey{}, false
+	switch {
+	case len(on) == 0:
+		return ForeignKey{}, fmt.Errorf("%w: %s.%s", ErrNoForeignKey, schema.Name, column)
+	case len(on) > 1:
+		return ForeignKey{}, fmt.Errorf("%w: %s.%s has %d foreign keys", ErrUnusableForeignKey, schema.Name, column, len(on))
+	case on[0].Composite:
+		return ForeignKey{}, fmt.Errorf("%w: %s.%s spans several columns", ErrUnusableForeignKey, schema.Name, column)
+	}
+	return on[0], nil
+}
+
+// skippedFKs records the foreign keys already logged as skipped, keyed by table,
+// child column and parent, so a page load does not repeat the same line.
+var skippedFKs sync.Map
+
+// logSkippedFK logs why a foreign key gives no labels, once per process.
+func logSkippedFK(table string, fk ForeignKey, err error) {
+	key := table + "\x00" + fk.From + "\x00" + fk.Table
+	if _, seen := skippedFKs.LoadOrStore(key, true); seen {
+		return
+	}
+	log.Printf("dbbrowse: labels for %s.%s skipped: %v", table, fk.From, err)
 }
 
 // ForeignKeyLabels returns the parent label of each foreign-key cell in page,
@@ -137,10 +165,16 @@ func ForeignKeyLabels(ctx context.Context, path string, schema TableSchema, page
 		if idx < 0 {
 			continue
 		}
+		// The usability rule runs before any parent is described, so a skipped
+		// composite or multi-constraint key costs no query.
+		if _, err := findForeignKey(schema, fk.From); err != nil {
+			logSkippedFK(schema.Name, fk, err)
+			continue
+		}
 		target, err := resolveFKTarget(ctx, path, fk)
 		if err != nil {
 			if errors.Is(err, ErrNoSuchTable) || errors.Is(err, ErrUnusableForeignKey) {
-				log.Printf("dbbrowse: labels for %s.%s skipped: %v", schema.Name, fk.From, err)
+				logSkippedFK(schema.Name, fk, err)
 				continue
 			}
 			return nil, err
@@ -222,9 +256,9 @@ type FKOptions struct {
 // substring match against the label or the key; LIKE wildcards in it are
 // literal.
 func FKOptionsPage(ctx context.Context, path string, schema TableSchema, column, query string, limit, offset int) (FKOptions, error) {
-	fk, ok := findForeignKey(schema, column)
-	if !ok {
-		return FKOptions{}, fmt.Errorf("%w: %s.%s", ErrNoForeignKey, schema.Name, column)
+	fk, err := findForeignKey(schema, column)
+	if err != nil {
+		return FKOptions{}, err
 	}
 	target, err := resolveFKTarget(ctx, path, fk)
 	if err != nil {
