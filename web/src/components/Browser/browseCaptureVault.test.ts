@@ -49,19 +49,43 @@ function posted(type: string): Posted[] {
 
 function sendToCapture(
   data: Record<string, unknown>,
-  opts: { origin?: string; source?: Window | null } = {},
+  opts: { origin?: string; source?: Window | null; ports?: MessagePort[] } = {},
 ): void {
   window.dispatchEvent(
     new MessageEvent("message", {
       data,
       origin: opts.origin ?? SPA,
       source: opts.source === undefined ? SPA_WINDOW : opts.source,
+      ports: opts.ports ?? [],
     }),
   );
 }
 
-function fillMessage(username: string, password: string, stateKey = STATE): Record<string, unknown> {
-  return { type: "ocode:browse:fill-credentials", stateKey, username, password };
+// The page is served under the prefix-mode route for this site, so the bundle
+// derives the site the page is on from the pathname (originalURL()).
+const BANK_PAGE = "/b/side:chat:abc/https/bank.example/login";
+const BANK_ORIGIN = "https://bank.example";
+
+function fillMessage(username: string, password: string, stateKey = STATE, origin: string | undefined = BANK_ORIGIN): Record<string, unknown> {
+  return { type: "ocode:browse:fill-credentials", stateKey, username, password, origin };
+}
+
+// The login port the SPA hands this frame on each load. Captures arrive on
+// port1; MessagePort delivery is a task, so reads go through capturedLogins().
+let loginPort1: MessagePort | null = null;
+let loginRecv: Posted[] = [];
+function handOverLoginPort(): void {
+  loginPort1?.close();
+  const channel = new MessageChannel();
+  channel.port1.onmessage = (e: MessageEvent) => {
+    loginRecv.push(e.data as Posted);
+  };
+  loginPort1 = channel.port1;
+  sendToCapture({ type: "ocode:browse:vault-port", stateKey: STATE }, { ports: [channel.port2] });
+}
+async function capturedLogins(): Promise<Posted[]> {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return loginRecv;
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -115,6 +139,8 @@ beforeAll(() => {
   // so the redaction case can drive the postData path synchronously.
   Object.defineProperty(navigator, "sendBeacon", { configurable: true, writable: true, value: () => true });
   window.fetch = fetchStub as unknown as typeof window.fetch;
+  // The bundle reads the served route once, at evaluation: boot on the bank page.
+  window.history.replaceState(null, "", BANK_PAGE);
   (window as unknown as { __OCODE_BROWSE__: { stateKey: string; spaOrigin: string } }).__OCODE_BROWSE__ = {
     stateKey: STATE,
     spaOrigin: SPA,
@@ -128,39 +154,45 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  window.history.replaceState(null, "", BANK_PAGE);
   posts = [];
+  loginRecv = [];
   // The default is the embedded case: this page document is a direct child of
   // the SPA. The not-framed and nested cases override it explicitly.
   embedIn(SPA_WINDOW, SPA_WINDOW);
+  handOverLoginPort();
   const active = document.activeElement as HTMLElement | null;
   if (active && active !== document.body) active.blur();
   document.body.innerHTML = "";
 });
 
 afterEach(() => {
+  loginPort1?.close();
+  loginPort1 = null;
   vi.restoreAllMocks();
   if (PARENT_DESC) Object.defineProperty(window, "parent", PARENT_DESC);
   if (TOP_DESC) Object.defineProperty(window, "top", TOP_DESC);
 });
 
 describe("login detection", () => {
-  it("picks the username field inside the password's form, not the nearest preceding input", () => {
+  it("picks the username field inside the password's form, not the nearest preceding input", async () => {
     mountFormLogin();
     byId<HTMLInputElement>("user").value = "alice";
     byId<HTMLInputElement>("before").value = "not-this-one";
     byId<HTMLInputElement>("pw").value = "correct-horse";
     byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(1);
-    expect(posted("ocode:browse:credentials-captured")[0].username).toBe("alice");
+    const captured = await capturedLogins();
+    expect(captured).toHaveLength(1);
+    expect(captured[0].username).toBe("alice");
   });
 
-  it("falls back to the nearest preceding text input in document order for a formless login", () => {
+  it("falls back to the nearest preceding text input in document order for a formless login", async () => {
     document.body.innerHTML = `
       <input type="email" id="mail" value="bob@example.com">
       <input type="password" id="pw" value="formless-pass">
       <button id="go">Sign in</button>`;
     byId<HTMLButtonElement>("go").dispatchEvent(trusted(new MouseEvent("click", { bubbles: true, cancelable: true })));
-    const captured = posted("ocode:browse:credentials-captured");
+    const captured = await capturedLogins();
     expect(captured).toHaveLength(1);
     expect(captured[0].username).toBe("bob@example.com");
     expect(captured[0].password).toBe("formless-pass");
@@ -240,6 +272,28 @@ describe("fill receiver", () => {
     expect(byId<HTMLInputElement>("user").value).toBe("");
   });
 
+  it("refuses a fill with no origin", () => {
+    mountFormLogin();
+    sendToCapture({ type: "ocode:browse:fill-credentials", stateKey: STATE, username: "alice", password: "correct-horse" });
+    expect(byId<HTMLInputElement>("pw").value).toBe("");
+    expect(byId<HTMLInputElement>("user").value).toBe("");
+  });
+
+  it("refuses a fill for another site's origin, though the browse origin matches (prefix mode)", () => {
+    // The real attack: every site is served from the same browse origin, and the
+    // served route names the site the frame is on. A picker for another site must not fill here.
+    mountFormLogin();
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://evil.example"));
+    expect(byId<HTMLInputElement>("pw").value).toBe("");
+    expect(byId<HTMLInputElement>("user").value).toBe("");
+  });
+
+  it("normalizes the claimed origin's host case and default port", () => {
+    mountFormLogin();
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://BANK.example:443"));
+    expect(byId<HTMLInputElement>("pw").value).toBe("correct-horse");
+  });
+
   it("sets both fields and fires bubbling input and change events", () => {
     mountFormLogin();
     const user = byId<HTMLInputElement>("user");
@@ -256,20 +310,75 @@ describe("fill receiver", () => {
   });
 });
 
+describe("site pinned at bootstrap (prefix mode)", () => {
+  // The page pushState's its own URL to another site's /b/ route. The bootstrap
+  // site (the route the server served, BANK_ORIGIN here) must not follow it.
+  function pushToOtherSite(): void {
+    window.history.pushState(null, "", "/b/side:chat:abc/https/evil.example/login");
+  }
+
+  it("refuses a fill for the other site after the page pushState'd to that site's route", () => {
+    pushToOtherSite();
+    mountFormLogin();
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://evil.example"));
+    expect(byId<HTMLInputElement>("pw").value).toBe("");
+    expect(byId<HTMLInputElement>("user").value).toBe("");
+  });
+
+  it("still fills the original site after the page pushState'd away from it", () => {
+    pushToOtherSite();
+    mountFormLogin();
+    sendToCapture(fillMessage("alice", "correct-horse", STATE, BANK_ORIGIN));
+    expect(byId<HTMLInputElement>("pw").value).toBe("correct-horse");
+    expect(byId<HTMLInputElement>("user").value).toBe("alice");
+  });
+
+  it("refuses a foreign claim after the page replaces window.URL with one that parses everything to the boot site", () => {
+    // The bundle parses claims with the URL constructor it saved at bootstrap, so a
+    // replacement the page installs afterwards cannot make a foreign origin match.
+    const realURL = window.URL;
+    class FakeURL {
+      origin = BANK_ORIGIN;
+    }
+    window.URL = FakeURL as unknown as typeof URL;
+    try {
+      mountFormLogin();
+      sendToCapture(fillMessage("alice", "correct-horse", STATE, "https://evil.example"));
+      expect(byId<HTMLInputElement>("pw").value).toBe("");
+      expect(byId<HTMLInputElement>("user").value).toBe("");
+    } finally {
+      window.URL = realURL;
+    }
+  });
+
+  it("names the bootstrap site, not the live route, in a capture made after pushState", async () => {
+    pushToOtherSite();
+    mountFormLogin();
+    // Its own pair: the capture dedupe window is shared across this file.
+    byId<HTMLInputElement>("user").value = "erin";
+    byId<HTMLInputElement>("pw").value = "erin-horse";
+    byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(await capturedLogins()).toEqual([
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: BANK_ORIGIN, username: "erin", password: "erin-horse" },
+    ]);
+  });
+});
+
 describe("capture on submit", () => {
-  it("posts credentials-captured with only username and password (plus stateKey)", () => {
+  it("sends credentials-captured with the bootstrap site, username and password (plus stateKey) on the login port", async () => {
     mountFormLogin();
     // Credentials unlike the earlier cases: the capture dedupe window is shared
     // across this file, so a repeated pair inside 5 s would be suppressed.
     byId<HTMLInputElement>("user").value = "dana";
     byId<HTMLInputElement>("pw").value = "dana-horse";
     byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(posts.filter((m) => m.type === "ocode:browse:credentials-captured")).toEqual([
-      { type: "ocode:browse:credentials-captured", stateKey: STATE, username: "dana", password: "dana-horse" },
+    expect(await capturedLogins()).toEqual([
+      { type: "ocode:browse:credentials-captured", stateKey: STATE, site: BANK_ORIGIN, username: "dana", password: "dana-horse" },
     ]);
+    expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
   });
 
-  it("does not post on a bare input or change event", () => {
+  it("does not post on a bare input or change event", async () => {
     mountFormLogin();
     const pw = byId<HTMLInputElement>("pw");
     const user = byId<HTMLInputElement>("user");
@@ -278,20 +387,20 @@ describe("capture on submit", () => {
     pw.dispatchEvent(new Event("input", { bubbles: true }));
     pw.dispatchEvent(new Event("change", { bubbles: true }));
     user.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
+    expect(await capturedLogins()).toHaveLength(0);
   });
 
-  it("does not capture a submit inside a sub-frame nested in the page", () => {
+  it("does not capture a submit inside a sub-frame nested in the page", async () => {
     mountFormLogin();
     const pageDocument = fakeWindow();
     embedIn(pageDocument, SPA_WINDOW);
     byId<HTMLInputElement>("user").value = "nested-user";
     byId<HTMLInputElement>("pw").value = "nested-pass";
     byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
+    expect(await capturedLogins()).toHaveLength(0);
   });
 
-  it("posts an identical pair only once within 5 seconds", () => {
+  it("posts an identical pair only once within 5 seconds", async () => {
     mountFormLogin();
     byId<HTMLInputElement>("user").value = "dedupe-user";
     byId<HTMLInputElement>("pw").value = "dedupe-pass";
@@ -301,10 +410,10 @@ describe("capture on submit", () => {
     form.dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
     now.mockReturnValue(1_002_000);
     form.dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(1);
+    expect(await capturedLogins()).toHaveLength(1);
     now.mockReturnValue(1_006_000);
     form.dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(2);
+    expect(await capturedLogins()).toHaveLength(2);
   });
 });
 
@@ -357,7 +466,7 @@ describe("postData redaction", () => {
 });
 
 describe("submit-like clicks", () => {
-  it("posts a type=button login click (SPA logins with no submit event)", () => {
+  it("posts a type=button login click (SPA logins with no submit event)", async () => {
     document.body.innerHTML = `
       <form id="login">
         <input type="text" id="user">
@@ -367,13 +476,13 @@ describe("submit-like clicks", () => {
     byId<HTMLInputElement>("user").value = "spa-user";
     byId<HTMLInputElement>("pw").value = "spa-pass-9";
     byId<HTMLButtonElement>("signin").dispatchEvent(trusted(new MouseEvent("click", { bubbles: true, cancelable: true })));
-    const captured = posted("ocode:browse:credentials-captured");
+    const captured = await capturedLogins();
     expect(captured).toHaveLength(1);
     expect(captured[0].username).toBe("spa-user");
     expect(captured[0].password).toBe("spa-pass-9");
   });
 
-  it("ignores a click or submit that page script dispatches (not the user's)", () => {
+  it("ignores a click or submit that page script dispatches (not the user's)", async () => {
     document.body.innerHTML = `
       <form id="login">
         <input type="text" id="user">
@@ -386,10 +495,10 @@ describe("submit-like clicks", () => {
     byId<HTMLButtonElement>("signin").click();
     byId<HTMLButtonElement>("signin").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     byId<HTMLFormElement>("login").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
+    expect(await capturedLogins()).toHaveLength(0);
   });
 
-  it("does not post while the inspector picker is on", () => {
+  it("does not post while the inspector picker is on", async () => {
     mountFormLogin();
     byId<HTMLInputElement>("user").value = "picked-user";
     byId<HTMLInputElement>("pw").value = "picker-pass";
@@ -398,13 +507,13 @@ describe("submit-like clicks", () => {
     byId<HTMLFormElement>("login").appendChild(button);
     sendToCapture({ type: "ocode:browse:inspector-pick-set", stateKey: STATE, on: true });
     button.click();
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
+    expect(await capturedLogins()).toHaveLength(0);
     sendToCapture({ type: "ocode:browse:inspector-pick-set", stateKey: STATE, on: false });
   });
 });
 
 describe("page frame gate", () => {
-  it("does not fill or capture in a document that is not framed at all (window.parent === window)", () => {
+  it("does not fill or capture in a document that is not framed at all (window.parent === window)", async () => {
     embedIn(window, window);
     // Route any post into `posts`, so the capture assertion below can fail if the gate is broken.
     vi.spyOn(window, "postMessage").mockImplementation((msg: unknown) => {
@@ -417,6 +526,6 @@ describe("page frame gate", () => {
     byId<HTMLInputElement>("user").value = "unframed-user";
     byId<HTMLInputElement>("pw").value = "unframed-pass";
     byId<HTMLFormElement>("login").dispatchEvent(trusted(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(posted("ocode:browse:credentials-captured")).toHaveLength(0);
+    expect(await capturedLogins()).toHaveLength(0);
   });
 });

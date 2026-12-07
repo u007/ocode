@@ -204,15 +204,18 @@ local-mode document):
   focused password field. Clicking posts
   `{type:"ocode:browse:request-fill", stateKey}` to the SPA — the icon itself
   never receives secrets.
-- **Fill:** on `{type:"ocode:browse:fill-credentials", username, password}`
+- **Fill:** on `{type:"ocode:browse:fill-credentials", origin, username, password}`
   from the SPA origin, set both fields via the native value setter and dispatch
   bubbling `input` + `change` events (so React/Vue register the change). The
-  SPA posts with `targetOrigin = browseOrigin`, and capture.js fills **only in
-  the page frame** (`isPageFrame()`, see the as-built note below). The in-field icon is a *hint*
+  SPA posts with `targetOrigin = browseOrigin` and `origin` = the site of the page
+  the picker was opened for. capture.js fills **only in the page frame**
+  (`isPageFrame()`, see the as-built note below) **and only when `origin` is the
+  site the frame is actually showing** (§13.5). The in-field icon is a *hint*
   only: the authoritative fill is always initiated from SPA chrome (toolbar
   button / picker), so a page cannot silently trigger a fill.
-- **Capture:** on `submit` of a detected login form (capture phase), post
-  `{type:"ocode:browse:credentials-captured", username, password}` to the SPA.
+- **Capture:** on `submit` of a detected login form (capture phase), send
+  `{type:"ocode:browse:credentials-captured", stateKey, username, password}` on the
+  private login port the SPA hands each load (§13.5), never a window `postMessage`.
   Capture is **only** on submit (and on the `pagehide`/`beforeunload` that
   follows a successful submit) — never on a bare field `change`, which would
   prompt to save half-typed passwords. The payload intentionally omits any
@@ -229,11 +232,11 @@ local-mode document):
 > in a real top-level page, so `window.top === window` is correct there.
 > Gotcha: `docs/gotchas/capture-js-runs-framed-never-top.md`.
 
-`useBrowserMessages.ts` gains handlers for `request-fill` and
-`credentials-captured`, gated by the existing origin + `stateKey` checks.
-`BrowserPanel.tsx` then:
+`useBrowserMessages.ts` gains a handler for `request-fill`, gated by the existing
+origin + `stateKey` checks. It has no `credentials-captured` case: captures come
+only over the private port (§13.5). `BrowserPanel.tsx` takes them from that port, then:
 
-- `credentials-captured` → shows a **Save login?** banner (proxy host,
+- a captured login → shows a **Save login?** banner (proxy host,
   username, masked password) → `api.vaultCreate`.
 - `request-fill` → opens `CredentialPicker` filtered by `api.vaultMatch(url)`
   → on pick, `postMessage(fill-credentials)` to the iframe. If the vault is
@@ -315,11 +318,14 @@ New settings group `vault` labelled **"Passwords"** in `SettingsPanel.tsx`
   credentials only after an explicit user click (no auto-fill on load).
 - **No local-mode origin isolation:** every proxied site shares one browse
   origin, so page JS in that surface can read filled inputs and can forge
-  `request-fill` / `credentials-captured` messages (including a fake URL). The
-  design therefore (a) matches/saves against the proxy-known host, never the
-  page-reported URL, (b) fills only the page frame (`isPageFrame()`, §6), (c) posts with
-  `targetOrigin = browseOrigin`, and (d) treats the in-field icon as a hint
-  whose fill still requires an SPA-chrome click.
+  `request-fill` window messages (harmless: they only open the picker). It can
+  no longer forge `credentials-captured`, because captures travel on a private
+  port (§13.5). The design therefore (a) matches/saves against the proxy-known
+  host, never the page-reported URL, (b) fills only the page frame
+  (`isPageFrame()`, §6), (c) posts with `targetOrigin = browseOrigin`, (d) treats
+  the in-field icon as a hint whose fill still requires an SPA-chrome click,
+  (e) fills only into the site the frame is showing (§13.5), and (f) accepts
+  captured logins only over the private port (§13.5).
 - **Cross-origin:** all `postMessage` traffic keeps the existing hard origin +
   `stateKey` gates.
 - **Wrong password:** GCM tag failure ⇒ generic 401; no oracle beyond
@@ -459,8 +465,9 @@ state; the sections they touch are marked "As built".
 
 ### 13.5 Review hardenings
 
-Verified by unit tests and a real-Chrome run. Each item is a shipped behaviour,
-not a plan.
+Verified by unit tests and a real-Chrome run; the last two items (fill site check,
+private login port) are verified by unit tests only, not yet in a real Chrome run.
+Each item is a shipped behaviour, not a plan.
 
 - **Origin-pinned Chrome fill.** The Chrome fill carries the picker page's
   origin. The observer (`internal/browse/cdp/vault_observer.go`) fills only when
@@ -489,3 +496,47 @@ not a plan.
   redaction (`redactPasswordValues`, `internal/browse/capture.js`) skips a
   password under 4 characters entirely, with no whole-string match. So a short
   password can still appear in a captured local request body. Open gap.
+- **Fill verifies the site it lands in.** Local mode has one browse origin for
+  every proxied site, so the origin check alone cannot tell `bank.example` from
+  `evil.example`. The picker sends `origin`, the site of the page it was opened
+  for (`vaultPageOf(target.url).origin`), and `capture.js` fills only when that
+  equals `new URL(originalURL()).origin`, the site the frame shows. A missing or
+  non-string `origin`, a route `originalURL()` cannot read, or an unparseable URL
+  refuses. Both sides normalise through `URL().origin`, so host case and default
+  ports agree. The SPA refuses (`console.warn`, nothing filled) when the picked
+  page has no site. Tests: `browseCaptureVault.test.ts` (prefix mode, explicit
+  port, default port and host case, a different site on the same route, a missing
+  origin), `browseCaptureVaultRoot.test.ts` (root mode), `BrowserPanel.test.tsx`
+  (`origin` in the fill message).
+- **Captured logins arrive on a private port.** The SPA no longer accepts
+  `credentials-captured` from a window `message`, so a page cannot forge a save
+  prompt by posting one. On every iframe `load`, `BrowserPanel.tsx` opens a fresh
+  `MessageChannel`, keeps `port1` (closing the previous one), and posts
+  `{type:"ocode:browse:vault-port", stateKey}` to the page origin (never `"*"`)
+  with `port2` transferred. The SPA never accepts a port from the frame. At
+  bootstrap, before any page script runs, `capture.js` saves its intrinsics
+  (`Reflect.apply`, `MessagePort.prototype.postMessage`, the `MessageEvent`
+  getters, `Event.prototype.stopImmediatePropagation`) and registers a
+  capture-phase listener. The listener accepts exactly one `vault-port` that comes
+  from the SPA window at the SPA origin, for this stateKey, in a page frame, and
+  stops that event before any page listener runs. Captures go out through the saved
+  `postMessage` on that port, so a page that patches the prototype afterwards does
+  not intercept them. A capture made before the port arrives is held and sent once.
+  Tests: `browseCaptureVaultPort.test.ts`, `BrowserPanel.test.tsx` (login autofill),
+  `useBrowserMessages.vault.test.tsx`.
+- **Site pinned at bootstrap (prefix mode).** Every proxied site shares one browse
+  origin, so the route is the only thing that tells sites apart, and page script can
+  `pushState` its URL onto another site's `/b/` route. `capture.js` reads the route it
+  was served for once, at bootstrap (`bootSite`), before page script runs. `fillSiteMatches`
+  compares the SPA's claimed origin to `bootSite` and refuses when `bootSite` is empty, never
+  re-reading the live location. A captured login carries `site: bootSite`. In
+  `BrowserPanel`, a port capture is offered for saving only when `site` equals the origin of
+  the panel's current URL; a mismatch or a missing `site` is dropped with a console warning.
+  The pushState hint still moves the panel's URL, but it can no longer make a login offered
+  against another site. Chrome mode is unaffected: its page origin is the browser's own and
+  cannot change under the page, so its captures pass no site. Tests:
+  `browseCaptureVault.test.ts` (pushState cases), `browseCaptureVaultBoot.test.ts`,
+  `browseCaptureVaultNoRoute.test.ts`, `browseCaptureVaultPort.test.ts`, `BrowserPanel.test.tsx`.
+  `originOf` parses with the `URL` constructor saved at bootstrap (`URLCtor`), like the other
+  intrinsics, so a page that replaces `window.URL` after bootstrap cannot change what a claim
+  parses to (`browseCaptureVault.test.ts`).

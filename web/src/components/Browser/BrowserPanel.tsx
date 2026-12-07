@@ -294,21 +294,68 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
       console.warn("browse: the page changed before the saved login was filled; nothing was filled");
       return;
     }
-    frame.postMessage({ type: "ocode:browse:fill-credentials", stateKey, username: cred.username, password: cred.password }, target.origin);
+    // The site the login belongs to. The frame refuses the fill unless its own page is this site.
+    const site = vaultPageOf(target.url);
+    if (!site) {
+      console.warn("browse: the picked page has no site to verify; nothing was filled");
+      return;
+    }
+    frame.postMessage({ type: "ocode:browse:fill-credentials", stateKey, username: cred.username, password: cred.password, origin: site.origin }, target.origin);
   }, [picker, stateKey, vaultOnThisMachine]);
 
   // Records a login the page submitted, snapshotting the URL the panel shows now.
   // A repeat of the pending login keeps the first snapshot (its URL), so a second
   // post for the same submit cannot move the save to another page. A page that is
   // not http(s) (about:blank, chrome-error://) has no host to save against: ignored.
-  const rememberLogin = useCallback((cred: CapturedCredential) => {
-    if (!vaultPageOf(currentURL)) return;
+  // Reads the URL through the ref, so a port's long-lived handler never snapshots a stale page.
+  // `site` is the origin the submitting document was served for (capture.js bootSite). A
+  // local-mode capture passes it: a page that pushState'd to another site since then is not
+  // offered for saving against that site. Chrome mode passes none: its page origin is the
+  // browser's own and cannot change under the page.
+  const rememberLogin = useCallback((cred: CapturedCredential, site?: string) => {
+    const pageUrl = currentURLRef.current;
+    const page = vaultPageOf(pageUrl);
+    if (!page) return;
+    if (site !== undefined && page.origin !== site) {
+      console.warn("browse: the page's address no longer matches the site that submitted the login; not offered for saving");
+      return;
+    }
     setPendingLogin((cur) =>
       cur && cur.username === cred.username && cur.password === cred.password
         ? cur
-        : { username: cred.username, password: cred.password, pageUrl: currentURL },
+        : { username: cred.username, password: cred.password, pageUrl },
     );
-  }, [currentURL]);
+  }, []);
+
+  // Local mode's login captures arrive over a private channel, never a window message:
+  // page script can forge a window message, but it cannot reach a port it was never
+  // given. Each load of the iframe gets a fresh MessageChannel; port2 goes to the page
+  // (posted to the page origin only) and port1 stays here. The previous port is closed.
+  const vaultPortRef = useRef<MessagePort | null>(null);
+  const closeVaultPort = useCallback(() => {
+    vaultPortRef.current?.close();
+    vaultPortRef.current = null;
+  }, []);
+  const openVaultPort = useCallback(() => {
+    closeVaultPort();
+    const frame = iframeRef.current ? iframeRef.current.contentWindow : null;
+    const origin = pageOriginRef.current;
+    if (!frame || !origin) return;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (e: MessageEvent) => {
+      const d = e.data;
+      if (!d || typeof d !== "object" || d.type !== "ocode:browse:credentials-captured" || d.stateKey !== stateKey) return;
+      // Never routed to the console/network stores and never logged: the vault UI owns the password.
+      const password = d.password == null ? "" : String(d.password);
+      if (!password) return;
+      if (typeof d.site !== "string") return;
+      rememberLogin({ username: d.username == null ? "" : String(d.username), password }, d.site);
+    };
+    vaultPortRef.current = channel.port1;
+    frame.postMessage({ type: "ocode:browse:vault-port", stateKey }, origin, [channel.port2]);
+  }, [closeVaultPort, rememberLogin, stateKey]);
+  // The port belongs to one tab and one panel: closed on a tab switch and on unmount.
+  useEffect(() => closeVaultPort, [closeVaultPort, stateKey]);
 
   // Chrome mode: the viewport's socket reports a login submit and the key-icon click.
   // Passed to ChromeViewport only on this machine, so a remote viewport never hears them.
@@ -359,7 +406,6 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
       actions.clearDom(key);
     },
     onRequestFill: () => openPicker("local"),
-    onCredentialsCaptured: (_key, cred) => rememberLogin(cred),
   });
 
   const showIframe = !!s && s.panelOpen && !s.collapsed;
@@ -727,6 +773,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
             className="w-full h-full border-0 bg-white"
             sandbox="allow-scripts allow-forms allow-same-origin"
             allow=""
+            onLoad={openVaultPort}
             onError={() => {
               let shown = s.url;
               try {

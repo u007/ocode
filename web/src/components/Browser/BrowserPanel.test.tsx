@@ -868,6 +868,24 @@ describe("BrowserPanel login autofill", () => {
     });
   }
 
+  // Fires the iframe's load (jsdom does not load the page) and returns the port the
+  // panel transferred to the page, plus the spy on the frame's postMessage.
+  function loadFrame(iframe: HTMLIFrameElement) {
+    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage").mockImplementation(() => {});
+    fireEvent.load(iframe);
+    // The typed postMessage overload does not describe the transfer list, so the last call is cast.
+    const [, , transfer] = post.mock.calls[post.mock.calls.length - 1] as unknown as [unknown, string, MessagePort[]];
+    return { post, port: transfer[0] };
+  }
+
+  // The page sends on the port it was given; the panel reads it on a later task.
+  async function fromPage(port: MessagePort, data: Record<string, unknown>) {
+    await act(async () => {
+      port.postMessage(data);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+
   it("shows the key button in local and chrome mode on this machine", async () => {
     const chrome = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
     expect(chrome.getByTestId("chrome-viewport")).toBeInTheDocument();
@@ -878,18 +896,73 @@ describe("BrowserPanel login autofill", () => {
     expect(screen.getByLabelText("Fill saved login")).toBeInTheDocument();
   });
 
-  it("shows the save banner after a login capture from the page", async () => {
+  it("posts a vault-port with a transferred port to the page origin on each iframe load, never '*'", async () => {
     const { iframe } = await renderLocal();
+    const { post } = loadFrame(iframe);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({ type: "ocode:browse:vault-port", stateKey: TAB }, PAGE_ORIGIN, [expect.any(MessagePort)]);
+    for (const call of post.mock.calls) expect(call[1]).not.toBe("*");
+  });
+
+  it("ignores a credentials-captured window message from the page, even with the right origin, source and stateKey", async () => {
+    const { iframe } = await renderLocal();
+    loadFrame(iframe);
     fromFrame(iframe, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("shows the save banner after a login capture on the private port", async () => {
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
 
     expect(await screen.findByRole("region", { name: "Save login" })).toBeInTheDocument();
     expect(screen.getByText("Save login?")).toBeInTheDocument();
     expect(screen.getByText("localhost:3000")).toBeInTheDocument();
   });
 
+  it("shows no save banner for a capture whose site is not the page the panel shows", async () => {
+    // The page pushState'd to another site's route, so the panel's URL moved on; the
+    // login was submitted on the site the frame was served for (bank.example).
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "https://bank.example", username: "alice", password: "pw-1" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("shows no save banner for a capture that names no site", async () => {
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("ignores the port's messages after a second load: the old port is closed", async () => {
+    const { iframe } = await renderLocal();
+    const first = loadFrame(iframe).port;
+    const second = loadFrame(iframe).port;
+    await fromPage(first, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "old", password: "pw-old" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+
+    await fromPage(second, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "new", password: "pw-new" });
+    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+  });
+
+  it("closes the login port on unmount", async () => {
+    // The panel keeps port1; the page holds port2. Spy on the prototype to see the panel's close.
+    const { iframe, unmount } = await renderLocal();
+    loadFrame(iframe);
+    const close = vi.spyOn(MessagePort.prototype, "close");
+    unmount();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the host the login was submitted from even after the panel's url moves on", async () => {
     const { iframe, rerender } = await renderLocal();
-    fromFrame(iframe, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
     expect(await screen.findByText("Save login?")).toBeInTheDocument();
 
     // A login submit can navigate the page to another host (SSO redirect).
@@ -916,7 +989,7 @@ describe("BrowserPanel login autofill", () => {
 
     await waitFor(() => expect(post).toHaveBeenCalled());
     expect(post).toHaveBeenCalledWith(
-      { type: "ocode:browse:fill-credentials", stateKey: TAB, username: "alice", password: "pw-7" },
+      { type: "ocode:browse:fill-credentials", stateKey: TAB, username: "alice", password: "pw-7", origin: "http://localhost:3000" },
       PAGE_ORIGIN,
     );
     for (const call of post.mock.calls) expect(call[1]).not.toBe("*");
@@ -930,7 +1003,8 @@ describe("BrowserPanel login autofill", () => {
 
   it("drops a pending login when the user navigates", async () => {
     const { iframe } = await renderLocal();
-    fromFrame(iframe, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
     expect(await screen.findByText("Save login?")).toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText("Reload"));

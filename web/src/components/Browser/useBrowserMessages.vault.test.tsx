@@ -1,6 +1,7 @@
 // Login-autofill messages reach the panel only through the same trusted-origin
-// and stateKey gate as every other capture message. A captured password is never
-// routed to the console or network stores.
+// and stateKey gate as every other capture message. A captured login never comes
+// over a window message at all: it arrives on the panel's private port (see
+// BrowserPanel.test.tsx), so a forged window message is ignored.
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { useBrowserMessages } from "./useBrowserMessages";
@@ -17,7 +18,6 @@ function setup() {
     pushResponseBody: vi.fn(),
     fillNetworkStatus: vi.fn(),
     onRequestFill: vi.fn(),
-    onCredentialsCaptured: vi.fn(),
   };
   renderHook(() =>
     useBrowserMessages(
@@ -48,54 +48,31 @@ describe("useBrowserMessages login autofill", () => {
     expect(handlers.onRequestFill).toHaveBeenCalledWith(STATE_KEY);
   });
 
-  it("passes username and password from credentials-captured, coerced to strings", () => {
+  it("ignores a forged credentials-captured window message, even from the iframe with the right origin and stateKey", () => {
     const { handlers, post } = setup();
     post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, username: "alice", password: "s3cret" });
-    expect(handlers.onCredentialsCaptured).toHaveBeenCalledWith(STATE_KEY, { username: "alice", password: "s3cret" });
-  });
-
-  it("treats a missing username as empty but keeps the capture", () => {
-    const { handlers, post } = setup();
-    post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, password: "pw" });
-    expect(handlers.onCredentialsCaptured).toHaveBeenCalledWith(STATE_KEY, { username: "", password: "pw" });
-  });
-
-  it("drops a capture with an empty or missing password", () => {
-    const { handlers, post } = setup();
-    post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, username: "alice", password: "" });
-    post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, username: "alice" });
-    expect(handlers.onCredentialsCaptured).not.toHaveBeenCalled();
-  });
-
-  it("drops both messages for another stateKey", () => {
-    const { handlers, post } = setup();
-    post({ type: "ocode:browse:request-fill", stateKey: "side:other:zzz" });
-    post({ type: "ocode:browse:credentials-captured", stateKey: "side:other:zzz", username: "a", password: "b" });
     expect(handlers.onRequestFill).not.toHaveBeenCalled();
-    expect(handlers.onCredentialsCaptured).not.toHaveBeenCalled();
-  });
-
-  it("drops both messages from a foreign origin", () => {
-    const { handlers, post } = setup();
-    post({ type: "ocode:browse:request-fill", stateKey: STATE_KEY }, "http://evil.test");
-    post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, username: "a", password: "b" }, "http://evil.test");
-    expect(handlers.onRequestFill).not.toHaveBeenCalled();
-    expect(handlers.onCredentialsCaptured).not.toHaveBeenCalled();
-  });
-
-  it("drops both messages from a frame that is not the iframe", () => {
-    const { handlers, post } = setup();
-    const other = { name: "other-frame" };
-    post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, username: "a", password: "b" }, ORIGIN, other);
-    expect(handlers.onCredentialsCaptured).not.toHaveBeenCalled();
-  });
-
-  it("never routes a captured login into the console or network stores", () => {
-    const { handlers, post } = setup();
-    post({ type: "ocode:browse:credentials-captured", stateKey: STATE_KEY, username: "alice", password: "s3cret" });
-    post({ type: "ocode:browse:request-fill", stateKey: STATE_KEY });
     expect(handlers.pushConsole).not.toHaveBeenCalled();
     expect(handlers.pushNetwork).not.toHaveBeenCalled();
     expect(handlers.pushResponseBody).not.toHaveBeenCalled();
+  });
+
+  it("drops request-fill for another stateKey", () => {
+    const { handlers, post } = setup();
+    post({ type: "ocode:browse:request-fill", stateKey: "side:other:zzz" });
+    expect(handlers.onRequestFill).not.toHaveBeenCalled();
+  });
+
+  it("drops request-fill from a foreign origin", () => {
+    const { handlers, post } = setup();
+    post({ type: "ocode:browse:request-fill", stateKey: STATE_KEY }, "http://evil.test");
+    expect(handlers.onRequestFill).not.toHaveBeenCalled();
+  });
+
+  it("drops request-fill from a frame that is not the iframe", () => {
+    const { handlers, post } = setup();
+    const other = { name: "other-frame" };
+    post({ type: "ocode:browse:request-fill", stateKey: STATE_KEY }, ORIGIN, other);
+    expect(handlers.onRequestFill).not.toHaveBeenCalled();
   });
 });

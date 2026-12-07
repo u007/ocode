@@ -17,6 +17,19 @@
 // error in the console — visible, not silent.
 (function () {
   "use strict";
+  // Intrinsics saved before any page script runs. The private login channel
+  // uses these, never the page-reachable originals: page script shares this
+  // window and can replace MessagePort.prototype.postMessage or the MessageEvent
+  // getters after bootstrap.
+  var reflectApply = Reflect.apply;
+  var portPost = MessagePort.prototype.postMessage;
+  var eventStop = Event.prototype.stopImmediatePropagation;
+  var URLCtor = URL;
+  function msgGetter(name) { return Object.getOwnPropertyDescriptor(MessageEvent.prototype, name).get; }
+  var getData = msgGetter("data");
+  var getOrigin = msgGetter("origin");
+  var getSource = msgGetter("source");
+  var getPorts = msgGetter("ports");
   var cfg = window.__OCODE_BROWSE__ || {};
   var stateKey = cfg.stateKey || "";
   var spaOrigin = cfg.spaOrigin || "";
@@ -33,6 +46,11 @@
   var rootMode = cfg.rootMode === true;
   var upScheme = String(cfg.scheme || "");
   var upHost = String(cfg.host || "");
+  // The site this document was SERVED for, read once at bootstrap from the route
+  // the server actually routed. Later location changes (a page's pushState to
+  // another site's /b/ route) never move it: fills and captured logins use this,
+  // not the live location. "" when the served route is unknown.
+  var bootSite = originOf(originalURL());
   // sameUpstream reports whether a URL's scheme and host are the bound upstream.
   function sameUpstream(scheme, host) {
     return scheme === upScheme && host.toLowerCase() === upHost.toLowerCase();
@@ -1075,7 +1093,41 @@
     var now = Date.now();
     if (key === lastCapture.key && now - lastCapture.at < CAPTURE_DEDUPE_MS) return;
     lastCapture = { key: key, at: now };
-    post({ type: "ocode:browse:credentials-captured", username: username, password: password });
+    sendCapture({ type: "ocode:browse:credentials-captured", stateKey: stateKey, site: bootSite, username: username, password: password });
+  }
+
+  // --- private login channel ---
+  // The SPA hands each load of this frame one MessagePort (ocode:browse:vault-port,
+  // posted to the page origin). A captured login goes over that port only: a
+  // window postMessage would be forgeable by page script, which shares this
+  // window. The port is accepted only from the SPA window, at the SPA origin, for
+  // this stateKey, in a page frame, and exactly one port must arrive. The event is
+  // stopped before page listeners run, so page script never sees the port.
+  var vaultPort = null;
+  var pendingCapture = null;
+  window.addEventListener("message", function (e) {
+    var d = reflectApply(getData, e, []);
+    if (!d || typeof d !== "object" || d.type !== "ocode:browse:vault-port") return;
+    if (reflectApply(getOrigin, e, []) !== spaOrigin || reflectApply(getSource, e, []) !== window.parent) return;
+    if (d.stateKey !== stateKey || !isPageFrame()) return;
+    var ports = reflectApply(getPorts, e, []);
+    if (ports.length !== 1) return;
+    reflectApply(eventStop, e, []);
+    vaultPort = ports[0];
+    if (pendingCapture) {
+      reflectApply(portPost, vaultPort, [pendingCapture]);
+      pendingCapture = null;
+    }
+  }, true);
+
+  // Sends a captured login over the private port, or holds the latest one until
+  // the port arrives (the SPA's load handler posts it after this document loads).
+  function sendCapture(msg) {
+    if (!vaultPort) {
+      pendingCapture = msg;
+      return;
+    }
+    reflectApply(portPost, vaultPort, [msg]);
   }
 
   // The icon lives in a closed shadow root on a host appended to body, so page
@@ -1174,12 +1226,30 @@
     captureLogin(btn.form || document);
   }, true);
 
+  // URL().origin of a URL string, or "" when it does not parse.
+  function originOf(raw) {
+    try {
+      return new URLCtor(raw).origin;
+    } catch (err) {
+      // intentionally not logged: an unparseable URL has no origin to match
+      return "";
+    }
+  }
+  // A fill is refused unless the SPA named this document's bootstrap site. In
+  // prefix mode every site shares the browse origin, so only the served /b/ route
+  // tells them apart. bootSite is "" when that route was unknown, which refuses too.
+  // Never re-read the live location here: a page can pushState to another site's route.
+  function fillSiteMatches(claimed) {
+    if (typeof claimed !== "string" || bootSite === "") return false;
+    return originOf(claimed) === bootSite;
+  }
   window.addEventListener("message", function (e) {
     if (!isPageFrame()) return;
     if (e.origin !== spaOrigin || e.source !== window.parent) return;
     var d = e.data;
     if (!d || typeof d !== "object" || d.stateKey !== stateKey) return;
     if (d.type !== "ocode:browse:fill-credentials") return;
+    if (!fillSiteMatches(d.origin)) return;
     fillLogin(d.username, d.password);
   });
 
