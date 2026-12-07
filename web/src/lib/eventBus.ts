@@ -140,7 +140,15 @@ class EventBus {
    *  it. A local action uses it to refresh surfaces that already listen for
    *  the server event, without waiting for the server's next poll. */
   emitLocal(env: BusEnvelope): void {
-    for (const handler of this.handlers.get(env.event) ?? []) handler(env);
+    for (const handler of this.handlers.get(env.event) ?? []) {
+      // One throwing handler must not skip the ones after it, the same as the
+      // server-frame path in runStream.
+      try {
+        handler(env);
+      } catch (err) {
+        console.error(`eventBus: handler for '${env.event}' threw`, err);
+      }
+    }
   }
 
   /** Subscribe to the reconcile signal: fired after the stream re-establishes

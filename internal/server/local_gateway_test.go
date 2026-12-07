@@ -905,3 +905,90 @@ func TestLocalGatewaySettingsRoutes(t *testing.T) {
 		t.Fatal("api_key_set = true after deleting the key")
 	}
 }
+
+// Two cold models, max_loaded=1. The first request holds its admission (claim,
+// loaded-model count, admit) open at its post-claim port check. A second request
+// that arrives now must not claim a start, because the count and the claim are
+// one serialized step. Without that, the second request claims and counts while
+// the first is undecided, so both can see each other as loaded and both get 503.
+// With it, the first is admitted and the second is refused, naming the first.
+func TestLocalGatewayConcurrentColdStartsAdmitOneUnderCap(t *testing.T) {
+	h := newGatewayHandler(t)
+	clearGatewayKey(t)
+	up := newGatewayUpstream(t, nil, nil)
+	h.localGW.upstreamURL = func(int) string { return up }
+	registerGatewayModel(t, "local/alpha", 1)
+	registerGatewayModel(t, "local/beta", 1)
+	livePort := startTestGateway(t, h, 1)
+	gw := h.localGatewayHandler(livePort)
+
+	var readyMu sync.Mutex
+	ready := map[string]bool{}
+	var starts atomic.Int32
+	h.localHub.startFn = func(_ *tool.ProcessRegistry, id string, _, _ int) error {
+		starts.Add(1)
+		readyMu.Lock()
+		ready[id] = true
+		readyMu.Unlock()
+		return nil
+	}
+	h.localHub.probeFn = func(id string, _ int) (discovery.InstanceInfo, bool) {
+		readyMu.Lock()
+		defer readyMu.Unlock()
+		return discovery.InstanceInfo{}, ready[id]
+	}
+
+	alphaDeciding := make(chan struct{})
+	releaseAlpha := make(chan struct{})
+	var holdOnce sync.Once
+	h.localGW.portHeldFn = func(id string, _ int) bool {
+		// The post-claim check of alpha: its claim is taken and its admission is undecided.
+		if id == "local/alpha" && h.localStartingNow(id) {
+			holdOnce.Do(func() {
+				close(alphaDeciding)
+				select {
+				case <-releaseAlpha:
+				case <-time.After(5 * time.Second):
+				}
+			})
+		}
+		return false
+	}
+
+	codes := make([]int, 2)
+	bodies := make([]string, 2)
+	var wg sync.WaitGroup
+	send := func(i int, name string) {
+		defer wg.Done()
+		w := serveGateway(gw, livePort, http.MethodPost, "/v1/chat/completions", nil, `{"model":"`+name+`"}`)
+		codes[i], bodies[i] = w.Code, w.Body.String()
+	}
+	wg.Add(1)
+	go send(0, "alpha")
+	select {
+	case <-alphaDeciding:
+	case <-time.After(5 * time.Second):
+		t.Fatal("alpha never reached its admission check")
+	}
+	wg.Add(1)
+	go send(1, "beta")
+	time.Sleep(300 * time.Millisecond)
+	if h.localStartingNow("local/beta") {
+		t.Error("beta claimed a start while alpha's admission was undecided; the cap check and the claim are not one step")
+	}
+	close(releaseAlpha)
+	wg.Wait()
+
+	if codes[0] != http.StatusOK {
+		t.Fatalf("alpha (earlier claimant) status %d, want 200: %s", codes[0], bodies[0])
+	}
+	if codes[1] != http.StatusServiceUnavailable {
+		t.Fatalf("beta status %d, want 503 with max_loaded=1: %s", codes[1], bodies[1])
+	}
+	if !strings.Contains(bodies[1], "max_loaded") || !strings.Contains(bodies[1], "alpha") {
+		t.Errorf("beta's 503 %s should name the limit and alpha", bodies[1])
+	}
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("starts = %d, want exactly 1", got)
+	}
+}

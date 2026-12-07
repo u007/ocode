@@ -5628,6 +5628,37 @@ func SaveOcodeLocalModels(models map[string]LocalModelConfig) (map[string]LocalM
 	return saved, err
 }
 
+// ErrLocalModelNotRegistered marks SetLocalModelEnabled for an id that is not in
+// the registered set. Callers map it to a client error; nothing is written.
+var ErrLocalModelNotRegistered = errors.New("local model is not registered")
+
+// SetLocalModelEnabled flips only the enabled flag of an existing registered
+// model (the Models-view toggle, one id at a time). Every other field of that
+// model, and every other model, is kept as it is on disk. It runs under
+// withOcodeConfigLock, so a model another session registered since the
+// caller's snapshot is not lost. Ports are completed first, as on every save,
+// so the returned map matches what is on disk.
+func SetLocalModelEnabled(modelID string, enabled bool) (map[string]LocalModelConfig, error) {
+	var saved map[string]LocalModelConfig
+	err := withOcodeConfigLock(func(c *OcodeConfig) error {
+		if err := assignLocalModelPorts(c.LocalModels); err != nil {
+			return err
+		}
+		lm, ok := c.LocalModels[modelID]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrLocalModelNotRegistered, modelID)
+		}
+		lm.Enabled = enabled
+		c.LocalModels[modelID] = lm
+		saved = make(map[string]LocalModelConfig, len(c.LocalModels))
+		for id, m := range c.LocalModels {
+			saved[id] = m
+		}
+		return nil
+	})
+	return saved, err
+}
+
 // LocalAPIConfig is the persisted settings of the local compatible-API gateway:
 // an OpenAI- and Anthropic-compatible listener bound to 127.0.0.1 that routes
 // to this machine's registered local models. The key is not stored here.

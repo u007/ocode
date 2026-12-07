@@ -129,7 +129,7 @@ beforeEach(() => {
   mocked.listLocalModels.mockResolvedValue({ models: [] });
   mocked.listLocalDownloads.mockResolvedValue({ jobs: [] });
   mocked.listLocalCatalog.mockResolvedValue({ models: [], next: "" });
-  mocked.getLocalCatalogFiles.mockResolvedValue({ files: [] });
+  mocked.getLocalCatalogFiles.mockResolvedValue({ files: [], downloads_supported: true });
 });
 
 afterEach(() => {
@@ -289,8 +289,21 @@ describe("DiscoverTab results", () => {
 describe("DiscoverTab files and downloads", () => {
   const repoFiles = (...files: CatalogFile[]) => {
     mocked.listLocalCatalog.mockResolvedValue({ models: [catalog({ id: "org/vision-model" })], next: "" });
-    mocked.getLocalCatalogFiles.mockResolvedValue({ files });
+    mocked.getLocalCatalogFiles.mockResolvedValue({ files, downloads_supported: true });
   };
+
+  it("disables Download where the platform cannot run local models", async () => {
+    repoFiles(file({ path: "model-Q4.gguf" }));
+    mocked.getLocalCatalogFiles.mockResolvedValue({
+      files: [file({ path: "model-Q4.gguf" })],
+      downloads_supported: false,
+    });
+    render(<ModelsView />);
+    openDiscover();
+    fireEvent.click(await screen.findByRole("button", { name: "org/vision-model" }));
+    expect(await screen.findByRole("button", { name: "Download model-Q4.gguf" })).toBeDisabled();
+    expect(screen.getByText(/cannot run on this platform/)).toBeInTheDocument();
+  });
 
   it("sends the single mmproj file with the model file download", async () => {
     repoFiles(

@@ -11,7 +11,7 @@ tags:
   - gotcha
   - stderr
   - truncation
-timestamp: 2026-12-05T13:01:46Z
+timestamp: 2026-12-05T17:54:08Z
 ---
 # Git action errors "come out then disappear by themselves"
 
@@ -115,9 +115,14 @@ tab, so they report through the global `ActionErrorToast`, not the panel's `erro
   report replaces the current one.
 - **Re-entry:** an in-flight `Set` keyed by host and path refuses a second run on the same project.
 - **Refresh without the server round trip:** the `finally` block calls
-  `eventBus.emitLocal({ event: "git_status", project: target.path, ... })` on success and on failure.
+  `eventBus.emitLocal({ event: "git_status", project: target.path, data: after, host: target.host })`
+  on success and on failure. `data` is the `GitStatus` the action returned, so a listener that reads it
+  sees the new state. It is `null` when the action failed, and a listener must not substitute a stale
+  "before" value. The sidebar branch listener (`CoworkSidebar.tsx`) ignores `null` data.
   `emitLocal` (`web/src/lib/eventBus.ts:142`) calls only this window's handlers for that event name.
-  Every `git_status` listener in the window receives the frame. The GitPanel handler
+  Each handler runs in its own `try`, and a throw is logged (`eventBus: handler for '<event>' threw`),
+  so one failing listener cannot skip the ones after it. This is the same guarantee as the server-frame
+  path in `runStream`. Every `git_status` listener in the window receives the frame. The GitPanel handler
   (`GitPanel.tsx:557-558`) matches on `project` only, not `host`.
 - **Shared commit-count text:** `commitsTransferred` and `networkActionMessage` live in this file.
   `GitPanel.tsx` imports `networkActionMessage` (`GitPanel.tsx:25`), so the toast and the panel cannot

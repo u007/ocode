@@ -1,5 +1,10 @@
 # Directory Update Log
 
+## 2026-12-06
+
+* **Update**: Section 6: the sidebar git_status frame now carries the returned status (null on failure) and the sidebar ignores null; emitLocal isolates each handler's errors so one throw cannot skip the rest. ([gotchas/git-action-errors-disappear.md](/gotchas/git-action-errors-disappear.md))
+* **Update**: Documented the per-model enable route (SetLocalModelEnabled, 404 on unknown id) and its known whole-map /localmodel gap; the 422 download gate and downloads_supported; the verified-author cancel rule; the admitMu admission step and lock order; the one-step removal keep for a sibling download's projector; local-frame filtering and once-only onCompleted in the SPA hooks; and the two open issues (ownership loss on re-start, gateway proxying to any port holder). ([concepts/local-model-hub.md](/concepts/local-model-hub.md))
+
 ## 2026-12-05
 
 * **Update**: Added 13.5 review hardenings (origin-pinned Chrome fill, live URL recheck, http(s)-only pages, save banner per login, open shadow roots, isTrusted and the ordered input queue) plus the 4-character masking floor with its open gap, and a pointer from section 9. ([superpowers/specs/2026-09-24-browser-password-vault-design.md](/superpowers/specs/2026-09-24-browser-password-vault-design.md))

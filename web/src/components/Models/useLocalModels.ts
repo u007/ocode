@@ -61,6 +61,8 @@ export function useLocalModels(): LocalModelsStore {
   useEffect(() => {
     void refresh();
     const offState = eventBus.on("local_model_state", (env) => {
+      // Relayed frames carry the remote host; this view lists local models only.
+      if (env.host) return;
       const { id, state, error } = env.data as LocalModelStateEvent;
       const applicable = state === "stopped" || state === "starting" || state === "ready";
       if (!applicable || !modelsRef.current.some((m) => m.id === id)) {

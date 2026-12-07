@@ -166,6 +166,15 @@ func AddInstalledModel(m InstalledModel) error {
 // are tolerated, so a retry after a partial failure completes the removal. A
 // file another remaining entry still references (a shared projector) is kept.
 func RemoveInstalledModel(id string) error {
+	return RemoveInstalledModelKeeping(id, nil)
+}
+
+// RemoveInstalledModelKeeping is RemoveInstalledModel, except that every file
+// whose cleaned path is in keep stays on disk. The caller holds those files:
+// a download has claimed a projector that this entry shares, and it may be
+// verifying it before it registers its own entry, so the index alone cannot
+// show the reference yet.
+func RemoveInstalledModelKeeping(id string, keep map[string]bool) error {
 	return withInstalledIndex(func(dir string) error {
 		models, err := readInstalledIndex(dir)
 		if err != nil {
@@ -203,7 +212,7 @@ func RemoveInstalledModel(id string) error {
 			}
 		}
 		for _, f := range files {
-			if inUse[filepath.Clean(f)] {
+			if inUse[filepath.Clean(f)] || keep[filepath.Clean(f)] {
 				continue
 			}
 			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -213,6 +222,14 @@ func RemoveInstalledModel(id string) error {
 		}
 		return writeInstalledIndex(dir, append(models[:idx:idx], models[idx+1:]...))
 	})
+}
+
+// InstallSupportedOn reports whether a model downloaded on (goos, goarch) can
+// be started, which needs the pinned llama-server. Without one the GGUF lands
+// on disk but no manifest can serve it, so the download is refused up front.
+func InstallSupportedOn(goos, goarch string) bool {
+	_, _, ok := pinnedLlamaServer(goos, goarch)
+	return ok
 }
 
 // installedChatManifestsFor synthesizes one chat manifest per installed model

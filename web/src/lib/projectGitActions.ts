@@ -96,13 +96,17 @@ export async function runProjectGitAction(op: ProjectGitOp, target: ProjectGitTa
     return;
   }
   inFlight.add(key);
+  // The status the action returned, carried on the git_status frame so a
+  // listener that reads it (the sidebar branch) sees the new state. Null when
+  // the action failed: a listener must not read a stale "before" in its place.
+  let after: GitStatus | null = null;
   try {
     const before = await api.getGitStatus(target.path, target.host);
     if (!before.is_repo) {
       reportActionErrorMessage(`${target.name} is not a git repo`);
       return;
     }
-    const after = await sendOp(op, target);
+    after = await sendOp(op, target);
     const message = networkActionMessage(op, before, after);
     if (message) reportActionNotice(`${target.name}: ${message}`);
   } catch (e) {
@@ -111,7 +115,7 @@ export async function runProjectGitAction(op: ProjectGitOp, target: ProjectGitTa
     inFlight.delete(key);
     // Pull and fetch can move refs or stop on a conflict, so refresh on
     // failure too. The Git tab and the sidebar badge refetch on this frame.
-    eventBus.emitLocal({ event: "git_status", project: target.path, seq: 0, data: null, host: target.host });
+    eventBus.emitLocal({ event: "git_status", project: target.path, seq: 0, data: after, host: target.host });
   }
 }
 

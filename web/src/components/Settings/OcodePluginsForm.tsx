@@ -104,14 +104,21 @@ export default function OcodePluginsForm() {
     }
   };
 
+  // Flips one model on the server, which saves only that key. The whole map
+  // this form mounted with would erase models added since, so the server's
+  // answer (the full saved map) replaces local state instead.
   const toggleLocalModel = async (name: string) => {
-    const next = { ...localModels, [name]: { ...localModels[name], enabled: !localModels[name].enabled } };
-    setLocalModels(next);
+    const previousEnabled = localModels[name].enabled;
+    setLocalModels((prev) => ({ ...prev, [name]: { ...prev[name], enabled: !previousEnabled } }));
     setSaving(true);
     setError(null);
     try {
-      await api.setLocalModelsConfig(next);
+      const saved = await api.setLocalModelEnabled(name, !previousEnabled);
+      if (!saved || typeof saved !== "object") throw new Error("unexpected response from local-models toggle");
+      setLocalModels(saved);
     } catch (err) {
+      console.error("Settings: failed to toggle local model", name, err);
+      setLocalModels((prev) => ({ ...prev, [name]: { ...prev[name], enabled: previousEnabled } }));
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);

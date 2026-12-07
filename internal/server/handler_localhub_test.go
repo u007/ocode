@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -253,6 +254,9 @@ func newLocalHubTestHandler(t *testing.T, hub *localHubFake) *Handler {
 	h.localHub.ownsFn = func(string) bool { return false }
 	h.localHub.stopFn = func(string) error { return nil }
 	h.localHub.startFn = func(*tool.ProcessRegistry, string, int, int) error { return nil }
+	// Every download test assumes a platform with a pinned llama-server; the
+	// refusal test overrides this.
+	h.localHub.supportedFn = func() bool { return true }
 	// No real port is held unless a test says so; a live model server on this
 	// machine must not change the outcome of these tests.
 	h.localGW.portHeldFn = func(string, int) bool { return false }
@@ -507,6 +511,22 @@ func TestLocalHubCatalogFailedVerifiedLookupIsNotRepeatedWithinTTL(t *testing.T)
 	}
 }
 
+// A lookup cancelled because its request went away is not a failed lookup: the
+// owner must not be cached as unverified, or the next search skips the check.
+func TestLocalHubCancelledVerifiedLookupIsNotCachedAsFailed(t *testing.T) {
+	hub := newLocalHubFake(t)
+	hub.overview["broken"] = http.StatusInternalServerError
+	h := newLocalHubTestHandler(t, hub)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodGet, "/api/local/catalog", nil).WithContext(ctx)
+	h.resolveVerifiedAuthors(r, h.newLocalHub(&http.Client{Timeout: localCatalogTimeout}), []string{"broken"})
+	if v, ok := h.cachedOwnerVerified("broken"); ok {
+		t.Fatalf("a lookup cancelled with its request was cached as failed (verified=%v)", v)
+	}
+}
+
 // One search asks for at most localVerifiedConcurrency organizations at once.
 func TestLocalHubCatalogVerifiedLookupsAreCappedAtSix(t *testing.T) {
 	hub := newLocalHubFake(t)
@@ -708,6 +728,58 @@ func TestLocalHubDownloadUnauthorizedFailureMentionsToken(t *testing.T) {
 	job := waitLocalHubJob(t, mux, id)
 	if job.State != localJobFailed || !strings.Contains(job.Error, "huggingface token") {
 		t.Fatalf("state=%q error=%q, want failed with a huggingface token message", job.State, job.Error)
+	}
+}
+
+// A platform with no pinned llama-server downloads nothing: the model could
+// never start. The refusal comes before any Hugging Face call.
+func TestLocalHubDownloadRefusedWhereNoLlamaServerIsPinned(t *testing.T) {
+	hub := newLocalHubFake(t)
+	tinyRepo(t, hub)
+	h := newLocalHubTestHandler(t, hub)
+	h.localHub.supportedFn = func() bool { return false }
+	mux := localHubMux(h)
+
+	hub.mu.Lock()
+	before := hub.requests
+	hub.mu.Unlock()
+	w := doLocalHub(t, mux, http.MethodPost, "/api/local/downloads", map[string]string{"repo": "acme/tiny", "file": "tiny-Q4.gguf"})
+	if w.Code < 400 || w.Code > 499 {
+		t.Fatalf("POST downloads = %d, want a 4xx refusal: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "llama-server") {
+		t.Errorf("refusal %q should say why (no llama-server for this platform)", w.Body.String())
+	}
+	hub.mu.Lock()
+	after := hub.requests
+	hub.mu.Unlock()
+	if after != before {
+		t.Fatalf("refused download still called Hugging Face (%d requests)", after-before)
+	}
+	if jobs := doLocalHub(t, mux, http.MethodGet, "/api/local/downloads", nil); !strings.Contains(jobs.Body.String(), `"jobs":[]`) && !strings.Contains(jobs.Body.String(), `"jobs":null`) {
+		t.Fatalf("refused download left a job: %s", jobs.Body.String())
+	}
+}
+
+// The file list tells the Discover tab whether its Download buttons can work.
+func TestLocalHubCatalogFilesReportsDownloadSupport(t *testing.T) {
+	hub := newLocalHubFake(t)
+	tinyRepo(t, hub)
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+	for _, supported := range []bool{false, true} {
+		h.localHub.supportedFn = func() bool { return supported }
+		w := doLocalHub(t, mux, http.MethodGet, "/api/local/catalog/files?repo=acme/tiny", nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("catalog/files = %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			DownloadsSupported bool `json:"downloads_supported"`
+		}
+		decodeLocalHub(t, w, &resp)
+		if resp.DownloadsSupported != supported {
+			t.Fatalf("downloads_supported = %v, want %v: %s", resp.DownloadsSupported, supported, w.Body.String())
+		}
 	}
 }
 
@@ -1574,5 +1646,66 @@ func TestLocalHubCatalogFilesMarksUnsafeNamesNotDownloadable(t *testing.T) {
 		if v, ok := got[name]; !ok || v != downloadable {
 			t.Errorf("%s: listed=%v downloadable=%v, want downloadable=%v", name, ok, v, downloadable)
 		}
+	}
+}
+
+// A sibling's removal must not delete a projector that a download is verifying
+// for another model. The removal runs from the download's verifying hook, which
+// is the window after the projector is claimed and before the second model is
+// registered. The projector must survive, and the second model must reference it.
+func TestLocalHubSiblingRemoveKeepsProjectorClaimedByDownload(t *testing.T) {
+	hub := newLocalHubFake(t)
+	_, mmproj := tinyRepo(t, hub)
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+
+	const sibFile = "tiny-Q4.gguf"
+	const newFile = "second-Q4.gguf"
+	sibID := discovery.InstalledModelID("acme/tiny", sibFile)
+	secondID := discovery.InstalledModelID("acme/tiny", newFile)
+	dir := filepath.Join(discovery.InstalledModelsDir(), "acme", "tiny")
+	modelPath := filepath.Join(dir, sibFile)
+	mmPath := filepath.Join(dir, "tiny-mmproj-f16.gguf")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelPath, []byte("GGUF sibling"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mmPath, mmproj, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := discovery.AddInstalledModel(discovery.InstalledModel{ID: sibID, Repo: "acme/tiny", File: sibFile, Path: modelPath, MMProjPath: mmPath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocalModelConfig(sibID, false, 1, config.DefaultLocalChatContextSize); err != nil {
+		t.Fatal(err)
+	}
+
+	var removeCode int
+	h.localHub.verifyingHook = func(id string) {
+		if id != secondID {
+			return
+		}
+		w := doLocalHub(t, mux, http.MethodPost, "/api/local/models/remove", map[string]string{"id": sibID})
+		removeCode = w.Code
+	}
+	id := startLocalHubDownload(t, mux, "acme/tiny", newFile, "tiny-mmproj-f16.gguf")
+	job := waitLocalHubJob(t, mux, id)
+	if job.State != localJobCompleted {
+		t.Fatalf("state = %q (%s)", job.State, job.Error)
+	}
+	if removeCode != http.StatusNoContent {
+		t.Fatalf("sibling remove during the download = %d, want 204", removeCode)
+	}
+	if got, err := os.ReadFile(mmPath); err != nil || !bytes.Equal(got, mmproj) {
+		t.Fatalf("projector claimed by the download was deleted or changed: %v", err)
+	}
+	installed, err := discovery.ListInstalledModels()
+	if err != nil || len(installed) != 1 {
+		t.Fatalf("installed = %+v (err %v), want only the new model", installed, err)
+	}
+	if installed[0].ID != secondID || installed[0].MMProjPath != mmPath {
+		t.Fatalf("new entry = %+v, want it to reference %s", installed[0], mmPath)
 	}
 }

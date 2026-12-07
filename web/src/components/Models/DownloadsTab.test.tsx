@@ -85,7 +85,7 @@ beforeEach(() => {
   mocked.listLocalModels.mockResolvedValue({ models: [] });
   mocked.listLocalDownloads.mockResolvedValue({ jobs: [] });
   mocked.listLocalCatalog.mockResolvedValue({ models: [], next: "" });
-  mocked.getLocalCatalogFiles.mockResolvedValue({ files: [] });
+  mocked.getLocalCatalogFiles.mockResolvedValue({ files: [], downloads_supported: true });
 });
 
 afterEach(() => {

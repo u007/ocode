@@ -32,13 +32,13 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
   const [jobs, setJobs] = useState<LocalDownloadJob[]>([]);
   const [status, setStatus] = useState<LocalDownloadsStore["status"]>("loading");
   const [error, setError] = useState("");
-  const jobsRef = useRef<LocalDownloadJob[]>([]);
   const onCompletedRef = useRef(options.onCompleted);
   const refreshSeq = useRef(0);
-
-  useEffect(() => {
-    jobsRef.current = jobs;
-  }, [jobs]);
+  // Job ids already reported as completed (or seen completed on the first
+  // load). Both the event path and the poll path consult it, so one job fires
+  // onCompleted once, whichever path sees it first.
+  const completedNotified = useRef(new Set<string>());
+  const loadedOnce = useRef(false);
 
   useEffect(() => {
     onCompletedRef.current = options.onCompleted;
@@ -52,6 +52,17 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
       setJobs(res.jobs);
       setStatus("ready");
       setError("");
+      // A dropped local_download event leaves the event path blind, so the
+      // poll compares the answer with what this view has already seen. The
+      // first successful load only records completions: those jobs were
+      // completed before this view existed, so nothing newly completed.
+      const firstLoad = !loadedOnce.current;
+      loadedOnce.current = true;
+      const newlyCompleted = res.jobs.filter(
+        (j) => j.state === "completed" && !completedNotified.current.has(j.id),
+      );
+      for (const job of newlyCompleted) completedNotified.current.add(job.id);
+      if (!firstLoad) newlyCompleted.forEach(() => onCompletedRef.current?.());
     } catch (err) {
       if (seq !== refreshSeq.current) return;
       console.error("Models: failed to load the download list (GET /api/local/downloads)", err);
@@ -79,14 +90,16 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
   useEffect(() => {
     void refresh();
     const offJob = eventBus.on("local_download", (env) => {
+      // Relayed frames carry the remote host; this view lists local jobs only.
+      if (env.host) return;
       const job = env.data as LocalDownloadJob;
-      const before = jobsRef.current.find((j) => j.id === job.id);
       setJobs((prev) =>
         prev.some((j) => j.id === job.id)
           ? prev.map((j) => (j.id === job.id ? job : j))
           : [job, ...prev],
       );
-      if (job.state === "completed" && before?.state !== "completed") {
+      if (job.state === "completed" && !completedNotified.current.has(job.id)) {
+        completedNotified.current.add(job.id);
         onCompletedRef.current?.();
       }
     });

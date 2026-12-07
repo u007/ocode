@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -313,4 +314,62 @@ func TestLocalModelForPortLegacyFilePersistsFirst(t *testing.T) {
 		t.Fatalf("LocalModelForPort(sorted index 1) = %q, %v, %v; want local/mid", id, ok, err)
 	}
 	wantPort(t, diskLocalModelPorts(t), "local/zeta", LocalModelPortRangeStart+2)
+}
+
+// The enabled-only saver flips one model's flag and touches nothing else: a
+// model added after the caller's snapshot survives, and every other field of
+// the flipped model stays. An unknown id is refused without writing.
+func TestSetLocalModelEnabledFlipsOnlyThatFlag(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	if err := SaveLocalModelConfig("local/a", true, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLocalModelConfig("local/b", false, 3, 8192); err != nil {
+		t.Fatal(err)
+	}
+	before, err := LocalModelConfigs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A model registered after the caller took its snapshot.
+	if err := SaveLocalModelConfig("local/added-later", true, 1, 2048); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := SetLocalModelEnabled("local/a", false)
+	if err != nil {
+		t.Fatalf("SetLocalModelEnabled: %v", err)
+	}
+	disk, err := LocalModelConfigs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk) != 3 {
+		t.Fatalf("disk has %d models, want 3 (the later-added one must survive): %v", len(disk), disk)
+	}
+	want := before["local/a"]
+	want.Enabled = false
+	if got := disk["local/a"]; got != want {
+		t.Fatalf("local/a = %+v, want %+v", got, want)
+	}
+	if got := disk["local/b"]; got != before["local/b"] {
+		t.Fatalf("local/b changed: %+v, was %+v", got, before["local/b"])
+	}
+	if got := disk["local/added-later"]; got.MaxParallel != 1 || got.ContextSize != 2048 || !got.Enabled {
+		t.Fatalf("local/added-later changed: %+v", got)
+	}
+	if len(saved) != len(disk) || saved["local/a"] != disk["local/a"] {
+		t.Fatalf("returned map %v does not match disk %v", saved, disk)
+	}
+
+	if _, err := SetLocalModelEnabled("local/unknown", true); !errors.Is(err, ErrLocalModelNotRegistered) {
+		t.Fatalf("unknown id err = %v, want ErrLocalModelNotRegistered", err)
+	}
+	after, err := LocalModelConfigs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 3 || after["local/a"].Enabled {
+		t.Fatalf("unknown id changed the disk: %v", after)
+	}
 }

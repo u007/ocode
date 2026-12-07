@@ -2191,6 +2191,8 @@ export interface CatalogFile {
 
 export interface CatalogFilesResponse {
   files: CatalogFile[];
+  /** False where this platform has no llama-server, so a download could never start. */
+  downloads_supported: boolean;
 }
 
 export type LocalDownloadState =

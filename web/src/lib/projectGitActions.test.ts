@@ -82,4 +82,25 @@ describe("runProjectGitAction", () => {
     finish(status({}));
     await first;
   });
+  it("passes the returned status on the git_status frame so listeners see the new branch", async () => {
+    const after = status({ behind: 0, branch: "main" } as Partial<GitStatus>);
+    api.getGitStatus.mockResolvedValue(status({ behind: 1 }));
+    api.gitPull.mockResolvedValue(after);
+
+    await runProjectGitAction("pull", target);
+
+    expect(bus.emitLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "git_status", project: "/work/app", data: after }),
+    );
+  });
+
+  it("emits a null frame after a failed action, never the stale before-status", async () => {
+    const before = status({ behind: 1 });
+    api.getGitStatus.mockResolvedValue(before);
+    api.gitPull.mockRejectedValue(new Error("CONFLICT"));
+
+    await runProjectGitAction("pull", target);
+
+    expect(bus.emitLocal).toHaveBeenCalledWith(expect.objectContaining({ event: "git_status", data: null }));
+  });
 });

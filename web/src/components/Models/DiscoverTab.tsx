@@ -77,6 +77,7 @@ interface SelectedRepo {
 interface FilesState {
   status: "idle" | "loading" | "ready" | "error";
   files: CatalogFile[];
+  downloadsSupported: boolean;
   error: string;
 }
 
@@ -103,7 +104,7 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
 
   const [selected, setSelected] = useState<SelectedRepo | null>(null);
   const selectedRef = useRef<SelectedRepo | null>(null);
-  const [filesState, setFilesState] = useState<FilesState>({ status: "idle", files: [], error: "" });
+  const [filesState, setFilesState] = useState<FilesState>({ status: "idle", files: [], downloadsSupported: false, error: "" });
   const fileController = useRef<AbortController | null>(null);
 
   const [downloadBusy, setDownloadBusy] = useState<string | null>(null);
@@ -181,16 +182,16 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
     fileController.current?.abort();
     const controller = new AbortController();
     fileController.current = controller;
-    setFilesState({ status: "loading", files: [], error: "" });
+    setFilesState({ status: "loading", files: [], downloadsSupported: false, error: "" });
     api.getLocalCatalogFiles(repo, controller.signal).then(
       (res) => {
         if (controller.signal.aborted) return;
-        setFilesState({ status: "ready", files: res.files, error: "" });
+        setFilesState({ status: "ready", files: res.files, downloadsSupported: res.downloads_supported, error: "" });
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
         console.error(`Models: failed to list files for ${repo} (GET /api/local/catalog/files)`, err);
-        setFilesState({ status: "error", files: [], error: describeCatalogError(err) });
+        setFilesState({ status: "error", files: [], downloadsSupported: false, error: describeCatalogError(err) });
       },
     );
   }, []);
@@ -215,7 +216,7 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
     fileController.current?.abort();
     selectedRef.current = null;
     setSelected(null);
-    setFilesState({ status: "idle", files: [], error: "" });
+    setFilesState({ status: "idle", files: [], downloadsSupported: false, error: "" });
     setDownloadError("");
   };
 
@@ -437,7 +438,7 @@ function FilePanel({
               size="sm"
               variant="outline"
               aria-label={`Download ${file.path}`}
-              disabled={downloadBusy !== null || active}
+              disabled={!filesState.downloadsSupported || downloadBusy !== null || active}
               onClick={() => onDownload(file)}
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -480,6 +481,11 @@ function FilePanel({
           {readOnly && (
             <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
               MLX downloads are not available yet. The files are listed for reference only.
+            </p>
+          )}
+          {!filesState.downloadsSupported && (
+            <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+              Downloads are not available: local models cannot run on this platform.
             </p>
           )}
           {filesState.files.length === 0 && <p className="text-sm text-muted-foreground">This repo has no files.</p>}

@@ -1748,3 +1748,76 @@ func slicesEqualSet(got []string, want ...string) bool {
 	}
 	return true
 }
+
+// The Settings form PUTs a whole map it read at mount. The Models view's
+// enabled toggle must not depend on that map: a model registered after the
+// form loaded survives a toggle of another model, and only enabled changes.
+func TestHandleSetLocalModelEnabledKeepsOtherModels(t *testing.T) {
+	h := testConfigHandler(t)
+	const first = "local/toggle-first"
+	const later = "local/toggle-added-later"
+	if err := config.SaveLocalModelConfig(first, true, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+	// The stale snapshot a mounted form holds.
+	snap := httptest.NewRecorder()
+	h.HandleGetLocalModelsConfig(snap, httptest.NewRequest("GET", "/api/config/ocode/local-models", nil))
+	if snap.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", snap.Code)
+	}
+	if err := config.SaveLocalModelConfig(later, true, 1, 2048); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.HandleSetLocalModelEnabled(w, httptest.NewRequest("POST", "/api/config/ocode/local-models/enabled",
+		strings.NewReader(`{"id":"`+first+`","enabled":false}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	var got map[string]config.LocalModelConfig
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("response has %d models, want 2 (the later-added one must survive): %s", len(got), w.Body.String())
+	}
+	if got[first].Enabled || got[first].MaxParallel != 2 || got[first].ContextSize != 4096 || got[first].Port < config.LocalModelPortRangeStart {
+		t.Fatalf("toggled model = %+v, want enabled=false with its other fields kept", got[first])
+	}
+	if l := got[later]; !l.Enabled || l.MaxParallel != 1 || l.ContextSize != 2048 {
+		t.Fatalf("later model = %+v, want it unchanged", l)
+	}
+	h.mu.Lock()
+	mirror := h.cfg.Ocode.LocalModels
+	h.mu.Unlock()
+	if len(mirror) != 2 || mirror[first] != got[first] {
+		t.Fatalf("in-memory mirror %v does not match the saved map %v", mirror, got)
+	}
+
+	// An unknown id is 404 and leaves the disk alone.
+	w = httptest.NewRecorder()
+	h.HandleSetLocalModelEnabled(w, httptest.NewRequest("POST", "/api/config/ocode/local-models/enabled",
+		strings.NewReader(`{"id":"local/nope","enabled":true}`)))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown id status = %d, want 404", w.Code)
+	}
+	disk, err := config.LocalModelConfigs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk) != 2 || disk[first].Enabled {
+		t.Fatalf("unknown id changed the disk: %v", disk)
+	}
+
+	// enabled is required: a body without it must not disable the model.
+	w = httptest.NewRecorder()
+	h.HandleSetLocalModelEnabled(w, httptest.NewRequest("POST", "/api/config/ocode/local-models/enabled",
+		strings.NewReader(`{"id":"`+later+`"}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("missing enabled status = %d, want 400", w.Code)
+	}
+	if disk, _ := config.LocalModelConfigs(); !disk[later].Enabled {
+		t.Fatal("a body without enabled changed the model")
+	}
+}

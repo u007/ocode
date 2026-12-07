@@ -2885,6 +2885,40 @@ func (h *Handler) HandleSetLocalModelsConfig(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, saved)
 }
 
+// HandleSetLocalModelEnabled flips the enabled flag of one registered local
+// model: POST {"id": "...", "enabled": bool}. Only that flag changes on disk.
+// It replies with the whole map as saved, like the PUT, and the in-memory
+// mirror adopts it.
+func (h *Handler) HandleSetLocalModelEnabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID      string `json:"id"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.ID == "" || req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "id and enabled are required")
+		return
+	}
+	saved, err := config.SetLocalModelEnabled(req.ID, *req.Enabled)
+	if errors.Is(err, config.ErrLocalModelNotRegistered) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	if h.cfg != nil {
+		h.cfg.Ocode.LocalModels = saved
+	}
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, saved)
+}
+
 // HandleSetMaskAdvanced persists the advanced redaction fields
 // (base_url, fail_mode, allow_remote_tier2, custom_words). The deprecated
 // skip_llm_if_clean flag is intentionally not writable here; it is derived

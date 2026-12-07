@@ -310,7 +310,8 @@ export default function CoworkSidebar({
       // The git section reflects the active project; events for other viewed
       // projects (another tab in a different project) are ignored.
       if (env.project && activeProject && env.project !== activeProject.path) return;
-      const branch = (env.data as { branch?: string }).branch;
+      // data is null when a local git action failed (no status came back).
+      const branch = (env.data as { branch?: string } | null)?.branch;
       if (branch) setGitBranch(branch);
     });
     return () => {

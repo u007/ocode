@@ -3,6 +3,8 @@ package discovery
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -597,5 +599,45 @@ func TestInstalledAddRejectsUnsafeEntry(t *testing.T) {
 	}
 	if got, err := ListInstalledModels(); err != nil || len(got) != 0 {
 		t.Fatalf("rejected entries reached the index: %+v err=%v", got, err)
+	}
+}
+
+// A download is offered only where a model can start: that needs the pinned
+// llama-server. The predicate is the same lookup the installed-model manifests
+// use, so the two cannot disagree.
+func TestInstallSupportedOnFollowsPinnedLlamaServer(t *testing.T) {
+	for _, p := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"linux", "amd64"}} {
+		if !InstallSupportedOn(p[0], p[1]) {
+			t.Errorf("InstallSupportedOn(%s, %s) = false, want true (llama-server is pinned)", p[0], p[1])
+		}
+	}
+	for _, p := range [][2]string{{"plan9", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}} {
+		if InstallSupportedOn(p[0], p[1]) {
+			t.Errorf("InstallSupportedOn(%s, %s) = true, want false (no pinned llama-server)", p[0], p[1])
+		}
+	}
+}
+
+// A caller that holds a file (a download has claimed it) removes the entry but
+// keeps that file on disk; the rest of the entry's files are still deleted.
+func TestRemoveInstalledModelKeepingSparesHeldFile(t *testing.T) {
+	dir := isolatedModelsDir(t)
+	gguf := writeTestFile(t, filepath.Join(dir, "q", "model.gguf"))
+	mm := writeTestFile(t, filepath.Join(dir, "q", "mmproj.gguf"))
+	const id = "local/q--model--q4"
+	if err := AddInstalledModel(InstalledModel{ID: id, File: "model.gguf", Path: gguf, MMProjPath: mm}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveInstalledModelKeeping(id, map[string]bool{filepath.Clean(mm): true}); err != nil {
+		t.Fatalf("RemoveInstalledModelKeeping: %v", err)
+	}
+	if _, err := os.Stat(mm); err != nil {
+		t.Fatalf("held projector was deleted: %v", err)
+	}
+	if _, err := os.Stat(gguf); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("model file not removed: %v", err)
+	}
+	if left, _ := ListInstalledModels(); len(left) != 0 {
+		t.Fatalf("entry still listed: %+v", left)
 	}
 }

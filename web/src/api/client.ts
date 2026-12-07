@@ -2472,6 +2472,22 @@ export const api = {
       },
       host,
     ),
+  /** POST /api/config/ocode/local-models/enabled: flips one model's enabled
+   *  flag on the server, which saves only that key, so models added since the
+   *  caller last read the map are kept. Returns the full saved map. */
+  setLocalModelEnabled: (
+    id: string,
+    enabled: boolean,
+    host?: string,
+  ) =>
+    fetchJSON<Record<string, { enabled: boolean; max_parallel: number }>>(
+      "/api/config/ocode/local-models/enabled",
+      {
+        method: "POST",
+        body: JSON.stringify({ id, enabled }),
+      },
+      host,
+    ),
 
   // ── Local models (the app-wide Models view). Never host-routed. ──
   // Catalog reads take a signal so the view can abort a superseded query.

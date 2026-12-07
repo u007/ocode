@@ -22,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +75,9 @@ type localHubState struct {
 	probeFn func(id string, port int) (discovery.InstanceInfo, bool)
 	ownsFn  func(id string) bool
 	stopFn  func(id string) error
+	// supportedFn reports whether this platform has a pinned llama-server, so a
+	// downloaded model can start. Nil means the running host.
+	supportedFn func() bool
 	// verifyingHook, when set, runs in a download runner right after its job
 	// moves to "verifying" and before the model is registered. Tests use it to
 	// cancel at the last moment; production leaves it nil.
@@ -548,7 +552,11 @@ func (h *Handler) resolveVerifiedAuthors(r *http.Request, hub *localhub.HFClient
 				// fail the search, so this author is tagged unverified and not asked
 				// again until localVerifiedFailTTL has passed.
 				log.Printf("localhub: verified lookup for owner %q failed (organizations overview); tagging it unverified: %v", author, err)
-				h.rememberOwnerUnverifiedFor(key)
+				// A lookup cut short by the request going away says nothing about the
+				// owner, so it is not remembered; only a failure of a live request is.
+				if r.Context().Err() == nil {
+					h.rememberOwnerUnverifiedFor(key)
+				}
 				outMu.Lock()
 				out[key] = false
 				outMu.Unlock()
@@ -638,7 +646,17 @@ func (h *Handler) handleLocalCatalogFiles(w http.ResponseWriter, r *http.Request
 			MMProj:       mmproj,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": out})
+	writeJSON(w, http.StatusOK, map[string]any{"files": out, "downloads_supported": h.localDownloadsSupported()})
+}
+
+// localDownloadsSupported reports whether this platform can start a downloaded
+// model, which needs the pinned llama-server. The seam lets a test pick the
+// platform; nil means the running host.
+func (h *Handler) localDownloadsSupported() bool {
+	if fn := h.localHub.supportedFn; fn != nil {
+		return fn()
+	}
+	return discovery.InstallSupportedOn(runtime.GOOS, runtime.GOARCH)
 }
 
 // ---- downloads --------------------------------------------------------------
@@ -675,6 +693,11 @@ func (h *Handler) handleLocalDownloadStart(w http.ResponseWriter, r *http.Reques
 	}
 	if req.MMProjFile != "" && !discovery.ValidModelFilePath(req.MMProjFile) {
 		writeError(w, http.StatusBadRequest, "mmproj_file must be a plain repo-relative path")
+		return
+	}
+	// Refused before any network call: a model that lands here could never start.
+	if !h.localDownloadsSupported() {
+		writeError(w, http.StatusUnprocessableEntity, "downloads are not available on this platform: there is no pinned llama-server to run the model")
 		return
 	}
 	root := discovery.InstalledModelsDir()
@@ -867,6 +890,47 @@ func (h *Handler) claimLocalDestinations(ctx context.Context, dests []string) bo
 			return false
 		}
 	}
+}
+
+// claimLocalRemovalFiles holds the files a removal is about to delete, without
+// waiting. A file a download holds is not deleted: it is returned in keep, and
+// the removal leaves it on disk. The rest are held until the caller releases
+// them with releaseLocalDestinations, so a download that starts now waits for
+// the removal. The check and the claim are one step under d.mu.
+func (h *Handler) claimLocalRemovalFiles(paths []string) (held []string, keep map[string]bool) {
+	d := &h.localHub.downloads
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	keep = map[string]bool{}
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		if d.busy[p] {
+			keep[p] = true
+			continue
+		}
+		held = append(held, p)
+	}
+	if len(held) > 0 && d.busy == nil {
+		d.busy = map[string]bool{}
+	}
+	for _, p := range held {
+		d.busy[p] = true
+	}
+	return held, keep
+}
+
+// installedFilePaths lists the files of id's installed entry: the model and
+// its projector, if any.
+func installedFilePaths(installed []discovery.InstalledModel, id string) []string {
+	m, ok := installedHas(installed, id)
+	if !ok {
+		return nil
+	}
+	paths := []string{m.Path}
+	if m.MMProjPath != "" {
+		paths = append(paths, m.MMProjPath)
+	}
+	return paths
 }
 
 func (h *Handler) releaseLocalDestinations(dests []string) {
@@ -1471,7 +1535,10 @@ func (h *Handler) handleLocalModelRemove(w http.ResponseWriter, r *http.Request)
 		h.syncLocalModelsFromDisk()
 	}
 	if isInstalled {
-		if err := discovery.RemoveInstalledModel(id); err != nil {
+		held, keep := h.claimLocalRemovalFiles(installedFilePaths(installed, id))
+		err := discovery.RemoveInstalledModelKeeping(id, keep)
+		h.releaseLocalDestinations(held)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, "remove installed model files: "+err.Error())
 			return
 		}

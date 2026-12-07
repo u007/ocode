@@ -737,6 +737,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/ocode/plugins-enabled", s.authMiddleware(s.handleSetPluginsEnabledConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/local-models", s.authMiddleware(s.handleGetLocalModelsConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/local-models", s.authMiddleware(s.handleSetLocalModelsConfig))
+	s.mux.HandleFunc("POST /api/config/ocode/local-models/enabled", s.authMiddleware(s.handleSetLocalModelEnabledConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/fake-agent", s.authMiddleware(s.handler.HandleGetFakeAgentConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/fake-agent", s.authMiddleware(s.handler.HandleSetFakeAgentConfig))
 	// Interactive pty terminal (always enabled). The browser cannot set an
@@ -3366,6 +3367,9 @@ func (s *Server) handleGetLocalModelsConfig(w http.ResponseWriter, r *http.Reque
 }
 func (s *Server) handleSetLocalModelsConfig(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleSetLocalModelsConfig(w, r)
+}
+func (s *Server) handleSetLocalModelEnabledConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleSetLocalModelEnabled(w, r)
 }
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleTerminalWS(w, r)
