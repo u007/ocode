@@ -10,7 +10,7 @@ tags:
   - chrome
   - titles
   - sse
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T13:59:00Z
 status: active
 ---
 
@@ -22,35 +22,35 @@ events, never page-reported text (spoofing defence). A page title travels on its
 own channel because it changes without a navigation.
 
 There are two producers, one per rendering mode (`BrowseMode` in
-`web/src/lib/browserStore.ts:112`: `local` = reverse-proxy iframe for private
+`web/src/lib/browserStore.ts:115`: `local` = reverse-proxy iframe for private
 hosts, `chrome` = headless-Chrome screencast for public hosts). Both end at the
-same store action, `browserStore.setPageTitle` (`web/src/lib/browserStore.ts:436`).
+same store action, `browserStore.setPageTitle` (`web/src/lib/browserStore.ts:461`).
 
 ## Local mode: capture.js MutationObserver
 
 Proxied pages get `internal/browse/capture.js` injected into `<head>`
-(`injectCapture`, `internal/browse/capture.go:22`). Its `watchTitle`
-(`internal/browse/capture.js:836`) reports the title once at
+(`injectCapture`, `internal/browse/capture.go:44`). Its `watchTitle`
+(`internal/browse/capture.js:919`) reports the title once at
 `DOMContentLoaded`, then observes `document.head` for `childList`,
-`characterData` and `subtree` changes (`:846`). Setting `document.title`
+`characterData` and `subtree` changes (`:929`). Setting `document.title`
 mutates the existing `<title>` text node, so no setter wrapping is needed.
 
-`reportTitle` (`:829`) dedupes on the last reported title and posts
+`reportTitle` (`:912`) dedupes on the last reported title and posts
 `{type: "ocode:browse:title", title, url: originalURL()}` to the SPA origin
-(`:834`). `originalURL` (`:814`) reconstructs the **upstream** URL
+(`:917`). `originalURL` (`:897`) reconstructs the **upstream** URL
 (`scheme://host/path…`) from the proxy path, because `location` inside the iframe
 is the browse route, not the upstream page.
 
 SPA side: `useBrowserMessages` handles the message
-(`web/src/components/Browser/useBrowserMessages.ts:108`), which calls the
-`onTitle` callback wired in `BrowserPanel.tsx:117` — ultimately
+(`web/src/components/Browser/useBrowserMessages.ts:126`), which calls the
+`onTitle` callback wired in `BrowserPanel.tsx:372` — ultimately
 `setPageTitle(key, title, url)`. The local path carries the reconstructed
 upstream URL whenever the proxy path parses, so it goes through the stale-event
 guard described below; an unparseable path posts `""`, which the panel turns
 into `undefined` and the store applies unguarded (like the poll). An empty string
 is an explicit
 clear (the page removed its `<title>`), so the strip falls back to the manual
-rename or "New tab" (`web/src/components/Layout/UnifiedTabBar.tsx:338`).
+rename or "New tab" (`web/src/components/Layout/UnifiedTabBar.tsx:345`).
 
 ## Chrome mode: load-event probe, with a `Target.getTargetInfo` poll backstop
 
@@ -126,8 +126,8 @@ Delivery chain:
 1. `Target.probeTitle` (`internal/browse/cdp/target.go`, called by `handleLoadEvent` and by
    `watchTitle`) → `Target.emitTitleIfChanged` (same file) → `Manager.emitTitle`
    (`internal/browse/cdp/manager.go`) → `ManagerOptions.EmitTitle`.
-2. Wired in `internal/browse/server.go:330` → `Server.emitTitle`
-   (`internal/browse/server.go:586`). This also records the last non-empty
+2. Wired in `internal/browse/server.go:343` → `Server.emitTitle`
+   (`internal/browse/server.go:597`). This also records the last non-empty
    title and last non-empty URL per stateKey (`procTitle`/`procURL`), which label
    `BrowserProcesses` rows — a clear does not delete that label.
 3. `SetTitlePublisher` (`internal/browse/server.go:587`, wired in the server's browse setup in
@@ -136,8 +136,8 @@ Delivery chain:
 4. `browse_title` is a **global/project-scoped** event: it must never be added to
    `sessionScopedEvents` (`internal/server/event_bus.go:56`); the stateKey rides
    in the payload.
-5. SPA: `ROUTABLE_EVENTS` (`web/src/lib/sessionEvents.ts:224`) →
-   `routeBusEnvelope`'s `browse_title` branch (`sessionEvents.ts:497`) →
+5. SPA: `ROUTABLE_EVENTS` (`web/src/lib/sessionEvents.ts:229`) →
+   `routeBusEnvelope`'s `browse_title` branch (`sessionEvents.ts:502`) →
    `browserActions.setPageTitle(t.state_key, t.title, t.url)`.
 
 `handleTargetInfoChanged` (`internal/browse/cdp/manager.go`) is kept: it
@@ -146,11 +146,11 @@ still deliver it through `emitTargetTitle` (`internal/browse/cdp/manager.go`) **
 
 ## The stale-event URL guard, and why the poll omits the URL
 
-`setPageTitle` (`web/src/lib/browserStore.ts:436`) applies an event carrying a
+`setPageTitle` (`web/src/lib/browserStore.ts:461`) applies an event carrying a
 URL only when `normalizeBrowseURL(url) === t.url`; otherwise it drops the update
 as stale (closed-tab echo, or a title from before the current navigation) —
 clears included. The contract is documented on `TitleEvent` in
-`web/src/lib/browserStore.ts:91` and `internal/browse/server.go:37`.
+`web/src/lib/browserStore.ts:96` and `internal/browse/server.go:37`.
 
 The poll emits a **URL-less** `TitleEvent` on purpose. It already reads *this
 target's* live document, so it cannot be an event about some other page. Adding a

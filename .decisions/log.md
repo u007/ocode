@@ -23,3 +23,21 @@
 - Own pick: D1 a, D2 a
 - Revisit only if the user asks. Do not start this work by default.
 - User verdict: declined — user chose not to pursue this attempt.
+
+## 2026-12-04 Editor file grants: do not reach the agent's file scope
+- Level: user decision (no council run)
+- Options: A (grants feed the agent's allowed roots: per session, prompted, read and write, host-bound for remote) / B (grants stay editor-only; agent scope stays separate)
+- Recommendation: B — the documented split and `TestFileGrant_DoesNotWidenAgentScope` pin it; A reverses it and needs a host-binding design
+- Picked: B (by: user)
+- Scope: the Files tab's "Open folder…" action (an editor grant) lists any absolute folder and is not bounded by the agent's accessible-files list. The agent's list is a separate scope and can hold any path.
+- Revisit only if the user asks, and only with a fresh go-ahead. Do not wire grants into `internal/agent` or `internal/tool` by default.
+- Recorded in: `docs/concepts/file-editor-grants.md`
+
+## 2026-12-04 Checked granted files: the LLM may read them (reverses "grants do not reach the agent")
+- Level: user decision (no council run)
+- Decision (by: user): a granted tab shows the include-in-context checkbox. When checked, its absolute path is sent to the active chat session as an `@path` reference. The LLM reads the file with its own read tool. File content is never injected directly. The Files tab lists granted files.
+- Scope: this does not change the agent's allowed roots. A read of a granted path still goes through the agent's normal permission check. Earlier answers (session-only grant, read and write, remote) are superseded: this entry covers read only.
+- Open: the agent's allowed-roots list is process-wide (`internal/tool/file.go`), so a per-session grant was never implemented. Not needed under this decision.
+- Image exclusion: granted image files get no checkbox and are never sent. The server embeds `@` image references into the request with no permission check (`internal/agent/client.go`, `IsImageFile`), which would inject content directly. Text files are sent as paths only, and the server leaves them as literal text.
+- Verified: a read outside the agent's roots asks for permission (`internal/agent/permissions.go`, `tool.read.out_of_scope`). Web `@path` text is not expanded on the server.
+- Revisit if the user asks for write access, for prompt-free reads, or for granted images.

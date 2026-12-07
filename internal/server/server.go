@@ -487,6 +487,25 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/appearance/theme/{id...}", s.authMiddleware(s.handler.HandleAppearanceTheme))
 	s.mux.HandleFunc("GET /api/appearance/settings", s.authMiddleware(s.handler.HandleGetAppearanceSettings))
 	s.mux.HandleFunc("PUT /api/appearance/settings", s.authMiddleware(s.handler.HandleSetAppearanceSettings))
+
+	// Models view (handler_localhub.go). App-wide: acts on this machine only,
+	// with no project, session or ?host= scope.
+	s.mux.HandleFunc("GET /api/local/catalog", s.authMiddleware(s.handler.handleLocalCatalog))
+	s.mux.HandleFunc("GET /api/local/catalog/files", s.authMiddleware(s.handler.handleLocalCatalogFiles))
+	s.mux.HandleFunc("POST /api/local/downloads", s.authMiddleware(s.handler.handleLocalDownloadStart))
+	s.mux.HandleFunc("GET /api/local/downloads", s.authMiddleware(s.handler.handleLocalDownloadList))
+	s.mux.HandleFunc("DELETE /api/local/downloads/{id}", s.authMiddleware(s.handler.handleLocalDownloadCancel))
+	s.mux.HandleFunc("GET /api/local/models", s.authMiddleware(s.handler.handleLocalModelsList))
+	s.mux.HandleFunc("POST /api/local/models/start", s.authMiddleware(s.handler.handleLocalModelStart))
+	s.mux.HandleFunc("POST /api/local/models/stop", s.authMiddleware(s.handler.handleLocalModelStop))
+	s.mux.HandleFunc("POST /api/local/models/remove", s.authMiddleware(s.handler.handleLocalModelRemove))
+
+	// Local compatible-API gateway settings (local_gateway.go). The gateway
+	// itself is a separate loopback listener and is not on this mux.
+	s.mux.HandleFunc("GET /api/local/server", s.authMiddleware(s.handler.handleLocalServerGet))
+	s.mux.HandleFunc("PUT /api/local/server", s.authMiddleware(s.handler.handleLocalServerPut))
+	s.mux.HandleFunc("POST /api/local/server/key", s.authMiddleware(s.handler.handleLocalServerKeyCreate))
+	s.mux.HandleFunc("DELETE /api/local/server/key", s.authMiddleware(s.handler.handleLocalServerKeyDelete))
 	// CLI-utility detection/install (the web/desktop `/tools` command). Install
 	// is async: POST starts a job and the client polls its status.
 	s.mux.HandleFunc("GET /api/cli-tools", s.authMiddleware(s.handler.HandleListCliTools))
@@ -692,6 +711,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/ocode/audiogen", s.authMiddleware(s.handleSetAudioGenConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/paths", s.authMiddleware(s.handleGetPathsConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/paths", s.authMiddleware(s.handleSetPathsConfig))
+	s.mux.HandleFunc("POST /api/config/ocode/paths/extra", s.authMiddleware(s.handleAddExtraDir))
+	s.mux.HandleFunc("DELETE /api/config/ocode/paths/extra", s.authMiddleware(s.handleRemoveExtraDir))
 	s.mux.HandleFunc("POST /api/config/ocode/paths/request", s.authMiddleware(s.handleRequestOfficeAddinAccess))
 	s.mux.HandleFunc("GET /api/config/ocode/autocontinue", s.authMiddleware(s.handleGetAutoContinue))
 	s.mux.HandleFunc("PUT /api/config/ocode/autocontinue", s.authMiddleware(s.handleSetAutoContinue))
@@ -717,6 +738,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/ocode/plugins-enabled", s.authMiddleware(s.handleSetPluginsEnabledConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/local-models", s.authMiddleware(s.handleGetLocalModelsConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/local-models", s.authMiddleware(s.handleSetLocalModelsConfig))
+	s.mux.HandleFunc("POST /api/config/ocode/local-models/enabled", s.authMiddleware(s.handleSetLocalModelEnabledConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/fake-agent", s.authMiddleware(s.handler.HandleGetFakeAgentConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/fake-agent", s.authMiddleware(s.handler.HandleSetFakeAgentConfig))
 	// Interactive pty terminal (always enabled). The browser cannot set an
@@ -2559,6 +2581,12 @@ func (s *Server) Serve(ln net.Listener) error {
 	// ACTIVE project only — so a saved project that was not active at launch
 	// came up with its tunnels down until the user clicked it.
 	s.handler.portMapAutoStartAll()
+	// Start the local compatible-API gateway when its settings enable it. Skipped
+	// under go test, so a developer's real settings cannot bind the port from the
+	// suite; the gateway tests call applyLocalGateway themselves.
+	if !testing.Testing() {
+		s.handler.applyLocalGateway()
+	}
 	// Forward new debug-log entries onto the unified event bus exactly once,
 	// process-wide (never per SSE connection).
 	go s.handler.logBusForwardLoop(stop)
@@ -3235,6 +3263,12 @@ func (s *Server) handleGetPathsConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetPathsConfig(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleSetPathsConfig(w, r)
 }
+func (s *Server) handleAddExtraDir(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleAddExtraDir(w, r)
+}
+func (s *Server) handleRemoveExtraDir(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleRemoveExtraDir(w, r)
+}
 func (s *Server) handleRequestOfficeAddinAccess(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleRequestOfficeAddinAccess(w, r)
 }
@@ -3334,6 +3368,9 @@ func (s *Server) handleGetLocalModelsConfig(w http.ResponseWriter, r *http.Reque
 }
 func (s *Server) handleSetLocalModelsConfig(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleSetLocalModelsConfig(w, r)
+}
+func (s *Server) handleSetLocalModelEnabledConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleSetLocalModelEnabled(w, r)
 }
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleTerminalWS(w, r)

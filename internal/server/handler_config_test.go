@@ -877,6 +877,34 @@ func TestHandleSetPluginsEnabledConfigPersists(t *testing.T) {
 	}
 }
 
+// The Models view registers models straight to disk. GET must report them even
+// when the in-memory mirror does not have them, or the web client's PUT of the
+// stale map erases them.
+func TestHandleGetLocalModelsConfigReadsDisk(t *testing.T) {
+	h := testConfigHandler(t)
+	const id = "local/models-view-registered"
+	if err := config.SaveLocalModelConfig(id, false, 1, config.DefaultLocalChatContextSize); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.HandleGetLocalModelsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/local-models", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	var got map[string]config.LocalModelConfig
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	lm, ok := got[id]
+	if !ok {
+		t.Fatalf("GET omitted %s, which is registered on disk: %s", id, w.Body.String())
+	}
+	if lm.Port < config.LocalModelPortRangeStart {
+		t.Fatalf("GET port = %d, want the assigned port", lm.Port)
+	}
+}
+
 func TestHandleSetLocalModelsConfigPersists(t *testing.T) {
 	h := testConfigHandler(t)
 
@@ -894,6 +922,10 @@ func TestHandleSetLocalModelsConfigPersists(t *testing.T) {
 	lm, ok := got["local/bonsai-8b-1bit"]
 	if !ok || !lm.Enabled || lm.MaxParallel != 2 {
 		t.Errorf("in-memory cfg not updated: %+v", got)
+	}
+	// The mirror must hold the port as persisted, not the request's (absent) port.
+	if lm.Port < config.LocalModelPortRangeStart || lm.Port >= config.LocalModelPortRangeStart+config.LocalModelPortRangeSize {
+		t.Errorf("in-memory port = %d, want one inside the local-model range", lm.Port)
 	}
 }
 
@@ -1506,5 +1538,286 @@ func TestLiveReapplyKeepsPII(t *testing.T) {
 	if len(gc.PIICategories) != 2 ||
 		gc.PIICategories[0] != redact.PIIContact || gc.PIICategories[1] != redact.PIILegal {
 		t.Fatalf("client PIICategories = %v, want [contact legal]", gc.PIICategories)
+	}
+}
+
+// isolatedProject moves the test into an empty project root (a bare .git dir),
+// so the merged runtime view reads no real .ocode/settings.json. config caches
+// the work dir override process-wide, so it is pointed at the project too and
+// reset after the test.
+func isolatedProject(t *testing.T) string {
+	t.Helper()
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	config.SetWorkDir(project)
+	t.Cleanup(func() { config.SetWorkDir("") })
+	return project
+}
+
+// effectiveExtraPaths reads the runtime view (global config merged with the
+// project .ocode/settings.json) from disk, the way a fresh process would.
+func effectiveExtraPaths(t *testing.T) ([]string, string) {
+	t.Helper()
+	var cfg config.Config
+	if err := config.LoadOcodeConfig(&cfg); err != nil {
+		t.Fatalf("LoadOcodeConfig: %v", err)
+	}
+	return cfg.Ocode.ExtraAllowedPaths, cfg.Ocode.UploadDir
+}
+
+func postAddExtraDir(t *testing.T, h *Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.HandleAddExtraDir(w, httptest.NewRequest("POST", "/api/config/ocode/paths/extra", strings.NewReader(body)))
+	return w
+}
+
+func TestHandleAddExtraDirKeepsRootAndUploadDirWrittenByAnotherWriter(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	if err := config.SaveOcodePathsConfig(nil, "/data/uploads"); err != nil {
+		t.Fatal(err)
+	}
+	// Another writer (a permission "always" answer, or the TUI) adds a root
+	// after this handler loaded its config snapshot.
+	if err := config.AddExtraAllowedPathGlobal("/concurrent", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+	if w := postAddExtraDir(t, h, `{"path":"/scratch"}`); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	got, upload := effectiveExtraPaths(t)
+	if !slicesEqualSet(got, "/concurrent", "/scratch") {
+		t.Errorf("extra paths on disk = %v, want /concurrent and /scratch", got)
+	}
+	if upload != "/data/uploads" {
+		t.Errorf("upload_dir = %q, want /data/uploads (add must not touch it)", upload)
+	}
+}
+
+func TestHandleAddExtraDirRefusesRelativeAndEmptyPaths(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	for _, body := range []string{`{"path":"scratch"}`, `{"path":"  "}`, `{"path":"./x"}`} {
+		if w := postAddExtraDir(t, h, body); w.Code != http.StatusBadRequest {
+			t.Errorf("body %s: status = %d, want 400", body, w.Code)
+		}
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 0 {
+		t.Errorf("refused paths were saved: %v", got)
+	}
+}
+
+func TestHandleAddExtraDirIsIdempotentForTheSameRoot(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	postAddExtraDir(t, h, `{"path":"/scratch"}`)
+	w := postAddExtraDir(t, h, `{"path":"/scratch/"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 1 {
+		t.Errorf("extra paths = %v, want one entry", got)
+	}
+}
+
+func TestHandleRemoveExtraDirClearsGlobalAndProjectFile(t *testing.T) {
+	h := testConfigHandler(t)
+	project := isolatedProject(t)
+	settings := filepath.Join(project, ".ocode", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"extra_allowed_paths":["/proj"],"keep":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.AddExtraAllowedPathGlobal("/glob", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	remove := func(p string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path="+p, nil))
+		return w
+	}
+	if w := remove("/proj"); w.Code != http.StatusOK {
+		t.Fatalf("remove /proj: status = %d, body=%s", w.Code, w.Body.String())
+	}
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "/proj") || !strings.Contains(string(raw), `"keep"`) {
+		t.Errorf("project settings after remove = %s, want /proj gone and other keys kept", raw)
+	}
+	if got, _ := effectiveExtraPaths(t); !slicesEqualSet(got, "/glob") {
+		t.Errorf("effective paths = %v, want only /glob", got)
+	}
+
+	if w := remove("/glob"); w.Code != http.StatusOK {
+		t.Fatalf("remove /glob: status = %d", w.Code)
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 0 {
+		t.Errorf("effective paths after removing both = %v, want none", got)
+	}
+}
+
+func TestHandleAddExtraDirDedupesEquivalentSpellingFromAnotherWriter(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	// Another writer saved "/scratch" after this handler loaded its snapshot.
+	if err := config.AddExtraAllowedPathGlobal("/scratch", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+	if w := postAddExtraDir(t, h, `{"path":"/scratch/"}`); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 1 {
+		t.Errorf("extra paths on disk = %v, want one entry for the root", got)
+	}
+}
+
+func TestHandleRemoveExtraDirMatchesEquivalentSpelling(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	postAddExtraDir(t, h, `{"path":"/scratch"}`)
+	w := httptest.NewRecorder()
+	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path=/scratch/", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	if got, _ := effectiveExtraPaths(t); len(got) != 0 {
+		t.Errorf("extra paths after removing an equivalent spelling = %v, want none", got)
+	}
+}
+
+func TestHandleRemoveExtraDirMalformedProjectFileChangesNothing(t *testing.T) {
+	h := testConfigHandler(t)
+	project := isolatedProject(t)
+	if err := config.AddExtraAllowedPathGlobal("/glob", sameExtraRoot); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(project, ".ocode", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path=/glob", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	// Repair the project file; the global entry must still be there, because
+	// the failed removal must not have touched it.
+	if err := os.WriteFile(settings, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := effectiveExtraPaths(t); !slicesEqualSet(got, "/glob") {
+		t.Errorf("extra paths = %v, want /glob still listed", got)
+	}
+}
+
+func TestHandleRemoveExtraDirRequiresPath(t *testing.T) {
+	h := testConfigHandler(t)
+	isolatedProject(t)
+	w := httptest.NewRecorder()
+	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", w.Code)
+	}
+}
+
+// slicesEqualSet reports whether got holds exactly the want entries, in any order.
+func slicesEqualSet(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := make(map[string]bool, len(got))
+	for _, g := range got {
+		seen[g] = true
+	}
+	for _, w := range want {
+		if !seen[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// The Settings form PUTs a whole map it read at mount. The Models view's
+// enabled toggle must not depend on that map: a model registered after the
+// form loaded survives a toggle of another model, and only enabled changes.
+func TestHandleSetLocalModelEnabledKeepsOtherModels(t *testing.T) {
+	h := testConfigHandler(t)
+	const first = "local/toggle-first"
+	const later = "local/toggle-added-later"
+	if err := config.SaveLocalModelConfig(first, true, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+	// The stale snapshot a mounted form holds.
+	snap := httptest.NewRecorder()
+	h.HandleGetLocalModelsConfig(snap, httptest.NewRequest("GET", "/api/config/ocode/local-models", nil))
+	if snap.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", snap.Code)
+	}
+	if err := config.SaveLocalModelConfig(later, true, 1, 2048); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.HandleSetLocalModelEnabled(w, httptest.NewRequest("POST", "/api/config/ocode/local-models/enabled",
+		strings.NewReader(`{"id":"`+first+`","enabled":false}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	var got map[string]config.LocalModelConfig
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("response has %d models, want 2 (the later-added one must survive): %s", len(got), w.Body.String())
+	}
+	if got[first].Enabled || got[first].MaxParallel != 2 || got[first].ContextSize != 4096 || got[first].Port < config.LocalModelPortRangeStart {
+		t.Fatalf("toggled model = %+v, want enabled=false with its other fields kept", got[first])
+	}
+	if l := got[later]; !l.Enabled || l.MaxParallel != 1 || l.ContextSize != 2048 {
+		t.Fatalf("later model = %+v, want it unchanged", l)
+	}
+	h.mu.Lock()
+	mirror := h.cfg.Ocode.LocalModels
+	h.mu.Unlock()
+	if len(mirror) != 2 || mirror[first] != got[first] {
+		t.Fatalf("in-memory mirror %v does not match the saved map %v", mirror, got)
+	}
+
+	// An unknown id is 404 and leaves the disk alone.
+	w = httptest.NewRecorder()
+	h.HandleSetLocalModelEnabled(w, httptest.NewRequest("POST", "/api/config/ocode/local-models/enabled",
+		strings.NewReader(`{"id":"local/nope","enabled":true}`)))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown id status = %d, want 404", w.Code)
+	}
+	disk, err := config.LocalModelConfigs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk) != 2 || disk[first].Enabled {
+		t.Fatalf("unknown id changed the disk: %v", disk)
+	}
+
+	// enabled is required: a body without it must not disable the model.
+	w = httptest.NewRecorder()
+	h.HandleSetLocalModelEnabled(w, httptest.NewRequest("POST", "/api/config/ocode/local-models/enabled",
+		strings.NewReader(`{"id":"`+later+`"}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("missing enabled status = %d, want 400", w.Code)
+	}
+	if disk, _ := config.LocalModelConfigs(); !disk[later].Enabled {
+		t.Fatal("a body without enabled changed the model")
 	}
 }

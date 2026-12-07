@@ -6,6 +6,7 @@ import { prefetchSession } from "../../lib/sessionPrefetch";
 import { api } from "../../api/client";
 import { eventBus } from "../../lib/eventBus";
 import { reportActionErrorMessage } from "../../lib/actionErrors";
+import { runProjectGitAction, type ProjectGitOp } from "../../lib/projectGitActions";
 import type { Project, ProjectGroup } from "../../api/types";
 import {
   DndContext,
@@ -50,6 +51,9 @@ import {
   GitBranch,
   Copy,
   UserCog,
+  ArrowDown,
+  ArrowUp,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -551,6 +555,8 @@ function SortableProjectRow({
 
   const contextItems: ContextMenuItem[] = useMemo(() => {
     const items: ContextMenuItem[] = [
+      ...projectGitMenuItems(project.name, project.path, project.host, remoteReady),
+      { separator: true, label: "", onClick: () => {} },
       ...(project.host && onEdit ? [{ label: "Edit connection", icon: <Pencil className="w-3.5 h-3.5" />, onClick: onEdit }] : []),
       ...(project.host
         ? [{ label: "Restart remote server", icon: <RotateCw className="w-3.5 h-3.5" />, onClick: hostStatus.restart }]
@@ -622,7 +628,7 @@ function SortableProjectRow({
     }
 
     return items;
-  }, [groups, project.group, project.host, rename.start, onRemove, onCreateGroup, onAddToGroup, onRemoveFromGroup, onEdit, onDuplicate, hostStatus.restart, project.profile, profiles, onSetProfile]);
+  }, [groups, project.name, project.path, project.group, project.host, remoteReady, rename.start, onRemove, onCreateGroup, onAddToGroup, onRemoveFromGroup, onEdit, onDuplicate, hostStatus.restart, project.profile, profiles, onSetProfile]);
 
   const {
     attributes,
@@ -726,6 +732,35 @@ function SortableProjectRow({
       </ContextMenu>
     </div>
   );
+}
+
+// ── Project Git Menu ────────────────────────────────────────────────────────
+
+const PROJECT_GIT_OPS: { op: ProjectGitOp; icon: React.ReactNode }[] = [
+  { op: "fetch", icon: <RefreshCw className="w-3.5 h-3.5" /> },
+  { op: "pull", icon: <ArrowDown className="w-3.5 h-3.5" /> },
+  { op: "push", icon: <ArrowUp className="w-3.5 h-3.5" /> },
+];
+
+/** Git fetch / pull / push for a project row. A click runs in the background
+ *  and closes the menu at once (no `return` from onClick, so the menu never
+ *  waits on the network); the outcome lands in the toast and the Git tab.
+ *  `enabled` is false for a remote whose host is not connected, because a
+ *  click would cold-connect it. */
+function projectGitMenuItems(
+  name: string,
+  path: string,
+  host: string | undefined,
+  enabled: boolean,
+): ContextMenuItem[] {
+  return PROJECT_GIT_OPS.map(({ op, icon }) => ({
+    label: `Git ${op}`,
+    icon,
+    disabled: !enabled,
+    onClick: () => {
+      void runProjectGitAction(op, { name, path, host });
+    },
+  }));
 }
 
 // ── Sortable Group Header ───────────────────────────────────────────────────
@@ -1190,6 +1225,8 @@ function CollapsedProjectButton({
   // row's Rename is the inline-edit entry point for remote SSH/WSL).
   const contextItems: ContextMenuItem[] = useMemo(() => {
     const items: ContextMenuItem[] = [
+      ...projectGitMenuItems(project.name, project.path, project.host, remoteReady),
+      { separator: true, label: "", onClick: () => {} },
       ...(onEdit ? [{ label: "Edit connection", icon: <Pencil className="w-3.5 h-3.5" />, onClick: onEdit }] : []),
       { label: "Duplicate as remote…", icon: <Copy className="w-3.5 h-3.5" />, onClick: onDuplicate },
       {
@@ -1245,7 +1282,7 @@ function CollapsedProjectButton({
     }
 
     return items;
-  }, [groups, project.group, onRemove, onAddToGroup, onRemoveFromGroup, onSelect, onToggleExpand, onEdit, onDuplicate, project.profile, profiles, onSetProfile]);
+  }, [groups, project.name, project.path, project.host, project.group, remoteReady, onRemove, onAddToGroup, onRemoveFromGroup, onSelect, onToggleExpand, onEdit, onDuplicate, project.profile, profiles, onSetProfile]);
 
   return (
     <ContextMenu items={contextItems}>

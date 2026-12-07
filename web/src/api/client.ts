@@ -109,6 +109,16 @@ import type {
   McpAppResource,
   UmlResponse,
   UmlStatusResponse,
+  LocalCatalogQuery,
+  CatalogPage,
+  CatalogFilesResponse,
+  LocalDownloadJob,
+  LocalDownloadsResponse,
+  StartLocalDownloadRequest,
+  LocalModelsResponse,
+  LocalServerInfo,
+  LocalServerKeyResponse,
+  UpdateLocalServerRequest,
 } from "./types";
 
 import { isEnvTemplateURL } from "../lib/dbConnectTemplate";
@@ -674,6 +684,30 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Reads a non-2xx body without assuming it is JSON. Many Go handlers answer
+ * with http.Error (plain text), where res.json() would throw and lose the
+ * server's reason, and res.statusText is "" over HTTP/2 and in WKWebView.
+ * Returns the parsed object when the body is a JSON object, else
+ * `{ error: <trimmed text> }`.
+ */
+async function readErrorBody(
+  res: Response,
+): Promise<{ message?: string; error?: string }> {
+  // A body that fails to read falls back to statusText, as res.json().catch did.
+  const text = await res.text().catch(() => "");
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as { message?: string; error?: string };
+    }
+  } catch {
+    // intentionally not logged: plain-text error body is the expected case
+  }
+  const trimmed = text.trim();
+  return { error: trimmed !== "" ? trimmed : res.statusText };
+}
+
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit,
@@ -689,7 +723,7 @@ export async function fetchJSON<T>(
   const res = await fetch(apiPath(prefixed), { ...init, headers });
   if (!res.ok) {
     reportAuthFailure(res.status);
-    const err = await res.json().catch(() => ({ error: res.statusText }));
+    const err = await readErrorBody(res);
     throw new ApiError(err.message || err.error || res.statusText, res.status, err);
   }
   // Guard the success path: a 2xx response with an empty or non-JSON body
@@ -738,7 +772,7 @@ async function fetchEmpty(
   const res = await fetch(apiPath(prefixed), { ...init, headers });
   if (!res.ok) {
     reportAuthFailure(res.status);
-    const err = await res.json().catch(() => ({ error: res.statusText }));
+    const err = await readErrorBody(res);
     throw new ApiError(err.message || err.error || res.statusText, res.status, err);
   }
 }
@@ -2295,6 +2329,21 @@ export const api = {
         body: JSON.stringify({ extra_allowed_paths, upload_dir }),
       },
     ),
+  // Single-root add/remove for the sidebar's Extra Dirs section. Unlike the
+  // PUT above these change one entry on the server, so they cannot erase a root
+  // another writer saved in the meantime. Both return the effective list.
+  addExtraAllowedPath: (path: string, host?: string) =>
+    fetchJSON<{ extra_allowed_paths: string[] }>(
+      "/api/config/ocode/paths/extra",
+      { method: "POST", body: JSON.stringify({ path }) },
+      host,
+    ),
+  removeExtraAllowedPath: (path: string, host?: string) =>
+    fetchJSON<{ extra_allowed_paths: string[] }>(
+      `/api/config/ocode/paths/extra?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+      host,
+    ),
   // Requests OS access for the named Office add-in folders. Runs after the
   // save so a denied consent dialog never undoes the persisted grant.
   requestOfficeAddinAccess: (apps: string[]) =>
@@ -2449,6 +2498,76 @@ export const api = {
       },
       host,
     ),
+  /** POST /api/config/ocode/local-models/enabled: flips one model's enabled
+   *  flag on the server, which saves only that key, so models added since the
+   *  caller last read the map are kept. Returns the full saved map. */
+  setLocalModelEnabled: (
+    id: string,
+    enabled: boolean,
+    host?: string,
+  ) =>
+    fetchJSON<Record<string, { enabled: boolean; max_parallel: number }>>(
+      "/api/config/ocode/local-models/enabled",
+      {
+        method: "POST",
+        body: JSON.stringify({ id, enabled }),
+      },
+      host,
+    ),
+
+  // ── Local models (the app-wide Models view). Never host-routed. ──
+  // Catalog reads take a signal so the view can abort a superseded query.
+  // start/stop/remove/cancel answer 202/204 with no body, so they use
+  // fetchEmpty; the remaining calls parse JSON.
+  listLocalCatalog: (query: LocalCatalogQuery, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.q) params.set("q", query.q);
+    if (query.format) params.set("format", query.format);
+    if (query.sort) params.set("sort", query.sort);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.cursor) params.set("cursor", query.cursor);
+    return fetchJSON<CatalogPage>(`/api/local/catalog?${params.toString()}`, { signal });
+  },
+  getLocalCatalogFiles: (repo: string, signal?: AbortSignal) =>
+    fetchJSON<CatalogFilesResponse>(
+      `/api/local/catalog/files?repo=${encodeURIComponent(repo)}`,
+      { signal },
+    ),
+  startLocalDownload: (req: StartLocalDownloadRequest) =>
+    fetchJSON<{ job: LocalDownloadJob }>("/api/local/downloads", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  listLocalDownloads: () => fetchJSON<LocalDownloadsResponse>("/api/local/downloads"),
+  /** Cancels a download. Partial data is kept so a retry can resume. */
+  cancelLocalDownload: (id: string) =>
+    fetchEmpty(`/api/local/downloads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listLocalModels: () => fetchJSON<LocalModelsResponse>("/api/local/models"),
+  startLocalModel: (id: string) =>
+    fetchEmpty("/api/local/models/start", { method: "POST", body: JSON.stringify({ id }) }),
+  stopLocalModel: (id: string) =>
+    fetchEmpty("/api/local/models/stop", { method: "POST", body: JSON.stringify({ id }) }),
+  /** Stops the model, forgets it, and deletes its installed files. */
+  removeLocalModel: (id: string) =>
+    fetchEmpty("/api/local/models/remove", { method: "POST", body: JSON.stringify({ id }) }),
+
+  // The OpenAI/Anthropic-compatible API server for local models (the Models
+  // view's Server tab). The body is exactly enabled/port/max_loaded.
+  getLocalServer: () => fetchJSON<LocalServerInfo>("/api/local/server"),
+  updateLocalServer: (req: UpdateLocalServerRequest) =>
+    fetchJSON<LocalServerInfo>("/api/local/server", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: req.enabled,
+        port: req.port,
+        max_loaded: req.max_loaded,
+      }),
+    }),
+  /** Creates or replaces the server key. The key comes back once; it is never readable again. */
+  createLocalServerKey: () =>
+    fetchJSON<LocalServerKeyResponse>("/api/local/server/key", { method: "POST" }),
+  removeLocalServerKey: () =>
+    fetchEmpty("/api/local/server/key", { method: "DELETE" }),
 
   getBackendConfig: () =>
     fetchJSON<{ backend_url: string }>("/api/config/ocode/backend"),

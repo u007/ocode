@@ -254,3 +254,51 @@ func TestFillFormRefFromSnapshot(t *testing.T) {
 		t.Errorf("checkbox not checked")
 	}
 }
+
+// A password field's report never shows its value, including when the read-back
+// fails. The mask is decided from the element's type, not from the text the
+// read-back returned, so a failed passwordState cannot leave the request in
+// Requested. A text write rejected for its value shape must not echo it either.
+func TestFillFormPasswordReportMaskedWhenReadBackFails(t *testing.T) {
+	const secret = "pw-XYZ-99"
+	const pathPw = "input#pw"
+	page := formPage()
+	page.els[pathPw] = &fakeEl{backendID: 11, count: 1, probe: elementProbe{Tag: "input", Type: "password"}, passwordStateErr: true}
+	page.findAll["#pw"] = []string{pathPw}
+	page.live[11] = pathPw
+	tgt := newFakePage(t, page)
+
+	fields := []FormField{
+		field(t, "#pw", `"`+secret+`"`),
+		field(t, "#pw", `["a","b"]`),
+	}
+	reports, err := tgt.FillForm(context.Background(), "", fields, nil, allowAll)
+	if err != nil {
+		t.Fatalf("FillForm: %v", err)
+	}
+	if len(reports) != 2 {
+		t.Fatalf("reports = %+v, want two rows", reports)
+	}
+
+	r := reports[0]
+	if r.Status != FieldFailed {
+		t.Errorf("read-back failure row status = %s, want FAILED", r.Status)
+	}
+	if r.Requested != passwordMask || r.Actual != passwordMask {
+		t.Errorf("read-back failure row Requested=%q Actual=%q, want both %q", r.Requested, r.Actual, passwordMask)
+	}
+	if !strings.Contains(r.Error, "read-back") {
+		t.Errorf("read-back failure row error = %q, want it to name the read-back", r.Error)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", r), secret) {
+		t.Errorf("read-back failure row carries the password: %+v", r)
+	}
+
+	r = reports[1]
+	if r.Requested != passwordMask {
+		t.Errorf("rejected value row Requested=%q, want %q", r.Requested, passwordMask)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", r), "a, b") || !strings.Contains(r.Error, passwordMask) {
+		t.Errorf("rejected value row = %+v, want the value hidden behind the mask", r)
+	}
+}

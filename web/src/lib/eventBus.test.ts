@@ -444,4 +444,23 @@ describe("eventBus", () => {
     expect(onMarker).not.toHaveBeenCalled(); // control frame, never dispatched
     warnSpy.mockRestore();
   });
+  it("emitLocal runs every handler even when one throws, and logs the throw", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const before = vi.fn();
+    const after = vi.fn();
+    const offBefore = eventBus.on("git_status", before);
+    eventBus.on("git_status", () => {
+      throw new Error("boom");
+    });
+    const offAfter = eventBus.on("git_status", after);
+
+    eventBus.emitLocal({ event: "git_status", seq: 0, data: null });
+
+    expect(before).toHaveBeenCalledTimes(1);
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalledWith("eventBus: handler for 'git_status' threw", expect.any(Error));
+    errSpy.mockRestore();
+    offBefore();
+    offAfter();
+  });
 });

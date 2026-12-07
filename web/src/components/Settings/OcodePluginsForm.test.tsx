@@ -9,6 +9,7 @@ vi.mock("../../api/client", () => ({
     setPluginsEnabledConfig: vi.fn(),
     listPlugins: vi.fn(),
     getLocalModelsConfig: vi.fn(),
+    setLocalModelEnabled: vi.fn(),
     setPluginEnabled: vi.fn(),
     removePlugin: vi.fn(),
     installPlugin: vi.fn(),
@@ -90,4 +91,47 @@ describe("OcodePluginsForm with Claude Code plugins", () => {
     expect(screen.getByText(/No plugins match/)).toBeTruthy();
     expect(screen.queryByText("mine")).toBeNull();
   });
+function localRow(name: string): HTMLElement {
+  const el = screen.getByText(name).closest("div.flex.items-center.justify-between");
+  if (!el) throw new Error(`local model row for ${name} not found`);
+  return el as HTMLElement;
+}
+
+describe("OcodePluginsForm local model toggle", () => {
+  it("toggles one model through the per-id endpoint and takes the server's full map", async () => {
+    vi.mocked(api.getLocalModelsConfig).mockResolvedValue({
+      alpha: { enabled: false, max_parallel: 1 },
+    } as never);
+    // The server also knows about "beta", which this form did not mount with.
+    vi.mocked(api.setLocalModelEnabled).mockResolvedValue({
+      alpha: { enabled: true, max_parallel: 1 },
+      beta: { enabled: false, max_parallel: 2 },
+    } as never);
+    render(<OcodePluginsForm />);
+    await waitFor(() => expect(screen.getByText("alpha")).toBeTruthy());
+
+    fireEvent.click(within(localRow("alpha")).getByRole("button", { name: "Off" }));
+
+    await waitFor(() => expect(api.setLocalModelEnabled).toHaveBeenCalledWith("alpha", true));
+    expect(await screen.findByText("beta")).toBeTruthy();
+    expect(within(localRow("alpha")).getByRole("button", { name: "On" })).toBeTruthy();
+  });
+
+  it("restores the previous state and shows the error when the toggle fails", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(api.getLocalModelsConfig).mockResolvedValue({
+      alpha: { enabled: false, max_parallel: 1 },
+    } as never);
+    vi.mocked(api.setLocalModelEnabled).mockRejectedValue(new Error("config write refused"));
+    render(<OcodePluginsForm />);
+    await waitFor(() => expect(screen.getByText("alpha")).toBeTruthy());
+
+    fireEvent.click(within(localRow("alpha")).getByRole("button", { name: "Off" }));
+
+    expect(await screen.findByText("config write refused")).toBeTruthy();
+    expect(within(localRow("alpha")).getByRole("button", { name: "Off" })).toBeTruthy();
+    expect(errSpy).toHaveBeenCalledWith("Settings: failed to toggle local model", "alpha", expect.any(Error));
+    errSpy.mockRestore();
+  });
+});
 });

@@ -26,9 +26,9 @@ func NormalizeRedactionModelName(modelName, baseURL string) string {
 // DefaultRedactionBaseURL returns the default base URL for a model if its
 // provider is a known local server (e.g. lmstudio → http://localhost:1234/v1).
 // Returns "" when the provider has no static local default. The "local"
-// provider's base URL is a per-model port derived from the registered
-// local-model set (see discovery.AssignChatPort), which callers with access to
-// that graph compute themselves; this helper therefore returns "" for "local".
+// provider's base URL is a per-model persisted port (see config.LocalModelPort),
+// which callers with access to that config compute themselves; this helper
+// therefore returns "" for "local".
 func DefaultRedactionBaseURL(modelName string) string {
 	if modelName == "" {
 		return ""

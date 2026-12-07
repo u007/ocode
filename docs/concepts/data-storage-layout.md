@@ -7,7 +7,7 @@ tags:
   - storage
   - paths
   - sessions
-timestamp: 2026-10-31T09:50:16Z
+timestamp: 2026-12-05T12:00:00Z
 ---
 # Data Storage Layout
 
@@ -23,6 +23,20 @@ resolved by `internal/paths.GlobalDataDir()`:
 Sub-directories:
 - `project/{slug}/sessions/` — chat session JSON files (one per session)
 - `usage/` — LLM token usage records (`records.jsonl`)
+- `models/` — GGUF files downloaded from Hugging Face through the Models view
+  (`discovery.InstalledModelsDir()`, `internal/discovery/installed.go`). Holds
+  `index.json` (the installed-model index, mode 0600) and `.index.lock`, with
+  each file at `<owner>/<name>/<file>`. A download in progress keeps
+  `<file>.part` and `<file>.part.etag` beside its destination. The resolver
+  returns an error when the data directory cannot be resolved; it never falls
+  back to a temp directory. Design: [local-model-hub.md](local-model-hub.md).
+- `discovery/` — the cache for local engine binaries and built-in model files
+  (`discoveryCacheDir()`, `internal/agent/discovery_glue.go`). Entries:
+  `local-<os>-<arch>/` (the llama-server release extracted from its tarball,
+  and the built-in GGUFs); `corpus-<model>.json` (one embedding vector set per
+  model, `internal/discovery/cache.go`); `locks/` (spawn and chat-start lock
+  files); and `mlx_embed_server.py`. Unlike `models/`, it falls back to
+  `os.TempDir()` when the data directory cannot be resolved.
 - `logs/` — `internal/paths.LogsDir()`, shared by every ocode process; each
   uses its own filename: TUI `tui-crash.log` (stderr), `compact.log`,
   `tokens.log`; desktop app `desktop.log` (the standard `log` + default `slog`

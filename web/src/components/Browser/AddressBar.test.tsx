@@ -72,3 +72,14 @@ describe("AddressBar", () => {
     expect(onResetZoom).toHaveBeenCalled();
   });
 });
+
+describe("AddressBar vault key button", () => {
+  it("renders the fill button only when onVaultClick is given", () => {
+    const { rerender } = render(<AddressBar {...base} />);
+    expect(screen.queryByLabelText("Fill saved login")).toBeNull();
+    const onVaultClick = vi.fn();
+    rerender(<AddressBar {...base} onVaultClick={onVaultClick} />);
+    fireEvent.click(screen.getByLabelText("Fill saved login"));
+    expect(onVaultClick).toHaveBeenCalledTimes(1);
+  });
+});

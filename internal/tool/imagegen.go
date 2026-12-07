@@ -51,6 +51,10 @@ func resolveImageGenTimeout(seconds int) time.Duration {
 //     OpenAI-compatible.
 //   - deepinfra: DeepInfra open-weight image models (FLUX Schnell by default).
 //     OpenAI-compatible.
+//   - opencode : opencode Zen Gemini-style image models (gemini-nano-banana-2.1
+//     by default) at <base>/models/<model>:generateContent. Every request
+//     carries X-Opencode-Session from the calling session, so it runs only
+//     inside a session (OPENCODE_API_KEY).
 //   - <generic>: Any OpenAI-compatible image endpoint. Pass an explicit
 //     `base_url` and `model`; the API key is resolved from the
 //     provider id (or `api_key` argument).
@@ -60,6 +64,22 @@ func resolveImageGenTimeout(seconds int) time.Duration {
 // config provider.<id>.options.apiKey > stored credential in auth.json.
 type ImageGenTool struct {
 	Config *config.Config
+}
+
+type opencodeSessionStampKey struct{}
+
+// WithOpencodeSessionStamp returns a context carrying stamp, the agent's function
+// that writes X-Opencode-Session onto an outbound request. The agent attaches it
+// per tool call next to the todo scope, so the header matches the chat client's.
+func WithOpencodeSessionStamp(ctx context.Context, stamp func(*http.Request)) context.Context {
+	return context.WithValue(ctx, opencodeSessionStampKey{}, stamp)
+}
+
+// opencodeSessionStampFromContext returns the stamp WithOpencodeSessionStamp
+// attached, or nil when none was attached.
+func opencodeSessionStampFromContext(ctx context.Context) func(*http.Request) {
+	stamp, _ := ctx.Value(opencodeSessionStampKey{}).(func(*http.Request))
+	return stamp
 }
 
 // imgCostRecord is a single logged image-generation cost event.
@@ -187,16 +207,21 @@ type imgProvider struct {
 	defBaseURL string
 	// defModel is the default model when the caller does not specify one.
 	defModel string
+	// pathPrefix is inserted between defBaseURL and "/models/<model>:generateContent"
+	// for style "gemini" ("/v1beta" for Google; "" for opencode, whose base already
+	// ends in the API version).
+	pathPrefix string
 }
 
 // imgRegistry maps a normalized provider alias to its descriptor.
 var imgRegistry = map[string]imgProvider{
-	"gemini":    {id: "google", style: "gemini", defBaseURL: "https://generativelanguage.googleapis.com", defModel: "gemini-3.1-flash-image"},
-	"google":    {id: "google", style: "gemini", defBaseURL: "https://generativelanguage.googleapis.com", defModel: "gemini-3.1-flash-image"},
+	"gemini":    {id: "google", style: "gemini", defBaseURL: "https://generativelanguage.googleapis.com", defModel: "gemini-3.1-flash-image", pathPrefix: "/v1beta"},
+	"google":    {id: "google", style: "gemini", defBaseURL: "https://generativelanguage.googleapis.com", defModel: "gemini-3.1-flash-image", pathPrefix: "/v1beta"},
 	"openai":    {id: "openai", style: "openai", defBaseURL: "https://api.openai.com/v1", defModel: "gpt-image-1"},
 	"novita":    {id: "novita-ai", style: "openai", defBaseURL: "https://api.novita.ai/v3/openai", defModel: "dall-e-3"},
 	"novita-ai": {id: "novita-ai", style: "openai", defBaseURL: "https://api.novita.ai/v3/openai", defModel: "dall-e-3"},
 	"deepinfra": {id: "deepinfra", style: "openai", defBaseURL: "https://api.deepinfra.com/v1/openai", defModel: ""},
+	"opencode":  {id: "opencode", style: "gemini", defBaseURL: "https://opencode.ai/zen/v1", defModel: "gemini-nano-banana-2.1", pathPrefix: ""},
 }
 
 // normalizeProvider resolves a user-supplied provider alias to a descriptor.
@@ -213,12 +238,13 @@ func (t *ImageGenTool) Name() string { return "imagegen" }
 
 func (t *ImageGenTool) Description() string {
 	return "Generate images from a text prompt using an image-generation model. " +
-		"Supports Google Gemini (Nano Banana, the default), OpenAI image models (gpt-image-1/gpt-image-2/dall-e-3), " +
+		"Supports Google Gemini (Nano Banana, the default), opencode (Gemini-style gemini-nano-banana-2.1 via opencode Zen), " +
+		"OpenAI image models (gpt-image-1/gpt-image-2/dall-e-3), " +
 		"and open-weight models hosted on Novita AI and DeepInfra (FLUX, SDXL, SD3, ...). " +
-		"For Gemini you may also pass an input image to edit it with natural language. " +
+		"For Gemini and opencode you may also pass an input image to edit it with natural language. " +
 		"Returns the saved image file path(s), format, and size. " +
 		"Set the provider via `provider`; the API key is resolved from the environment, " +
-		"opencode config, or the auth store (e.g. GOOGLE_API_KEY, OPENAI_API_KEY, NOVITA_API_KEY, DEEPINFRA_API_KEY)."
+		"opencode config, or the auth store (e.g. GOOGLE_API_KEY, OPENAI_API_KEY, NOVITA_API_KEY, DEEPINFRA_API_KEY, OPENCODE_API_KEY)."
 }
 
 func (t *ImageGenTool) Parallel() bool { return false }
@@ -236,13 +262,13 @@ func (t *ImageGenTool) Definition() map[string]interface{} {
 				},
 				"provider": map[string]interface{}{
 					"type":        "string",
-					"description": "Backend provider. One of: gemini (default), openai, novita, deepinfra, or any OpenAI-compatible endpoint (pass an explicit base_url).",
-					"enum":        []string{"gemini", "openai", "novita", "deepinfra"},
+					"description": "Backend provider. One of: gemini (default), openai, novita, deepinfra, opencode, or any OpenAI-compatible endpoint (pass an explicit base_url). opencode requires a session (it sends X-Opencode-Session).",
+					"enum":        []string{"gemini", "openai", "novita", "deepinfra", "opencode"},
 					"default":     "gemini",
 				},
 				"model": map[string]interface{}{
 					"type":        "string",
-					"description": "Model id. Defaults per provider: gemini -> gemini-3.1-flash-image (Nano Banana 2 / latest Nano Banana); openai -> gpt-image-1; novita -> dall-e-3; deepinfra -> server default (FLUX Schnell). Newer Gemini models (gemini-2.5-flash-image, gemini-3-pro-image) also work.",
+					"description": "Model id. Defaults per provider: gemini -> gemini-3.1-flash-image (Nano Banana 2 / latest Nano Banana); openai -> gpt-image-1; novita -> dall-e-3; deepinfra -> server default (FLUX Schnell); opencode -> gemini-nano-banana-2.1. Newer Gemini models (gemini-2.5-flash-image, gemini-3-pro-image) also work.",
 				},
 				"image_path": map[string]interface{}{
 					"type":        "string",
@@ -308,8 +334,16 @@ type imgGenParams struct {
 	Timeout     int    `json:"timeout"`
 }
 
-// Execute performs the image generation and returns a JSON summary.
+// Execute performs the image generation with a background context. Calls that
+// carry a session (the agent path) must use ExecuteCtx.
 func (t *ImageGenTool) Execute(args json.RawMessage) (string, error) {
+	return t.ExecuteCtx(context.Background(), args)
+}
+
+// ExecuteCtx performs the image generation and returns a JSON summary. The
+// request timeout derives from ctx, and the session id for the opencode provider
+// is read from ctx (tool.WithTodoScope).
+func (t *ImageGenTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string, error) {
 	var p imgGenParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -357,7 +391,7 @@ func (t *ImageGenTool) Execute(args json.RawMessage) (string, error) {
 		if strings.TrimSpace(p.BaseURL) == "" {
 			return "", &NoticedError{
 				Err:    fmt.Errorf("unknown provider %q and no base_url supplied", p.Provider),
-				Notice: "Unknown provider. Use one of gemini, openai, novita, deepinfra, or supply an explicit base_url for any OpenAI-compatible image endpoint.",
+				Notice: "Unknown provider. Use one of gemini, openai, novita, deepinfra, opencode, or supply an explicit base_url for any OpenAI-compatible image endpoint.",
 			}
 		}
 		// Treat as OpenAI-compatible using the raw provider string as the auth id.
@@ -406,7 +440,28 @@ func (t *ImageGenTool) Execute(args json.RawMessage) (string, error) {
 		model = prov.defModel
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), resolveImageGenTimeout(p.Timeout))
+	// opencode Zen requires the per-conversation session header. The id comes from
+	// the call's context only; a random id would be a new conversation every call.
+	var opencodeStamp func(*http.Request)
+	if prov.id == "opencode" {
+		if SessionIDFromContext(ctx) == "" {
+			return "", &NoticedError{
+				Err:    fmt.Errorf("opencode image generation needs a session id"),
+				Notice: "The opencode image provider needs an active session (it sends X-Opencode-Session). Use another provider, or run this from a session.",
+			}
+		}
+		// The header is written by the agent's own helper, so it carries the same
+		// conversation id as the chat client. Without the stamp, refuse the call.
+		opencodeStamp = opencodeSessionStampFromContext(ctx)
+		if opencodeStamp == nil {
+			return "", &NoticedError{
+				Err:    fmt.Errorf("opencode image generation has no session header stamp"),
+				Notice: "The opencode image provider needs an active session (it sends X-Opencode-Session). Use another provider, or run this from a session.",
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, resolveImageGenTimeout(p.Timeout))
 	defer cancel()
 
 	var (
@@ -416,7 +471,7 @@ func (t *ImageGenTool) Execute(args json.RawMessage) (string, error) {
 	)
 	switch prov.style {
 	case "gemini":
-		images, text, err = t.generateGemini(ctx, baseURL, apiKey, model, p)
+		images, text, err = t.generateGemini(ctx, baseURL, apiKey, model, prov.pathPrefix, opencodeStamp, p)
 	default:
 		images, text, err = t.generateOpenAI(ctx, baseURL, apiKey, model, p)
 	}
@@ -425,7 +480,7 @@ func (t *ImageGenTool) Execute(args json.RawMessage) (string, error) {
 	}
 
 	// Save images to disk.
-	saved, err := t.saveImages(p, images)
+	saved, err := t.saveImages(ctx, p, images)
 	if err != nil {
 		return "", err
 	}
@@ -463,8 +518,10 @@ type generatedImage struct {
 	revised  string
 }
 
-// generateGemini calls the Gemini generateContent image API.
-func (t *ImageGenTool) generateGemini(ctx context.Context, baseURL, apiKey, model string, p imgGenParams) ([]generatedImage, string, error) {
+// generateGemini calls the Gemini generateContent image API. pathPrefix is the
+// provider's version segment ("/v1beta" or ""). A non-nil stamp writes
+// X-Opencode-Session onto the request; the caller passes it only for the opencode provider.
+func (t *ImageGenTool) generateGemini(ctx context.Context, baseURL, apiKey, model, pathPrefix string, stamp func(*http.Request), p imgGenParams) ([]generatedImage, string, error) {
 	parts := []map[string]interface{}{
 		{"text": p.Prompt},
 	}
@@ -501,13 +558,16 @@ func (t *ImageGenTool) generateGemini(ctx context.Context, baseURL, apiKey, mode
 		return nil, "", fmt.Errorf("marshal request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent", baseURL, model)
+	url := fmt.Sprintf("%s%s/models/%s:generateContent", baseURL, pathPrefix, model)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, "", fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", apiKey)
+	if stamp != nil {
+		stamp(req)
+	}
 
 	resp, err := credentialedHTTPClient.Do(req)
 	if err != nil {
@@ -687,8 +747,8 @@ type savedImage struct {
 }
 
 // saveImages writes the generated images to disk and returns their metadata.
-func (t *ImageGenTool) saveImages(p imgGenParams, imgs []generatedImage) ([]savedImage, error) {
-	wd, err := os.Getwd()
+func (t *ImageGenTool) saveImages(ctx context.Context, p imgGenParams, imgs []generatedImage) ([]savedImage, error) {
+	wd, err := workDirOrCwd(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("working directory: %w", err)
 	}
@@ -698,7 +758,7 @@ func (t *ImageGenTool) saveImages(p imgGenParams, imgs []generatedImage) ([]save
 		base = filepath.Join(wd, fmt.Sprintf("%s_%s", strings.ReplaceAll(p.Provider, "-", "_"), time.Now().Format("20060102_150405")))
 	} else {
 		// Confine the output path to the working directory / allowed roots.
-		confined, cerr := confinedPath(context.Background(), base)
+		confined, cerr := confinedPath(ctx, base)
 		if cerr != nil {
 			// Fall back to treating it as a name under the working directory.
 			base = filepath.Join(wd, filepath.Base(base))
@@ -916,6 +976,8 @@ func envVarForProvider(id string) string {
 		return "NOVITA_API_KEY"
 	case "deepinfra":
 		return "DEEPINFRA_API_KEY"
+	case "opencode":
+		return "OPENCODE_API_KEY"
 	default:
 		return strings.ToUpper(id) + "_API_KEY"
 	}

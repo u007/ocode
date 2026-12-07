@@ -12,7 +12,7 @@ tags:
   - tcc
   - server
   - web
-timestamp: 2026-11-25T17:20:34Z
+timestamp: 2026-12-04T12:20:58Z
 ---
 # Office Add-in Path Presets — Save-Time OS Access Request
 
@@ -59,17 +59,19 @@ does not read config): `HandleGetPathsConfig` marks a preset allowed when its
 normalized path matches an `extra_allowed_paths` entry, and `AllowedPath` returns
 the **raw** matching entry (e.g. a `~/...` or trailing-slash form) so the form can
 exclude it from the free-text field without duplicating it
-(`internal/server/handler_config.go:1903-1927`).
+(`internal/server/handler_config.go:2049-2069`).
 
 ## Endpoints
 
-All three routes are registered behind `authMiddleware`
-(`internal/server/server.go:689-691`):
+The paths routes are registered behind `authMiddleware`
+(`internal/server/server.go:692-696`):
 
 | Route | Handler | Contract |
 |---|---|---|
-| `GET /api/config/ocode/paths` | `HandleGetPathsConfig` (`internal/server/handler_config.go:1894`) | `{extra_allowed_paths, upload_dir, office_addin_paths, platform}` (`:1929-1938`) |
-| `PUT /api/config/ocode/paths` | `HandleSetPathsConfig` (`:1942`) | Body `{extra_allowed_paths, upload_dir}`; saves, syncs the live allowlist, returns both (`:1951-1967`) |
+| `GET /api/config/ocode/paths` | `HandleGetPathsConfig` (`internal/server/handler_config.go:2036`) | `{extra_allowed_paths, upload_dir, office_addin_paths, platform}` (`:2071-2080`) |
+| `PUT /api/config/ocode/paths` | `HandleSetPathsConfig` (`:2084`) | Body `{extra_allowed_paths, upload_dir}`; saves, syncs the live allowlist, returns both (`:2093-2108`) |
+| `POST /api/config/ocode/paths/extra` | `HandleAddExtraDir` (`internal/server/handler_config.go:2115`) | Body `{path}`; adds one root and returns `{extra_allowed_paths}`. Used by the chat sidebar, not the Paths form. See [File editor grants](file-editor-grants.md) |
+| `DELETE /api/config/ocode/paths/extra?path=…` | `HandleRemoveExtraDir` (`internal/server/handler_config.go:2158`) | Removes one root from the global config and the project `.ocode/settings.json`; returns `{extra_allowed_paths}` |
 | `POST /api/config/ocode/paths/request` | `HandleRequestOfficeAddinAccess` (`internal/server/handler_office_addin_access.go:99`) | Body `{apps:[...]}`; returns `{platform, supported, results:[...]}` |
 
 `platform` is `runtime.GOOS` — the server's OS, not the browser's, which is what
@@ -83,8 +85,8 @@ The handler re-reads `h.officeAddinPresets()` when it runs
 rejects invalid JSON and an empty `apps` list with 400 (`:104-116`), dedupes app
 ids (`:124-130`), and rejects an unknown app id rather than ignoring it
 (`:132-135`). The preset seam is a `Handler` field so tests can pin the list
-without mutating a package var (`internal/server/handler.go:83`); the request
-override for the probe is at `internal/server/handler.go:88`.
+without mutating a package var (`internal/server/handler.go:90`); the request
+override for the probe is at `internal/server/handler.go:95`.
 
 ## The save ordering that matters
 
@@ -95,7 +97,7 @@ things in this order:
    were not already `allowed` (`:131-133`). The next step marks every ticked
    preset allowed, which would otherwise erase the distinction.
 2. **`PUT /api/config/ocode/paths`** (`:134`). The config write and
-   `applyExtraAllowedPathsToRuntime` (`internal/server/handler_config.go:1963`)
+   `applyExtraAllowedPathsToRuntime` (`internal/server/handler_config.go:2105`)
    complete here.
 3. **Mark the ticked presets allowed locally** (`:136`).
 4. **`POST …/paths/request` for `newlyGranted` only** (`:139-141`). If the list
@@ -127,7 +129,7 @@ installed.
    path, so probing would only produce a misleading result.
 2. **macOS (`osGrants == true`)** builds a `sysperm.Entry` with
    `Kind: sysperm.KindPath`, `Supported: true`, `Requested: true` and calls
-   `sysperm.Request` (`:63-77`; `Request` at `internal/sysperm/sysperm.go:243`).
+   `sysperm.Request` (`:63-77`; `Request` at `internal/sysperm/sysperm.go:245`).
    **The folder read inside that request is what raises the TCC dialog.** The
    result's status/message/`OpenedSettings` are forwarded to the row.
 3. **Windows/Linux (`osGrants == false`)** has no per-application consent gate,
@@ -140,7 +142,7 @@ installed.
 Result shape (`officeAddinAccessResult`, `:19-25`):
 `{app, path, status, message, opened_settings}`.
 
-Declared statuses and the web labels (`web/src/api/client.ts:139-146`,
+Declared statuses and the web labels (`web/src/api/client.ts:157`,
 `ACCESS_LABEL` in `PathsForm.tsx:22-29`):
 
 | Status | Meaning | Label |

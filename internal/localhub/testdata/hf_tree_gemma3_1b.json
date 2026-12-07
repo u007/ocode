@@ -1,0 +1,50 @@
+[
+ {
+  "type": "file",
+  "oid": "69561a1f27696aa62d74588a05461e2500433019",
+  "size": 1700,
+  "path": ".gitattributes"
+ },
+ {
+  "type": "file",
+  "oid": "efc83ef9f6db017a3ed1e514727ff1fe9ae6224e",
+  "size": 21823,
+  "path": "README.md"
+ },
+ {
+  "type": "file",
+  "oid": "8e4ef4c4400d282149c3baaad288021eb01121ed",
+  "size": 806058240,
+  "lfs": {
+   "oid": "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
+   "size": 806058240,
+   "pointerSize": 134
+  },
+  "xetHash": "107078f2011b8db626bee8040bb2bf82aa23ff7f5a81c786f3cf58dbcd75db2e",
+  "path": "gemma-3-1b-it-Q4_K_M.gguf"
+ },
+ {
+  "type": "file",
+  "oid": "aa5c3df8778fe8f47a7623b3e9f6b27f6b382017",
+  "size": 1069306368,
+  "lfs": {
+   "oid": "b205840c5dcef55078e37d344677869a714ffd42a4ae448c48dcfb52e4bb10d5",
+   "size": 1069306368,
+   "pointerSize": 135
+  },
+  "xetHash": "b00dfdd4f2492857e16ceec5f386f01dee6d816c68876851e1072f0ed136a399",
+  "path": "gemma-3-1b-it-Q8_0.gguf"
+ },
+ {
+  "type": "file",
+  "oid": "c374fbb9c0df1cd82f40f23127e4e61d33d5d70b",
+  "size": 2006573568,
+  "lfs": {
+   "oid": "05bd381a5f45611ce53f4fdcc6641cf6cec68c3091d74e8a32ea591f062d3fc5",
+   "size": 2006573568,
+   "pointerSize": 135
+  },
+  "xetHash": "10ef534da5b59081df06b0f8780f04bff71590263d6a12364f1c88b972588225",
+  "path": "gemma-3-1b-it-f16.gguf"
+ }
+]

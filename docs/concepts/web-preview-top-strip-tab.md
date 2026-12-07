@@ -8,7 +8,7 @@ tags:
   - tabs
   - preview
   - session-scoping
-timestamp: 2026-12-03T09:00:00Z
+timestamp: 2026-12-04T03:14:13Z
 status: active
 ---
 
@@ -31,6 +31,7 @@ The web preview (`PreviewTabPage`) used to be a sub-tab inside a chat session, n
 - Clicking a chat pill sets that session's `activeSubTab` back to `"chat"`.
 - The preview pill's close button closes it without a confirmation dialog.
 - Cmd/Ctrl+W with a focused preview closes the preview only; the chat session stays open (`onCloseSession` in `web/src/App.tsx`).
+- Cmd/Ctrl+S saves the focused preview's Monaco text buffer directly (capture-phase, focus-gated in `TextViewer`); see [web-keyboard-shortcuts.md](web-keyboard-shortcuts.md).
 - `PreviewTabPage` mounts per chat tab only while `previewOpen` is true. Closing the pill unmounts it, so a reopened preview starts empty.
 
 ## Strip rules

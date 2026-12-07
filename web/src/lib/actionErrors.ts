@@ -25,6 +25,8 @@ export interface ActionError {
   message: string;
   /** `Date.now()` when reported — lets a test assert replacement ordering. */
   at: number;
+  /** "success" notices auto-clear after 5s (ActionErrorToast); errors stay. */
+  tone: "error" | "success";
 }
 
 let current: ActionError | null = null;
@@ -53,13 +55,20 @@ export function describeActionError(e: unknown, what: string): string {
 
 /** Report a failed settings action. Sticky until dismissed or superseded. */
 export function reportActionError(e: unknown, what: string): void {
-  current = { message: describeActionError(e, what), at: Date.now() };
+  current = { message: describeActionError(e, what), at: Date.now(), tone: "error" };
   emit();
 }
 
 /** Report an already-formatted message (callers that built their own text). */
 export function reportActionErrorMessage(message: string): void {
-  current = { message, at: Date.now() };
+  current = { message, at: Date.now(), tone: "error" };
+  emit();
+}
+
+/** Report a successful background action. Shares the one toast slot, so a
+ *  newer report replaces it; it auto-clears rather than staying sticky. */
+export function reportActionNotice(message: string): void {
+  current = { message, at: Date.now(), tone: "success" };
   emit();
 }
 

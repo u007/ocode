@@ -2657,6 +2657,7 @@ export default function TerminalPanel({
         ctrlArmed={ctrlArmed}
         onToggleCtrl={() => setCtrlArmed(!ctrlArmedRef.current)}
         quickActions={quickActionsState.chips}
+        pinOpen={voice.state !== "idle"}
       >
         {voice.state !== "idle" && (
           <span

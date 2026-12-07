@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -461,4 +462,97 @@ func TestCredentialedRequestsDoNotFollowRedirects(t *testing.T) {
 			}
 		})
 	}
+}
+
+var (
+	_ ContextualTool = (*VideoGenTool)(nil)
+	_ ContextualTool = (*AudioGenTool)(nil)
+)
+
+// savedMediaPath returns the "path" field of a videogen/audiogen summary.
+func savedMediaPath(t *testing.T, res string) string {
+	t.Helper()
+	var summary map[string]any
+	if err := json.Unmarshal([]byte(res), &summary); err != nil {
+		t.Fatalf("result is not JSON: %v\n%s", err, res)
+	}
+	path, _ := summary["path"].(string)
+	if path == "" {
+		t.Fatalf("summary has no path: %s", res)
+	}
+	return path
+}
+
+// TestSaveMediaFileDefaultsToWorkDir: with no output path the file lands in the
+// project root carried by ctx, not the process cwd. An explicit path inside that
+// root is honoured as given.
+func TestSaveMediaFileDefaultsToWorkDir(t *testing.T) {
+	root := t.TempDir()
+	ctx := WithWorkDir(context.Background(), root)
+
+	got, err := saveMediaFile(ctx, "", "clip_default", "mp4", fakeMediaBytes)
+	if err != nil {
+		t.Fatalf("saveMediaFile default: %v", err)
+	}
+	if filepath.Base(got) != "clip_default.mp4" {
+		t.Errorf("default path = %q, want base clip_default.mp4", got)
+	}
+	assertInsideDir(t, got, root)
+
+	want := filepath.Join(root, "media", "speech.wav")
+	got, err = saveMediaFile(ctx, want, "unused", "wav", fakeMediaBytes)
+	if err != nil {
+		t.Fatalf("saveMediaFile explicit: %v", err)
+	}
+	gotInfo, errGot := os.Stat(got)
+	wantInfo, errWant := os.Stat(want)
+	if errGot != nil || errWant != nil || !os.SameFile(gotInfo, wantInfo) {
+		t.Errorf("explicit path saved to %q, want %q", got, want)
+	}
+}
+
+// TestVideoGenExecuteCtxSavesUnderWorkDir: the agent path (ExecuteCtx with a
+// project root) and no output_path writes the clip under that root.
+func TestVideoGenExecuteCtxSavesUnderWorkDir(t *testing.T) {
+	srv := httptest.NewServer(interactionOK(t, "video", "video/mp4", map[string]any{}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	args, _ := json.Marshal(map[string]any{
+		"prompt":   "a marble rolling on a track",
+		"api_key":  "test-key",
+		"base_url": srv.URL,
+	})
+	got, err := (&VideoGenTool{Config: newMediaTestConfig()}).ExecuteCtx(WithWorkDir(context.Background(), root), args)
+	if err != nil {
+		t.Fatalf("ExecuteCtx: %v", err)
+	}
+	path := savedMediaPath(t, got)
+	if filepath.Ext(path) != ".mp4" {
+		t.Errorf("path = %q, want an .mp4 file", path)
+	}
+	assertInsideDir(t, path, root)
+}
+
+// TestAudioGenExecuteCtxSavesUnderWorkDir: as TestVideoGenExecuteCtxSavesUnderWorkDir,
+// for the audio tool.
+func TestAudioGenExecuteCtxSavesUnderWorkDir(t *testing.T) {
+	srv := httptest.NewServer(interactionOK(t, "audio", "audio/wav", map[string]any{}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	args, _ := json.Marshal(map[string]any{
+		"text":     "Have a wonderful day!",
+		"api_key":  "test-key",
+		"base_url": srv.URL,
+	})
+	got, err := (&AudioGenTool{Config: newMediaTestConfig()}).ExecuteCtx(WithWorkDir(context.Background(), root), args)
+	if err != nil {
+		t.Fatalf("ExecuteCtx: %v", err)
+	}
+	path := savedMediaPath(t, got)
+	if filepath.Ext(path) != ".wav" {
+		t.Errorf("path = %q, want a .wav file", path)
+	}
+	assertInsideDir(t, path, root)
 }

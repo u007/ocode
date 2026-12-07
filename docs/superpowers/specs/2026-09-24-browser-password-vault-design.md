@@ -1,7 +1,7 @@
 ---
 type: Design
 title: Embedded Browser Password Vault — Design
-description: 'Approved-for-planning design for a Bitwarden-like password vault in ocode''s embedded browser (full browser tab + sidebar). Server-side Go crypto: Argon2id-derived KEK wrapping a random AES-256-GCM data key; per-item blobs sealed whole with the item id as AAD; file at <GlobalDataDir>/browse/vault.json (0600). Per-surface unlock (UX-only, not a security boundary). Autofill in local iframe mode via capture.js and in Chrome/CDP mode via vaultFill/vaultCollect + Page.addScriptToEvaluateOnNewDocument observer + Runtime.addBinding. New Settings > Passwords page. Phased: vault core+API+settings, then local autofill, then Chrome autofill.'
+description: 'Browser password vault design, implemented in phases 1-3. Argon2id and AES-GCM vault in internal/vault, per-surface unlock, local iframe and Chrome/CDP autofill. As-built notes in section 13.'
 tags:
   - browser
   - vault
@@ -10,12 +10,12 @@ tags:
   - autofill
   - design
   - superpowers
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T13:59:00Z
 ---
 # Embedded Browser Password Vault — Design
 
 - **Date:** 2026-09-24
-- **Status:** Draft — pending user review
+- **Status:** Implemented (phases 1–3). Where the text below differs from the code, §13 "As built" and the inline "As built" notes win.
 - **Author:** ocode (build session)
 - **Related:** `internal/browse/`, `web/src/components/Browser/`, `web/src/components/Settings/`
 
@@ -56,7 +56,7 @@ internal/server/handler_vault.go ──▶ internal/vault (crypto + store)
                                           └─ <GlobalDataDir>/browse/vault.json (0600, AES-GCM)
 
 Local mode:  SPA ──postMessage──▶ capture.js in iframe (fill / collect / detect)
-Chrome mode: SPA ──CDP ws──▶ cdpsocket.go ──▶ Target.Evaluate / injected observer
+Chrome mode: SPA ──CDP ws──▶ cdpsocket.go ──▶ cdp/vault_observer.go (injected observer)
 ```
 
 The browse page runs on a **separate origin** (random `127.0.0.1:<port>`) from
@@ -204,26 +204,39 @@ local-mode document):
   focused password field. Clicking posts
   `{type:"ocode:browse:request-fill", stateKey}` to the SPA — the icon itself
   never receives secrets.
-- **Fill:** on `{type:"ocode:browse:fill-credentials", username, password}`
+- **Fill:** on `{type:"ocode:browse:fill-credentials", origin, username, password}`
   from the SPA origin, set both fields via the native value setter and dispatch
   bubbling `input` + `change` events (so React/Vue register the change). The
-  SPA posts with `targetOrigin = browseOrigin`, and capture.js fills **only in
-  the top frame** (`window.top === window`). The in-field icon is a *hint*
+  SPA posts with `targetOrigin = browseOrigin` and `origin` = the site of the page
+  the picker was opened for. capture.js fills **only in the page frame**
+  (`isPageFrame()`, see the as-built note below) **and only when `origin` is the
+  site the frame is actually showing** (§13.5). The in-field icon is a *hint*
   only: the authoritative fill is always initiated from SPA chrome (toolbar
   button / picker), so a page cannot silently trigger a fill.
-- **Capture:** on `submit` of a detected login form (capture phase), post
-  `{type:"ocode:browse:credentials-captured", username, password}` to the SPA.
+- **Capture:** on `submit` of a detected login form (capture phase), send
+  `{type:"ocode:browse:credentials-captured", stateKey, username, password}` on the
+  private login port the SPA hands each load (§13.5), never a window `postMessage`.
   Capture is **only** on submit (and on the `pagehide`/`beforeunload` that
   follows a successful submit) — never on a bare field `change`, which would
   prompt to save half-typed passwords. The payload intentionally omits any
   page-reported URL/site: the SPA matches and saves against the host the
   **proxy actually fetched** for this surface, never a page-supplied value.
 
-`useBrowserMessages.ts` gains handlers for `request-fill` and
-`credentials-captured`, gated by the existing origin + `stateKey` checks.
-`BrowserPanel.tsx` then:
+> **As built (page-frame gate).** The design's `window.top === window` gate is
+> wrong and is not what shipped. capture.js always runs inside the SPA's iframe,
+> so `window.top` is the SPA, and that check made fill, the icon and capture dead
+> in real use. Found live; the jsdom tests missed it because jsdom is unframed.
+> The as-built gate is `isPageFrame()` = `window.parent !== window && window.parent === window.top`
+> (`internal/browse/capture.js`): the page the SPA embeds directly, never a nested
+> sub-frame. The Chrome-mode observer (`internal/browse/cdp/vault_observer.go`) runs
+> in a real top-level page, so `window.top === window` is correct there.
+> Gotcha: `docs/gotchas/capture-js-runs-framed-never-top.md`.
 
-- `credentials-captured` → shows a **Save login?** banner (proxy host,
+`useBrowserMessages.ts` gains a handler for `request-fill`, gated by the existing
+origin + `stateKey` checks. It has no `credentials-captured` case: captures come
+only over the private port (§13.5). `BrowserPanel.tsx` takes them from that port, then:
+
+- a captured login → shows a **Save login?** banner (proxy host,
   username, masked password) → `api.vaultCreate`.
 - `request-fill` → opens `CredentialPicker` filtered by `api.vaultMatch(url)`
   → on pick, `postMessage(fill-credentials)` to the iframe. If the vault is
@@ -236,8 +249,9 @@ in local mode, the same fill message; in Chrome mode, the CDP fill below).
 
 Chrome renders through a CDP screencast (canvas), so the SPA has no DOM.
 
-- Add `Target.Evaluate(ctx, expr string) (json.RawMessage, error)` wrapping
-  `conn.Call(ctx, sessionID, "Runtime.evaluate", {expression, returnByValue:true, awaitPromise:true})`.
+- > **As built:** no `Target.Evaluate` wrapper was added. The observer
+  > installs itself through a private `vaultCall` helper that issues
+  > `Runtime.evaluate` directly (`internal/browse/cdp/vault_observer.go`).
 - Add two **dedicated** client messages to `cdpsocket.go` — `{t:"vaultFill",
   username, password}` and `{t:"vaultCollect"}` — handled server-side by
   building a fixed JS IIFE template with the values JSON-encoded. We do **not**
@@ -254,8 +268,14 @@ Chrome renders through a CDP screencast (canvas), so the SPA has no DOM.
   console handler is not reused (keeps the DevConsole clean). A second binding,
   `__ocodeVaultRequestFill`, carries the in-field icon click (the observer
   cannot reach the SPA directly) so the SPA can open the picker and reply with
-  `vaultFill`. **Bindings are page-callable and therefore forgeable:** the
-  server must resolve the frame/URL from the event's `executionContextId`
+  `vaultFill`. **As built, the bindings are not page-callable at all:** they are
+  registered with `executionContextName` set to the isolated world `ocode-vault`
+  (the login-seed precedent in `internal/browse/cdp/attach_storage.go`), so
+  main-world page JS cannot reach them. `handleBindingCalled` in `attach_storage.go`
+  is the one `Runtime.bindingCalled` consumer and branches on the binding name;
+  vault events are accepted only from a context recorded as `ocode-vault` in the
+  main frame. The design's "forgeable" assumption was stronger than needed. The
+  server must still resolve the frame/URL from the event's `executionContextId`
   (via `Runtime.executionContextCreated` / `Page.frameNavigated`), never trust
   a URL in the payload, and match/save against the proxy-known host. Bindings
   are registered on **every auto-attached session** (`manager.go` auto-attach),
@@ -298,11 +318,14 @@ New settings group `vault` labelled **"Passwords"** in `SettingsPanel.tsx`
   credentials only after an explicit user click (no auto-fill on load).
 - **No local-mode origin isolation:** every proxied site shares one browse
   origin, so page JS in that surface can read filled inputs and can forge
-  `request-fill` / `credentials-captured` messages (including a fake URL). The
-  design therefore (a) matches/saves against the proxy-known host, never the
-  page-reported URL, (b) fills only the top frame, (c) posts with
-  `targetOrigin = browseOrigin`, and (d) treats the in-field icon as a hint
-  whose fill still requires an SPA-chrome click.
+  `request-fill` window messages (harmless: they only open the picker). It can
+  no longer forge `credentials-captured`, because captures travel on a private
+  port (§13.5). The design therefore (a) matches/saves against the proxy-known
+  host, never the page-reported URL, (b) fills only the page frame
+  (`isPageFrame()`, §6), (c) posts with `targetOrigin = browseOrigin`, (d) treats
+  the in-field icon as a hint whose fill still requires an SPA-chrome click,
+  (e) fills only into the site the frame is showing (§13.5), and (f) accepts
+  captured logins only over the private port (§13.5).
 - **Cross-origin:** all `postMessage` traffic keeps the existing hard origin +
   `stateKey` gates.
 - **Wrong password:** GCM tag failure ⇒ generic 401; no oracle beyond
@@ -313,6 +336,11 @@ New settings group `vault` labelled **"Passwords"** in `SettingsPanel.tsx`
   in browse console/network/POST-body telemetry (the agent can read that);
   no agent tool can reach `/api/vault/*`; reuse the redaction patterns in
   `internal/tui/redaction.go` where values could surface in logs.
+  **As built:** the original claim that captured passwords never reach browse
+  telemetry is only partly true. Local mode blanks password-field values from
+  captured form postData (`requestBodyText` in `internal/browse/capture.js`).
+  Chrome-mode CDP postData is **not** redacted yet (TODO). Passwords under 4
+  characters are not blanked from local postData either (§13.5).
 
 ### Known limitations (accepted)
 
@@ -320,9 +348,14 @@ New settings group `vault` labelled **"Passwords"** in `SettingsPanel.tsx`
   suffix matching (no public-suffix list), so a credential for `example.com`
   is offered on `anything.example.com`. This matches normal browser password
   managers; a full eTLD+1 resolver is out of scope.
-- **Chrome mode is local-only:** remote-workspace browsing has no CDP target
-  (every host routes through the reverse proxy as local mode), so Chrome-mode
-  autofill applies only when browsing locally with managed Chrome.
+- **Chrome-mode vault features are local-only in the SPA:** the original claim
+  that remote browsing has no CDP target is outdated. Remote hosts can now stream
+  Chrome through the main origin (`getBrowseStreamViaMain`). `BrowserPanel.tsx`
+  therefore gates every Chrome-mode vault feature on `host === ""` (this machine,
+  `vaultOnThisMachine`). A remote host never gets `vaultFill`, because that would
+  send plaintext to the remote server.
+- **Agent-visible password residuals:** agent reads mask password fields, but a
+  few paths still expose them. See §13 "Password masking".
 
 ### Non-goals (v1)
 
@@ -354,11 +387,13 @@ extension import/export, per-project vaults.
   (create/unlock/CRUD/change-master); `CredentialPicker`; `BrowserPanel`
   save-prompt + fill flow; `AddressBar` key button.
 - **Gates**: `go build ./...`, `go vet`, `gofmt`, `go test` for touched
-  packages; `cd web && npm run typecheck && npm run build && npm test`.
+  packages; `cd web && bun check . && npm run build && npm test`. (As built, the
+  web `typecheck` script is `bun check .`, not `npm run typecheck`.)
 
 ## 11. Phasing
 
-Three independently shippable phases (each with its own tests + gates):
+Three independently shippable phases (each with its own tests + gates). **All three
+are implemented;** the as-built notes are in §13:
 
 1. **Vault core + API + Settings UI** — `internal/vault`, `handler_vault.go`,
    routes, `VaultForm`, `CredentialPicker`. No browser integration; usable as
@@ -374,3 +409,134 @@ Three independently shippable phases (each with its own tests + gates):
 Desktop/headless app must be rebuilt to ship the new `capture.js` and
 `web/dist`. Existing users see no vault until they create one; the feature is
 inert otherwise.
+
+## 13. As built (phases 1–3)
+
+Phases 1–3 are implemented. The corrections above are the authoritative
+state; the sections they touch are marked "As built".
+
+### 13.1 Chrome mode
+
+- The bindings `__ocodeVaultCapture` and `__ocodeVaultRequestFill` are
+  isolated-world bindings (§7). `handleBindingCalled` is the only
+  `Runtime.bindingCalled` consumer on a tab.
+- Socket messages (`internal/browse/cdpsocket.go`): client `vaultFill`
+  (`username`, `password`) and `vaultCollect`; server `vaultCaptured` and
+  `vaultRequestFill`.
+- The observer's detection and icon logic duplicates `capture.js`. That is a
+  drift risk (TODO).
+- Chrome-mode CDP postData is not redacted (TODO, §9).
+
+### 13.2 Local mode
+
+- `capture.js` and `capture_lib.js` URLs carry `?v=<sha256 prefix>`
+  (`internal/browse/capture.go`, `contentVersion`). Tab origins keep their port
+  across restarts, and the 1h max-age served a stale script after an upgrade
+  (reproduced live).
+- The page-frame gate is in §6. Gotcha:
+  `docs/gotchas/capture-js-runs-framed-never-top.md`.
+
+### 13.3 Password masking in agent reads
+
+- Agent read tools mask password fields as `[password hidden]`, hiding both the
+  value and its length.
+- Page side: a shim wraps the vendored htrcli bundle `exec`
+  (`internal/browse/cdp/pagedom_mask.go`). Never edit `bundle/htrcli-dom.js`.
+- Go side: `axNodesFor` (`internal/browse/cdp/pagedom_read.go`) masks AX nodes
+  using `DOM.describeNode`. Chrome reports password inputs as plain textboxes
+  with bullet values, which leaks the length.
+- Server-authored reads run through `cdp.MaskedReadExpression`
+  (`internal/server/browser_surfaces.go`).
+- **Still unmasked:** screenshots (the bullet count is visible), the
+  human-gated `eval` and `cdp` actions, the htr extension transport, and the
+  show-password toggle (the input type flips to text).
+
+### 13.4 Verification recipe
+
+- **Local-mode live check.** Open the SPA at `http://127.0.0.1:<vite-port>`, not
+  `localhost`. The browse origin is `127.0.0.1` on its own port, so the SPA and
+  browse origin must share a site. Otherwise the browse grant cookie is
+  third-party and the iframe shows "browse: unauthorized".
+- **Real-Chrome Go tests.** `OCODE_CHROME_PATH=<chrome> go test ./internal/browse/cdp/ -run RealChrome`
+  (includes `TestVaultObserverRealChrome`).
+- **jsdom web tests are unframed by default.** To exercise framed behaviour, use
+  the `embedIn(parent, top)` helper in
+  `web/src/components/Browser/browseCaptureVault.test.ts`.
+
+### 13.5 Review hardenings
+
+Verified by unit tests and a real-Chrome run; the last two items (fill site check,
+private login port) are verified by unit tests only, not yet in a real Chrome run.
+Each item is a shipped behaviour, not a plan.
+
+- **Origin-pinned Chrome fill.** The Chrome fill carries the picker page's
+  origin. The observer (`internal/browse/cdp/vault_observer.go`) fills only when
+  `location.origin` matches that origin, checked in the same synchronous call as
+  the fill. An opaque origin (`"null"`) is refused.
+- **Live URL recheck.** After the async credential reveal, the SPA re-reads the
+  live URL. It refuses to fill if the picker was cancelled in the meantime.
+- **http(s) pages only.** A non-http(s) page never opens the picker and never
+  stores a capture.
+- **Save banner per login.** The save banner is keyed per login. It refuses to
+  update an item that belongs to a different username.
+- **Open shadow roots.** Open shadow roots are walked (`queryDeep`) when locating
+  password and username fields, in both `internal/browse/capture.js` and the
+  Chrome observer.
+- **Untrusted events ignored.** Both observers ignore untrusted events
+  (`isTrusted` false), so a page's synthetic click or submit cannot raise a save
+  prompt. A main-world `form.requestSubmit()` still dispatches a trusted submit,
+  so page script can still raise one. Tracked as a TODO (`TODO.md`,
+  password-vault entry on `requestSubmit()`).
+- **Ordered input queue.** `vaultFill` and `vaultCollect` run on the ordered
+  user-input queue in `internal/browse/cdpsocket.go`, the same queue as mouse and
+  key input.
+- **Password masking threshold.** Substring masking of a password needs at least
+  4 characters. The agent-read mask (`internal/browse/cdp/pagedom_mask.go`)
+  matches a shorter password only as the whole string. The local request-body
+  redaction (`redactPasswordValues`, `internal/browse/capture.js`) skips a
+  password under 4 characters entirely, with no whole-string match. So a short
+  password can still appear in a captured local request body. Open gap.
+- **Fill verifies the site it lands in.** Local mode has one browse origin for
+  every proxied site, so the origin check alone cannot tell `bank.example` from
+  `evil.example`. The picker sends `origin`, the site of the page it was opened
+  for (`vaultPageOf(target.url).origin`), and `capture.js` fills only when that
+  equals `new URL(originalURL()).origin`, the site the frame shows. A missing or
+  non-string `origin`, a route `originalURL()` cannot read, or an unparseable URL
+  refuses. Both sides normalise through `URL().origin`, so host case and default
+  ports agree. The SPA refuses (`console.warn`, nothing filled) when the picked
+  page has no site. Tests: `browseCaptureVault.test.ts` (prefix mode, explicit
+  port, default port and host case, a different site on the same route, a missing
+  origin), `browseCaptureVaultRoot.test.ts` (root mode), `BrowserPanel.test.tsx`
+  (`origin` in the fill message).
+- **Captured logins arrive on a private port.** The SPA no longer accepts
+  `credentials-captured` from a window `message`, so a page cannot forge a save
+  prompt by posting one. On every iframe `load`, `BrowserPanel.tsx` opens a fresh
+  `MessageChannel`, keeps `port1` (closing the previous one), and posts
+  `{type:"ocode:browse:vault-port", stateKey}` to the page origin (never `"*"`)
+  with `port2` transferred. The SPA never accepts a port from the frame. At
+  bootstrap, before any page script runs, `capture.js` saves its intrinsics
+  (`Reflect.apply`, `MessagePort.prototype.postMessage`, the `MessageEvent`
+  getters, `Event.prototype.stopImmediatePropagation`) and registers a
+  capture-phase listener. The listener accepts exactly one `vault-port` that comes
+  from the SPA window at the SPA origin, for this stateKey, in a page frame, and
+  stops that event before any page listener runs. Captures go out through the saved
+  `postMessage` on that port, so a page that patches the prototype afterwards does
+  not intercept them. A capture made before the port arrives is held and sent once.
+  Tests: `browseCaptureVaultPort.test.ts`, `BrowserPanel.test.tsx` (login autofill),
+  `useBrowserMessages.vault.test.tsx`.
+- **Site pinned at bootstrap (prefix mode).** Every proxied site shares one browse
+  origin, so the route is the only thing that tells sites apart, and page script can
+  `pushState` its URL onto another site's `/b/` route. `capture.js` reads the route it
+  was served for once, at bootstrap (`bootSite`), before page script runs. `fillSiteMatches`
+  compares the SPA's claimed origin to `bootSite` and refuses when `bootSite` is empty, never
+  re-reading the live location. A captured login carries `site: bootSite`. In
+  `BrowserPanel`, a port capture is offered for saving only when `site` equals the origin of
+  the panel's current URL; a mismatch or a missing `site` is dropped with a console warning.
+  The pushState hint still moves the panel's URL, but it can no longer make a login offered
+  against another site. Chrome mode is unaffected: its page origin is the browser's own and
+  cannot change under the page, so its captures pass no site. Tests:
+  `browseCaptureVault.test.ts` (pushState cases), `browseCaptureVaultBoot.test.ts`,
+  `browseCaptureVaultNoRoute.test.ts`, `browseCaptureVaultPort.test.ts`, `BrowserPanel.test.tsx`.
+  `originOf` parses with the `URL` constructor saved at bootstrap (`URLCtor`), like the other
+  intrinsics, so a page that replaces `window.URL` after bootstrap cannot change what a claim
+  parses to (`browseCaptureVault.test.ts`).

@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import { softKeySequence } from "./terminalSoftKeyboard";
 import { quickActionIconComponent } from "../../lib/quickActions";
 import type { QuickActionChip } from "../../api/types";
@@ -37,7 +38,6 @@ const CTRL_SHORTCUTS: Shortcut[] = [
   { id: "c-a", keyName: null, bytes: "\x01", label: "^A", icon: null },
 ];
 
-/** Rendered as ONE flex unit: a wrap between the arrows separates the cluster. */
 const ARROW_SHORTCUTS: Shortcut[] = [
   { id: "left", keyName: "ArrowLeft", bytes: "", label: "Arrow left", icon: ArrowLeft },
   { id: "up", keyName: "ArrowUp", bytes: "", label: "Arrow up", icon: ArrowUp },
@@ -57,6 +57,25 @@ const NAV_SHORTCUTS: Shortcut[] = [
   { id: "dash", keyName: null, bytes: "-", label: "-", icon: null },
 ];
 
+const COLLAPSED_KEY = "ocode.terminal.keybar.collapsed";
+
+function loadCollapsed(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === "1";
+  } catch (err) {
+    console.error("terminal: failed to read key bar state", err);
+    return false;
+  }
+}
+
+function saveCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch (err) {
+    console.error("terminal: failed to persist key bar state", err);
+  }
+}
+
 interface TerminalKeyboardPadProps {
   /** Getter for the live terminal instance; null until ghostty-web has attached. */
   getTerm: () => { input: (data: string, typed: boolean) => void; getMode: (id: number, defaultValue?: boolean) => boolean } | null;
@@ -68,6 +87,8 @@ interface TerminalKeyboardPadProps {
   onToggleCtrl: () => void;
   /** Composer quick-action chips; a tap types the chip's message into the shell line, never Enter. */
   quickActions: readonly QuickActionChip[];
+  /** Keeps the bar expanded while true (a voice recording must stay stoppable). */
+  pinOpen: boolean;
   /** Trailing actions pinned to the right of the last row (the voice mic). */
   children?: React.ReactNode;
 }
@@ -77,13 +98,29 @@ interface TerminalKeyboardPadProps {
  *  Keys a phone soft keyboard cannot send (arrows, ^C, Esc, `|`) are always
  *  visible instead of hidden behind a floating button: the bar is the last row
  *  of the terminal panel, so it never covers output and never steals the soft
- *  keyboard's height. It wraps (`flex-wrap`), so a narrow phone gets 2-3 rows
- *  and a desktop pane keeps one.
+ *  keyboard's height. It is always ONE row: the keys scroll sideways on a
+ *  narrow phone, and the bar collapses to a slim handle (remembered per browser).
  *
  *  Pointer/mousedown is cancelled on every key so tapping keeps focus in the
  *  terminal and the mobile keyboard stays open.
  */
-export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, onToggleCtrl, quickActions, children }: TerminalKeyboardPadProps) {
+export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, onToggleCtrl, quickActions, pinOpen, children }: TerminalKeyboardPadProps) {
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const open = !collapsed || pinOpen;
+  // However the keys region gets hidden (collapse, or a voice pin releasing),
+  // the Ctrl key goes with it. Disarm, or the user's next typed character
+  // silently goes out as a control byte. Only fires while armed, so the
+  // toggle's own state update ends the loop.
+  useEffect(() => {
+    if (!open && ctrlArmed) onToggleCtrl();
+  }, [open, ctrlArmed, onToggleCtrl]);
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    saveCollapsed(next);
+    setCollapsed(next);
+  };
+  const ToggleIcon = open ? ChevronDown : ChevronUp;
+
   const typeText = (text: string) => {
     const term = getTerm();
     if (!term) return;
@@ -167,14 +204,35 @@ export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, o
       data-terminal-chrome=""
       role="toolbar"
       aria-label="Terminal keys"
-      className="relative flex shrink-0 flex-wrap items-center gap-1 border-t border-border bg-card px-1.5 py-1"
+      className={`relative flex shrink-0 items-center gap-1 border-t border-border bg-card ${open ? "px-1.5 py-1" : ""}`}
       // The bar sits inside the panel root, whose context menu is the terminal's.
       onContextMenu={(e) => e.stopPropagation()}
     >
-      {CTRL_SHORTCUTS.map(renderKey)}
-      <div className="flex shrink-0 gap-1">{ARROW_SHORTCUTS.map(renderKey)}</div>
-      {NAV_SHORTCUTS.map(renderKey)}
-      {quickActions.map(renderQuickAction)}
+      <button
+        type="button"
+        aria-label={open ? "Hide terminal keys" : "Show terminal keys"}
+        aria-expanded={open}
+        data-testid="terminal-keyboard-toggle"
+        disabled={pinOpen}
+        onPointerDown={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={toggleCollapsed}
+        className={`flex items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${
+          open ? "h-8 w-6 shrink-0 rounded-md" : "h-5 min-w-0 flex-1"
+        }`}
+      >
+        <ToggleIcon className="h-4 w-4" aria-hidden="true" />
+      </button>
+      {/* The scroll region excludes `children`: its overflow would clip the voice status bubble. */}
+      {open && (
+        <div data-testid="terminal-keyboard-keys" className="scrollbar-hide flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {CTRL_SHORTCUTS.map(renderKey)}
+          {ARROW_SHORTCUTS.map(renderKey)}
+          {NAV_SHORTCUTS.map(renderKey)}
+          {quickActions.map(renderQuickAction)}
+        </div>
+      )}
+      {/* Outside the keys region so the voice mic stays reachable while the bar is collapsed. */}
       {children}
     </div>
   );

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from "react";
-import { useCdpSocket, type NodeDescription } from "./useCdpSocket";
+import { useEffect, useRef, useState, useCallback, type MutableRefObject } from "react";
+import { useCdpSocket, type CapturedCredential, type NodeDescription } from "./useCdpSocket";
 import { useBrowserStore, useBrowserActions, type StateKey, browserStore } from "../../lib/browserStore";
 import { findNode, normalizeChromeTree, selectorFor, type DomNode } from "../../lib/domInspector";
 import { AnnotationPopover } from "./AnnotationPopover";
@@ -123,15 +123,23 @@ export interface ChromeViewportProps {
    *  changes the store url, and replaying that as {t:"nav"} would
    *  Page.navigate → full reload on every zoom/draw. */
   navSeq: number;
+  /** Login autofill hooks, passed only when the panel allows vault use here (this machine). */
+  onVaultCaptured?: (cred: CapturedCredential) => void;
+  onVaultRequestFill?: () => void;
+  /** Set to this viewport's fill sender while mounted; cleared on unmount. */
+  vaultFillRef?: MutableRefObject<VaultFillSender | null>;
 }
+
+/** Types a saved login into this viewport's page, for the page at `origin`. False when the socket is not open. */
+export type VaultFillSender = (username: string, password: string, origin: string) => boolean;
 
 /** Chrome-mode viewport: renders the CDP screencast on a canvas and forwards
  *  pointer/keyboard input over the per-stateKey socket. The viewport IS the
  *  page — chrome is only the address bar's status row above it. Coordinates
  *  are CSS pixels relative to the canvas rect (Chrome expects CSS px; the
  *  screencast frames are device px and are only used for the backing store). */
-export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active = true }: ChromeViewportProps) {
-  const { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds } = useCdpSocket(stateKey, browseBase, host, true, active);
+export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active = true, onVaultCaptured, onVaultRequestFill, vaultFillRef }: ChromeViewportProps) {
+  const { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured: subscribeVaultCaptured, onVaultRequestFill: subscribeVaultRequestFill, sendVaultFill, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds } = useCdpSocket(stateKey, browseBase, host, true, active);
   const surface = useBrowserStore(stateKey);
   const actions = useBrowserActions();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -260,6 +268,20 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
       });
     });
   }, [onSelection, stateKey]);
+
+  // Login autofill. The handlers are read through a ref, so an inline callback
+  // from the panel does not resubscribe on every render.
+  const vaultHandlersRef = useRef({ onVaultCaptured, onVaultRequestFill });
+  vaultHandlersRef.current = { onVaultCaptured, onVaultRequestFill };
+  useEffect(() => subscribeVaultCaptured((cred) => vaultHandlersRef.current.onVaultCaptured?.(cred)), [subscribeVaultCaptured]);
+  useEffect(() => subscribeVaultRequestFill(() => vaultHandlersRef.current.onVaultRequestFill?.()), [subscribeVaultRequestFill]);
+  useEffect(() => {
+    if (!vaultFillRef) return;
+    vaultFillRef.current = sendVaultFill;
+    return () => {
+      if (vaultFillRef.current === sendVaultFill) vaultFillRef.current = null;
+    };
+  }, [vaultFillRef, sendVaultFill]);
 
   const doFind = useCallback((query: string, backwards: boolean, caseSensitive: boolean) => {
     if (!query) {

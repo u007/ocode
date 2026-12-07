@@ -45,6 +45,9 @@ func axNodes(nodes ...map[string]any) []any {
 	return out
 }
 
+// passwordBackendID is the DOM node controlsReply reports as <input type=password>.
+const passwordBackendID = 77
+
 // controlsReply answers the reads Controls makes on a scripted Chrome: the
 // settle, the accessibility tree, the URL and the page text. The text reply
 // reports textTotal as the full length of the page text.
@@ -53,6 +56,20 @@ func controlsReply(nodes []any, settled bool, textTotal int) func(method string,
 		switch method {
 		case "Accessibility.getFullAXTree":
 			return map[string]any{"nodes": nodes}, ""
+		case "DOM.describeNode":
+			// A textbox's type decides whether its value is masked. Backend node
+			// passwordBackendID is a password input; any other node is a plain one.
+			var p struct {
+				BackendNodeID int64 `json:"backendNodeId"`
+			}
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, "decoding describeNode params: " + err.Error()
+			}
+			attrs := []string{"type", "text"}
+			if p.BackendNodeID == passwordBackendID {
+				attrs = []string{"type", "password"}
+			}
+			return map[string]any{"node": map[string]any{"attributes": attrs}}, ""
 		case "DOMSnapshot.captureSnapshot":
 			return map[string]any{"documents": []any{map[string]any{
 				"nodes":  map[string]any{"backendNodeId": []any{}},
@@ -840,5 +857,28 @@ func TestDocumentIDReadsTimeOrigin(t *testing.T) {
 	id, err := tgt.DocumentID(context.Background())
 	if err != nil || id != "1700000000123.5" {
 		t.Fatalf("DocumentID = %q, %v", id, err)
+	}
+}
+
+// TestControlsMasksPasswordValue: a password textbox's value and the bullet text
+// Chrome puts under it are replaced by the mask, so the controls listing does not
+// carry the length; a plain textbox keeps its value.
+func TestControlsMasksPasswordValue(t *testing.T) {
+	pw := axNodeMap("1", passwordBackendID, "textbox", "Password", "2")
+	pw["value"] = map[string]any{"value": "••••••••"}
+	bullets := axNodeMap("2", 0, "StaticText", "••••••••")
+	plain := axNodeMap("3", 5, "textbox", "Email")
+	plain["value"] = map[string]any{"value": "user@example.com"}
+	nodes := axNodes(axNodeMap("0", 0, "RootWebArea", "Login", "1", "3"), pw, bullets, plain)
+	var refs RefTable
+	page := controlsOn(t, nodes, &refs)
+	if len(page.Controls) != 2 {
+		t.Fatalf("controls = %+v, want the password and the email textbox", page.Controls)
+	}
+	if got := page.Controls[0].Value; got != passwordMask {
+		t.Errorf("password control value = %q, want %q", got, passwordMask)
+	}
+	if got := page.Controls[1].Value; got != "user@example.com" {
+		t.Errorf("plain control value = %q, want it unchanged", got)
 	}
 }

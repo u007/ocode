@@ -54,6 +54,8 @@ vi.mock("../../api/client", () => ({
     getDiscoveryConfig: vi.fn(() => Promise.resolve(null)),
     setDiscoveryConfig: vi.fn(() => Promise.resolve(null)),
     getPathsConfig: vi.fn(() => Promise.resolve({ extra_allowed_paths: [], upload_dir: "" })),
+    addExtraAllowedPath: vi.fn(() => Promise.resolve({ extra_allowed_paths: [] })),
+    removeExtraAllowedPath: vi.fn(() => Promise.resolve({ extra_allowed_paths: [] })),
     // The compaction summary row (CoworkSidebar's "Summary" pair) reads/writes
     // this block; without it the mount Promise.all throws on the missing method.
     getCompactConfig: vi.fn(() => Promise.resolve(EMPTY_COMPACT_CONFIG)),
@@ -154,5 +156,54 @@ describe("CoworkSidebar Extra Dirs section", () => {
     mockState.host = "devbox";
     renderSidebar({});
     await waitFor(() => expect(api.getPathsConfig).toHaveBeenCalledWith("devbox"));
+  });
+
+  it("adds a dir through the session host and shows the server's list", async () => {
+    mockState.host = "devbox";
+    vi.mocked(api.addExtraAllowedPath).mockResolvedValueOnce({
+      extra_allowed_paths: ["/srv/data", "/opt/new"],
+    });
+    renderSidebar({ extra_allowed_paths: ["/srv/data"] });
+    fireEvent.click(await screen.findByText("Extra Dirs"));
+    const add = screen.getByRole("button", { name: "Add" });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Extra dir path"), { target: { value: "  /opt/new  " } });
+    fireEvent.click(add);
+    expect(await screen.findByText("/opt/new")).toBeTruthy();
+    expect(api.addExtraAllowedPath).toHaveBeenCalledWith("/opt/new", "devbox");
+  });
+
+  it("asks for confirmation before removing, and cancel makes no call", async () => {
+    renderSidebar({ extra_allowed_paths: ["/srv/data"] });
+    fireEvent.click(await screen.findByText("Extra Dirs"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove /srv/data" }));
+    expect(await screen.findByText("Remove extra dir?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByText("Remove extra dir?")).toBeNull());
+    expect(api.removeExtraAllowedPath).not.toHaveBeenCalled();
+    expect(screen.getByText("/srv/data")).toBeTruthy();
+  });
+
+  it("removes the confirmed dir through the session host", async () => {
+    mockState.host = "devbox";
+    vi.mocked(api.removeExtraAllowedPath).mockResolvedValueOnce({ extra_allowed_paths: [] });
+    renderSidebar({ extra_allowed_paths: ["/srv/data"] });
+    fireEvent.click(await screen.findByText("Extra Dirs"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove /srv/data" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("No extra dirs")).toBeTruthy();
+    expect(api.removeExtraAllowedPath).toHaveBeenCalledWith("/srv/data", "devbox");
+  });
+
+  it("keeps the confirm open with the error when the remove is rejected", async () => {
+    vi.mocked(api.removeExtraAllowedPath).mockRejectedValueOnce(new Error("disk full"));
+    renderSidebar({ extra_allowed_paths: ["/srv/data"] });
+    fireEvent.click(await screen.findByText("Extra Dirs"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove /srv/data" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("disk full")).toBeTruthy();
+    expect(screen.getByText("Remove extra dir?")).toBeTruthy();
+    // The open modal hides the page from role queries, so ask with hidden: true.
+    expect(screen.getByRole("button", { name: "Remove /srv/data", hidden: true })).toBeTruthy();
   });
 });

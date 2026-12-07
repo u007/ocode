@@ -57,11 +57,11 @@ export default function ImageGenForm() {
         Enabled
       </label>
       <div className="space-y-1.5">
-        <label className="text-xs text-muted-foreground">Provider (gemini / openai / novita / deepinfra)</label>
-        <Input value={cfg.provider} onChange={(e) => setCfg({ ...cfg, provider: e.target.value })} className="h-8 text-xs" />
+        <label className="text-xs text-muted-foreground">Provider (gemini / openai / novita / deepinfra / opencode)</label>
+        <Input value={cfg.provider} onChange={(e) => setCfg({ ...cfg, provider: e.target.value, model: "" })} className="h-8 text-xs" />
       </div>
       <div className="space-y-1.5">
-        <label className="text-xs text-muted-foreground">Model (blank = provider default)</label>
+        <label className="text-xs text-muted-foreground">Model (blank = provider default; cleared when the provider changes)</label>
         <Input value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })} className="h-8 text-xs" />
       </div>
       <div className="space-y-1.5">

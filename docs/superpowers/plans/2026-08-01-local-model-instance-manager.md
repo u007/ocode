@@ -5,9 +5,11 @@ description: 'Implementation plan for /localmodel local chat/completion model in
 tags:
   - plan
   - local-models
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T12:00:00Z
 ---
 # Local Model Instance Manager Implementation Plan
+
+> **Superseded in part (2026-12-05): the port scheme in this plan is replaced.** Ports are no longer `11458 + index of modelID in the sorted registered-id list`, capped at 8. Each model now takes a port from `LocalModelPortRangeStart` (11458, 256 slots) when it is registered. The port is persisted as `local_models.<id>.port` and never moves (`assignLocalModelPorts`, `LocalModelPort`). `discovery.AssignChatPort`, `chatPortRangeStart` and `chatPortRangeSize` are deleted. `StopModelInstance` now takes `(modelID)`, and `SetModelInstanceProcessID` also takes the owning `*tool.ProcessRegistry`. The rest of this plan is kept as the historical record. The current design is in [Local Model Hub](../../concepts/local-model-hub.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -32,8 +34,8 @@ timestamp: 2026-12-03T12:19:16Z
 - "Max serving N" (N ∈ {1, 2}) means concurrent request slots on ONE process (`llama-server --parallel N` / `mlx_lm.server --max-sequences N`), never multiple OS processes per model.
 - No wiring of a registered local chat model into the agent's active chat provider/model list — `/localmodel` only starts/stops/queries the server process directly.
 - No config field, function, or slash-command subcommand beyond what a task below specifies — do not add flags, dry-run modes, or extra subcommands.
-- Every new persisted config field goes through `withOcodeConfigLock` (load-modify-write) — never `SaveOcodeConfig(in-memory snapshot)` (see `internal/config/ocodeconfig.go:3195-3223` for the existing pattern).
-- Follow existing package conventions exactly: `internal/discovery` has no test-framework beyond stdlib `testing`; `internal/tui/commands.go`'s `commandSpec` registration pattern; `internal/config/ocodeconfig.go`'s `*ConfigFile` mirror-struct + `apply*Config` + `writeOcodeConfigFile` payload pattern (see `ExternalPlugins` for the map[string]struct precedent at lines 125, 312, 643-649, 1167).
+- Every new persisted config field goes through `withOcodeConfigLock` (load-modify-write) — never `SaveOcodeConfig(in-memory snapshot)` (see `withOcodeConfigLock` in `internal/config/ocodeconfig.go:3247` for the existing pattern).
+- Follow existing package conventions exactly: `internal/discovery` has no test-framework beyond stdlib `testing`; `internal/tui/commands.go`'s `commandSpec` registration pattern; `internal/config/ocodeconfig.go`'s `*ConfigFile` mirror-struct + `apply*Config` + `writeOcodeConfigFile` payload pattern (see the `ExternalPlugins` field of the `*ConfigFile` mirror struct in `internal/config/ocodeconfig.go` for the map[string]struct precedent).
 
 ---
 
@@ -140,7 +142,7 @@ git commit -m "feat(discovery): add ServerManifest.Kind to split embed/chat mani
 - Test: `internal/discovery/manifest_test.go`
 
 **Interfaces:**
-- Consumes: `ServerManifest.Kind` (Task 1), `BackendLlamaCpp` / `BackendMLX` constants (`internal/discovery/localserver.go:20-23`).
+- Consumes: `ServerManifest.Kind` (Task 1), `BackendLlamaCpp` / `BackendMLX` constants (`internal/discovery/localserver.go:25-26`).
 - Produces: `localManifests` entries with `ModelID: "local/bonsai-8b-1bit"` for `darwin/arm64` (MLX) and `darwin/amd64` + `linux/amd64` (llama.cpp GGUF). A new `MLXCompletionPath`/reuse of `HealthPath` is NOT introduced here — chat manifests use the existing `HealthPath` field for `/v1/models` and a new `CompletionPath` field for `/v1/chat/completions` (added in this task).
 
 - [ ] **Step 1: Resolve the exact GGUF artifact (filename + SHA256) from the pasted HF repo**
@@ -638,7 +640,7 @@ func StopModelInstance(procs *tool.ProcessRegistry, modelID string) error {
 
 Add `"os"`, `"path/filepath"`, and `"time"` to the import block alongside the ones already listed in Step 3 (needed for `filepath.Join`, `time.Sleep`).
 
-Note: `spawn` in `StartModelInstance`'s callers (Task 5) is the same `func(cmdline string) error` closure shape used by `ensureDiscovery` in `internal/agent/discovery_glue.go:103` — it must call `procs.StartBackground(cmdline)` and store the returned `*tool.Process.ID` into `instances[modelID].processID` so `StopModelInstance` can find it later. Since `StartModelInstance` only receives the `spawn` closure (not the `*tool.Process` it creates), have the Task 5 caller's `spawn` closure capture and stash the process ID itself, e.g.:
+Note: `spawn` in `StartModelInstance`'s callers (Task 5) is the same `func(cmdline string) error` closure shape used by `ensureDiscovery` in `internal/agent/discovery_glue.go:106` — it must call `procs.StartBackground(cmdline)` and store the returned `*tool.Process.ID` into `instances[modelID].processID` so `StopModelInstance` can find it later. Since `StartModelInstance` only receives the `spawn` closure (not the `*tool.Process` it creates), have the Task 5 caller's `spawn` closure capture and stash the process ID itself, e.g.:
 
 ```go
 var lastProcID string
@@ -860,7 +862,7 @@ git commit -m "feat(config): add LocalModels map + SaveLocalModelConfig/DeleteLo
 - Test: `internal/tui/command_test.go`
 
 **Interfaces:**
-- Consumes: `discovery.ChatManifestsForHost()`, `discovery.ManifestForModel()`, `discovery.AssignChatPort()`, `discovery.StartModelInstance()`, `discovery.StopModelInstance()`, `discovery.GetModelInstance()`, `discovery.SetModelInstanceProcessID()` (Task 3); `config.SaveLocalModelConfig()`, `config.DeleteLocalModelConfig()` (Task 4); `m.config.Ocode.LocalModels` (Task 4); `m.agent.Procs()` (`internal/agent/agent.go:6493`).
+- Consumes: `discovery.ChatManifestsForHost()`, `discovery.ManifestForModel()`, `discovery.AssignChatPort()`, `discovery.StartModelInstance()`, `discovery.StopModelInstance()`, `discovery.GetModelInstance()`, `discovery.SetModelInstanceProcessID()` (Task 3); `config.SaveLocalModelConfig()`, `config.DeleteLocalModelConfig()` (Task 4); `m.config.Ocode.LocalModels` (Task 4); `m.agent.Procs()` (`internal/agent/agent.go:7050`).
 - Produces: `/localmodel list|add <name>|enable <name>|disable <name>|limit <name> <1|2>|status [name]`.
 
 - [ ] **Step 1: Register the command**
@@ -1064,7 +1066,7 @@ func (m *model) localModelSetEnabled(name string, enabled bool) {
 
 // startLocalModelInstance resolves this model's deterministic port and spawns
 // it through the agent's supervised process registry, mirroring the spawn
-// closure shape used by ensureDiscovery (internal/agent/discovery_glue.go:103).
+// closure shape used by ensureDiscovery (internal/agent/discovery_glue.go:106).
 func (m *model) startLocalModelInstance(id string, maxParallel int) error {
 	if m.agent == nil {
 		return fmt.Errorf("no active agent to spawn the local model process")

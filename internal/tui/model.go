@@ -10240,15 +10240,13 @@ func (m *model) localModelNeedsWarm(modelID string) bool {
 	if !exists || !lm.Enabled {
 		return false
 	}
-	if registeredIDs, err := config.RegisteredLocalModelIDs(); err == nil {
-		if port, err := discovery.AssignChatPort(modelID, registeredIDs); err == nil {
-			probe := discovery.ProbeModelInstance
-			if m.probeLocalModelInstance != nil {
-				probe = m.probeLocalModelInstance
-			}
-			if _, ok := probe(modelID, port); ok {
-				return false // a different ocode process already has it running and healthy
-			}
+	if port, err := config.LocalModelPort(modelID); err == nil {
+		probe := discovery.ProbeModelInstance
+		if m.probeLocalModelInstance != nil {
+			probe = m.probeLocalModelInstance
+		}
+		if _, ok := probe(modelID, port); ok {
+			return false // a different ocode process already has it running and healthy
 		}
 	}
 	return true
@@ -11059,11 +11057,7 @@ func (m *model) localModelInstanceInfo(id string, lm config.LocalModelConfig) (d
 	cached, cachedOK := discovery.GetModelInstance(id)
 	port := cached.Port
 	if port == 0 {
-		registeredIDs, err := config.RegisteredLocalModelIDs()
-		if err != nil {
-			return discovery.InstanceInfo{}, false
-		}
-		p, err := discovery.AssignChatPort(id, registeredIDs)
+		p, err := config.LocalModelPort(id)
 		if err != nil {
 			return discovery.InstanceInfo{}, false
 		}
@@ -11370,7 +11364,7 @@ func (m *model) localModelDisable(name string) {
 		return
 	}
 	if m.agent != nil {
-		if err := discovery.StopModelInstance(m.agent.Procs(), id); err != nil {
+		if err := discovery.StopModelInstance(id); err != nil {
 			m.messages = append(m.messages, message{role: roleAssistant, text: "Error stopping " + id + ": " + err.Error()})
 			return
 		}
@@ -11448,10 +11442,10 @@ func (m *model) localModelEnableCmd(name string) tea.Cmd {
 	}
 }
 
-// startLocalModelInstance resolves id's deterministic port from a disk-fresh
-// registered-id set (config.RegisteredLocalModelIDs — so concurrent ocode
-// processes agree on the same port even if THIS process's in-memory config is
-// stale) and spawns it through ag's supervised process registry. Runs on a
+// startLocalModelInstance resolves id's persisted port (config.LocalModelPort —
+// read from disk, so concurrent ocode processes agree on the same port even if
+// THIS process's in-memory config is stale) and spawns it through ag's
+// supervised process registry. Runs on a
 // background goroutine (see localModelEnableCmd/localModelLimitCmd's returned
 // tea.Cmd), so it must not touch *model fields — only ag (an *agent.Agent,
 // safe to use concurrently) and package-level discovery/config functions.
@@ -11499,7 +11493,7 @@ func (m *model) localModelLimitCmd(name, valueStr string) tea.Cmd {
 	ag := m.agent
 	m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Restarting %s with max_parallel=%d...", id, value)})
 	return func() tea.Msg {
-		if err := discovery.StopModelInstance(ag.Procs(), id); err != nil {
+		if err := discovery.StopModelInstance(id); err != nil {
 			return localModelActionMsg{modelID: id, text: "Error stopping " + id + " to apply new limit: " + err.Error(), err: err}
 		}
 		if err := startLocalModelInstance(ag, id, value, lm.ContextSize); err != nil {
@@ -11551,7 +11545,7 @@ func (m *model) localModelCtxCmd(name, valueStr string) tea.Cmd {
 	ag := m.agent
 	m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Restarting %s with ctx=%d...", id, value)})
 	return func() tea.Msg {
-		if err := discovery.StopModelInstance(ag.Procs(), id); err != nil {
+		if err := discovery.StopModelInstance(id); err != nil {
 			return localModelActionMsg{modelID: id, text: "Error stopping " + id + " to apply new ctx: " + err.Error(), err: err}
 		}
 		if err := startLocalModelInstance(ag, id, lm.MaxParallel, value); err != nil {

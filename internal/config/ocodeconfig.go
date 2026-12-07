@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1011,11 +1012,25 @@ func defaultJudgeModelConfig() JudgeModelConfig {
 // convention), i.e. no cap — the model's full native trained context.
 // Uncapped defaults are what let a long-context GGUF (e.g. a 256k-context
 // model) balloon its KV cache to tens of GB on startup with a single slot.
+//
+// Port is the TCP port the model's chat server listens on. It is assigned
+// once at registration (see assignLocalModelPorts), persisted here, and never
+// changes, so registering or deleting another model cannot move it.
 type LocalModelConfig struct {
 	Enabled     bool `json:"enabled"`
 	MaxParallel int  `json:"max_parallel"`
 	ContextSize int  `json:"context_size"`
+	Port        int  `json:"port,omitempty"`
 }
+
+// LocalModelPortRangeStart and LocalModelPortRangeSize reserve
+// LocalModelPortRangeStart .. LocalModelPortRangeStart+LocalModelPortRangeSize-1
+// for locally-managed chat/completion model servers (separate from the
+// embedder's fixed port 11457 in internal/discovery/localserver.go).
+const (
+	LocalModelPortRangeStart = 11458
+	LocalModelPortRangeSize  = 256
+)
 
 // DefaultLocalChatContextSize is the --ctx-size a newly-registered local
 // chat model gets, bounding KV cache instead of inheriting the model's full
@@ -1075,8 +1090,12 @@ type OcodeConfig struct {
 	// (see /localmodel), keyed by model id (e.g. "local/bonsai-8b-1bit").
 	// Distinct from Discovery, which only covers the embedding model.
 	LocalModels map[string]LocalModelConfig
-	Security    SecurityConfig
-	Discovery   DiscoveryConfig
+	// LocalAPI is the loopback OpenAI/Anthropic-compatible gateway over the
+	// registered local models (internal/server/local_gateway.go). Its key is
+	// a credential and lives in the auth store, never here.
+	LocalAPI  LocalAPIConfig
+	Security  SecurityConfig
+	Discovery DiscoveryConfig
 	// Skills is the global enable/disable layer for discovered skills; a
 	// project's .ocode/settings.json may override it. See SkillsConfig.
 	Skills SkillsConfig
@@ -1665,6 +1684,7 @@ type ocodeConfigFile struct {
 	QuickActions               *QuickActionsConfig         `json:"quick_actions,omitempty"`
 	ExternalPlugins            map[string]PluginConfig     `json:"external_plugins,omitempty"`
 	LocalModels                map[string]LocalModelConfig `json:"local_models,omitempty"`
+	LocalAPI                   *LocalAPIConfig             `json:"local_api,omitempty"`
 	DB                         DBConfig                    `json:"db"`
 	Security                   securityConfigFile          `json:"security"`
 	Discovery                  discoveryConfigFile         `json:"discovery"`
@@ -1810,6 +1830,7 @@ func defaultOcodeConfig() OcodeConfig {
 		UndoMaxAgeDelta:          10,
 		MaxConcurrentAgents:      2,
 		FakeAgent:                DefaultFakeAgent,
+		LocalAPI:                 defaultLocalAPIConfig(),
 		TerminalScrollbackLines:  DefaultTerminalScrollbackLines,
 		TerminalAppearanceSource: DefaultTerminalAppearanceSource,
 		TUI:                      defaultTUIConfig(),
@@ -2104,6 +2125,13 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 			cfg.LocalModels[id] = lm
 		}
 		delete(raw, "local_models")
+	}
+
+	if _, ok := raw["local_api"]; ok {
+		if file.LocalAPI != nil {
+			cfg.LocalAPI = file.LocalAPI.withDefaults()
+		}
+		delete(raw, "local_api")
 	}
 
 	if _, ok := raw["db"]; ok {
@@ -3312,6 +3340,11 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	if len(cfg.LocalModels) > 0 {
 		payload["local_models"] = cfg.LocalModels
 	}
+	// Written only once the gateway is enabled or a value differs from its
+	// default, so an untouched install gains no key.
+	if cfg.LocalAPI.Enabled || cfg.LocalAPI.Port != LocalAPIDefaultPort || cfg.LocalAPI.MaxLoaded != LocalAPIDefaultMaxLoaded {
+		payload["local_api"] = cfg.LocalAPI
+	}
 	// Written only once an account, a non-default backend or a login-state
 	// assignment exists, so an untouched install gains no key.
 	if len(cfg.UpstashBox.Accounts) > 0 || cfg.UpstashBox.Backend() != UpstashBoxBackendLocal || len(cfg.UpstashBox.LoginStates) > 0 {
@@ -3475,7 +3508,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 		// Canonical keys are set either by the Extra loop (preserving raw
 		// on-disk values that failed normalization) or overridden afterward
 		// by the canonical setters below when a valid normalized value exists.
-		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" {
+		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" {
 			continue
 		}
 		payload[k] = v
@@ -4138,24 +4171,102 @@ func SaveLocalModelStatus(status string) error {
 	})
 }
 
+// assignLocalModelPorts gives every port-less entry of models a port, in place.
+//
+// When no entry has a port yet (a pure legacy config), each entry gets
+// LocalModelPortRangeStart plus its index in the sorted id list: the scheme the
+// old sorted-index assignment used, so a server already running on that port
+// stays adoptable. Otherwise each unassigned entry takes the lowest port in the
+// range that no other entry holds, processing unassigned ids in sorted order.
+// Assigned ports are never changed. It is deterministic and errors, naming the
+// range, when the range is exhausted.
+func assignLocalModelPorts(models map[string]LocalModelConfig) error {
+	ids := make([]string, 0, len(models))
+	anyAssigned := false
+	for id, lm := range models {
+		ids = append(ids, id)
+		if lm.Port != 0 {
+			anyAssigned = true
+		}
+	}
+	sort.Strings(ids)
+	exhausted := fmt.Errorf("no free local-model port: all %d ports in %d-%d are in use",
+		LocalModelPortRangeSize, LocalModelPortRangeStart, LocalModelPortRangeStart+LocalModelPortRangeSize-1)
+
+	if !anyAssigned {
+		if len(ids) > LocalModelPortRangeSize {
+			return exhausted
+		}
+		for i, id := range ids {
+			lm := models[id]
+			lm.Port = LocalModelPortRangeStart + i
+			models[id] = lm
+		}
+		return nil
+	}
+
+	used := make(map[int]bool, len(models))
+	for _, lm := range models {
+		if lm.Port != 0 {
+			used[lm.Port] = true
+		}
+	}
+	for _, id := range ids {
+		lm := models[id]
+		if lm.Port != 0 {
+			continue
+		}
+		port := 0
+		for p := LocalModelPortRangeStart; p < LocalModelPortRangeStart+LocalModelPortRangeSize; p++ {
+			if !used[p] {
+				port = p
+				break
+			}
+		}
+		if port == 0 {
+			return exhausted
+		}
+		used[port] = true
+		lm.Port = port
+		models[id] = lm
+	}
+	return nil
+}
+
 // SaveLocalModelConfig persists (creating or updating) one registered local
 // chat model's enabled flag, concurrent-slot limit, and context-size cap,
 // using load-modify-write so it cannot clobber a concurrent session's other
-// config.
+// config. An existing entry keeps its port; a new entry gets one.
 func SaveLocalModelConfig(modelID string, enabled bool, maxParallel, contextSize int) error {
 	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
 		if cfg.LocalModels == nil {
 			cfg.LocalModels = map[string]LocalModelConfig{}
 		}
-		cfg.LocalModels[modelID] = LocalModelConfig{Enabled: enabled, MaxParallel: maxParallel, ContextSize: contextSize}
-		return nil
+		// Complete the existing ports before the new id joins the map. On a
+		// legacy file the new id must not enter the sorted list and shift the
+		// ports the running servers already use.
+		if err := assignLocalModelPorts(cfg.LocalModels); err != nil {
+			return err
+		}
+		cfg.LocalModels[modelID] = LocalModelConfig{
+			Enabled:     enabled,
+			MaxParallel: maxParallel,
+			ContextSize: contextSize,
+			Port:        cfg.LocalModels[modelID].Port,
+		}
+		return assignLocalModelPorts(cfg.LocalModels)
 	})
 }
 
 // DeleteLocalModelConfig removes a registered local chat model entirely
-// (distinct from disabling it — this forgets the MaxParallel setting too).
+// (distinct from disabling it — this forgets the MaxParallel setting and the
+// port too; the freed port is reused by the next new model). Ports are
+// completed first, so on a legacy file the survivors keep their ports.
 func DeleteLocalModelConfig(modelID string) error {
 	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
+		if err := assignLocalModelPorts(cfg.LocalModels); err != nil {
+			return err
+		}
 		delete(cfg.LocalModels, modelID)
 		return nil
 	})
@@ -4163,12 +4274,7 @@ func DeleteLocalModelConfig(modelID string) error {
 
 // RegisteredLocalModelIDs returns the sorted list of all registered local
 // chat model ids, loaded FRESH from disk rather than any in-memory config
-// cache. discovery.AssignChatPort's determinism guarantee ("multiple ocode
-// processes agree on the same port without a shared allocation file") only
-// holds if every process computes the sort over the same registered-id set
-// at assignment time — sourcing from a session's possibly-stale in-memory
-// config could make two processes compute different ports for the same
-// model id.
+// cache. It is a membership source only; ports come from LocalModelPort.
 func RegisteredLocalModelIDs() ([]string, error) {
 	cfg, err := loadFullOcodeConfig()
 	if err != nil {
@@ -4193,6 +4299,88 @@ func LocalModelConfigFor(modelID string) (lm LocalModelConfig, ok bool, err erro
 	}
 	lm, ok = cfg.LocalModels[modelID]
 	return lm, ok, nil
+}
+
+// LocalModelConfigs returns every registered local chat model, loaded FRESH
+// from disk, with each port assigned (see ensureLocalModelPorts). The Models
+// view reads it on every request, so it never sees an in-memory snapshot.
+func LocalModelConfigs() (map[string]LocalModelConfig, error) {
+	return ensureLocalModelPorts()
+}
+
+// ensureLocalModelPorts returns the registered local models, loaded FRESH from
+// disk, with every port assigned. If any entry is still port-less (a legacy
+// file), the assignment is persisted under withOcodeConfigLock first, so the
+// port a caller sees is the one that stays on disk.
+func ensureLocalModelPorts() (map[string]LocalModelConfig, error) {
+	cfg, err := loadFullOcodeConfig()
+	if err != nil {
+		return nil, err
+	}
+	portless := false
+	for _, lm := range cfg.LocalModels {
+		if lm.Port == 0 {
+			portless = true
+			break
+		}
+	}
+	if !portless {
+		return cfg.LocalModels, nil
+	}
+	var out map[string]LocalModelConfig
+	err = withOcodeConfigLock(func(c *OcodeConfig) error {
+		if err := assignLocalModelPorts(c.LocalModels); err != nil {
+			return err
+		}
+		out = c.LocalModels
+		return nil
+	})
+	return out, err
+}
+
+// LocalModelPort returns the persisted TCP port of modelID's chat server. A
+// legacy entry with no port is assigned one and the assignment is written to
+// disk first. It errors if modelID is not registered.
+func LocalModelPort(modelID string) (int, error) {
+	cfg, err := loadFullOcodeConfig()
+	if err != nil {
+		return 0, err
+	}
+	lm, ok := cfg.LocalModels[modelID]
+	if !ok {
+		return 0, fmt.Errorf("model %q is not registered", modelID)
+	}
+	if lm.Port != 0 {
+		return lm.Port, nil
+	}
+	models, err := ensureLocalModelPorts()
+	if err != nil {
+		return 0, err
+	}
+	lm, ok = models[modelID]
+	if !ok {
+		return 0, fmt.Errorf("model %q is not registered", modelID)
+	}
+	return lm.Port, nil
+}
+
+// LocalModelForPort is the reverse of LocalModelPort: it returns the registered
+// local model listening on port, from a fresh disk read. ok is false when no
+// model holds that port. Legacy entries are assigned and persisted first.
+func LocalModelForPort(port int) (id string, lm LocalModelConfig, ok bool, err error) {
+	models, err := ensureLocalModelPorts()
+	if err != nil {
+		return "", LocalModelConfig{}, false, err
+	}
+	if port == 0 {
+		return "", LocalModelConfig{}, false, nil
+	}
+	for mid, m := range models {
+		if m.Port == port {
+			return mid, m, true, nil
+		}
+	}
+	return "", LocalModelConfig{}, false, nil
 }
 
 // SaveOcodeASTPlugin persists the enabled state of the opt-in "ast" tool.
@@ -5213,6 +5401,44 @@ func SaveOcodeEditorConfig(editor, editorMode, ideMode string) error {
 	})
 }
 
+// AddExtraAllowedPathGlobal appends one root to the global extra_allowed_paths
+// under the config lock, so it cannot erase a root another writer just saved.
+// same reports whether two entries name one root; the caller normalizes paths
+// because config cannot import tool. A root already present is a no-op.
+func AddExtraAllowedPathGlobal(path string, same func(a, b string) bool) error {
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		if !slices.ContainsFunc(c.ExtraAllowedPaths, func(e string) bool { return same(e, path) }) {
+			c.ExtraAllowedPaths = append(c.ExtraAllowedPaths, path)
+		}
+		return nil
+	})
+}
+
+// RemoveExtraAllowedPath deletes every entry naming the same root as path from
+// the project .ocode/settings.json and then from the global list. The runtime
+// list merges both files (LoadOcodeConfig), so removing from only one would
+// bring the root back on the next load. The project file goes first: a
+// malformed file fails before anything changes, and a failure after it leaves
+// the root still listed, so a retry completes the removal.
+func RemoveExtraAllowedPath(path string, same func(a, b string) bool) error {
+	matches := func(e string) bool { return same(e, path) }
+	if projectPath := getProjectSettingsPath(); projectPath != "" {
+		projectPaths, err := loadProjectSettings(projectPath)
+		if err != nil {
+			return fmt.Errorf("load project settings: %w", err)
+		}
+		if slices.ContainsFunc(projectPaths, matches) {
+			if err := saveProjectSettings(projectPath, slices.DeleteFunc(slices.Clone(projectPaths), matches)); err != nil {
+				return err
+			}
+		}
+	}
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.ExtraAllowedPaths = slices.DeleteFunc(slices.Clone(c.ExtraAllowedPaths), matches)
+		return nil
+	})
+}
+
 // SaveOcodePathsConfig persists the extra-allowed-paths and upload-directory settings.
 func SaveOcodePathsConfig(extraAllowedPaths []string, uploadDir string) error {
 	return withOcodeConfigLock(func(c *OcodeConfig) error {
@@ -5376,12 +5602,179 @@ func SaveOcodePluginsConfig(cfg PluginsConfig) error {
 	})
 }
 
-// SaveOcodeLocalModels persists the registered local model instances.
-func SaveOcodeLocalModels(models map[string]LocalModelConfig) error {
-	return withOcodeConfigLock(func(c *OcodeConfig) error {
-		c.LocalModels = models
+// ErrLocalModelPortInUse marks a whole-map save that would drop a registered
+// model whose port still accepts connections. The caller reports it as a
+// conflict. The entry stays on disk.
+var ErrLocalModelPortInUse = errors.New("local model port still in use")
+
+// localModelPortDialTimeout bounds the liveness dial of a dropped model's port.
+const localModelPortDialTimeout = 500 * time.Millisecond
+
+// localModelPortAccepts reports whether something accepts TCP connections on
+// port at loopback. It does not send a request, so a busy server that misses a
+// health probe still counts.
+func localModelPortAccepts(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), localModelPortDialTimeout)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// SaveOcodeLocalModels replaces the registered local model set (the web PUT).
+// A port the caller supplies is ignored: an id already on disk keeps its
+// persisted port and a new id is assigned one. It returns the map as saved,
+// ports included, so the caller can mirror exactly what is on disk.
+//
+// An id that is on disk but missing from models is dropped only if its port no
+// longer accepts connections. Dropping it frees the port for the next new model,
+// and a live server there would then be proxied to. Such a save fails with
+// ErrLocalModelPortInUse and writes nothing.
+func SaveOcodeLocalModels(models map[string]LocalModelConfig) (map[string]LocalModelConfig, error) {
+	var saved map[string]LocalModelConfig
+	err := withOcodeConfigLock(func(c *OcodeConfig) error {
+		// Complete the on-disk ports first, so a legacy file's ids keep the
+		// old scheme's ports when a new id is merged in.
+		if err := assignLocalModelPorts(c.LocalModels); err != nil {
+			return err
+		}
+		var dropped []string
+		for id := range c.LocalModels {
+			if _, kept := models[id]; !kept {
+				dropped = append(dropped, id)
+			}
+		}
+		sort.Strings(dropped)
+		for _, id := range dropped {
+			if port := c.LocalModels[id].Port; localModelPortAccepts(port) {
+				return fmt.Errorf("%s: port %d still accepts connections, so it is not dropped; stop its server, then remove it: %w", id, port, ErrLocalModelPortInUse)
+			}
+		}
+		next := make(map[string]LocalModelConfig, len(models))
+		for id, lm := range models {
+			lm.Port = c.LocalModels[id].Port
+			next[id] = lm
+		}
+		if err := assignLocalModelPorts(next); err != nil {
+			return err
+		}
+		c.LocalModels = next
+		saved = next
 		return nil
 	})
+	return saved, err
+}
+
+// ErrLocalModelNotRegistered marks SetLocalModelEnabled for an id that is not in
+// the registered set. Callers map it to a client error; nothing is written.
+var ErrLocalModelNotRegistered = errors.New("local model is not registered")
+
+// SetLocalModelEnabled flips only the enabled flag of an existing registered
+// model (the Models-view toggle, one id at a time). Every other field of that
+// model, and every other model, is kept as it is on disk. It runs under
+// withOcodeConfigLock, so a model another session registered since the
+// caller's snapshot is not lost. Ports are completed first, as on every save,
+// so the returned map matches what is on disk.
+func SetLocalModelEnabled(modelID string, enabled bool) (map[string]LocalModelConfig, error) {
+	var saved map[string]LocalModelConfig
+	err := withOcodeConfigLock(func(c *OcodeConfig) error {
+		if err := assignLocalModelPorts(c.LocalModels); err != nil {
+			return err
+		}
+		lm, ok := c.LocalModels[modelID]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrLocalModelNotRegistered, modelID)
+		}
+		lm.Enabled = enabled
+		c.LocalModels[modelID] = lm
+		saved = make(map[string]LocalModelConfig, len(c.LocalModels))
+		for id, m := range c.LocalModels {
+			saved[id] = m
+		}
+		return nil
+	})
+	return saved, err
+}
+
+// LocalAPIConfig is the persisted settings of the local compatible-API gateway:
+// an OpenAI- and Anthropic-compatible listener bound to 127.0.0.1 that routes
+// to this machine's registered local models. The key is not stored here.
+type LocalAPIConfig struct {
+	Enabled   bool `json:"enabled"`
+	Port      int  `json:"port"`
+	MaxLoaded int  `json:"max_loaded"`
+}
+
+const (
+	LocalAPIDefaultPort      = 11456
+	LocalAPIDefaultMaxLoaded = 3
+	LocalAPIMinPort          = 1024
+	LocalAPIMaxPort          = 65535
+	// LocalEmbedderPort mirrors discovery's localServerPortInt (config cannot
+	// import discovery). The gateway must not take it.
+	LocalEmbedderPort    = 11457
+	LocalAPIMinMaxLoaded = 1
+	LocalAPIMaxMaxLoaded = 16
+)
+
+// ErrLocalAPIInvalid marks settings that fail validation. Callers map it to a
+// client error; any other error from the savers is a disk failure.
+var ErrLocalAPIInvalid = errors.New("invalid local API settings")
+
+func defaultLocalAPIConfig() LocalAPIConfig {
+	return LocalAPIConfig{Port: LocalAPIDefaultPort, MaxLoaded: LocalAPIDefaultMaxLoaded}
+}
+
+// withDefaults fills a zero port or max_loaded, so a partial local_api block
+// keeps the default for each field it leaves out.
+func (c LocalAPIConfig) withDefaults() LocalAPIConfig {
+	if c.Port == 0 {
+		c.Port = LocalAPIDefaultPort
+	}
+	if c.MaxLoaded == 0 {
+		c.MaxLoaded = LocalAPIDefaultMaxLoaded
+	}
+	return c
+}
+
+// Validate reports whether c may be saved.
+func (c LocalAPIConfig) Validate() error {
+	if c.Port < LocalAPIMinPort || c.Port > LocalAPIMaxPort {
+		return fmt.Errorf("%w: port must be between %d and %d", ErrLocalAPIInvalid, LocalAPIMinPort, LocalAPIMaxPort)
+	}
+	// The gateway's liveness check is a bare TCP dial, so a gateway port that
+	// a model server holds would make the gateway treat that server as its own.
+	modelLast := LocalModelPortRangeStart + LocalModelPortRangeSize - 1
+	if c.Port == LocalEmbedderPort || (c.Port >= LocalModelPortRangeStart && c.Port <= modelLast) {
+		return fmt.Errorf("%w: port %d is reserved for local model servers (%d, or %d-%d)", ErrLocalAPIInvalid, c.Port, LocalEmbedderPort, LocalModelPortRangeStart, modelLast)
+	}
+	if c.MaxLoaded < LocalAPIMinMaxLoaded || c.MaxLoaded > LocalAPIMaxMaxLoaded {
+		return fmt.Errorf("%w: max_loaded must be between %d and %d", ErrLocalAPIInvalid, LocalAPIMinMaxLoaded, LocalAPIMaxMaxLoaded)
+	}
+	return nil
+}
+
+// SaveLocalAPIConfig validates and persists the local API settings under the
+// ocodeconfig lock (load-modify-write, so a concurrent session's keys survive).
+func SaveLocalAPIConfig(cfg LocalAPIConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.LocalAPI = cfg
+		return nil
+	})
+}
+
+// LoadLocalAPIConfig returns the local API settings loaded FRESH from disk,
+// with the defaults filled in for any field the file omits.
+func LoadLocalAPIConfig() (LocalAPIConfig, error) {
+	cfg, err := loadFullOcodeConfig()
+	if err != nil {
+		return LocalAPIConfig{}, err
+	}
+	return cfg.LocalAPI, nil
 }
 
 // SaveOcodeAdvisorConfig persists the whole advisor block (provider, model,

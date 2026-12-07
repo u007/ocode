@@ -717,6 +717,7 @@ func (m *Manager) maybeRegisterNewTab(targetID, targetType, url, browserContextI
 		}
 		return
 	}
+	m.installVaultObserver(context.Background(), conn, sessionID)
 	if m.attachMode && m.popupBlocked(conn, targetID, url) {
 		m.abandonTarget(t, targetID)
 		return
@@ -976,6 +977,7 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 		m.abandonTarget(t, targetID)
 		return nil, err
 	}
+	m.installVaultObserver(ctx, conn, sessionID)
 	t.startFileChooser()
 	// A headless target has no sink to read frames: Chrome would stream them
 	// into nothing, so the screencast starts only with a panel sink.

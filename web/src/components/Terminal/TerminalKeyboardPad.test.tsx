@@ -19,7 +19,7 @@ function makeTerm() {
 function renderPad(
   enabled: boolean,
   term: ReturnType<typeof makeTerm>["term"],
-  opts: { ctrlArmed?: boolean; quickActions?: QuickActionChip[] } = {},
+  opts: { ctrlArmed?: boolean; quickActions?: QuickActionChip[]; pinOpen?: boolean } = {},
 ) {
   const inputGuard = { noteInput: vi.fn() };
   const onToggleCtrl = vi.fn();
@@ -34,6 +34,7 @@ function renderPad(
         ctrlArmed={opts.ctrlArmed ?? false}
         onToggleCtrl={onToggleCtrl}
         quickActions={opts.quickActions ?? []}
+        pinOpen={opts.pinOpen ?? false}
       />,
     ),
   };
@@ -46,6 +47,37 @@ function key(id: string): HTMLElement {
 describe("TerminalKeyboardPad", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  const toggle = () => document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-toggle"]')!;
+
+  it("keeps the keys on one sideways-scrolling row", () => {
+    renderPad(true, makeTerm().term);
+    const keys = document.querySelector('[data-testid="terminal-keyboard-keys"]')!;
+    expect(keys.className).toContain("overflow-x-auto");
+    expect(keys.className).not.toContain("flex-wrap");
+    expect(keys.contains(key("esc"))).toBe(true);
+  });
+
+  it("collapses to a handle and remembers it", () => {
+    const first = renderPad(true, makeTerm().term);
+    fireEvent.click(toggle());
+    expect(key("esc")).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    first.render.unmount();
+
+    renderPad(true, makeTerm().term);
+    expect(key("esc")).toBeNull();
+    fireEvent.click(toggle());
+    expect(key("esc")).not.toBeNull();
+  });
+
+  it("stays expanded while pinned open, even when collapsed", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    renderPad(true, makeTerm().term, { pinOpen: true });
+    expect(key("esc")).not.toBeNull();
+    expect(toggle().hasAttribute("disabled")).toBe(true);
   });
 
   it("renders every key and disables them all until the shell is attached", () => {
@@ -53,7 +85,8 @@ describe("TerminalKeyboardPad", () => {
     const { render: r } = renderPad(false, term);
     const bar = r.container.querySelector('[data-testid="terminal-keyboard-pad"]');
     expect(bar).not.toBeNull();
-    const buttons = r.container.querySelectorAll("button");
+    // The collapse handle is not a key: it works before the shell attaches.
+    const buttons = r.container.querySelectorAll('[data-testid="terminal-keyboard-keys"] button');
     // Esc, Tab, Ctrl, ^C, ^D, ^Z, ^L, ^R, ^A, 4 arrows, Home, End, PgUp,
     // PgDn, Del, |, ~, /, -
     expect(buttons.length).toBe(22);
@@ -160,6 +193,69 @@ describe("TerminalKeyboardPad", () => {
 
     expect(input).not.toHaveBeenCalled();
     expect(inputGuard.noteInput).not.toHaveBeenCalled();
+  });
+
+  it("disarms an armed Ctrl when the bar collapses", () => {
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term, { ctrlArmed: true });
+
+    fireEvent.click(toggle());
+
+    expect(key("esc")).toBeNull();
+    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves an unarmed Ctrl alone when the bar collapses", () => {
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term);
+
+    fireEvent.click(toggle());
+
+    expect(onToggleCtrl).not.toHaveBeenCalled();
+  });
+
+  it("does not touch Ctrl when the bar expands", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term);
+
+    fireEvent.click(toggle());
+
+    expect(key("esc")).not.toBeNull();
+    expect(onToggleCtrl).not.toHaveBeenCalled();
+  });
+
+  it("disarms an armed Ctrl when the bar is already hidden on mount", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    const { term } = makeTerm();
+    const { onToggleCtrl } = renderPad(true, term, { ctrlArmed: true });
+
+    expect(key("ctrl")).toBeNull();
+    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the voice mic rendered while collapsed", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    const { term } = makeTerm();
+    render(
+      <TerminalKeyboardPad
+        getTerm={() => term}
+        enabled
+        inputGuard={{ noteInput: vi.fn() }}
+        ctrlArmed={false}
+        onToggleCtrl={vi.fn()}
+        quickActions={[]}
+        pinOpen={false}
+      >
+        <button type="button" data-testid="voice-mic">Mic</button>
+      </TerminalKeyboardPad>,
+    );
+
+    expect(key("esc")).toBeNull();
+    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+    const mic = document.querySelector('[data-testid="voice-mic"]');
+    expect(mic).not.toBeNull();
+    expect(document.querySelector('[data-testid="terminal-keyboard-pad"]')!.contains(mic)).toBe(true);
   });
 
   it("types a quick-action message into the shell line without pressing Enter", () => {

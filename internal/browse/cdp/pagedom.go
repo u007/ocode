@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // htrcli's in-page DOM bundle and form kit, vendored verbatim (each file
@@ -27,20 +26,22 @@ type pageBundle struct {
 	install func() string
 }
 
-var domBundle = pageBundle{name: "DOM bundle", install: func() string { return domBundleSrc }}
+// domBundle installs the vendored bundle with ocode's mask shim after it, so
+// every agent-facing DOM read returns password values masked (pagedom_mask.go).
+var domBundle = pageBundle{name: "DOM bundle", install: domBundleWithMask}
 
-// formKit wraps the object literal in parentheses, so its trailing semicolon
-// has to go: "(...);" as a whole-realm install is a SyntaxError.
-var formKit = pageBundle{name: "form kit", install: func() string {
-	return "window.__htrcliFormKit = (\n" + strings.TrimRight(strings.TrimSpace(formKitSrc), ";") + "\n)"
-}}
+// formKit is the form kit as a whole-realm install. Its trailing semicolon is
+// dropped inside the parentheses; formKitWithMask adds the statement terminator.
+var formKit = pageBundle{name: "form kit", install: formKitWithMask}
 
 // execDOMFn calls the DOM bundle, or answers the sentinel when it is not
-// installed in this realm yet.
-const execDOMFn = `(c) => typeof window.__htrcliDom === "object" ? window.__htrcliDom.exec(c) : {__htrcliNeedBundle: true}`
+// installed in this realm yet. The sentinel requires the mask flag, not just
+// the global: a realm that holds an unshimmed copy (a tab an older ocode build
+// or htrcli --cdp touched) is reinstalled, so its reads are masked too.
+const execDOMFn = `(c) => window.__htrcliDom && window.__htrcliDom.__ocodeMasked === true ? window.__htrcliDom.exec(c) : {__htrcliNeedBundle: true}`
 
 // callKitFn calls one form-kit method, or answers the sentinel.
-const callKitFn = `(m, a) => typeof window.__htrcliFormKit === "object" ? window.__htrcliFormKit[m](...a) : {__htrcliNeedBundle: true}`
+const callKitFn = `(m, a) => window.__htrcliFormKit && window.__htrcliFormKit.__ocodeMasked === true ? window.__htrcliFormKit[m](...a) : {__htrcliNeedBundle: true}`
 
 // domTarget mirrors htrcli's api.TargetSelector, field for field and tag for
 // tag, so a command serialises exactly as htrcli would send it.

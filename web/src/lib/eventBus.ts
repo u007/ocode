@@ -136,6 +136,21 @@ class EventBus {
     this.handlers.get(event)?.delete(handler);
   }
 
+  /** Hands a frame to this window's own handlers, as if the server had sent
+   *  it. A local action uses it to refresh surfaces that already listen for
+   *  the server event, without waiting for the server's next poll. */
+  emitLocal(env: BusEnvelope): void {
+    // Isolated per handler, like the stream dispatch: one throwing subscriber
+    // must not stop the others from seeing the frame.
+    for (const handler of this.handlers.get(env.event) ?? []) {
+      try {
+        handler(env);
+      } catch (err) {
+        console.error(`eventBus: handler for '${env.event}' threw`, err);
+      }
+    }
+  }
+
   /** Subscribe to the reconcile signal: fired after the stream re-establishes
    *  (reconnect) and on seq-gap detection. Consumers reconcile open sessions
    *  here — recovery is state fetch + transcript refetch, never replay. */

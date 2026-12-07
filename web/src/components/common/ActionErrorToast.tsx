@@ -29,13 +29,26 @@ export default function ActionErrorToast() {
     return () => document.removeEventListener("keydown", onKey);
   }, [error]);
 
+  // Success notices clear themselves, like the Git panel's notice; each new
+  // report gets its own timer because the effect re-runs on the new object.
+  useEffect(() => {
+    if (!error || error.tone !== "success") return;
+    const timer = window.setTimeout(dismissActionError, 5_000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
   if (!error) return null;
+
+  const tone =
+    error.tone === "success"
+      ? "border-emerald-500/40 text-emerald-400"
+      : "border-red-500/40 text-red-400";
 
   return (
     <div
-      role="alert"
+      role={error.tone === "success" ? "status" : "alert"}
       data-testid="action-error-toast"
-      className="fixed bottom-2 inset-x-2 z-50 flex items-start gap-2 rounded-lg border border-red-500/40 bg-card/95 px-3 py-2 text-xs text-red-400 shadow-lg backdrop-blur sm:inset-x-auto sm:left-1/2 sm:max-w-[calc(100vw-1rem)] sm:-translate-x-1/2"
+      className={`fixed bottom-2 inset-x-2 z-50 flex items-start gap-2 rounded-lg border bg-card/95 px-3 py-2 text-xs shadow-lg backdrop-blur sm:inset-x-auto sm:left-1/2 sm:max-w-[calc(100vw-1rem)] sm:-translate-x-1/2 ${tone}`}
     >
       <span className="flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
         {error.message}

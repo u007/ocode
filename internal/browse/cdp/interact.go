@@ -375,6 +375,16 @@ func (t *Target) FillElement(ctx context.Context, frame, target, value string, r
 	if err := t.writeText(ctx, el, value); err != nil {
 		return "", fmt.Errorf("fill %w", err)
 	}
+	if isPasswordProbe(el.probe) {
+		st, err := t.passwordState(ctx, el.contextID, el.path, value)
+		if err != nil {
+			return "", err
+		}
+		if !st.Eq {
+			return "", fmt.Errorf("fill %s did not stick: the password field does not hold the requested value", clipText(target, interactTextMax))
+		}
+		return "filled " + clipText(target, interactTextMax), nil
+	}
 	got, err := t.readText(ctx, el)
 	if err != nil {
 		return "", err
@@ -450,6 +460,9 @@ func (t *Target) TypeIntoElement(ctx context.Context, frame, target, text string
 	if !focus.Focused {
 		return "", fmt.Errorf("type %s: could not focus the element", clipText(target, interactTextMax))
 	}
+	if isPasswordProbe(el.probe) {
+		return t.typeIntoPassword(ctx, el, target, text)
+	}
 	before, err := t.readText(ctx, el)
 	if err != nil {
 		return "", err
@@ -465,6 +478,27 @@ func (t *Target) TypeIntoElement(ctx context.Context, frame, target, text string
 	// the value must also have changed.
 	if got == before || !strings.Contains(got, text) {
 		return "", fmt.Errorf("type %s: the field reads %q after typing (it read %q before); the text did not land", clipText(target, interactTextMax), clipText(got, interactTextMax), clipText(before, interactTextMax))
+	}
+	return fmt.Sprintf("typed %d chars into %s", len([]rune(text)), clipText(target, interactTextMax)), nil
+}
+
+// typeIntoPassword is TypeIntoElement for a password field. The value is read
+// only through the page's passwordState, so the check is that the field grew
+// and now contains the text, the same two conditions as the text path.
+func (t *Target) typeIntoPassword(ctx context.Context, el interactTarget, target, text string) (string, error) {
+	before, err := t.passwordState(ctx, el.contextID, el.path, text)
+	if err != nil {
+		return "", err
+	}
+	if err := t.InsertText(ctx, text); err != nil {
+		return "", fmt.Errorf("type %s: %w", clipText(target, interactTextMax), err)
+	}
+	after, err := t.passwordState(ctx, el.contextID, el.path, text)
+	if err != nil {
+		return "", err
+	}
+	if after.Length == before.Length || !after.Has {
+		return "", fmt.Errorf("type %s: the password field did not change to include the typed text", clipText(target, interactTextMax))
 	}
 	return fmt.Sprintf("typed %d chars into %s", len([]rune(text)), clipText(target, interactTextMax)), nil
 }

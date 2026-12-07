@@ -7,7 +7,7 @@ import { useBrowserMessages } from "./useBrowserMessages";
 import { useLocalInspector } from "./useLocalInspector";
 import { browseOriginOf } from "./browseOrigin";
 import { REMOTE_STALL_AFTER_MS } from "../../hooks/useRemoteHostStatus";
-import { ChromeViewport } from "./ChromeViewport";
+import { ChromeViewport, type VaultFillSender } from "./ChromeViewport";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { openExternalURL } from "../../lib/externalLinks";
 import { ContextMenu, type ContextMenuItem } from "../Layout/ContextMenu";
@@ -15,6 +15,11 @@ import { AnnotationPopover } from "./AnnotationPopover";
 import { ANNOTATION_NO_CHAT_ERROR, annotationFileName, composeAnnotationText, dataUrlToBlob, dispatchBrowserAnnotation } from "./annotation";
 import { selectorFor, type DomNode } from "../../lib/domInspector";
 import { copyTextToClipboard } from "../../lib/clipboard";
+import { ScopedDialog, ScopedDialogContent } from "../ui/scoped-dialog";
+import { CredentialPicker, type PickedCredential } from "./CredentialPicker";
+import { SaveLoginBanner, type PendingLogin } from "./SaveLoginBanner";
+import { vaultPageOf } from "./vaultPage";
+import type { CapturedCredential } from "./useCdpSocket";
 
 /** What the iframe was last pointed at (see loadedRef). */
 interface LoadRecord {
@@ -216,6 +221,147 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
     };
   }, [actions, host, stateKey]);
 
+  // Login autofill. Both pieces of state are React state, never the persisted
+  // browser store. Local mode fills through the iframe; chrome mode fills through
+  // the viewport's socket. Chrome mode is this machine only (host ""): a remote
+  // host's browser must never be sent a password from here. The picker records
+  // the page URL it was opened for and its origin; the banner records the URL the
+  // login was submitted from. Only http(s) pages have a login to match or save.
+  const vaultOnThisMachine = host === "";
+  const [picker, setPicker] = useState<{ mode: "local"; url: string; origin: string } | { mode: "chrome"; url: string; origin: string } | null>(null);
+  const [pendingLogin, setPendingLogin] = useState<PendingLogin | null>(null);
+  const currentURL = s?.url ?? "";
+  // A picker's reveal resolves after the render that created its click handler, so
+  // the fill reads these refs (the URL and the open picker as rendered now), never
+  // the values its closure captured.
+  const currentURLRef = useRef(currentURL);
+  currentURLRef.current = currentURL;
+  const pickerRef = useRef(picker);
+  pickerRef.current = picker;
+  // Fills the chrome viewport's page. ChromeViewport registers its sender while mounted.
+  const chromeVaultFillRef = useRef<VaultFillSender | null>(null);
+
+  // Drop any pending login or open picker when this panel switches to another tab.
+  useEffect(() => {
+    setPendingLogin(null);
+    setPicker(null);
+  }, [stateKey]);
+
+  // Opens the picker for the page on screen. Local mode needs the iframe and its
+  // page origin; chrome mode needs this machine.
+  const openPicker = useCallback((surface: "local" | "chrome") => {
+    const page = vaultPageOf(currentURL);
+    if (!page) return;
+    if (surface === "chrome") {
+      if (!vaultOnThisMachine) return;
+      setPicker({ mode: "chrome", url: currentURL, origin: page.origin });
+      return;
+    }
+    const origin = pageOriginRef.current;
+    if (!origin || !iframeRef.current) return;
+    setPicker({ mode: "local", url: currentURL, origin });
+  }, [currentURL, vaultOnThisMachine]);
+
+  // Fills the chosen login into the page. Local mode posts to the iframe with the
+  // origin the picker was opened for, never "*". Chrome mode sends it over this
+  // panel's socket with that origin, so the server can refuse a page that moved on.
+  // Nothing is filled if the picker was closed, or the page moved on (navigated,
+  // or a different origin), while the reveal was in flight.
+  const fillFromPicker = useCallback((cred: PickedCredential) => {
+    const target = picker;
+    const stillOpen = pickerRef.current === target;
+    setPicker(null);
+    if (!target) return;
+    if (!stillOpen) {
+      console.warn("browse: the picker was closed before the saved login was filled; nothing was filled");
+      return;
+    }
+    if (target.mode === "chrome") {
+      if (!vaultOnThisMachine) {
+        console.warn("browse: saved logins are only filled into this machine's browser; nothing was filled");
+        return;
+      }
+      const send = chromeVaultFillRef.current;
+      if (!send || currentURLRef.current !== target.url) {
+        console.warn("browse: the page changed before the saved login was filled; nothing was filled");
+        return;
+      }
+      if (!send(cred.username, cred.password, target.origin)) console.warn("browse: the browser is not connected; nothing was filled");
+      return;
+    }
+    const frame = iframeRef.current ? iframeRef.current.contentWindow : null;
+    if (!frame || pageOriginRef.current !== target.origin || currentURLRef.current !== target.url) {
+      console.warn("browse: the page changed before the saved login was filled; nothing was filled");
+      return;
+    }
+    // The site the login belongs to. The frame refuses the fill unless its own page is this site.
+    const site = vaultPageOf(target.url);
+    if (!site) {
+      console.warn("browse: the picked page has no site to verify; nothing was filled");
+      return;
+    }
+    frame.postMessage({ type: "ocode:browse:fill-credentials", stateKey, username: cred.username, password: cred.password, origin: site.origin }, target.origin);
+  }, [picker, stateKey, vaultOnThisMachine]);
+
+  // Records a login the page submitted, snapshotting the URL the panel shows now.
+  // A repeat of the pending login keeps the first snapshot (its URL), so a second
+  // post for the same submit cannot move the save to another page. A page that is
+  // not http(s) (about:blank, chrome-error://) has no host to save against: ignored.
+  // Reads the URL through the ref, so a port's long-lived handler never snapshots a stale page.
+  // `site` is the origin the submitting document was served for (capture.js bootSite). A
+  // local-mode capture passes it: a page that pushState'd to another site since then is not
+  // offered for saving against that site. Chrome mode passes none: its page origin is the
+  // browser's own and cannot change under the page.
+  const rememberLogin = useCallback((cred: CapturedCredential, site?: string) => {
+    const pageUrl = currentURLRef.current;
+    const page = vaultPageOf(pageUrl);
+    if (!page) return;
+    if (site !== undefined && page.origin !== site) {
+      console.warn("browse: the page's address no longer matches the site that submitted the login; not offered for saving");
+      return;
+    }
+    setPendingLogin((cur) =>
+      cur && cur.username === cred.username && cur.password === cred.password
+        ? cur
+        : { username: cred.username, password: cred.password, pageUrl },
+    );
+  }, []);
+
+  // Local mode's login captures arrive over a private channel, never a window message:
+  // page script can forge a window message, but it cannot reach a port it was never
+  // given. Each load of the iframe gets a fresh MessageChannel; port2 goes to the page
+  // (posted to the page origin only) and port1 stays here. The previous port is closed.
+  const vaultPortRef = useRef<MessagePort | null>(null);
+  const closeVaultPort = useCallback(() => {
+    vaultPortRef.current?.close();
+    vaultPortRef.current = null;
+  }, []);
+  const openVaultPort = useCallback(() => {
+    closeVaultPort();
+    const frame = iframeRef.current ? iframeRef.current.contentWindow : null;
+    const origin = pageOriginRef.current;
+    if (!frame || !origin) return;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (e: MessageEvent) => {
+      const d = e.data;
+      if (!d || typeof d !== "object" || d.type !== "ocode:browse:credentials-captured" || d.stateKey !== stateKey) return;
+      // Never routed to the console/network stores and never logged: the vault UI owns the password.
+      const password = d.password == null ? "" : String(d.password);
+      if (!password) return;
+      if (typeof d.site !== "string") return;
+      rememberLogin({ username: d.username == null ? "" : String(d.username), password }, d.site);
+    };
+    vaultPortRef.current = channel.port1;
+    frame.postMessage({ type: "ocode:browse:vault-port", stateKey }, origin, [channel.port2]);
+  }, [closeVaultPort, rememberLogin, stateKey]);
+  // The port belongs to one tab and one panel: closed on a tab switch and on unmount.
+  useEffect(() => closeVaultPort, [closeVaultPort, stateKey]);
+
+  // Chrome mode: the viewport's socket reports a login submit and the key-icon click.
+  // Passed to ChromeViewport only on this machine, so a remote viewport never hears them.
+  const onChromeVaultCaptured = useCallback((cred: CapturedCredential) => rememberLogin(cred), [rememberLogin]);
+  const onChromeVaultRequestFill = useCallback(() => openPicker("chrome"), [openPicker]);
+
   useBrowserMessages(stateKey, base, { originRef: pageOriginRef, frameRef: iframeRef }, {
     pushConsole: actions.pushConsole,
     pushNetwork: actions.pushNetwork,
@@ -259,6 +405,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
       // A new document invalidated every path in the tree.
       actions.clearDom(key);
     },
+    onRequestFill: () => openPicker("local"),
   });
 
   const showIframe = !!s && s.panelOpen && !s.collapsed;
@@ -530,7 +677,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
     : [];
 
   return (
-    <div ref={rootRef} className="flex flex-col h-full min-h-0 min-w-0" data-testid={`browser-${mode}`} aria-hidden={!active}>
+    <div ref={rootRef} className="relative flex flex-col h-full min-h-0 min-w-0" data-testid={`browser-${mode}`} aria-hidden={!active}>
       <AddressBar
         url={s.url}
         status={s.status}
@@ -541,15 +688,26 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
         zoom={effectiveMode === "chrome" ? s.zoom : undefined}
         onResetZoom={() => actions.setZoom(stateKey, 1)}
         onNavigate={(url) => {
+          setPendingLogin(null);
           try {
             actions.navigate(stateKey, normalizeBrowseURL(url));
           } catch (e) {
             actions.setError(stateKey, e instanceof Error ? e.message : String(e));
           }
         }}
-        onBack={() => actions.back(stateKey)}
-        onForward={() => actions.forward(stateKey)}
-        onReload={() => actions.navigate(stateKey, s.url)}
+        onBack={() => {
+          setPendingLogin(null);
+          actions.back(stateKey);
+        }}
+        onForward={() => {
+          setPendingLogin(null);
+          actions.forward(stateKey);
+        }}
+        onReload={() => {
+          setPendingLogin(null);
+          actions.navigate(stateKey, s.url);
+        }}
+        onVaultClick={host !== null && (effectiveMode === "local" || vaultOnThisMachine) && vaultPageOf(currentURL) !== null ? () => openPicker(effectiveMode) : undefined}
         onOpenExternal={() => openExternalURL(s.url)}
       />
       {isTLSBypassable && (
@@ -599,6 +757,11 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
           </button>
         </div>
       )}
+      {pendingLogin && (effectiveMode === "local" || (effectiveMode === "chrome" && vaultOnThisMachine)) && (
+        // Keyed by page and username: a different login gets a fresh banner, so a
+        // slow match for the previous login can never reach this one's state.
+        <SaveLoginBanner key={pendingLogin.pageUrl + "\u0000" + pendingLogin.username} stateKey={stateKey} login={pendingLogin} onDone={() => setPendingLogin(null)} />
+      )}
       {/* WKWebView mitigation (unverified in a live desktop repro): a scrolled
           iframe can stay in a stale tiled layer that swallows clicks outside
           the panel. Give the viewport its own compositing layer. */}
@@ -610,6 +773,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
             className="w-full h-full border-0 bg-white"
             sandbox="allow-scripts allow-forms allow-same-origin"
             allow=""
+            onLoad={openVaultPort}
             onError={() => {
               let shown = s.url;
               try {
@@ -627,7 +791,17 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
           />
         )}
         {showIframe && effectiveMode === "chrome" && host !== null && (
-          <ChromeViewport stateKey={stateKey} browseBase={base} host={host} url={s.url} navSeq={s.historyIndex} active={active} />
+          <ChromeViewport
+            stateKey={stateKey}
+            browseBase={base}
+            host={host}
+            url={s.url}
+            navSeq={s.historyIndex}
+            active={active}
+            onVaultCaptured={vaultOnThisMachine ? onChromeVaultCaptured : undefined}
+            onVaultRequestFill={vaultOnThisMachine ? onChromeVaultRequestFill : undefined}
+            vaultFillRef={vaultOnThisMachine ? chromeVaultFillRef : undefined}
+          />
         )}
         {showIframe && s.loading && (
           <div
@@ -662,6 +836,24 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
           </div>
         )}
       </div>
+      <ScopedDialog
+        open={picker !== null}
+        onOpenChange={(open) => {
+          if (!open) setPicker(null);
+        }}
+        container={rootRef}
+      >
+        <ScopedDialogContent>
+          {picker && (
+            <CredentialPicker
+              stateKey={stateKey}
+              pageUrl={picker.url}
+              onPick={fillFromPicker}
+              onClose={() => setPicker(null)}
+            />
+          )}
+        </ScopedDialogContent>
+      </ScopedDialog>
       <ContextMenu
         items={localMenuItems}
         open={localMenu !== null}

@@ -11,7 +11,7 @@ tags:
   - vault
   - config
   - agent
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T12:49:48Z
 ---
 # Opt-in PII redaction
 
@@ -27,7 +27,7 @@ The design rationale is the approved spec, [Opt-in PII redaction via piiscrub (d
 
 ## Enabling it
 
-The config key is `security.redaction.pii_categories`, an array of group names on `RedactionConfig.PIICategories` (`internal/config/ocodeconfig.go:1039`, `json:"pii_categories"`). It is empty by default and every group is opt-in. `ValidatePIICategories` (`internal/config/ocodeconfig.go:4632`) rejects an unknown or duplicate name on **both load and save**; `SaveSecurityRedaction` (`internal/config/ocodeconfig.go:4630`) is the only writer. There is no load-time leniency and no new environment variable.
+The config key is `security.redaction.pii_categories`, an array of group names on `RedactionConfig.PIICategories` (`internal/config/ocodeconfig.go:1053`, `json:"pii_categories"`). It is empty by default and every group is opt-in. `ValidatePIICategories` (`internal/config/ocodeconfig.go:4801`) rejects an unknown or duplicate name on **both load and save**; `SaveSecurityRedaction` (`internal/config/ocodeconfig.go:4630`) is the only writer. There is no load-time leniency and no new environment variable.
 
 - **TUI:** `/mask pii` lists each group and its state, `/mask pii on|off <group>` toggles and persists, `/mask pii none` clears. `handleMaskPIICmd` (`internal/tui/commands.go:1871`) validates against the closed set and reports a bad name verbatim; `maskPIIStatusText` (`internal/tui/commands.go:1660`) labels `network` and `money` as high-noise. `setRedactionPIICategories` saves through the config mutator and re-applies the runtime.
 - **Web/desktop:** the Security settings form has a "PII (opt-in)" checkbox group (`web/src/components/Settings/SecurityForm.tsx:143`). The existing `GET /api/config/mask` and `PUT /api/config/mask/advanced` payloads carry `pii_categories`; no route was added. The server validates names and re-applies them to live sessions through `applyRedactionToAgent` (`internal/server/handler_config.go:2953`), which also fails closed to secrets-only if a live config somehow holds an invalid name.
@@ -75,7 +75,7 @@ Merged spans are put in a **total order** — sort by `(Start, End, Kind)`. Ever
 
 | Surface | Site |
 |---|---|
-| TUI typed input, and re-scrub of existing user messages | `redactText` (`internal/tui/redaction.go:311`), `scrubExistingMessages` |
+| TUI typed input, and re-scrub of existing user messages | `redactText` (`internal/tui/redaction.go:308`), `scrubExistingMessages` |
 | Tool results | `scanToolResult` (`internal/agent/agent.go:4189`) through `piiRedactForToolResult` |
 | Egress safety net over every outgoing message | `applyRedactionSafetyNet` (`internal/agent/client.go:5454`); its caller propagates the error |
 | Advisor advice | `redactWithPII` (`internal/agent/advisor_checkpoint.go:232`) |
@@ -103,11 +103,11 @@ Categories ride on `GenericClient.PIICategories` (`internal/agent/client.go:281`
 
 Replacement reuses the `OCSEC` token vault; no second placeholder format exists. The registry resolves tokens back for display (`Redactor.Render`, `internal/redact/redactor.go:133`). The planned vault-file path is per project and session at `<data>/project/<slug>/secrets/<session-id>.vault.json` (`VaultPath`, `internal/redact/vault.go:55`), but it stays unwritten until the persistence path in the Overview is wired.
 
-`/reset-id` re-keys the conversation, so `redact.RekeyVault` (`internal/redact/vault.go:203`) renames the old vault file to the new session path; a missing source is not an error, so it is a no-op while persistence is unwired. The vault move is groundwork called by the TUI in `internal/tui/model.go:12676` and the server in `internal/server/handler_reset_id.go:141`.
+`/reset-id` re-keys the conversation, so `redact.RekeyVault` (`internal/redact/vault.go:203`) renames the old vault file to the new session path; a missing source is not an error, so it is a no-op while persistence is unwired. The vault move is groundwork called by the TUI in `internal/tui/model.go:12670` and the server in `internal/server/handler_reset_id.go:141`.
 
 Both surfaces keep existing tokens resolving across the reset, and neither starts with a fresh registry:
 
-- **TUI:** `m.redactionRegistry` is kept across the reset, so tokens already in the transcript still resolve (`internal/tui/model.go:12672`).
+- **TUI:** `m.redactionRegistry` is kept across the reset, so tokens already in the transcript still resolve (`internal/tui/model.go:12666`).
 - **Server:** `HandleResetSessionID` releases the resident agent (`h.sessions.ReleaseAgent`); once it has quiesced, the released agent's `*redact.Registry` (`Agent.RedactionRegistry`) is stored on the session entry with `SetCarriedRedactionRegistry` (`internal/server/handler_reset_id.go:96`). The next rebuild that has redaction enabled consumes it once and installs it on the new agent (`TakeCarriedRedactionRegistry` → `SetRedactionRegistry`, `internal/server/agent_session.go:734`), so tokens in the rekeyed transcript keep resolving under the same nonce. The carry is a field on the session entry (`internal/server/session_manager.go:66`), never a separate `Handler` map; it is cleared on session close (`internal/server/handler_close.go:54`) and on a failed rekey (`internal/server/handler_reset_id.go:101`), and a build with redaction disabled leaves it in place for a later enabled build.
 
 ## Invariants

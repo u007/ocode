@@ -50,6 +50,23 @@ type clientMsg struct {
 	// CDP request fields (DOM.getNodeForLocation / DOM.describeNode).
 	Method string                 `json:"method,omitempty"`
 	Params map[string]interface{} `json:"params,omitempty"`
+	// Vault autofill (vaultFill). The password is a secret: these fields are
+	// never logged, and no log line may carry a whole clientMsg.
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	// Origin is scheme://host[:port] of the URL the picker was opened for. The
+	// fill is refused unless the page is still that origin.
+	Origin string `json:"origin,omitempty"`
+}
+
+// vaultSocketTimeout bounds one vaultFill or vaultCollect evaluation.
+const vaultSocketTimeout = 5 * time.Second
+
+// Optional interface: vault autofill in Chrome mode (vault_observer.go). Kept
+// out of chromeTarget so test fakes need not implement it.
+type vaultTarget interface {
+	VaultFill(ctx context.Context, username, password, origin string) error
+	VaultCollect(ctx context.Context) (username, password string, err error)
 }
 
 // cdpSink implements cdp.FrameSink by forwarding to the single writer channel,
@@ -107,6 +124,20 @@ func (s *cdpSink) Network(ev cdp.NetworkEvent) {
 // POST /api/browse/upload → Server.SetFiles.
 func (s *cdpSink) FileChooser(multiple bool) {
 	b, _ := json.Marshal(map[string]any{"t": "fileChooser", "multiple": multiple})
+	s.entry.trySend(wsOut{data: b})
+}
+
+// VaultCaptured hands a submitted login to the SPA, which shows the save
+// prompt. The page URL is not sent: the SPA uses its own known URL.
+func (s *cdpSink) VaultCaptured(username, password string) {
+	b, _ := json.Marshal(map[string]any{"t": "vaultCaptured", "username": username, "password": password})
+	s.entry.trySend(wsOut{data: b})
+}
+
+// VaultRequestFill tells the SPA the in-field icon was clicked, so it opens
+// the picker. The fill follows only from the SPA's own vaultFill reply.
+func (s *cdpSink) VaultRequestFill() {
+	b, _ := json.Marshal(map[string]any{"t": "vaultRequestFill"})
 	s.entry.trySend(wsOut{data: b})
 }
 
@@ -415,7 +446,18 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 		}
 		var cm clientMsg
 		if err := json.Unmarshal(data, &cm); err != nil {
-			s.log.Printf("browse cdp: malformed client JSON: %v", err)
+			// A vault message carries a password, and a SyntaxError quotes the byte
+			// it failed on, so only the position and field name are logged.
+			var syn *json.SyntaxError
+			var typ *json.UnmarshalTypeError
+			switch {
+			case errors.As(err, &syn):
+				s.log.Printf("browse cdp: malformed client JSON at byte %d", syn.Offset)
+			case errors.As(err, &typ):
+				s.log.Printf("browse cdp: client JSON field %q has the wrong type", typ.Field)
+			default:
+				s.log.Printf("browse cdp: malformed client JSON")
+			}
 			continue
 		}
 		// Dispatch.
@@ -490,6 +532,46 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 			}); ok {
 				text := cm.Text
 				input.push("insertText", func(ctx context.Context) error { return it.InsertText(ctx, text) })
+			}
+		case "vaultFill":
+			// Fill the top frame's login from the SPA's picker choice. It runs on the
+			// ordered input queue, so it lands between the input around it. The
+			// closure logs fixed lines and returns nil: the queue's own failure log
+			// would print the error, and an error can carry page content. The
+			// deadline is the vault budget, not the queue's per-call one.
+			if vt, ok := target.(vaultTarget); ok {
+				username, password, origin := cm.Username, cm.Password, cm.Origin
+				input.push("vaultFill", func(_ context.Context) error {
+					ctx, cancel := context.WithTimeout(context.Background(), vaultSocketTimeout)
+					defer cancel()
+					switch err := vt.VaultFill(ctx, username, password, origin); {
+					case errors.Is(err, cdp.ErrVaultOriginMismatch):
+						s.log.Printf("browse cdp: vault fill refused for %s: the page origin does not match", stateKey)
+					case err != nil:
+						s.log.Printf("browse cdp: vault fill failed for %s", stateKey)
+					}
+					return nil
+				})
+			}
+		case "vaultCollect":
+			// Read the page's current login; a password goes back as vaultCaptured.
+			// Queued like vaultFill, so the reply cannot overtake the input before it.
+			if vt, ok := target.(vaultTarget); ok {
+				input.push("vaultCollect", func(_ context.Context) error {
+					ctx, cancel := context.WithTimeout(context.Background(), vaultSocketTimeout)
+					defer cancel()
+					user, pass, err := vt.VaultCollect(ctx)
+					if err != nil {
+						s.log.Printf("browse cdp: vault collect failed for %s", stateKey)
+						return nil
+					}
+					if pass != "" {
+						if b, merr := json.Marshal(map[string]any{"t": "vaultCaptured", "username": user, "password": pass}); merr == nil {
+							entry.trySend(wsOut{data: b})
+						}
+					}
+					return nil
+				})
 			}
 		case "getSelection":
 			// Copy bridge: report the page's selected text so the SPA can

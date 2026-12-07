@@ -1,0 +1,91 @@
+[
+ {
+  "_id": "6a7d8038d813eea1a14a8db4",
+  "id": "unsloth/Qwen3.8-27B-GGUF",
+  "author": "unsloth",
+  "gated": false,
+  "lastModified": "2026-11-12T02:15:52.000Z",
+  "likes": 6128,
+  "downloads": 8965700,
+  "private": false,
+  "sha": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+  "tags": [
+   "gguf",
+   "qwen3_5",
+   "unsloth",
+   "qwen",
+   "base_model:Qwen/Qwen3.8-27B",
+   "base_model:quantized:Qwen/Qwen3.8-27B"
+  ],
+  "createdAt": "2026-08-13T08:28:40.000Z",
+  "modelId": "unsloth/Qwen3.8-27B-GGUF"
+ },
+ {
+  "_id": "6a9e86d1dab7f88030e2af20",
+  "id": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
+  "author": "ISTA-DASLab",
+  "gated": false,
+  "lastModified": "2026-09-29T10:28:23.000Z",
+  "likes": 1232,
+  "downloads": 8344921,
+  "private": false,
+  "sha": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
+  "tags": [
+   "gguf",
+   "gsq",
+   "rco",
+   "quantization",
+   "mixed-precision",
+   "ist-daslab"
+  ],
+  "pipeline_tag": "image-text-to-text",
+  "library_name": "gguf",
+  "createdAt": "2026-09-07T09:41:37.000Z",
+  "modelId": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"
+ },
+ {
+  "_id": "67ced65c9b9a3df71008da90",
+  "id": "google/gemma-3-1b-it",
+  "author": "google",
+  "gated": "manual",
+  "lastModified": "2025-04-04T13:12:40.000Z",
+  "likes": 1404,
+  "downloads": 218364,
+  "private": false,
+  "sha": "dcc83ea841ab6100d6b47a070329e1ba4cf78752",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "gemma3_text",
+   "text-generation",
+   "conversational",
+   "arxiv:1905.07830"
+  ],
+  "pipeline_tag": "text-generation",
+  "library_name": "transformers",
+  "createdAt": "2025-03-10T12:09:00.000Z",
+  "modelId": "google/gemma-3-1b-it"
+ },
+ {
+  "_id": "67d0a1c72846d0f78ffd33e6",
+  "id": "litert-community/Gemma3-1B-IT",
+  "author": "litert-community",
+  "gated": "auto",
+  "lastModified": "2026-11-10T03:56:06.000Z",
+  "likes": 1299,
+  "downloads": 11816,
+  "private": false,
+  "sha": "a9bd85643f05cdb1e5cd5af7ba4e74b0e8210ca0",
+  "tags": [
+   "litert-lm",
+   "chat",
+   "text-generation",
+   "license:gemma",
+   "region:us"
+  ],
+  "pipeline_tag": "text-generation",
+  "library_name": "litert-lm",
+  "createdAt": "2025-03-11T20:49:11.000Z",
+  "modelId": "litert-community/Gemma3-1B-IT"
+ }
+]

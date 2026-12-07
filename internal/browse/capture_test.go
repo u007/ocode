@@ -1,12 +1,92 @@
 package browse
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
 )
+
+// captureSrcTag returns the injected capture <script> tag's src attribute
+// prefix for mount prefix basePath, up to and including "?v=". The version is
+// recomputed here from the raw embedded bytes, not read from the production
+// variable, so a wrong hash in production cannot pass its own test.
+func captureSrcTag(basePath string) string {
+	return fmt.Sprintf(`src="%s/__ocode_capture.js?v=%s"`, basePath, hashPrefix(captureJS))
+}
+
+// hashPrefix is the first 12 hex chars of sha256(b), computed independently of
+// the production contentVersion helper.
+func hashPrefix(b []byte) string {
+	sum := sha256.Sum256(b)
+	return fmt.Sprintf("%x", sum[:6])
+}
+
+// TestCaptureVersionIsContentHash pins the cache-busting contract: the injected
+// capture.js src and the bootstrap libV are the first 12 hex chars of the
+// SHA-256 of the exact bytes served, so any byte change changes the URL.
+func TestCaptureVersionIsContentHash(t *testing.T) {
+	wantJS := hashPrefix(captureJS)
+	wantLib := hashPrefix(captureLibJS)
+	if len(wantJS) != 12 || captureJSVersion != wantJS {
+		t.Fatalf("captureJSVersion = %q, want %q", captureJSVersion, wantJS)
+	}
+	if len(wantLib) != 12 || captureLibVersion != wantLib {
+		t.Fatalf("captureLibVersion = %q, want %q", captureLibVersion, wantLib)
+	}
+	// The two bundles are distinct files, so their versions are too.
+	if wantJS == wantLib {
+		t.Fatal("capture.js and capture_lib.js hashed to the same version")
+	}
+
+	out := string(injectCapture([]byte(`<html><head></head></html>`), target{StateKey: "tab:v"}, "http://o", ""))
+	if !strings.Contains(out, captureSrcTag("")) {
+		t.Fatalf("injected src is not versioned by the capture.js hash: %s", out)
+	}
+	if !strings.Contains(out, `libV:"`+wantLib+`"`) {
+		t.Fatalf("bootstrap libV is not the capture_lib.js hash: %s", out)
+	}
+}
+
+// TestInjectedCaptureScriptVersionedUnderMount checks the version survives the
+// mount prefix: the prefix goes before the path, the ?v= after it.
+func TestInjectedCaptureScriptVersionedUnderMount(t *testing.T) {
+	out := string(injectCapture([]byte(`<html><head></head></html>`), target{StateKey: "tab:m"}, "http://o", "/api/remote/h/browse"))
+	if !strings.Contains(out, captureSrcTag("/api/remote/h/browse")) {
+		t.Fatalf("mounted capture src lacks prefix or version: %s", out)
+	}
+}
+
+// TestCaptureBundlesServeWithVersionQuery proves the handlers ignore the query
+// string: the versioned URL and a stale or foreign version both get the bytes.
+func TestCaptureBundlesServeWithVersionQuery(t *testing.T) {
+	s := New("apitoken", nil)
+	cases := []struct {
+		path string
+		body []byte
+	}{
+		{"/__ocode_capture.js?v=" + captureJSVersion, captureJS},
+		{"/__ocode_capture.js?v=000000000000", captureJS},
+		{"/__ocode_capture_lib.js?v=" + captureLibVersion, captureLibJS},
+		{"/__ocode_capture_lib.js?v=000000000000", captureLibJS},
+	}
+	for _, c := range cases {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", c.path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: got %d want 200", c.path, w.Code)
+		}
+		if got := w.Body.Bytes(); string(got) != string(c.body) {
+			t.Fatalf("%s: served body does not match the embedded bytes", c.path)
+		}
+		if cc := w.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age=3600") {
+			t.Fatalf("%s: Cache-Control = %q, want max-age kept", c.path, cc)
+		}
+	}
+}
 
 func TestInjectCaptureInsertsBootstrapAndScript(t *testing.T) {
 	in := []byte(`<!doctype html><html><head><title>x</title></head><body>hi</body></html>`)
@@ -20,7 +100,7 @@ func TestInjectCaptureInsertsBootstrapAndScript(t *testing.T) {
 		t.Fatalf("bootstrap missing stateKey/spaOrigin: %s", out)
 	}
 	// Script tag referencing the served capture bundle must be present.
-	if !strings.Contains(out, `src="/__ocode_capture.js"`) {
+	if !strings.Contains(out, captureSrcTag("")) {
 		t.Fatal("missing capture script tag")
 	}
 	// Injection must land inside <head>, before the existing <title>.
@@ -37,7 +117,7 @@ func TestInjectCaptureFallbackNoHead(t *testing.T) {
 	// or appended), so capture never silently no-ops.
 	in := []byte(`<html><body>hi</body></html>`)
 	out := string(injectCapture(in, target{StateKey: "tab:x"}, "http://o", ""))
-	if !strings.Contains(out, `src="/__ocode_capture.js"`) {
+	if !strings.Contains(out, captureSrcTag("")) {
 		t.Fatalf("fallback injection missing: %s", out)
 	}
 }
@@ -156,6 +236,11 @@ func TestCaptureBundleInspectorBlock(t *testing.T) {
 	// script's own src, so a prefixed/remote mount resolves the sibling route.
 	if !strings.Contains(js, `scriptSrc.replace(`) || !strings.Contains(js, `"/__ocode_capture_lib.js"`) {
 		t.Error("capture.js must derive the lazy library URL from its own script src")
+	}
+	// The lazy library URL carries the content hash the bootstrap supplies, so
+	// an upgraded library is not served from a stale cache entry.
+	if !strings.Contains(js, `cfg.libV`) {
+		t.Error("capture.js must version the lazy library URL with cfg.libV")
 	}
 
 	// Replies reuse their request's type. A page opened directly (parent ===

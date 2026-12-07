@@ -160,6 +160,12 @@ type Handler struct {
 	// bus is the unified tagged event bus (Part 02). Every emitters publishes
 	// envelopes here; /api/events streams them to web clients.
 	bus *EventBus
+	// localHub is the app-wide Models view state (handler_localhub.go): download
+	// jobs, in-flight model starts and the test seams. Its zero value is ready
+	// to use, so NewHandler does not need to build it.
+	localHub localHubState
+	// localGW is the local compatible-API gateway (local_gateway.go).
+	localGW localGateway
 	// runsEmitterOn and watchEmittersOn are the once-per-handler start guards
 	// for the server-push emitters (runs / git / spending / logs), so repeated
 	// /api/events connections only launch each loop once.

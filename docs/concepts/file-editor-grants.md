@@ -1,8 +1,8 @@
 ---
 type: Concept
-title: File Editor Grants — Editor-Only Out-of-Project Access
+title: File Editor Grants — Out-of-Project Access
 description: The editor/preview opens files outside the active project through per-request, in-memory grants separated from the agent's file scope; records the LFI-shaped hole the scope split fixed, the three grant entry points (including the ⌘P picker's lexically decided "Outside this project" row), and the tree-anchor rule that the Files tree is anchored to a nested grant rather than a broader saved root.
-resource: internal/server/handler_file_grants.go, internal/server/handler_files.go, internal/server/handler_open.go, web/src/lib/outOfProjectFiles.ts
+resource: internal/server/handler_file_grants.go, internal/server/handler_files.go, internal/server/handler_open.go, internal/server/handler_config.go, web/src/lib/outOfProjectFiles.ts, web/src/components/Layout/CoworkSidebar.tsx
 tags:
   - security
   - file-access
@@ -10,9 +10,9 @@ tags:
   - editor
   - agent-scope
   - grants
-timestamp: 2026-12-03T09:00:00Z
+timestamp: 2026-12-04T12:37:17Z
 ---
-# File Editor Grants — Editor-Only Out-of-Project Access
+# File Editor Grants — Out-of-Project Access
 
 The web/desktop **file editor** and **preview** can open a file at an absolute
 path *outside* the active project (`~/Downloads/notes.md`, a sibling repo,
@@ -25,7 +25,7 @@ different thing from every other allowlist this server keeps.
 |---|---|---|
 | `allowedProjectRoots()` | sessions, terminal cwd, file tree/content, `/init`, sysperm | saved `projects.json` (local entries only) |
 | `cfg.Ocode.ExtraAllowedPaths` | the file surfaces **and the agent's tool scope** | global config, persistent |
-| **editor grants** (`fileGrantStore`) | the file editor/preview surfaces **only** | in-memory, per server process |
+| **editor grants** (`fileGrantStore`) | the file editor/preview surfaces, plus the include-in-context `@path` reference for a checked granted text file (see the 2026-12-04 decision) | in-memory, per server process |
 
 `handler.go:379` carries the field; `handler_file_grants.go:44` defines the
 store; `handler_file_grants.go:151` lazily creates it.
@@ -41,7 +41,9 @@ this chain: `AllowedRoots()` never sees them, only the tool layer's
 `tool.ExtraAllowedRoots()` does. Adding a path
 there so the **editor** can open a file would also stop the **agent** from
 asking permission for that path — a silent widening of the agent's read/write
-scope. A grant never reaches `internal/agent` or `internal/tool`.
+scope. A grant never widens the agent's allowed roots (`internal/tool`). The
+only agent-facing effect is the checked `@path` reference in the decision below,
+which the agent reads through its normal permission prompt.
 
 `TestFileGrant_DoesNotWidenAgentScope` pins this: after a grant, the path is in
 `fileAccessRoots()` but absent from `dbRoots()` and `pathWithinAllowedRoots`.
@@ -53,6 +55,88 @@ user re-grants. A persisted grant would be a standing capability the user did
 not ask for; the intent is "open *this* file", not "open this directory
 forever". Do not move them into config without re-opening the agent-scope
 question.
+
+## The sidebar edits `extra_allowed_paths`, not grants
+
+The chat sidebar's Extra Dirs section (`web/src/components/Layout/CoworkSidebar.tsx`)
+edits `extra_allowed_paths`, the agent-scope list in the table above. It does not
+create or revoke editor grants. It uses two single-root routes, not the Settings
+form's whole-list PUT (see [the gotcha](../gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md)):
+
+- `POST /api/config/ocode/paths/extra`, body `{"path"}`, is `HandleAddExtraDir`
+  (`internal/server/handler_config.go:2115`). Only absolute or `~` paths are
+  accepted; anything else is a 400, because a relative root would resolve against
+  the server cwd, which is `/` for the Finder-launched desktop app. The stored value
+  is the trimmed input as typed. Duplicates are judged by normalized path
+  (`sameExtraRoot`, `handler_config.go:2184`, built on `tool.NormalizeRootPath`),
+  inside the locked write, so a root another writer saved under another spelling is
+  not stored twice. The write is `config.AddExtraAllowedPathGlobal`
+  (`ocodeconfig.go:5220`).
+- `DELETE /api/config/ocode/paths/extra?path=…` is `HandleRemoveExtraDir`
+  (`handler_config.go:2156`). `config.RemoveExtraAllowedPath` (`ocodeconfig.go:5235`)
+  removes every entry for the same root (normalized, as above) from the **project**
+  `.ocode/settings.json` first, then from the **global** config. Both are needed:
+  `LoadOcodeConfig` merges the project file into the runtime list, so a root removed
+  from only one file comes back on the next load. The project file goes first, so a
+  malformed file fails before anything changes, and a failure after it leaves the root
+  listed for a retry. Other keys in `settings.json` are kept.
+
+Both handlers call `applyExtraAllowedPathsToRuntime` with the full effective list
+(`tool.SetPersistentExtraAllowedPaths`, a full replace), so the permission scope and
+the file tools see the change without a restart. Both return
+`{"extra_allowed_paths": …}`. The web client is `addExtraAllowedPath` and
+`removeExtraAllowedPath` (`web/src/api/client.ts:2275`, `:2281`). Both take the
+session host, so a remote (SSH/WSL) project writes the remote host's config. A
+remote host still running an older binary has no such routes and returns 404, so
+add and remove fail loudly until the host is restarted onto the new binary. See
+[Remote config sync clobbers `extra_allowed_paths`](../gotchas/remote-config-sync-clobbers-extra-allowed-paths.md),
+"Rollout caveat".
+
+## Decision: agent scope stays separate (2026-12-04)
+
+Current rule: a granted file is read by the LLM by path, through the normal
+permission prompt. The agent's allowed roots are unchanged, so grants never
+widen them. This section supersedes the earlier wording "grants never reach the
+agent": a checked granted file now reaches the chat as a path reference. The
+allowed-roots split still holds. Full entries:
+[`.decisions/log.md`](../../.decisions/log.md), "2026-12-04 Editor file grants:
+do not reach the agent's file scope" (allowed roots) and "2026-12-04 Checked
+granted files: the LLM may read them" (read by path). The per-session agent
+grant (read and write, host-bound for remote) stays unimplemented.
+
+What the rule means:
+
+- **Read by path, no content injection.** A granted tab shows the
+  include-in-context checkbox. When checked, its absolute path is sent to the
+  active chat session as an `@path` text reference, and the LLM reads the file
+  with its own read tool. The server never injects file content. Text files are
+  sent as path references only. The client builds the reference in
+  `bucketContextPaths` (`web/src/components/Files/editorTabsPersistence.ts`) and
+  App.tsx passes it through `contextFilePathsByProject`.
+- **Permission still applies.** A read of a granted path outside the agent's
+  roots asks for permission (`tool.read.out_of_scope`, `internal/agent/permissions.go`).
+  Nothing is read prompt-free because of a grant.
+- **Granted images are excluded.** `contextToggleHidden`
+  (`editorTabsPersistence.ts`) hides the checkbox on a granted image, and
+  `bucketContextPaths` skips it. The extension set mirrors `imageExtensions` in
+  `internal/agent/images.go`. The server embeds `@image` references with no
+  permission check (`IsImageFile` in `internal/agent/images.go`, called from
+  `internal/agent/client.go`), so an image path must never be sent.
+- **Not granted.** Write access, prompt-free reads and granted images are out of
+  scope. Revisit only if the user asks for one of them.
+- **Open-folder scope.** The Files tab's "Open folder…" root-selector item
+  (`web/src/components/Files/FileTree.tsx`, dialog in `OpenFolderDialog.tsx`)
+  grants any absolute folder to the editor. That grant is not bounded by the
+  agent's accessible-files list. The agent's list is a separate scope and can
+  hold any path.
+- **Checkbox on other tabs.** `editorTabBarItems` in `App.tsx` sets
+  `hideContextToggle` through `contextToggleHidden`: a non-granted tab of another
+  project hides it, and so does a granted image. `EditorTabBar.tsx` honours the
+  flag.
+- **The pin.** `TestFileGrant_DoesNotWidenAgentScope`
+  (`internal/server/handler_file_grants_test.go`) pins the allowed-roots split
+  (see "Why grants are NOT `extra_allowed_paths`" above). It still holds. If it
+  must change, the allowed-roots decision is being reversed, not refactored.
 
 ## Endpoints
 
@@ -222,8 +306,9 @@ A path that names a **directory** (rather than a file) is also grantable: `canon
 returns the directory itself and `canonicalGrantFile` returns the root, so the grant's relative
 path is `.`. The client treats such a grant as a successful "open folder": no editor tab is
 created, the granted directory is added to the Files tab's root selector (via
-`/api/files/grants`), and the tree switches its active root to it. The agent's scope is
-unaffected — the grant is editor-only, exactly like a file grant.
+`/api/files/grants`), and the tree switches its active root to it. The agent's allowed
+roots are unaffected. A folder grant creates no editor tab, so it has no include-in-context
+checkbox and sends nothing to the chat.
 
 ## Outside-root paths reach the grant prompt from every surface (2026-11-03)
 

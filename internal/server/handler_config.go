@@ -7,7 +7,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/u007/ocode/internal/agent"
@@ -2107,6 +2109,87 @@ func (h *Handler) HandleSetPathsConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// HandleAddExtraDir adds one root to extra_allowed_paths. A relative path is
+// refused: it would resolve against the server's cwd, which is "/" for a
+// Finder-launched desktop app.
+func (h *Handler) HandleAddExtraDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	p := strings.TrimSpace(req.Path)
+	if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+		writeError(w, http.StatusBadRequest, "path must be absolute")
+		return
+	}
+	if _, ok := tool.NormalizeRootPath(p); !ok {
+		writeError(w, http.StatusBadRequest, "path cannot be resolved")
+		return
+	}
+	h.mu.Lock()
+	loaded := h.cfg != nil
+	h.mu.Unlock()
+	if !loaded {
+		writeError(w, http.StatusInternalServerError, "config not loaded")
+		return
+	}
+	if err := config.AddExtraAllowedPathGlobal(p, sameExtraRoot); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	if !slices.ContainsFunc(h.cfg.Ocode.ExtraAllowedPaths, func(e string) bool { return sameExtraRoot(e, p) }) {
+		h.cfg.Ocode.ExtraAllowedPaths = append(h.cfg.Ocode.ExtraAllowedPaths, p)
+	}
+	list := slices.Clone(h.cfg.Ocode.ExtraAllowedPaths)
+	h.mu.Unlock()
+	applyExtraAllowedPathsToRuntime(list)
+	writeJSON(w, http.StatusOK, map[string]any{"extra_allowed_paths": list})
+}
+
+// HandleRemoveExtraDir removes every entry for one root from extra_allowed_paths,
+// from both the global config and the project .ocode/settings.json that the
+// runtime list merges.
+func (h *Handler) HandleRemoveExtraDir(w http.ResponseWriter, r *http.Request) {
+	p := strings.TrimSpace(r.URL.Query().Get("path"))
+	if p == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	h.mu.Lock()
+	loaded := h.cfg != nil
+	h.mu.Unlock()
+	if !loaded {
+		writeError(w, http.StatusInternalServerError, "config not loaded")
+		return
+	}
+	if err := config.RemoveExtraAllowedPath(p, sameExtraRoot); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	h.cfg.Ocode.ExtraAllowedPaths = slices.DeleteFunc(slices.Clone(h.cfg.Ocode.ExtraAllowedPaths), func(e string) bool { return sameExtraRoot(e, p) })
+	list := slices.Clone(h.cfg.Ocode.ExtraAllowedPaths)
+	h.mu.Unlock()
+	applyExtraAllowedPathsToRuntime(list)
+	writeJSON(w, http.StatusOK, map[string]any{"extra_allowed_paths": list})
+}
+
+// sameExtraRoot reports whether two extra_allowed_paths entries name one root,
+// comparing normalized paths (tilde, symlinks). An entry that cannot be
+// normalized, such as one whose parent is gone, matches only its exact string.
+func sameExtraRoot(a, b string) bool {
+	if a == b {
+		return true
+	}
+	na, okA := tool.NormalizeRootPath(a)
+	nb, okB := tool.NormalizeRootPath(b)
+	return okA && okB && na == nb
+}
+
 // HandleGetLimitsConfig reports the execution limits.
 func (h *Handler) HandleGetLimitsConfig(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
@@ -2764,14 +2847,19 @@ func (h *Handler) HandleSetPluginsEnabledConfig(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, req)
 }
 
-// HandleGetLocalModelsConfig reports the registered local model instances.
+// HandleGetLocalModelsConfig reports the registered local model instances. It
+// reads disk, not the in-memory mirror: the Models view writes the config
+// without going through this handler, so the mirror can be stale, and a web
+// client PUTs back whatever this returns.
 func (h *Handler) HandleGetLocalModelsConfig(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	models := map[string]config.LocalModelConfig{}
-	if h.cfg != nil && h.cfg.Ocode.LocalModels != nil {
-		models = h.cfg.Ocode.LocalModels
+	models, err := config.LocalModelConfigs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read local models config: "+err.Error())
+		return
 	}
-	h.mu.Unlock()
+	if models == nil {
+		models = map[string]config.LocalModelConfig{}
+	}
 	writeJSON(w, http.StatusOK, models)
 }
 
@@ -2782,16 +2870,59 @@ func (h *Handler) HandleSetLocalModelsConfig(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := config.SaveOcodeLocalModels(req); err != nil {
+	// saved carries the ports as persisted (a caller-supplied port is ignored),
+	// so the in-memory mirror and the response match what is on disk.
+	saved, err := config.SaveOcodeLocalModels(req)
+	if err != nil {
+		// A dropped model whose server still runs is a conflict, not a disk failure.
+		// Nothing was written, so the caller can stop the server and retry.
+		if errors.Is(err, config.ErrLocalModelPortInUse) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
 		return
 	}
 	h.mu.Lock()
 	if h.cfg != nil {
-		h.cfg.Ocode.LocalModels = req
+		h.cfg.Ocode.LocalModels = saved
 	}
 	h.mu.Unlock()
-	writeJSON(w, http.StatusOK, req)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+// HandleSetLocalModelEnabled flips the enabled flag of one registered local
+// model: POST {"id": "...", "enabled": bool}. Only that flag changes on disk.
+// It replies with the whole map as saved, like the PUT, and the in-memory
+// mirror adopts it.
+func (h *Handler) HandleSetLocalModelEnabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID      string `json:"id"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.ID == "" || req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "id and enabled are required")
+		return
+	}
+	saved, err := config.SetLocalModelEnabled(req.ID, *req.Enabled)
+	if errors.Is(err, config.ErrLocalModelNotRegistered) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	if h.cfg != nil {
+		h.cfg.Ocode.LocalModels = saved
+	}
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, saved)
 }
 
 // HandleSetMaskAdvanced persists the advanced redaction fields
@@ -2901,10 +3032,8 @@ func (h *Handler) buildRedactionScanner(rc config.RedactionConfig) *redact.LLMSc
 	if strings.HasPrefix(model, "local/") {
 		if live := discovery.LocalModelBaseURL(model); live != "" {
 			baseURL = live
-		} else if registeredIDs, err := config.RegisteredLocalModelIDs(); err == nil {
-			if port, err := discovery.AssignChatPort(model, registeredIDs); err == nil {
-				baseURL = fmt.Sprintf("http://localhost:%d/v1", port)
-			}
+		} else if port, err := config.LocalModelPort(model); err == nil {
+			baseURL = fmt.Sprintf("http://localhost:%d/v1", port)
 		}
 	} else if baseURL == "" {
 		// Auto-detect the default base URL for known local providers when a model

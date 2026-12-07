@@ -63,3 +63,54 @@ describe("fetchJSON success-body hardening", () => {
     }
   });
 });
+
+describe("fetchJSON error-body messages", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("uses a plain-text http.Error body as the ApiError message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse("hub oauth start failed: boom\n", 502, "text/plain"),
+      ),
+    );
+    try {
+      await fetchJSON("/api/hub/oauth/start");
+      expect.fail("expected ApiError");
+    } catch (e) {
+      expect(e).toBeInstanceOf(ApiError);
+      expect((e as ApiError).message).toBe("hub oauth start failed: boom");
+      expect((e as ApiError).status).toBe(502);
+    }
+  });
+
+  it("uses the error field of a JSON error body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse('{"error":"project required"}', 400)),
+    );
+    try {
+      await fetchJSON("/api/sessions");
+      expect.fail("expected ApiError");
+    } catch (e) {
+      expect(e).toBeInstanceOf(ApiError);
+      expect((e as ApiError).message).toBe("project required");
+    }
+  });
+
+  it("prefers the message field over the error field of a JSON error body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse('{"message":"m","error":"e"}', 400)),
+    );
+    try {
+      await fetchJSON("/api/sessions");
+      expect.fail("expected ApiError");
+    } catch (e) {
+      expect(e).toBeInstanceOf(ApiError);
+      expect((e as ApiError).message).toBe("m");
+    }
+  });
+});

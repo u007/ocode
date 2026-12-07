@@ -49,6 +49,14 @@ type fakeTarget struct {
 	docDepths      []int
 	boxModelNodeID []int
 	pushCalls      [][]int
+	// Vault autofill (vaultFill / vaultCollect).
+	vaultFills   [][2]string
+	vaultOrigins []string
+	collectUser  string
+	collectPass  string
+	// events is one log, in arrival order, of the input and vault calls the
+	// socket dispatched to the target (queue ordering tests read it).
+	events []string
 }
 
 type fakeResponseBody struct {
@@ -94,6 +102,7 @@ func (f *fakeTarget) Mouse(_ context.Context, ev cdp.MouseEvent) error {
 func (f *fakeTarget) Key(_ context.Context, ev cdp.KeyEvent) error {
 	f.mu.Lock()
 	f.keys = append(f.keys, ev)
+	f.events = append(f.events, "key "+ev.Kind)
 	f.mu.Unlock()
 	return nil
 }

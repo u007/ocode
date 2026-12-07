@@ -89,6 +89,9 @@ func (t *Target) FillForm(ctx context.Context, frame string, fields []FormField,
 	// option text or the combobox label pick verified after writing).
 	// Read-back compares against it instead of re-matching the raw request.
 	confirmed := make([]string, len(fields))
+	// password[i] is set from the element the write targeted, so the report hides
+	// the value whatever the later read-back does.
+	password := make([]bool, len(fields))
 	for i, f := range fields {
 		r := &reports[i]
 		r.Selector = clipText(f.Selector, interactTextMax)
@@ -103,7 +106,11 @@ func (t *Target) FillForm(ctx context.Context, frame string, fields []FormField,
 			r.Status = FieldSkipped
 			continue
 		}
-		kind, resolved, ferr := t.applyField(ctx, frame, f.Selector, v, refs, allowed, &confirmed[i])
+		kind, resolved, ferr := t.applyField(ctx, frame, f.Selector, v, refs, allowed, &confirmed[i], &password[i])
+		if password[i] {
+			// Decided from the element the write targeted, before any read-back.
+			r.Requested = passwordMask
+		}
 		r.Kind = kind
 		if resolved != nil {
 			// Read-back compares the names the browser holds with the files it was given.
@@ -121,7 +128,14 @@ func (t *Target) FillForm(ctx context.Context, frame string, fields []FormField,
 		if r.Status == FieldSkipped || r.Kind == "" {
 			continue
 		}
-		actual, ok, err := t.readBackField(ctx, frame, f.Selector, r.Kind, confirmed[i], values[i], refs)
+		actual, ok, isPw, err := t.readBackField(ctx, frame, f.Selector, r.Kind, confirmed[i], values[i], refs, password[i])
+		if isPw {
+			// A password field's report never shows the value in either column,
+			// and that holds when the read-back itself failed: the decision is
+			// the field's type, not the text the read returned.
+			actual = passwordMask
+			r.Requested = passwordMask
+		}
 		r.Actual = clipText(actual, interactTextMax)
 		switch {
 		case r.Status == FieldFailed:
@@ -142,12 +156,14 @@ func (t *Target) FillForm(ctx context.Context, frame string, fields []FormField,
 // applyField writes one value and returns the detected kind. For <select> and
 // combobox fields it records in *confirmed what the fill verifiably produced.
 // On failure *confirmed is left untouched. For a file field it also returns the
-// resolved paths that were sent.
-func (t *Target) applyField(ctx context.Context, frame, selector string, v formValue, refs *RefTable, allowed func(string) error, confirmed *string) (string, []string, error) {
+// resolved paths that were sent. *password is set to whether the targeted
+// element is a password field, as soon as it is resolved.
+func (t *Target) applyField(ctx context.Context, frame, selector string, v formValue, refs *RefTable, allowed func(string) error, confirmed *string, password *bool) (string, []string, error) {
 	el, err := t.resolveInteract(ctx, frame, selector, refs)
 	if err != nil {
 		return "", nil, err
 	}
+	*password = isPasswordProbe(el.probe)
 	kind, err := elementKind(el.probe)
 	if err != nil {
 		return "", nil, err
@@ -155,7 +171,7 @@ func (t *Target) applyField(ctx context.Context, frame, selector string, v formV
 	switch kind {
 	case kindText:
 		if !v.isStr {
-			return kind, nil, fmt.Errorf("text field needs a string value, got %s", v)
+			return kind, nil, fmt.Errorf("text field needs a string value, got %s", reportValue(v, *password))
 		}
 		return kind, nil, t.writeText(ctx, el, v.str)
 	case kindSelect:
@@ -206,17 +222,40 @@ func (t *Target) applyField(ctx context.Context, frame, selector string, v formV
 
 // readBackField reads a field's current state through the form kit and
 // compares it with what the fill verifiably produced (confirmed), falling back
-// to the request when there is nothing confirmed.
-func (t *Target) readBackField(ctx context.Context, frame, selector, kind, confirmed string, v formValue, refs *RefTable) (string, bool, error) {
+// to the request when there is nothing confirmed. password is what the write
+// already learned about the field. isPassword reports whether the field is one
+// (either source says so), and it is returned even when the read fails, so the
+// caller can mask the row on the error path too.
+func (t *Target) readBackField(ctx context.Context, frame, selector, kind, confirmed string, v formValue, refs *RefTable, password bool) (actual string, ok bool, isPassword bool, err error) {
 	el, err := t.resolveInteract(ctx, frame, selector, refs)
 	if err != nil {
-		return "", false, err
+		return "", false, password, err
+	}
+	isPassword = password || isPasswordProbe(el.probe)
+	if kind == kindText && isPassword {
+		// The value never leaves the page: the read-back reports the mask and
+		// whether the field holds the requested text.
+		st, err := t.passwordState(ctx, el.contextID, el.path, v.str)
+		if err != nil {
+			return "", false, true, err
+		}
+		return passwordMask, st.Eq, true, nil
 	}
 	raw, err := t.callKitIn(ctx, el.contextID, "readField", el.path, kind)
 	if err != nil {
-		return "", false, err
+		return "", false, isPassword, err
 	}
-	return compareField(kind, el.probe.Tag, confirmed, v, raw)
+	actual, ok, err = compareField(kind, el.probe.Tag, confirmed, v, raw)
+	return actual, ok, isPassword, err
+}
+
+// reportValue is a request value as a fill-form report or error may show it.
+// A password field's value is never shown.
+func reportValue(v formValue, password bool) string {
+	if password {
+		return passwordMask
+	}
+	return v.String()
 }
 
 // formValue is a decoded fill-form value.

@@ -1,3 +1,20 @@
+## Open: opencode image provider follow-ups (2026-12-06)
+
+- **The `/image model` picker does not list `gemini-nano-banana-2.1`.** The cached models.dev list (fetched 2026-12-05) showed no such image model under `opencode`. Set it with `/image model opencode/gemini-nano-banana-2.1`.
+- **No price for opencode image models**, so the cost notice reads "unknown".
+
+## Open: local compatible-API gateway follow-ups (2026-12-05)
+
+- No idle unload of models the gateway started (`internal/server/local_gateway.go`). Models stay loaded until stopped, and `max_loaded` only caps how many can be loaded at once.
+- Embeddings and rerank routes are not exposed on the gateway (`/v1/embeddings` and similar). Only chat, responses and messages are.
+- LM Studio native `/api/v1/*` is not implemented. The gateway speaks the OpenAI and Anthropic wire formats only.
+- MLX translation layer: MLX models serve only `/v1/chat/completions`, so `/v1/responses` and `/v1/messages*` return 501 for them. A translation layer would open those routes (`// shortcut:` in `localGatewayProxy`).
+- Port range: `local_api.port` accepts any port from 1024 to 65535, including 11457 to 11713, which overlaps the embedder (11457) and the per-model range (11458 and up). Narrowing the accepted range would need the web settings contract changed too.
+
+## Open: htr stale-reverse-forward reap refuses on a shared peer IP (2026-12-04)
+
+- **The reap matches the vanished client by peer IP, not by its own connection.** `checkPeerDead` (`internal/remote/staleforward.go`) refuses when any healthy `:22` connection shares the peer IP. Every `ssh -L` forward from the same Mac counts, so the port stays held until sshd times out the dead session. Upgrade: attribute the session's own socket (non-root sshd pid or per-connection ss owner) so a healthy sibling connection cannot block the reap. Recorded refusals now log as `htr: no stale forward reaped`.
+
 ## Open: content search follow-ups (2026-12-02)
 
 - **Local project content search still ignores `.gitignore`.** Remote project search now honours it (ripgrep in the remote script); the local path does not yet.
@@ -4459,18 +4476,35 @@ Plan: `docs/superpowers/plans/2026-09-21-persistent-shell-session.md`
   reaper. A future fix would defer shell creation until the tab has a real id, or
   send an explicit rekey from the client.
 
-- **(password-vault) Phase 2: local iframe autofill.** Detect login fields in
-  the embedded browse origin (`internal/browse/capture.js` — the same injected
-  bundle that already rewrites script/asset URLs), show an in-field credential
-  icon, and fill/capture through `useBrowserMessages` handlers. Needs a
-  `BrowserPanel` save banner, a `CredentialPicker`, and a key button in
-  `AddressBar`. Plan/spec live under
-  `docs/superpowers/{plans,specs}/2026-09-24-browser-password-vault-*`.
-- **(password-vault) Phase 3: Chrome/CDP autofill.** Fill and collect via
-  `Target.Evaluate` with `vaultFill` / `vaultCollect` messages, plus a
-  `Page.addScriptToEvaluateOnNewDocument` field observer and
-  `Runtime.addBinding`; guard the observer with an `executionContextId` frame
-  check so it only acts on the main frame.
+- **(password-vault) Chrome-mode network log still records typed passwords.**
+  Local mode redacts password-field values from `postData` in `capture.js`
+  (`requestBodyText`), but the CDP network path (`internal/browse/cdp/target.go`
+  `postData` copies) does not know the field values, so a Chrome-mode login POST
+  lands verbatim in the DevConsole network rows the agent can read.
+- **(password-vault) Chrome-mode observer duplicates capture.js login logic.**
+  `internal/browse/cdp/vault_observer.go` re-implements detection, icon, fill and
+  capture from `capture.js`; the two can drift. Share one source if it stays simple.
+- **(password-vault) Chrome-mode fill failures are silent.** `vaultFill` has no
+  reply, so a failed fill only closes the picker. `vaultCollect` (manual "save
+  this login") is wired server- and socket-side but has no UI button.
+- **(password-vault) Page script can still raise a save prompt via `requestSubmit()`.**
+  Synthetic clicks/submits are ignored (`isTrusted`), but a main-world
+  `form.requestSubmit()` dispatches a trusted `submit`. Closing it needs a
+  `navigator.userActivation` requirement on capture.
+- **(password-vault) Passwords under 4 characters stay in local request bodies.**
+  `redactPasswordValues` in capture.js skips them to avoid garbling bodies; a
+  targeted fix would redact only the form-field value (`name=value` / JSON key)
+  belonging to the password input.
+- **(password-vault) Shadow-root login submitted by Enter is not captured.**
+  `submit` is not composed, so only the click path sees a form inside a shadow root.
+- **(password-vault) Agent read masking gaps.** The AX `Snapshot` masks password
+  textboxes only, so page text that repeats the password shows in plain text; a
+  `fill_form` row whose selector never resolved echoes the agent's own requested
+  value; a show-password toggle (type flips to text) unmasks the field.
+- **(password-vault) Save prompt also fires on non-submit buttons.** capture.js
+  treats any `button` click inside a filled login as a submit (for SPA logins
+  without a submit event), so a show-password or "forgot password" button can
+  raise the save banner.
 
 
 ## Planning tool path bug (from advisor checkpoint: 2026-09-24)
@@ -7545,3 +7579,12 @@ From the peer browser work: `ocode session browser`, the loopback DevTools port,
 ## Open: FK picker is not gated on remote host support (2026-12-04)
 
 - `RowEditorDialog` always gets the picker loader. On a remote host that predates `GET /api/db/fk-options`, Choose… still shows on every single-column foreign key, and the request fails. Upgrade: show the button only when the host supports the picker (the page response carries `fk_labels`, or a capability field). Documented in `docs/concepts/sqlite-browser.md` §8.
+
+## Local model hub — known limits
+
+- **Download jobs are in memory and lost on restart.** Partial files resume when the same file is downloaded again. Code: `internal/server/handler_localhub.go` (`localDownloads`, `startLocalDownloadJob`).
+- **Split multi-part GGUF files are not downloadable.** Only single-file GGUFs can be installed. Code: `classifyLocalFile`.
+- **MLX repos are browse-only.** The catalog lists them, but there is no download or start path. Code: `handleLocalCatalog`.
+- **No free-disk-space check before a download.** A large download can fill the volume. Code: `handleLocalDownloadStart`.
+- **No cap on models started from the Models view and no idle unload.** Every enabled model keeps its server running; only the local API gateway enforces `max_loaded`, on its own starts. Code: `handleLocalModelStart`.
+- **Built-in llama.cpp models still report their cache file path as the model id through the gateway.** Installed models are launched with `--alias` (see `synthesizeChatManifest`); giving the built-in rows an alias changes the id other running ocode versions use to adopt a server, so it needs a coordinated change. Code: `internal/discovery/manifest.go` (`ExpectedServeID`).

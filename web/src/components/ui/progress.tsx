@@ -8,6 +8,9 @@ const Progress = React.forwardRef<
 >(({ className, value, ...props }, ref) => (
   <ProgressPrimitive.Root
     ref={ref}
+    // Forwarded so the root carries aria-valuenow; without it the progressbar
+    // role reports itself as indeterminate whatever the bar shows.
+    value={value}
     className={cn(
       "relative h-2 w-full overflow-hidden rounded-full bg-secondary",
       className

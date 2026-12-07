@@ -10,7 +10,7 @@ tags:
   - server
   - web
   - widget
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-05T12:49:48Z
 status: active
 ---
 # Config and credentials sync — Sync now and the status widget
@@ -22,7 +22,7 @@ that URL changes.
 
 ## Sync now: `POST /api/sync/sync`
 
-Registered at `internal/server/server.go:761`. The wrapper `handleSyncSync`
+Registered at `internal/server/server.go:775`. The wrapper `handleSyncSync`
 (`internal/server/server.go:2235`) calls `Handler.HandleSyncNow`
 (`internal/server/handler_sync.go:284`).
 

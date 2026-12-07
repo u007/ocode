@@ -1358,3 +1358,46 @@ describe("ProjectSidebar project profile binding", () => {
     );
   });
 });
+
+// ── Project git menu ────────────────────────────────────────────────────────
+// Right-click Git fetch / pull / push. The helper is faked so the test pins
+// only the wiring: which op and target a click sends, that the menu closes
+// without waiting on the network, and that a disconnected remote is disabled.
+const gitActionsFake = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock("../../lib/projectGitActions", () => ({
+  runProjectGitAction: gitActionsFake.run,
+}));
+
+describe("ProjectSidebar project git menu", () => {
+  beforeEach(() => {
+    gitActionsFake.run.mockReset();
+    remoteHostFake.connected = true;
+    stateFake.projects = [project("/proj", "")];
+    stateFake.groups = [];
+    stateFake.activeProject = null;
+    stateFake.tabsByProject = {};
+  });
+
+  it("runs pull on the project and closes the menu without waiting on it", async () => {
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    fireEvent.contextMenu(screen.getByText("proj"));
+    fireEvent.click(screen.getByText("Git pull"));
+
+    expect(gitActionsFake.run).toHaveBeenCalledWith("pull", {
+      name: "proj",
+      path: "/proj",
+      host: undefined,
+    });
+    await waitFor(() => expect(screen.queryByText("Git pull")).toBeNull());
+  });
+
+  it("disables the git items for a remote whose host is not connected", () => {
+    remoteHostFake.connected = false;
+    stateFake.projects = [remoteProject("/home/user/app", "devbox")];
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    fireEvent.contextMenu(document.querySelector(".group.relative .truncate.font-medium")!);
+
+    expect(screen.getByText("Git fetch").closest("button")).toBeDisabled();
+    expect(screen.getByText("Git push").closest("button")).toBeDisabled();
+  });
+});

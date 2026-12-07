@@ -92,6 +92,8 @@ Object.defineProperty(navigator, "clipboard", {
 beforeEach(async () => {
   FakeTerminal.instances.length = 0;
   h.sockets.length = 0;
+  // The key bar's collapsed state persists in localStorage; a test that collapses it must not leak.
+  localStorage.clear();
   cleanup();
   await writeClipboardText("__reset__");
   await writeClipboardText("");
@@ -381,6 +383,30 @@ describe("key bar and sticky Ctrl", () => {
       term.input("a", true);
     });
     expect(socket.send).toHaveBeenCalledWith("a");
+  });
+
+  it("disarms Ctrl when the key bar collapses, so the next key is literal", async () => {
+    const { term, socket } = await mountPanel();
+    const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
+    fireEvent.click(ctrl);
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-toggle"]')!);
+    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+
+    socket.send.mockClear();
+    act(() => {
+      term.input("c", true);
+    });
+    expect(socket.send).toHaveBeenCalledWith("c");
+    expect(socket.send).not.toHaveBeenCalledWith("\x03");
+  });
+
+  it("keeps the voice mic reachable while the key bar is collapsed", async () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
+    await mountPanel();
+    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Start voice input"]')).not.toBeNull();
   });
 
   it("keeps Ctrl armed across a terminal-generated reply", async () => {

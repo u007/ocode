@@ -10,7 +10,7 @@ tags:
   - permissions
   - approval-bridge
   - background-tasks
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-06T14:08:44Z
 ---
 
 # Claude Code as a main LLM model and agent backend
@@ -46,7 +46,7 @@ Missing `claude` CLI and auth failures produce explicit errors. Remote (SSH/WSL)
 projects are refused because WorkDir is a remote path. Process handling is
 platform-split (`claude_code_process_unix.go` / `_windows.go`); the stdout
 reader goroutine uses crashguard. Tool events and token usage are reported (below).
-Writes are tracked as non-undoable external changes (below).
+A successful top-level Edit, Write or NotebookEdit is an undoable snapshot only when the disk verifies against its result; every other write is a non-undoable external change (below).
 
 ### B. Embedded PTY (tmux/rmux-style)
 
@@ -103,7 +103,7 @@ prior turns failed with the missing-session-id error.
 
 - **Fork, read-only.** The side client resumes the main chat's stored id with
   `--resume <sid> --fork-session`, plus `--no-session-persistence` and the tool allowlist
-  (`internal/agent/claude_code_client.go:286-296`). It reads the main CLI history and
+  (`internal/agent/claude_code_client.go:287-297`). It reads the main CLI history and
   writes nothing back into it. The fork itself is not kept on disk either, so a live
   fork left the parent's jsonl size and the project's jsonl file count unchanged.
 - **Plan mode plus a tool allowlist.** In `chatClaudeCode`, a side query always runs CLI
@@ -112,11 +112,11 @@ prior turns failed with the missing-session-id error.
   mode is `host`, which can wait on a prompt tool. `plan` alone is not read-only: a live
   write request got a plan and wrote a plan file under `~/.claude/plans/`, which contradicts
   "the aside is not kept". The side query therefore also passes `--tools Read,Glob,Grep`
-  (`:295`), a built-in allowlist rather than a denylist. On a throwaway session a read
+  (`:296`), a built-in allowlist rather than a denylist. On a throwaway session a read
   question got a normal answer, and a write request got "Write disabled" with no file or
   plan file created. In `yolo`, `bypassPermissions` therefore does not reach an aside.
 - **Never saved.** `persistClaudeSessionID` returns for a side client before it sets the
-  in-memory id (`internal/agent/claude_code_client.go:1170-1172`), so the fork's id is not
+  in-memory id (`internal/agent/claude_code_client.go:1199-1201`), so the fork's id is not
   kept in memory either. A second aside re-forks the main session rather than resuming a
   fork that was never written to disk. The fork's id is never written to session metadata,
   so an aside cannot repoint the main chat or clear `claude_code_rewind_pending`. The fork's
@@ -145,7 +145,7 @@ context and the rewind had no effect on the model.
 The fix makes a committed rewind also reset the Claude Code conversation:
 
 - Commit paths call `Agent.ResetClaudeCodeConversation()`
-  (`internal/agent/agent.go:4024`): it kills any parked CLI run (which would
+  (`internal/agent/agent.go:4029`): it kills any parked CLI run (which would
   otherwise keep the abandoned conversation alive and take the next message in
   place of a fresh session), clears the in-memory CLI session id, and arms the
   `ClaudeCodeRewindMetadataKey` = `claude_code_rewind_pending` marker
@@ -156,8 +156,8 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   BEFORE the durable transcript truncation, so a metadata failure aborts
   with the transcript intact: `Handler.commitPendingRewindTurn`
   (`internal/server/agent_session.go:2352`, reset at `:2400`),
-  `model.commitRCRequestRewind` (`internal/tui/model.go:17193`, reset at
-  `:17203`), and the TUI message-picker restore (`internal/tui/picker.go:969`,
+  `model.commitRCRequestRewind` (`internal/tui/model.go:17187`, reset at
+  `:17229`), and the TUI message-picker restore (`internal/tui/picker.go:969`,
   which also arms the marker on a non-Claude model). A restart between
   commit and the next send therefore cannot resume the old CLI session.
 - On the next turn `chatClaudeCode` (`internal/agent/claude_code_client.go:161-169`)
@@ -168,10 +168,10 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   so history is never lost silently. When `lastUserStart > 0`, the kept
   prefix is replayed into the first prompt as
   `[ocode:rewind-context] … [/ocode:rewind-context]` via
-  `claudeCodeRewindContext` (`internal/agent/claude_code_client.go:1008`).
+  `claudeCodeRewindContext` (`internal/agent/claude_code_client.go:1044`).
   A fork at the kept prefix is impossible: `claude --help` exposes `--fork-session`
   (side queries use it, see "Side queries") but no resume-at-message/uuid cut. Shortcut: tool calls and non-text blocks are not
-  replayed (`claude_code_client.go:1011-1027`).
+  replayed (`claude_code_client.go:1044-1056`).
 - The marker is cleared when a new CLI session id is captured:
   `Handler.persistClaudeCodeSessionID` (`internal/server/agent_session.go:3105`)
   and the bridge `Save` (`internal/session/claude_code_bridge.go`) both
@@ -182,10 +182,10 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   fresh CLI conversation and replays the kept prefix.
 - Restart safety: the TUI carries the marker across saves in
   `sessionSidebarMetadata`/`restoreSessionMetadata`
-  (`internal/tui/model.go:22436`/`:22475`), and `hydrateClaudeRewindPending`
-  reads the persisted marker (`internal/agent/claude_code_client.go:1125-1139`),
+  (`internal/tui/model.go:22430`/`:22469`), and `hydrateClaudeRewindPending`
+  reads the persisted marker (`internal/agent/claude_code_client.go:1161-1168`),
   so a restart between commit and send still starts fresh. `Agent.SetClaudeCodeRewindPending`
-  and `Agent.ClaudeCodeRewindPending` (`internal/agent/agent.go:4041`/`:4048`)
+  and `Agent.ClaudeCodeRewindPending` (`internal/agent/agent.go:4046`/`:4048`)
   are the load-facing hooks, fed by `ClaudeCodeSessionStore.RewindPending`
   (`internal/session/claude_code_bridge.go`).
 
@@ -201,30 +201,30 @@ and another `result`. ocode keeps reading the stream, so the follow-up reply str
 in the same chat turn, which shows as running for the whole wait.
 
 The close rule runs after each `result` in `readClaudeCodeSegment` (the `switch` at
-`claude_code_client.go:508-516`):
+`claude_code_client.go:529-537`):
 
 1. A user message is queued on the agent's injection queue, the segment has content,
    and the result is not an error: **park** the run and return.
 2. Otherwise, if the result is not an error and the latest `background_tasks_changed`
-   list is non-empty (`run.bgTasks`, `claude_code_client.go:403-407`): keep waiting and
+   list is non-empty (`run.bgTasks`, `claude_code_client.go:407-411`): keep waiting and
    add a `… waiting for N background task(s)` row.
 3. Otherwise close stdin. The CLI exits once it is idle with no background task left.
 
 Parking hands the reply so far back to Step as that call's assistant message
-(`parkClaudeCodeSegment`, `claude_code_client.go:703`) and keeps the process on
-`GenericClient.claudeRunParked` (`parkClaudeCodeRun`, `claude_code_client.go:778`). A
+(`parkClaudeCodeSegment`, `claude_code_client.go:738`) and keeps the process on
+`GenericClient.claudeRunParked` (`parkClaudeCodeRun`, `claude_code_client.go:814`). A
 second parked run would orphan the first, so the stale one is killed. Step's
 no-tool-call branch then continues the loop (`if a.claudeCodeRunParked() { continue }`,
-`agent.go:2141`) before the advisor done checkpoint. The loop top drains the injection
+`agent.go:2146`) before the advisor done checkpoint. The loop top drains the injection
 queue like any mid-turn injection (`agent.go:1955`). The next `chatClaudeCode` call takes
-the parked run (`takeParkedClaudeCodeRun`, `claude_code_client.go:790`) and writes the
+the parked run (`takeParkedClaudeCodeRun`, `claude_code_client.go:826`) and writes the
 message to the same process's stdin (`send`). The background task keeps running. The
 transcript reads: assistant reply, user message, next assistant reply.
 
 While waiting, `readClaudeCodeSegment` also selects on `ClaudeCodeInjectionSignal`
-(`claude_code_client.go:365-373`). That channel is `injectionQueue.signalChan()`, a
+(`claude_code_client.go:369-377`). That channel is `injectionQueue.signalChan()`, a
 buffered-1 channel pinged on every push (`agent.go:69`). `bindClaudeCodeClientHooks`
-(`agent.go:3970`) sets it, next to `ClaudeCodeInjectionPending` (`agent.go:3994`), on
+(`agent.go:3975`) sets it, next to `ClaudeCodeInjectionPending` (`agent.go:3999`), on
 construction and on every client swap. A queued message is never sent while the CLI is
 generating. It goes out only after a `result`, when the CLI is idle.
 
@@ -234,17 +234,17 @@ the mode it started with.
 
 Stop, cancel and any `Step` exit kill the CLI process group, background tasks included.
 `Step` defers `closeParkedClaudeCodeRun` (`agent.go:1859`), and a cancelled wait kills the
-run directly (`claude_code_client.go:370-371`). This is intended and matches the "Cancelling
+run directly (`claude_code_client.go:374-375`). This is intended and matches the "Cancelling
 a turn" rule: a stopped turn leaves no background work running.
 
 Usage, rows and writes:
 
 - Each `result` reports only its own segment's usage. The results read by one chat call
-  are summed into the returned message (`addClaudeCodeUsage`, `claude_code_client.go:829`).
+  are summed into the returned message (`addClaudeCodeUsage`, `claude_code_client.go:865`).
 - Background rows are display-only Notice lines: `⋯ background: <description>` on
   `task_started`, `← background <summary>` on `task_notification`, and the waiting row.
   They are attached when the call returns, not live.
-- The change recorder re-baselines on park (`rebaseline`, `claude_code_client.go:661-666`), so
+- The change recorder re-baselines on park (`rebaseline`, `claude_code_client.go:695`), so
   each segment's writes are recorded.
 
 Known limits:
@@ -260,6 +260,11 @@ the header line `Claude Code tools:` (`ClaudeToolNoticeHeader` in Go; the web mi
   literal, and a Go test pins the two together), and they never become `Message.ToolCalls`: creating real calls would make ocode
 execute the tools a second time and trip the orphan/cancellation rules. The web and
 TUI render that notice above the answer.
+
+The calls ocode needs for counting go in `Message.ExecutedTools` (`json:"-"`, never sent
+to a model). `Step` counts them in its no-ToolCalls branch, so the advisor's done review
+sees the turn's writes and commands; nothing executes them. A top-level call counts only
+when its result succeeded. Advisor scope: [advisor gate judge, blind spot](advisor-gate-judge.md#blind-spot-a-claude-code-executor).
 
 Row format, one row per tool call:
 
@@ -323,15 +328,15 @@ Before the first turn, `ModelWindow
 while models.dev's fallback for the bare name can claim 1M); it is upgraded to
 the CLI-reported value after turn one. `Agent.ContextWindow()` exposes the
 reported value (0 = unreported; callers fall back to `ModelWindow`), and is
-nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:419-428`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2066-2067`; `LastInputTokens` `internal/agent/agent.go:3896`; `result` usage `internal/agent/claude_code_client.go:489-494`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:948`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3906`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:386` (bridged-TUI value 382-384, live-agent window 385-387, `ModelWindow` fallback 389); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:348` (call at 371) and `Handler.HandleSessionContext` `internal/server/handler.go:2673` (call at 2720); `buildTUIStatusSnapshot` `internal/tui/model.go:17381-17391`.
+nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:423-432`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2066-2067`; `LastInputTokens` `internal/agent/agent.go:3901`; `result` usage `internal/agent/claude_code_client.go:518` and `:522`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:984`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3911`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:386` (bridged-TUI value 387-389, live-agent window 390-394, `ModelWindow` fallback 395); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:348` (call at 376) and `Handler.HandleSessionContext` `internal/server/handler.go:2679` (call at 2732); `buildTUIStatusSnapshot` `internal/tui/model.go:17375-17385`.
 
 ### Reasoning effort (--effort)
 
-`claudeCodeEffort` (`internal/agent/claude_code_client.go:967`) maps ocode's
+`claudeCodeEffort` (`internal/agent/claude_code_client.go:1003`) maps ocode's
 reasoning budget to the CLI's `--effort` flag, appended only when non-empty:
 off (0) → flag omitted; low (1024) → `low`; med (8000) → `medium`; high
 (16000) → `high`; xhigh (32000) → `xhigh`; max (65536) → `max`. The CLI
-accepts `low|medium|high|xhigh|max`. Args: `internal/agent/claude_code_client.go:274-284` (the `--effort` append at 282-284).
+accepts `low|medium|high|xhigh|max`. Args: `internal/agent/claude_code_client.go:275-285` (the `--effort` append at 282-284).
 
 ### Temperature
 
@@ -340,22 +345,38 @@ Temperature is not supported by the Claude Code CLI (verified `claude --help`
 and omitted from `TUIStatus` when the main model is `claude-code/*`, via the
 shared predicate `agent.IsClaudeCodeModel`. Other model slots
 (permission/small/recap/advisor/OCR/image/video/audio) remain enabled; the
-advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:58`; TUI sidebar `internal/tui/model.go:22816`; TUIStatus omission `internal/tui/model.go:17291`.
+advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:58`; TUI sidebar `internal/tui/model.go:22810`; TUIStatus omission `internal/tui/model.go:17285`.
 
 ## Write tracking
 
-Each run (one CLI process) is wrapped in the same pre/post `StatBashRecorder` used for
-bash. The baseline is re-taken when a run parks, so each segment's writes are recorded at
-the park or at the run's end.
-Detected paths enter the Changes tab as **non-undoable** external writes, and
-`snapshot.Store.RecordExternalWrite` advances `LastWriteSeq` / `ChangedSince`
-for the advisor write watermark. No snapshot is created because there is no
-pre-image, so `undo_file_change` refuses these rows; a later undo of an older
-file-tool snapshot is also refused when a Claude Code write came after it.
-**Limit:** the stat diff scans the whole `WorkDir` and cannot distinguish
-Claude Code's writes from a concurrent user, formatter or other-session write;
-those also advance the watermark and block undo. Files outside `WorkDir` are
-not tracked.
+Two paths record what Claude Code writes.
+
+- **Edits from the stream.** A successful top-level `Edit`, `Write` or `NotebookEdit`
+  result carries the file's original content in `tool_use_result`. ocode journals it
+  as an undo snapshot only when the disk verifies against that result
+  (`recordClaudeCodeFileEdit`, `internal/agent/claude_code_changes.go:231`), so the
+  Changes tab can undo it. The exact bytes come from a capture of the file taken when
+  the tool_use streams, when one verifies. A file the edit created has no backup and is
+  not undoable from the tab. An edit that does not verify records no snapshot, and the
+  stat diff below lists its file as a non-undoable write. When several edits to one file
+  are batched in one CLI message, only the last keeps an undo. Sub-agent edits carry no
+  `tool_use_result` and take the second path. Details:
+  [Claude Code edits and writes](../changes-tab.md#claude-code-edits-and-writes).
+- **Everything else, from a stat diff.** Each run (one CLI process) is wrapped in the
+  same pre/post `StatBashRecorder` used for bash. The baseline is re-taken when a run
+  parks, so each segment's writes are recorded at the park or at the run's end. Those
+  touches enter the Changes tab as **non-undoable** external writes, and
+  `snapshot.Store.RecordExternalWrite` advances `LastWriteSeq` / `ChangedSince` for the
+  advisor write watermark. `Store.ChangedFiles` includes them too. A touch that is the
+  echo of a tracked edit is dropped before it is recorded.
+
+Because ocode's tools are not sent to the CLI, a Claude Code edit is undone from the
+Changes tab, not through `undo_file_change`. An undo is refused when an external write
+newer than its snapshot touched the same file, so an older edit cannot be undone past a
+Claude Code Bash write or a concurrent process's write.
+**Limit:** the stat diff scans the whole `WorkDir` and cannot distinguish Claude Code's
+writes from a concurrent user, formatter or other-session write; those also advance the
+watermark and block undo. Stat-diff writes outside `WorkDir` are not tracked.
 
 ## Model picker
 

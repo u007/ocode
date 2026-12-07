@@ -8,7 +8,7 @@ tags:
   - project
   - remote
   - terminal
-timestamp: 2026-11-08T13:00:00Z
+timestamp: 2026-12-04T09:48:44Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -262,7 +262,7 @@ moves another window's page. Rules recorded only here:
   migrated: that old key was bare-path only.
 
 ### Editor file-access grants (see `docs/concepts/file-editor-grants.md`)
-The editor/preview opens files outside the active project via an EDITOR-ONLY in-memory grant (internal/server/handler_file_grants.go), separate from extra_allowed_paths — which feeds the agent scope. resolveEditorFilePath (scopeEditorRoots, handler_files.go:992) uses it; the DB browser (scopeProjectRoots) excludes grants (handler_db.go:46). See file-editor-grants.md for the LFI-shaped hole (handler_files.go:1007) and verified anchors.
+The editor/preview opens files outside the active project via an in-memory grant (internal/server/handler_file_grants.go), kept separate from extra_allowed_paths; a grant never widens the agent's allowed roots or gives the agent write access. A checked granted text file reaches the chat only as an `@path` reference that the LLM reads through the normal permission prompt, and granted images are excluded ([file-editor-grants.md](../concepts/file-editor-grants.md)). resolveEditorFilePath (scopeEditorRoots, handler_files.go:992) uses it; the DB browser (scopeProjectRoots) excludes grants (handler_db.go:46). See file-editor-grants.md for the LFI-shaped hole (handler_files.go:1007) and verified anchors.
 
 ## Skill directory reveal (web/desktop)
 

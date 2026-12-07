@@ -12,19 +12,27 @@ import (
 	"github.com/u007/ocode/internal/tool"
 )
 
-// StartLocalModelInstance resolves id's deterministic port from a disk-fresh
-// registered-id set (config.RegisteredLocalModelIDs — so concurrent ocode
-// processes agree on the same port even if THIS process's in-memory config is
-// stale) and spawns it through ag's supervised process registry. Blocks until
-// the instance is healthy or the attempt fails (a cold model download can
-// take minutes — see StartModelInstance's chatHealthPollAttempts) — callers
-// on a UI thread must run this off the update loop.
+// StartLocalModelInstance resolves id's persisted port (config.LocalModelPort —
+// read from disk, so concurrent ocode processes agree on the same port even if
+// THIS process's in-memory config is stale) and spawns it through ag's
+// supervised process registry. Blocks until the instance is healthy or the
+// attempt fails (a cold model download can take minutes — see
+// StartModelInstance's chatHealthPollAttempts) — callers on a UI thread must
+// run this off the update loop.
 func StartLocalModelInstance(ag *Agent, id string, maxParallel, contextSize int) error {
-	registeredIDs, err := config.RegisteredLocalModelIDs()
-	if err != nil {
-		return err
+	var procs *tool.ProcessRegistry
+	if ag != nil {
+		procs = ag.Procs()
 	}
-	port, err := discovery.AssignChatPort(id, registeredIDs)
+	return StartLocalModelInstanceWithProcs(procs, id, maxParallel, contextSize)
+}
+
+// StartLocalModelInstanceWithProcs is StartLocalModelInstance for callers that
+// hold a process registry but no Agent (for example the installed-model
+// start path). procs must be non-nil; it is the registry the spawned server
+// is supervised by.
+func StartLocalModelInstanceWithProcs(procs *tool.ProcessRegistry, id string, maxParallel, contextSize int) error {
+	port, err := config.LocalModelPort(id)
 	if err != nil {
 		return err
 	}
@@ -32,10 +40,9 @@ func StartLocalModelInstance(ag *Agent, id string, maxParallel, contextSize int)
 	if cred, ok := auth.Get("huggingface"); ok {
 		hfToken = cred.Key
 	}
-	if ag == nil || ag.Procs() == nil {
+	if procs == nil {
 		return fmt.Errorf("agent process registry unavailable")
 	}
-	procs := ag.Procs()
 	spawn := func(cmdline string) (discovery.ChatLiveness, error) {
 		cmdline = tool.WrapWithParentMonitor(cmdline)
 		p := procs.StartBackground(cmdline)
@@ -48,7 +55,7 @@ func StartLocalModelInstance(ag *Agent, id string, maxParallel, contextSize int)
 		// Recorded immediately, before StartModelInstance's health-poll loop
 		// runs — a poll timeout must not leave a running process untracked
 		// (see SetModelInstanceProcessID's doc comment).
-		discovery.SetModelInstanceProcessID(id, p.ID)
+		discovery.SetModelInstanceProcessID(id, p.ID, procs)
 		discovery.SetModelInstancePID(id, p.PID)
 		// Lets waitForChatHealth notice the process already died (bad PATH,
 		// missing dependency, crash) instead of polling its dead port for the
@@ -78,7 +85,9 @@ func StartLocalModelInstance(ag *Agent, id string, maxParallel, contextSize int)
 		// later retry (or a concurrent ocode session) spawn a SECOND
 		// competing server on the same port.
 		if discovery.OwnsModelInstance(id) {
-			_ = discovery.StopModelInstance(procs, id)
+			if stopErr := discovery.StopModelInstance(id); stopErr != nil {
+				emitDebug("LOCALMODEL", fmt.Sprintf("cleanup stop after failed start of %s: %v", id, stopErr))
+			}
 		}
 		return err
 	}

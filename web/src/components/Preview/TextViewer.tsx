@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { editor } from "monaco-editor";
 import FileEditor from "../Files/FileEditor";
 import { api } from "../../api/client";
 import { previewKindForPath } from "../../lib/previewKind";
 import { languageForFile } from "../../lib/editorLanguage";
 import { useMonacoViewerReport } from "./useMonacoViewerReport";
+import { TextSaveBar, useTextFileSave } from "./useTextFileSave";
 import { Button } from "../ui/button";
 
 export default function TextViewer({
@@ -21,20 +23,41 @@ export default function TextViewer({
   revision?: number;
 }) {
   const [content, setContent] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [savedTick, setSavedTick] = useState(false);
+  // Bumped on reload so FileEditor remounts with the disk text (see reloadFromDisk).
+  const [reloadCount, setReloadCount] = useState(0);
   const [isBinary, setIsBinary] = useState(false);
   const [forceEdit, setForceEdit] = useState(false);
   const monaco = useMonacoViewerReport(path);
+  const {
+    dirty,
+    setDirty,
+    saving,
+    error,
+    setError,
+    conflict,
+    setConflict,
+    savedTick,
+    setBaseline,
+    onChange,
+    recordEditorMount,
+    save,
+    reload,
+  } = useTextFileSave({ path, projectRoot, projectHost });
+  const { onEditorMount: reportEditorMount } = monaco;
+  const handleEditorMount = useCallback(
+    (ed: editor.IStandaloneCodeEditor) => {
+      recordEditorMount(ed);
+      reportEditorMount(ed);
+    },
+    [recordEditorMount, reportEditorMount],
+  );
 
   useEffect(() => {
     let cancelled = false;
     setContent(null);
     setDirty(false);
     setError(null);
+    setConflict(false);
     setIsBinary(false);
     setForceEdit(false);
     api
@@ -42,7 +65,7 @@ export default function TextViewer({
       .then((c) => {
         if (cancelled) return;
         setContent(c.content);
-        setDraft(c.content);
+        setBaseline(c.content);
         setIsBinary(c.is_binary);
       })
       .catch((e) => {
@@ -64,9 +87,10 @@ export default function TextViewer({
       .then((c) => {
         if (cancelled || dirty) return;
         setContent(c.content);
-        setDraft(c.content);
+        setBaseline(c.content);
         setIsBinary(c.is_binary);
         setError(null);
+        setConflict(false);
       })
       .catch(() => {
         // Keep the last good content on a transient refresh failure.
@@ -76,21 +100,15 @@ export default function TextViewer({
     };
   }, [revision, dirty, path, projectRoot, projectHost]);
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      await api.saveFileContent(path, draft, projectRoot, undefined, undefined, projectHost);
-      setContent(draft);
-      setDirty(false);
-      setSavedTick(true);
-      setTimeout(() => setSavedTick(false), 1500);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+  // Discard the draft and show the disk text. Bumping reloadCount remounts
+  // FileEditor: its Monaco value is set only at mount, and a content prop equal
+  // to the previous one would not push the reloaded text into the editor.
+  const reloadFromDisk = () =>
+    reload((c) => {
+      setContent(c.content);
+      setIsBinary(c.is_binary);
+      setReloadCount((n) => n + 1);
+    });
 
   const previewSupported = previewKindForPath(path) !== null;
   const unsupported = !isBinary && !previewSupported && !forceEdit;
@@ -122,33 +140,25 @@ export default function TextViewer({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {(dirty || error || savedTick) && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-xs">
-          {dirty && <span className="text-amber-400">Unsaved changes</span>}
-          {error && <span className="truncate text-red-400">{error}</span>}
-          {savedTick && <span className="text-green-400">Saved</span>}
-          <button
-            type="button"
-            onClick={save}
-            disabled={saving || !dirty}
-            className="ml-auto rounded bg-primary px-2 py-0.5 text-primary-foreground hover:opacity-90 disabled:opacity-40"
-          >
-            {saving ? "Saving…" : "Save"}
-          </button>
-        </div>
-      )}
+      <TextSaveBar
+        dirty={dirty}
+        saving={saving}
+        error={error}
+        conflict={conflict}
+        savedTick={savedTick}
+        onSave={save}
+        onReloadFromDisk={reloadFromDisk}
+      />
       <div className="min-h-0 flex-1">
         <FileEditor
+          key={reloadCount}
           path={path}
           projectRoot={projectRoot}
           projectHost={projectHost}
           content={content}
           language={languageForFile(path)}
-          onChange={(v) => {
-            setDraft(v);
-            setDirty(v !== content);
-          }}
-          onEditorMount={monaco.onEditorMount}
+          onChange={onChange}
+          onEditorMount={handleEditorMount}
           onSelectionChange={monaco.onSelectionChange}
           onViewportChange={monaco.onViewportChange}
         />

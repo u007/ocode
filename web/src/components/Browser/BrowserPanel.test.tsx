@@ -1,6 +1,8 @@
-import { render, waitFor, act, fireEvent, screen } from "@testing-library/react";
+import { render, waitFor, act, fireEvent, screen, within } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ANNOTATION_NO_CHAT_ERROR } from "./annotation";
+import type { StateKey } from "../../lib/browserStore";
+import { normalizeBrowseURL as realNormalizeBrowseURL } from "../../lib/browseURL";
 
 const mockBypass = vi.hoisted(() => vi.fn(async () => {}));
 const mockHtrNotice = vi.hoisted(() => vi.fn(() => ""));
@@ -52,6 +54,14 @@ const mockGetBrowseBase = vi.hoisted(() => vi.fn(async (_host: string) => "http:
 // Default: this client cannot use a root-mounted origin, so the panel loads in prefix mode.
 const mockOpenTabOrigin = vi.hoisted(() => vi.fn(async (_key: string, _url: string, _host: string): Promise<unknown> => ({ kind: "unavailable" })));
 const mockMintGrant = vi.hoisted(() => vi.fn(async () => "GRANT123"));
+const mockVault = vi.hoisted(() => ({
+  status: vi.fn(async (_surface: string): Promise<{ exists: boolean; unlocked: boolean }> => ({ exists: true, unlocked: true })),
+  match: vi.fn(async (_url: string, _surface: string): Promise<{ items: unknown[] }> => ({ items: [] })),
+  reveal: vi.fn(async (_id: string, _surface: string): Promise<unknown> => ({})),
+  create: vi.fn(async (_item: unknown, _surface: string): Promise<unknown> => ({})),
+  update: vi.fn(async (_id: string, _item: unknown, _surface: string): Promise<unknown> => ({})),
+  unlock: vi.fn(async (_master: string, _surface: string): Promise<unknown> => ({ unlocked: true })),
+}));
 vi.mock("../../api/client", () => ({
   getBrowseBase: (host: string) => mockGetBrowseBase(host),
   getBrowseHTRNotice: mockHtrNotice,
@@ -60,8 +70,26 @@ vi.mock("../../api/client", () => ({
   mintBrowseGrant: mockMintGrant,
   openBrowseTabOrigin: (key: string, url: string, host: string) => mockOpenTabOrigin(key, url, host),
   bypassBrowseTLS: (...args: unknown[]) => (mockBypass as unknown as (...a: unknown[]) => unknown)(...args),
-  normalizeBrowseURL: (u: string) => u,
+  // The real normalizer: it throws for about:blank and chrome-error:// like production does.
+  normalizeBrowseURL: (u: string) => realNormalizeBrowseURL(u),
   isRemoteSession: mockIsRemoteSession,
+  // Vault client for the save banner and the credential picker.
+  api: {
+    vaultStatus: (surface: string) => mockVault.status(surface),
+    vaultMatch: (url: string, surface: string) => mockVault.match(url, surface),
+    vaultReveal: (id: string, surface: string) => mockVault.reveal(id, surface),
+    vaultCreate: (item: unknown, surface: string) => mockVault.create(item, surface),
+    vaultUpdate: (id: string, item: unknown, surface: string) => mockVault.update(id, item, surface),
+    vaultUnlock: (master: string, surface: string) => mockVault.unlock(master, surface),
+  },
+  ApiError: class ApiError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+    }
+  },
   // Reconciled to Part 08's real signature: (base, grant, stateKey, url).
   browseSrc: (base: string, grant: string | null, key: string, _url: string) =>
     `${base}/b/${key}/https/example.com/${grant ? "?__grant=" + grant : ""}`,
@@ -70,34 +98,51 @@ vi.mock("../../api/client", () => ({
 import { BrowserPanel } from "./BrowserPanel";
 
 // Mock ChromeViewport to a stub so surface-selection is testable without the
-// socket stack.
-vi.mock("./ChromeViewport", () => ({
-  ChromeViewport: (props: Record<string, unknown>) => (
-    <div data-testid="chrome-viewport" data-url={String(props.url)} data-host={String(props.host)}>
-      <input data-testid="chrome-focus-target" />
-    </div>
-  ),
+// socket stack. The stub records the props the panel passed (the vault hooks
+// are passed only on this machine) and registers a fake socket fill sender.
+const mockChrome = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+  sendVaultFill: vi.fn((_username: string, _password: string, _origin: string): boolean => true),
 }));
+vi.mock("./ChromeViewport", () => ({
+  ChromeViewport: (props: Record<string, unknown>) => {
+    mockChrome.props = props;
+    const fillRef = props.vaultFillRef as { current: unknown } | undefined;
+    if (fillRef) fillRef.current = mockChrome.sendVaultFill;
+    return (
+      <div data-testid="chrome-viewport" data-url={String(props.url)} data-host={String(props.host)}>
+        <input data-testid="chrome-focus-target" />
+      </div>
+    );
+  },
+}));
+
+/** Resets the shared fixture and mock defaults before each case. */
+function resetBrowserFixtures() {
+  vi.clearAllMocks();
+  mockVault.status.mockImplementation(async () => ({ exists: true, unlocked: true }));
+  mockVault.match.mockImplementation(async () => ({ items: [] }));
+  mockGetBrowseBase.mockImplementation(async () => "http://127.0.0.1:54321");
+  mockOpenTabOrigin.mockImplementation(async () => ({ kind: "unavailable" }));
+  mockMintGrant.mockImplementation(async () => "GRANT123");
+  mockHtrNotice.mockReturnValue("");
+  mockIsRemoteSession.mockReturnValue(false);
+  mockBrowseRemoteMode.mockReturnValue(false);
+  mockStreamViaMain.mockReturnValue(false);
+  state.error = "";
+  state.url = "https://example.com/";
+  state.status = 200;
+  state.loading = false;
+  (state as unknown as Record<string, unknown>).mode = "chrome";
+  (state as unknown as Record<string, unknown>).userMode = null;
+  (state as unknown as Record<string, unknown>).collapsed = false;
+  state.history = ["https://example.com/"];
+  state.historyIndex = 0;
+}
 
 describe("BrowserPanel", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetBrowseBase.mockImplementation(async () => "http://127.0.0.1:54321");
-    mockOpenTabOrigin.mockImplementation(async () => ({ kind: "unavailable" }));
-    mockMintGrant.mockImplementation(async () => "GRANT123");
-    mockHtrNotice.mockReturnValue("");
-    mockIsRemoteSession.mockReturnValue(false);
-    mockBrowseRemoteMode.mockReturnValue(false);
-    mockStreamViaMain.mockReturnValue(false);
-    state.error = "";
-    state.url = "https://example.com/";
-    state.status = 200;
-    state.loading = false;
-    (state as unknown as Record<string, unknown>).mode = "chrome";
-    (state as unknown as Record<string, unknown>).userMode = null;
-    (state as unknown as Record<string, unknown>).collapsed = false;
-    state.history = ["https://example.com/"];
-    state.historyIndex = 0;
+    resetBrowserFixtures();
   });
 
   it("chrome mode mounts ChromeViewport and no iframe", async () => {
@@ -795,5 +840,373 @@ describe("BrowserPanel", () => {
         window.removeEventListener("ocode:annotation", onAccept);
       }
     });
+  });
+});
+
+describe("BrowserPanel login autofill", () => {
+  const TAB: StateKey = "tab:abc";
+  const PAGE_ORIGIN = "http://127.0.0.1:54321";
+
+  beforeEach(() => {
+    resetBrowserFixtures();
+  });
+
+  // Renders a local-mode tab on a private host and waits until the iframe has its
+  // src, which is when the panel has recorded the page origin.
+  async function renderLocal() {
+    (state as unknown as Record<string, unknown>).mode = "local";
+    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
+    const view = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+    await waitFor(() => expect(view.container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
+    const iframe = view.container.querySelector("iframe")!;
+    return { ...view, iframe };
+  }
+
+  function fromFrame(iframe: HTMLIFrameElement, data: Record<string, unknown>) {
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { origin: PAGE_ORIGIN, source: iframe.contentWindow, data }));
+    });
+  }
+
+  // Fires the iframe's load (jsdom does not load the page) and returns the port the
+  // panel transferred to the page, plus the spy on the frame's postMessage.
+  function loadFrame(iframe: HTMLIFrameElement) {
+    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage").mockImplementation(() => {});
+    fireEvent.load(iframe);
+    // The typed postMessage overload does not describe the transfer list, so the last call is cast.
+    const [, , transfer] = post.mock.calls[post.mock.calls.length - 1] as unknown as [unknown, string, MessagePort[]];
+    return { post, port: transfer[0] };
+  }
+
+  // The page sends on the port it was given; the panel reads it on a later task.
+  async function fromPage(port: MessagePort, data: Record<string, unknown>) {
+    await act(async () => {
+      port.postMessage(data);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+
+  it("shows the key button in local and chrome mode on this machine", async () => {
+    const chrome = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+    expect(chrome.getByTestId("chrome-viewport")).toBeInTheDocument();
+    expect(chrome.queryByLabelText("Fill saved login")).toBeInTheDocument();
+    chrome.unmount();
+
+    await renderLocal();
+    expect(screen.getByLabelText("Fill saved login")).toBeInTheDocument();
+  });
+
+  it("posts a vault-port with a transferred port to the page origin on each iframe load, never '*'", async () => {
+    const { iframe } = await renderLocal();
+    const { post } = loadFrame(iframe);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({ type: "ocode:browse:vault-port", stateKey: TAB }, PAGE_ORIGIN, [expect.any(MessagePort)]);
+    for (const call of post.mock.calls) expect(call[1]).not.toBe("*");
+  });
+
+  it("ignores a credentials-captured window message from the page, even with the right origin, source and stateKey", async () => {
+    const { iframe } = await renderLocal();
+    loadFrame(iframe);
+    fromFrame(iframe, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("shows the save banner after a login capture on the private port", async () => {
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
+
+    expect(await screen.findByRole("region", { name: "Save login" })).toBeInTheDocument();
+    expect(screen.getByText("Save login?")).toBeInTheDocument();
+    expect(screen.getByText("localhost:3000")).toBeInTheDocument();
+  });
+
+  it("shows no save banner for a capture whose site is not the page the panel shows", async () => {
+    // The page pushState'd to another site's route, so the panel's URL moved on; the
+    // login was submitted on the site the frame was served for (bank.example).
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "https://bank.example", username: "alice", password: "pw-1" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("shows no save banner for a capture that names no site", async () => {
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("ignores the port's messages after a second load: the old port is closed", async () => {
+    const { iframe } = await renderLocal();
+    const first = loadFrame(iframe).port;
+    const second = loadFrame(iframe).port;
+    await fromPage(first, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "old", password: "pw-old" });
+    expect(screen.queryByText("Save login?")).toBeNull();
+
+    await fromPage(second, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "new", password: "pw-new" });
+    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+  });
+
+  it("closes the login port on unmount", async () => {
+    // The panel keeps port1; the page holds port2. Spy on the prototype to see the panel's close.
+    const { iframe, unmount } = await renderLocal();
+    loadFrame(iframe);
+    const close = vi.spyOn(MessagePort.prototype, "close");
+    unmount();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the host the login was submitted from even after the panel's url moves on", async () => {
+    const { iframe, rerender } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
+    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+
+    // A login submit can navigate the page to another host (SSO redirect).
+    (state as unknown as Record<string, unknown>).url = "http://localhost:4000/";
+    rerender(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+
+    expect(screen.getByText("localhost:3000")).toBeInTheDocument();
+    expect(screen.queryByText("localhost:4000")).toBeNull();
+  });
+
+  it("opens the picker on the key button and fills the page with its origin, never '*'", async () => {
+    mockVault.match.mockImplementation(async () => ({
+      items: [{ id: "7", site: "localhost:3000", url: "http://localhost:3000/", title: "", username: "alice" }],
+    }));
+    mockVault.reveal.mockImplementation(async () => ({
+      id: "7", site: "localhost:3000", url: "http://localhost:3000/", title: "", username: "alice",
+      password: "pw-7", notes: "", created: "", updated: "",
+    }));
+    const { iframe } = await renderLocal();
+    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage");
+
+    fireEvent.click(screen.getByLabelText("Fill saved login"));
+    fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
+
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    expect(post).toHaveBeenCalledWith(
+      { type: "ocode:browse:fill-credentials", stateKey: TAB, username: "alice", password: "pw-7", origin: "http://localhost:3000" },
+      PAGE_ORIGIN,
+    );
+    for (const call of post.mock.calls) expect(call[1]).not.toBe("*");
+  });
+
+  it("opens the picker from a request-fill message from the page", async () => {
+    const { iframe } = await renderLocal();
+    fromFrame(iframe, { type: "ocode:browse:request-fill", stateKey: TAB });
+    expect(await screen.findByText("Fill saved login")).toBeInTheDocument();
+  });
+
+  it("drops a pending login when the user navigates", async () => {
+    const { iframe } = await renderLocal();
+    const { port } = loadFrame(iframe);
+    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
+    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Reload"));
+
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+});
+
+describe("BrowserPanel chrome-mode login autofill", () => {
+  const TAB: StateKey = "tab:abc";
+  type Login = { username: string; password: string };
+
+  beforeEach(() => {
+    resetBrowserFixtures();
+    mockChrome.props = null;
+    mockChrome.sendVaultFill.mockClear();
+  });
+
+  function renderChrome(host: string | null) {
+    return render(<BrowserPanel stateKey={TAB} mode="full" host={host} />);
+  }
+
+  it("host '' shows the key button; picking a login types it over the socket and never posts to an iframe", async () => {
+    mockVault.match.mockImplementation(async () => ({
+      items: [{ id: "7", site: "example.com", url: "https://example.com/", title: "", username: "alice" }],
+    }));
+    mockVault.reveal.mockImplementation(async () => ({
+      id: "7", site: "example.com", url: "https://example.com/", title: "", username: "alice",
+      password: "pw-7", notes: "", created: "", updated: "",
+    }));
+    renderChrome("");
+    expect(screen.getByTestId("chrome-viewport")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Fill saved login"));
+    fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
+
+    await waitFor(() => expect(mockChrome.sendVaultFill).toHaveBeenCalledWith("alice", "pw-7", "https://example.com"));
+    expect(mockChrome.sendVaultFill).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("the viewport's request-fill opens the picker on this machine", async () => {
+    mockVault.match.mockImplementation(async () => ({ items: [] }));
+    renderChrome("");
+    const onRequestFill = mockChrome.props?.onVaultRequestFill as (() => void) | undefined;
+    expect(onRequestFill).toBeTypeOf("function");
+    act(() => onRequestFill!());
+    expect(await screen.findByText("Fill saved login")).toBeInTheDocument();
+  });
+
+  it("a login captured in chrome mode shows the save banner for the page it was submitted from", async () => {
+    renderChrome("");
+    const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
+    expect(onCaptured).toBeTypeOf("function");
+    act(() => onCaptured!({ username: "alice", password: "pw-1" }));
+
+    const banner = await screen.findByRole("region", { name: "Save login" });
+    expect(within(banner).getByText("example.com")).toBeInTheDocument();
+  });
+
+  it("navigating drops a pending chrome-mode login", async () => {
+    renderChrome("");
+    const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
+    act(() => onCaptured!({ username: "alice", password: "pw-1" }));
+    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Reload"));
+
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("a remote host gets no key button, no vault hooks on its viewport, and no fill or banner", async () => {
+    renderChrome("remote-box");
+    // The chrome viewport still renders; only the vault wiring is absent.
+    expect(screen.getByTestId("chrome-viewport")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Fill saved login")).toBeNull();
+    expect(mockChrome.props?.onVaultCaptured).toBeUndefined();
+    expect(mockChrome.props?.onVaultRequestFill).toBeUndefined();
+    expect(mockChrome.props?.vaultFillRef).toBeUndefined();
+    expect(mockChrome.sendVaultFill).not.toHaveBeenCalled();
+    expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("an unknown host (null) gets no key button and no chrome viewport", () => {
+    renderChrome(null);
+    expect(screen.queryByLabelText("Fill saved login")).toBeNull();
+    expect(screen.queryByTestId("chrome-viewport")).toBeNull();
+  });
+});
+
+describe("BrowserPanel vault guards", () => {
+  const TAB: StateKey = "tab:abc";
+  type Login = { username: string; password: string };
+  const saved = { id: "7", site: "example.com", url: "https://example.com/", title: "", username: "alice" };
+  const revealed = { ...saved, password: "pw-7", notes: "", created: "", updated: "" };
+
+  beforeEach(() => {
+    resetBrowserFixtures();
+    mockChrome.props = null;
+    mockChrome.sendVaultFill.mockClear();
+  });
+
+  function renderChrome() {
+    return render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+  }
+
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  // Opens the picker on the key button and clicks the saved login, leaving the reveal in flight.
+  async function pickWithRevealPending() {
+    mockVault.match.mockImplementation(async () => ({ items: [saved] }));
+    const reveal = deferred<unknown>();
+    mockVault.reveal.mockImplementation(() => reveal.promise);
+    const view = renderChrome();
+    fireEvent.click(screen.getByLabelText("Fill saved login"));
+    fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
+    return { view, reveal };
+  }
+
+  it("does not type a login when the page navigated away while the reveal was in flight", async () => {
+    const { view, reveal } = await pickWithRevealPending();
+
+    (state as unknown as Record<string, unknown>).url = "https://elsewhere.example/";
+    view.rerender(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+    await act(async () => reveal.resolve(revealed));
+
+    expect(mockChrome.sendVaultFill).not.toHaveBeenCalled();
+  });
+
+  it("does not post a login into the iframe when the page navigated away while the reveal was in flight", async () => {
+    (state as unknown as Record<string, unknown>).mode = "local";
+    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
+    mockVault.match.mockImplementation(async () => ({
+      items: [{ ...saved, site: "localhost:3000", url: "http://localhost:3000/" }],
+    }));
+    const reveal = deferred<unknown>();
+    mockVault.reveal.mockImplementation(() => reveal.promise);
+    const view = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+    await waitFor(() => expect(view.container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
+    const iframe = view.container.querySelector("iframe")!;
+    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage");
+    fireEvent.click(screen.getByLabelText("Fill saved login"));
+    fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
+
+    (state as unknown as Record<string, unknown>).url = "http://localhost:4000/";
+    view.rerender(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+    await act(async () => reveal.resolve(revealed));
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("does not type a login when the picker was cancelled while the reveal was in flight", async () => {
+    const { reveal } = await pickWithRevealPending();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => reveal.resolve(revealed));
+
+    expect(mockChrome.sendVaultFill).not.toHaveBeenCalled();
+  });
+
+  it.each(["about:blank", "chrome-error://chromewebdata/"])("hides the key button and opens no picker on %s", (url) => {
+    (state as unknown as Record<string, unknown>).url = url;
+    renderChrome();
+
+    expect(screen.queryByLabelText("Fill saved login")).toBeNull();
+    const onRequestFill = mockChrome.props?.onVaultRequestFill as (() => void) | undefined;
+    act(() => onRequestFill?.());
+    expect(screen.queryByText("Fill saved login")).toBeNull();
+  });
+
+  it("ignores a login captured on a non-http page", () => {
+    (state as unknown as Record<string, unknown>).url = "about:blank";
+    renderChrome();
+    const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
+    act(() => onCaptured!({ username: "alice", password: "pw-1" }));
+
+    expect(screen.queryByRole("region", { name: "Save login" })).toBeNull();
+  });
+
+  it("a second login with another username never updates the first login's saved item", async () => {
+    const firstMatch = deferred<{ items: unknown[] }>();
+    mockVault.match.mockImplementationOnce(() => firstMatch.promise);
+    renderChrome();
+    const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
+
+    act(() => onCaptured!({ username: "alice", password: "pw-1" }));
+    await waitFor(() => expect(mockVault.match).toHaveBeenCalledTimes(1));
+    act(() => onCaptured!({ username: "bob", password: "pw-2" }));
+    const banner = await screen.findByRole("region", { name: "Save login" });
+    await within(banner).findByRole("button", { name: "Save" });
+
+    // alice's match resolves last, with alice's item; bob's banner must not adopt it.
+    await act(async () => firstMatch.resolve({ items: [saved] }));
+    fireEvent.click(within(banner).getByRole("button", { name: /^(Save|Update)$/ }));
+
+    await waitFor(() => expect(mockVault.create).toHaveBeenCalledWith(expect.objectContaining({ username: "bob" }), TAB));
+    expect(mockVault.update).not.toHaveBeenCalled();
   });
 });

@@ -103,6 +103,18 @@ func WithWriteHook(fn func([]BashTouch)) RecorderOption {
 	return func(r *StatBashRecorder) { r.onWrite = fn }
 }
 
+// WithTouchFilter keeps only the touches fn returns. It runs on every diff
+// before the touch cap, the write hook and the registry, so a dropped path
+// counts nowhere.
+func WithTouchFilter(fn func([]BashTouch) []BashTouch) RecorderOption {
+	return func(r *StatBashRecorder) { r.touchFilter = fn }
+}
+
+// ClaudeCodeCommand is the command name the Claude Code transport reports its
+// stat-diff touches under. A registry row never takes it as LastBashCommand when
+// a snapshot covers the path: the write belongs to Claude Code, not a shell.
+const ClaudeCodeCommand = "claude-code"
+
 // SkipNotice records one bash event the recorder refused to turn into change
 // rows, and why. Dropping an event is a deliberate loss of coverage, so it has
 // to leave a trace.
@@ -245,6 +257,8 @@ type StatBashRecorder struct {
 	onSkip func(SkipNotice)
 	// onWrite, when set, receives the accepted touches after Post.
 	onWrite func([]BashTouch)
+	// touchFilter, when set, narrows each diff before it is capped or reported.
+	touchFilter func([]BashTouch) []BashTouch
 }
 
 // skip records a notice with the registry and the optional callback. The
@@ -424,6 +438,9 @@ func (r *StatBashRecorder) Post(base BashBaseline, command string, exitCode int)
 	//      different (mtime, size, hash).
 	//   2. existed before and is gone now (deleted).
 	touches := diffFingerprints(base.fps, post)
+	if r.touchFilter != nil {
+		touches = r.touchFilter(touches)
+	}
 	if len(touches) == 0 {
 		return
 	}

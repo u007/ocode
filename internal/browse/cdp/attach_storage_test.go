@@ -22,6 +22,11 @@ const storageSessionCookieJSON = `{"name":"tmp","value":"v2","domain":"example.c
 // expiredCookieJSON expired in 1970, so it is dropped before it is sent.
 const expiredCookieJSON = `{"name":"old","value":"x","domain":"example.com","path":"/","expires":1000}`
 
+// loginSeedWorldParam is the JSON fragment of a login-state registration. It
+// names the login world exactly, so responders that answer the seed do not
+// answer the vault observer's script, which also carries a worldName.
+const loginSeedWorldParam = `"worldName":"` + loginSeedWorld + `"`
+
 // seedAddCalls returns the login-state registrations sent so far, in order.
 // The select picker also calls addScriptToEvaluateOnNewDocument, without a
 // worldName, so it is filtered out here.
@@ -51,7 +56,7 @@ func seedAddCallsOn(stub *stubChrome, sessionID string) []stubCall {
 func answerSeedIdentifiers(stub *stubChrome) {
 	var counter atomic.Int64
 	stub.SetResponder(func(method, _ string, params json.RawMessage) (any, string, bool) {
-		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), `"worldName"`) {
+		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), loginSeedWorldParam) {
 			return nil, "", false
 		}
 		return map[string]string{"identifier": fmt.Sprintf("seed-%d", counter.Add(1))}, "", true
@@ -710,7 +715,7 @@ func TestLoginSeedRegistersOnTabsAndReplaces(t *testing.T) {
 
 	var counter atomic.Int64
 	stub.SetResponder(func(method, _ string, params json.RawMessage) (any, string, bool) {
-		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), `"worldName"`) {
+		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), loginSeedWorldParam) {
 			return nil, "", false
 		}
 		return map[string]string{"identifier": fmt.Sprintf("seed-%d", counter.Add(1))}, "", true
@@ -860,7 +865,7 @@ func TestLoginSeedAppliedOriginStopsSeeding(t *testing.T) {
 
 	var counter atomic.Int64
 	stub.SetResponder(func(method, _ string, params json.RawMessage) (any, string, bool) {
-		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), `"worldName"`) {
+		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), loginSeedWorldParam) {
 			return nil, "", false
 		}
 		return map[string]string{"identifier": fmt.Sprintf("seed-%d", counter.Add(1))}, "", true
@@ -925,7 +930,7 @@ func TestLoginSeedStaleOrUnknownReportIsIgnored(t *testing.T) {
 
 	var counter atomic.Int64
 	stub.SetResponder(func(method, _ string, params json.RawMessage) (any, string, bool) {
-		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), `"worldName"`) {
+		if method != "Page.addScriptToEvaluateOnNewDocument" || !strings.Contains(string(params), loginSeedWorldParam) {
 			return nil, "", false
 		}
 		return map[string]string{"identifier": fmt.Sprintf("seed-%d", counter.Add(1))}, "", true
@@ -1041,7 +1046,7 @@ func TestLoginSeedFailedRemovalKeepsCommittedSeed(t *testing.T) {
 		switch {
 		case method == "Page.removeScriptToEvaluateOnNewDocument" && failRemove.Load():
 			return nil, "remove refused", true
-		case method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), `"worldName"`):
+		case method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), loginSeedWorldParam):
 			return map[string]string{"identifier": fmt.Sprintf("seed-%d", ids.Add(1))}, "", true
 		}
 		return nil, "", false
@@ -1102,7 +1107,7 @@ func TestLoginSeedRegistrationIsBounded(t *testing.T) {
 	var hang atomic.Bool
 	hang.Store(true)
 	stub.SetReplyGate(func(method string, params json.RawMessage) <-chan struct{} {
-		if hang.Load() && method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), `"worldName"`) {
+		if hang.Load() && method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), loginSeedWorldParam) {
 			return release
 		}
 		return nil
@@ -1153,7 +1158,7 @@ func TestLoginSeedFailureClosesNewTab(t *testing.T) {
 	// From here every registration is refused. A seed change that fails to
 	// register is an error, and the existing tab is kept.
 	stub.SetResponder(func(method, _ string, params json.RawMessage) (any, string, bool) {
-		if method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), `"worldName"`) {
+		if method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), loginSeedWorldParam) {
 			return nil, "seed refused", true
 		}
 		return nil, "", false
@@ -1266,7 +1271,7 @@ func TestLoginSeedFailedRemovalOnReportIsRetried(t *testing.T) {
 		switch {
 		case method == "Page.removeScriptToEvaluateOnNewDocument" && failRemove.Load():
 			return nil, "remove refused", true
-		case method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), `"worldName"`):
+		case method == "Page.addScriptToEvaluateOnNewDocument" && strings.Contains(string(params), loginSeedWorldParam):
 			return map[string]string{"identifier": "seed-1"}, "", true
 		}
 		return nil, "", false

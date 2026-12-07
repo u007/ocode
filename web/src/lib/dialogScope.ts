@@ -26,12 +26,12 @@ import type { SessionSubTabId } from "../stores/projectStore";
 export interface SessionAskSurface {
   /** Top-level view currently on screen. */
   /**
-   * The App's full view set, including the global "pulse" dashboard, which is
-   * NOT a member of the persisted per-project `ActiveView`. Accepting it here
-   * is what keeps this predicate total: the dashboard is simply another
-   * surface where a chat ask must not be shown.
+   * The App's full view set, including the global "pulse" dashboard and the
+   * "models" view, neither of which is a member of the persisted per-project
+   * `ActiveView`. Accepting them here is what keeps this predicate total: each
+   * is simply another surface where a chat ask must not be shown.
    */
-  activeView: ActiveView | "pulse";
+  activeView: ActiveView | "pulse" | "models";
   /** Which half of the merged Sessions view is showing. */
   focusedKind: FocusedKind;
   /** The active session tab's sub-tab, when a session tab is active. */

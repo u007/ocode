@@ -530,3 +530,94 @@ describe("useCdpSocket", () => {
     expect(ws.closed).toBe(true);
   });
 });
+
+describe("useCdpSocket login autofill", () => {
+  async function openSocket() {
+    render(<Harness stateKey="tab:abc" host="" base="http://127.0.0.1:54321" enabled />);
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
+    const ws = lastSocket();
+    act(() => ws.serverOpen());
+    return ws;
+  }
+
+  it("delivers a captured login to onVaultCaptured subscribers", async () => {
+    const ws = await openSocket();
+    const seen: { username: string; password: string }[] = [];
+    const off = lastApi!.onVaultCaptured((cred) => seen.push(cred));
+    act(() => {
+      ws.serverMessage(JSON.stringify({ t: "vaultCaptured", username: "alice", password: "pw-1" }));
+    });
+    expect(seen).toEqual([{ username: "alice", password: "pw-1" }]);
+    off();
+    act(() => {
+      ws.serverMessage(JSON.stringify({ t: "vaultCaptured", username: "bob", password: "pw-2" }));
+    });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("coerces a missing username to an empty string instead of the text 'undefined'", async () => {
+    const ws = await openSocket();
+    const seen: { username: string; password: string }[] = [];
+    const off = lastApi!.onVaultCaptured((cred) => seen.push(cred));
+    act(() => {
+      ws.serverMessage(JSON.stringify({ t: "vaultCaptured", password: "pw-1" }));
+    });
+    expect(seen).toEqual([{ username: "", password: "pw-1" }]);
+    off();
+  });
+
+  it("drops a captured login whose password is empty or missing", async () => {
+    const ws = await openSocket();
+    const seen: unknown[] = [];
+    const off = lastApi!.onVaultCaptured((cred) => seen.push(cred));
+    act(() => {
+      ws.serverMessage(JSON.stringify({ t: "vaultCaptured", username: "alice", password: "" }));
+      ws.serverMessage(JSON.stringify({ t: "vaultCaptured", username: "alice" }));
+    });
+    expect(seen).toEqual([]);
+    off();
+  });
+
+  it("routes vaultRequestFill to onVaultRequestFill subscribers", async () => {
+    const ws = await openSocket();
+    let count = 0;
+    const off = lastApi!.onVaultRequestFill(() => {
+      count += 1;
+    });
+    act(() => {
+      ws.serverMessage(JSON.stringify({ t: "vaultRequestFill" }));
+    });
+    expect(count).toBe(1);
+    off();
+  });
+
+  it("sendVaultFill writes a vaultFill frame on an open socket", async () => {
+    const ws = await openSocket();
+    let ok = false;
+    act(() => {
+      ok = lastApi!.sendVaultFill("alice", "pw-1", "https://example.com");
+    });
+    expect(ok).toBe(true);
+    expect(ws.sent.map((m) => (typeof m === "string" ? JSON.parse(m) : m))).toContainEqual({ t: "vaultFill", username: "alice", password: "pw-1", origin: "https://example.com" });
+  });
+
+  it("sendVaultFill sends nothing and reports false while the socket is connecting, and never queues it", async () => {
+    render(<Harness stateKey="tab:abc" host="" base="http://127.0.0.1:54321" enabled />);
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
+    const ws = lastSocket();
+    // Still CONNECTING: the password must not be queued for the next open.
+    let ok = true;
+    act(() => {
+      ok = lastApi!.sendVaultFill("alice", "pw-1", "https://example.com");
+    });
+    expect(ok).toBe(false);
+    act(() => ws.serverOpen());
+    expect(ws.sent.some((m) => typeof m === "string" && m.includes("vaultFill"))).toBe(false);
+  });
+
+  it("sendVaultCollect writes a vaultCollect frame", async () => {
+    const ws = await openSocket();
+    act(() => lastApi!.sendVaultCollect());
+    expect(ws.sent).toContain(JSON.stringify({ t: "vaultCollect" }));
+  });
+});
