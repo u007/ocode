@@ -41,6 +41,11 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
   // point were not transitions while the view was open, so they are recorded
   // without firing.
   const listSeeded = useRef(false);
+  // Sequence of the latest `local_download` event, and for each job id the
+  // sequence of its latest event. A poll takes the seq when it starts; a row for
+  // a job whose event came after that is older than the event, so it is skipped.
+  const eventSeq = useRef(0);
+  const lastEventSeq = useRef(new Map<string, number>());
 
   useEffect(() => {
     onCompletedRef.current = options.onCompleted;
@@ -54,15 +59,34 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
+    const pollStartedAt = eventSeq.current;
     try {
       const res = await api.listLocalDownloads();
       if (seq !== refreshSeq.current) return;
-      setJobs(res.jobs);
+      // Jobs with an event that arrived after this poll began: the event is newer
+      // than the poll's copy, so the poll must not overwrite it.
+      const newer = new Set<string>();
+      for (const [id, at] of lastEventSeq.current) {
+        if (at > pollStartedAt) newer.add(id);
+      }
+      setJobs((prev) => {
+        const current = new Map(prev.map((j) => [j.id, j]));
+        const polled = res.jobs.flatMap((j) => {
+          if (!newer.has(j.id)) return [j];
+          const kept = current.get(j.id);
+          return kept ? [kept] : [];
+        });
+        // A job an event created after the poll began is not in the poll's list.
+        const polledIds = new Set(res.jobs.map((j) => j.id));
+        const created = prev.filter((j) => newer.has(j.id) && !polledIds.has(j.id));
+        return [...created, ...polled];
+      });
       setStatus("ready");
       setError("");
       // The SSE event is the usual path to "completed", but a dropped event
       // would leave Library stale, so the poll checks for the transition too.
       for (const job of res.jobs) {
+        if (newer.has(job.id)) continue; // the event already settled this job
         if (job.state !== "completed") continue;
         if (listSeeded.current) {
           markCompleted(job.id);
@@ -99,6 +123,8 @@ export function useLocalDownloads(options: UseLocalDownloadsOptions = {}): Local
     void refresh();
     const offJob = eventBus.on("local_download", (env) => {
       const job = env.data as LocalDownloadJob;
+      eventSeq.current += 1;
+      lastEventSeq.current.set(job.id, eventSeq.current);
       setJobs((prev) =>
         prev.some((j) => j.id === job.id)
           ? prev.map((j) => (j.id === job.id ? job : j))

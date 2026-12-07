@@ -162,3 +162,78 @@ describe("useLocalDownloads completion detection", () => {
     expect(onCompleted).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("useLocalDownloads poll versus SSE ordering", () => {
+  /** A list read the test resolves by hand, so the poll can be in flight while events land. */
+  function gatedListRead() {
+    let resolve!: (v: { jobs: LocalDownloadJob[] }) => void;
+    const read = new Promise<{ jobs: LocalDownloadJob[] }>((r) => {
+      resolve = r;
+    });
+    return { read, resolve: (jobs: LocalDownloadJob[]) => resolve({ jobs }) };
+  }
+
+  it("does not let a poll that began before a completion event overwrite it", async () => {
+    const gate = gatedListRead();
+    mocked.listLocalDownloads
+      .mockResolvedValueOnce({ jobs: [running] })
+      .mockImplementationOnce(() => gate.read);
+    const onCompleted = vi.fn();
+
+    const { result } = renderHook(() => useLocalDownloads({ onCompleted }));
+    await act(async () => {});
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.refresh();
+    });
+    // The completion event lands while the GET is still in flight.
+    act(() => sseJob(completed));
+    // The GET then answers with the older "downloading" row.
+    await act(async () => {
+      gate.resolve([running]);
+      await pending;
+    });
+
+    expect(result.current.jobs[0].state).toBe("completed");
+    expect(onCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("still applies a poll row for a job whose last event arrived before the poll began", async () => {
+    mocked.listLocalDownloads
+      .mockResolvedValueOnce({ jobs: [running] })
+      .mockResolvedValue({ jobs: [job({ id: "j1", state: "downloading", done: 60 })] });
+
+    const { result } = renderHook(() => useLocalDownloads());
+    await act(async () => {});
+
+    act(() => sseJob(job({ id: "j1", state: "downloading", done: 50 })));
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    expect(result.current.jobs[0].done).toBe(60);
+  });
+
+  it("keeps a job that an event created while the poll was in flight, even though the poll omits it", async () => {
+    const gate = gatedListRead();
+    mocked.listLocalDownloads
+      .mockResolvedValueOnce({ jobs: [] })
+      .mockImplementationOnce(() => gate.read);
+
+    const { result } = renderHook(() => useLocalDownloads());
+    await act(async () => {});
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.refresh();
+    });
+    act(() => sseJob(running));
+    await act(async () => {
+      gate.resolve([]);
+      await pending;
+    });
+
+    expect(result.current.jobs.map((j) => j.id)).toEqual(["j1"]);
+  });
+});

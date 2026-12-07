@@ -66,6 +66,22 @@ type ImageGenTool struct {
 	Config *config.Config
 }
 
+type opencodeSessionStampKey struct{}
+
+// WithOpencodeSessionStamp returns a context carrying stamp, the agent's function
+// that writes X-Opencode-Session onto an outbound request. The agent attaches it
+// per tool call next to the todo scope, so the header matches the chat client's.
+func WithOpencodeSessionStamp(ctx context.Context, stamp func(*http.Request)) context.Context {
+	return context.WithValue(ctx, opencodeSessionStampKey{}, stamp)
+}
+
+// opencodeSessionStampFromContext returns the stamp WithOpencodeSessionStamp
+// attached, or nil when none was attached.
+func opencodeSessionStampFromContext(ctx context.Context) func(*http.Request) {
+	stamp, _ := ctx.Value(opencodeSessionStampKey{}).(func(*http.Request))
+	return stamp
+}
+
 // imgCostRecord is a single logged image-generation cost event.
 type imgCostRecord struct {
 	Timestamp time.Time `json:"t"`
@@ -426,12 +442,20 @@ func (t *ImageGenTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (st
 
 	// opencode Zen requires the per-conversation session header. The id comes from
 	// the call's context only; a random id would be a new conversation every call.
-	var opencodeSession string
+	var opencodeStamp func(*http.Request)
 	if prov.id == "opencode" {
-		opencodeSession = SessionIDFromContext(ctx)
-		if opencodeSession == "" {
+		if SessionIDFromContext(ctx) == "" {
 			return "", &NoticedError{
 				Err:    fmt.Errorf("opencode image generation needs a session id"),
+				Notice: "The opencode image provider needs an active session (it sends X-Opencode-Session). Use another provider, or run this from a session.",
+			}
+		}
+		// The header is written by the agent's own helper, so it carries the same
+		// conversation id as the chat client. Without the stamp, refuse the call.
+		opencodeStamp = opencodeSessionStampFromContext(ctx)
+		if opencodeStamp == nil {
+			return "", &NoticedError{
+				Err:    fmt.Errorf("opencode image generation has no session header stamp"),
 				Notice: "The opencode image provider needs an active session (it sends X-Opencode-Session). Use another provider, or run this from a session.",
 			}
 		}
@@ -447,7 +471,7 @@ func (t *ImageGenTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (st
 	)
 	switch prov.style {
 	case "gemini":
-		images, text, err = t.generateGemini(ctx, baseURL, apiKey, model, prov.pathPrefix, opencodeSession, p)
+		images, text, err = t.generateGemini(ctx, baseURL, apiKey, model, prov.pathPrefix, opencodeStamp, p)
 	default:
 		images, text, err = t.generateOpenAI(ctx, baseURL, apiKey, model, p)
 	}
@@ -495,9 +519,9 @@ type generatedImage struct {
 }
 
 // generateGemini calls the Gemini generateContent image API. pathPrefix is the
-// provider's version segment ("/v1beta" or ""). A non-empty sessionID is sent as
-// X-Opencode-Session; the caller passes it only for the opencode provider.
-func (t *ImageGenTool) generateGemini(ctx context.Context, baseURL, apiKey, model, pathPrefix, sessionID string, p imgGenParams) ([]generatedImage, string, error) {
+// provider's version segment ("/v1beta" or ""). A non-nil stamp writes
+// X-Opencode-Session onto the request; the caller passes it only for the opencode provider.
+func (t *ImageGenTool) generateGemini(ctx context.Context, baseURL, apiKey, model, pathPrefix string, stamp func(*http.Request), p imgGenParams) ([]generatedImage, string, error) {
 	parts := []map[string]interface{}{
 		{"text": p.Prompt},
 	}
@@ -541,9 +565,8 @@ func (t *ImageGenTool) generateGemini(ctx context.Context, baseURL, apiKey, mode
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", apiKey)
-	if sessionID != "" {
-		// Mirrors opencodeSessionHeader in internal/agent/client.go.
-		req.Header.Set("X-Opencode-Session", sessionID)
+	if stamp != nil {
+		stamp(req)
 	}
 
 	resp, err := credentialedHTTPClient.Do(req)

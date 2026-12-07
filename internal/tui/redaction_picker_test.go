@@ -124,7 +124,10 @@ func TestSetRedactionModel_RefreshesAutoAssignedLocalURL(t *testing.T) {
 	cfg := config.Config{}
 	m := model{config: &cfg}
 
-	// First pick: bonsai was registered first → first reserved port (11458).
+	// First pick: bonsai was saved first, while no other entry held a port, so it
+	// got the lowest free port in the range (11458). Ports are assigned on save by
+	// assignLocalModelPorts: a config with no ports at all gets sorted-id order,
+	// otherwise each new entry takes the lowest free port.
 	if err := m.setRedactionModel("local/bonsai-8b-1bit"); err != nil {
 		t.Fatalf("setRedactionModel(bonsai): %v", err)
 	}

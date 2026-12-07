@@ -540,11 +540,23 @@ func (h *Handler) resolveVerifiedAuthors(r *http.Request, hub *localhub.HFClient
 		wg.Add(1)
 		crashguard.Go(func() {
 			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			// The deadline covers the wait for a slot as well as the lookup, so a
+			// saturated pool cannot hold this author past localVerifiedTimeout.
 			ctx, cancel := context.WithTimeout(r.Context(), localVerifiedTimeout)
 			defer cancel()
-			v, err := hub.OwnerVerified(ctx, author)
+			var v bool
+			var err error
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+				// The select may pick the slot even when the deadline has already
+				// passed, so check again before starting the lookup.
+				if err = ctx.Err(); err == nil {
+					v, err = hub.OwnerVerified(ctx, author)
+				}
+			case <-ctx.Done():
+				err = fmt.Errorf("waiting for a lookup slot: %w", ctx.Err())
+			}
 			if err != nil {
 				// Deliberate: trust tags are an enrichment. A failed lookup must not
 				// fail the search, so this author is tagged unverified and not asked

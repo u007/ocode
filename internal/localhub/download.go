@@ -130,6 +130,12 @@ func Download(ctx context.Context, client *http.Client, spec DownloadSpec, progr
 	switch resp.StatusCode {
 	case http.StatusOK:
 		// The server sent the whole file: start over, whatever the part held.
+		if resp.ContentLength < 0 && spec.SHA256 == "" {
+			// Neither a length nor a hash can tell a complete file from a truncated
+			// one, so refuse before any bytes are written.
+			log.Printf("localhub: %s: response has no Content-Length and no SHA256 is pinned; refusing the download", filepath.Base(spec.Dest))
+			return errors.New("localhub: download has no Content-Length and no SHA256 to verify it; refusing a possibly truncated file")
+		}
 		if err := setETag(p.etag, resp.Header.Get("ETag")); err != nil {
 			return err
 		}

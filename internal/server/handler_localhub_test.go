@@ -52,6 +52,8 @@ type localHubFake struct {
 	// in flight at once.
 	overviewHits  map[string]int
 	overviewDelay time.Duration
+	// overviewBlock holds each overview request until the client gives up.
+	overviewBlock bool
 	overviewLive  int
 	overviewPeak  int
 }
@@ -131,12 +133,17 @@ func (f *localHubFake) serve(w http.ResponseWriter, r *http.Request) {
 			f.overviewPeak = f.overviewLive
 		}
 		delay := f.overviewDelay
+		block := f.overviewBlock
 		f.mu.Unlock()
 		defer func() {
 			f.mu.Lock()
 			f.overviewLive--
 			f.mu.Unlock()
 		}()
+		if block {
+			<-r.Context().Done()
+			return
+		}
 		if delay > 0 {
 			time.Sleep(delay)
 		}
@@ -504,6 +511,35 @@ func TestLocalHubCatalogFailedVerifiedLookupIsNotRepeatedWithinTTL(t *testing.T)
 	}
 	if n := hub.overviewHitCount("broken"); n != 1 {
 		t.Fatalf("organization overview asked %d times for a failing owner within the TTL, want 1", n)
+	}
+}
+
+// With every slot held by a lookup that runs until the deadline, one more
+// author waits for a slot. The deadline must cover that wait too, so the whole
+// resolve takes about one localVerifiedTimeout, not a slot wait plus a fresh
+// lookup window.
+func TestLocalHubVerifiedSlotWaitRespectsDeadline(t *testing.T) {
+	hub := newLocalHubFake(t)
+	hub.overviewBlock = true
+	h := newLocalHubTestHandler(t, hub)
+	authors := make([]string, 0, localVerifiedConcurrency+1)
+	for i := 0; i <= localVerifiedConcurrency; i++ {
+		authors = append(authors, fmt.Sprintf("blocked%02d", i))
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/local/catalog", nil)
+	start := time.Now()
+	verified := h.resolveVerifiedAuthors(req, h.newLocalHub(&http.Client{Timeout: localCatalogTimeout}), authors)
+	elapsed := time.Since(start)
+	if elapsed > localVerifiedTimeout+2*time.Second {
+		t.Fatalf("resolve took %v, want about %v: the slot wait must not extend the deadline", elapsed, localVerifiedTimeout)
+	}
+	if len(verified) != len(authors) {
+		t.Fatalf("verified has %d authors, want %d", len(verified), len(authors))
+	}
+	for author, v := range verified {
+		if v {
+			t.Fatalf("author %q verified = true, want unverified after a deadline", author)
+		}
 	}
 }
 

@@ -456,6 +456,9 @@ func TestImageGenOpencodeSessionHeader(t *testing.T) {
 
 	outDir := t.TempDir()
 	ctx := WithTodoScope(context.Background(), TodoScope{SessionID: "ses_opencode_test"})
+	ctx = WithOpencodeSessionStamp(ctx, func(r *http.Request) {
+		r.Header.Set("X-Opencode-Session", "ses_opencode_test")
+	})
 	tool := &ImageGenTool{}
 	args, _ := json.Marshal(map[string]interface{}{
 		"prompt":      "a lighthouse at dusk",
@@ -525,6 +528,9 @@ func TestImageGenOpencodeRefusesEmptySession(t *testing.T) {
 		{"context with empty session id", func() (string, error) {
 			return (&ImageGenTool{}).ExecuteCtx(WithTodoScope(context.Background(), TodoScope{}), args)
 		}},
+		{"session id but no header stamp", func() (string, error) {
+			return (&ImageGenTool{}).ExecuteCtx(WithTodoScope(context.Background(), TodoScope{SessionID: "ses_x"}), args)
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -540,6 +546,36 @@ func TestImageGenOpencodeRefusesEmptySession(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("%d request(s) reached the server; an empty session must be refused before any request", n)
+	}
+}
+
+// The X-Opencode-Session value is whatever the agent's stamp writes, not the
+// todo-scope id: a tool call cannot send an id the chat client would not.
+func TestImageGenOpencodeHeaderComesFromStamp(t *testing.T) {
+	var gotSession []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSession = r.Header.Values("X-Opencode-Session")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`+tinyPNG+`"}}]}}]}`)
+	}))
+	defer srv.Close()
+
+	ctx := WithTodoScope(context.Background(), TodoScope{SessionID: "ses_todo_scope"})
+	ctx = WithOpencodeSessionStamp(ctx, func(r *http.Request) {
+		r.Header.Set("X-Opencode-Session", "ses_stamped")
+	})
+	args, _ := json.Marshal(map[string]interface{}{
+		"prompt":      "a lighthouse at dusk",
+		"provider":    "opencode",
+		"base_url":    srv.URL + "/zen/v1",
+		"api_key":     "oc-test-key",
+		"output_path": t.TempDir(),
+	})
+	if _, err := (&ImageGenTool{}).ExecuteCtx(ctx, args); err != nil {
+		t.Fatalf("ExecuteCtx error: %v", err)
+	}
+	if len(gotSession) != 1 || gotSession[0] != "ses_stamped" {
+		t.Fatalf("X-Opencode-Session = %v, want [ses_stamped] from the stamp", gotSession)
 	}
 }
 

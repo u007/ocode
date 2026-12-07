@@ -6510,6 +6510,9 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	// server, so without this todowrite/todoread/todo_update refuse to run
 	// there and the Pulse/todo_updated readers never see a plan.
 	toolCtx = tool.WithTodoScope(toolCtx, a.todoScope())
+	// Let tools that call an opencode backend stamp X-Opencode-Session with this
+	// agent's conversation id, through the same helper the chat client uses.
+	toolCtx = tool.WithOpencodeSessionStamp(toolCtx, a.stampOpencodeSessionHeader)
 	// Declare whether this agent's UI keeps the streamed text as the transcript.
 	// Tools that would otherwise return an unbounded result (bash) cap their
 	// output unless this is set. See Agent.RetainFullToolOutput.

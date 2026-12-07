@@ -478,7 +478,27 @@ func (c *GenericClient) setOpencodeSessionHeader(req *http.Request) {
 	if !c.isOpencodeProvider() && !c.isKakiitProvider() {
 		return
 	}
-	req.Header.Set(opencodeSessionHeader, c.opencodeSessionID())
+	setOpencodeSessionHeaderValue(req, c.opencodeSessionID())
+}
+
+// stampOpencodeSessionHeader stamps the agent's conversation id onto a request
+// built outside the chat client, such as an image-generation call made by a
+// tool. It resolves the id the same way the chat client does (Agent.OpenCodeSessionID
+// follows SetSessionID / SetOpenCodeSessionID, then the main client's fallback)
+// and writes it through the same helper. It stamps unconditionally: the caller
+// decides that the request targets an opencode backend.
+func (a *Agent) stampOpencodeSessionHeader(req *http.Request) {
+	if req == nil {
+		return
+	}
+	setOpencodeSessionHeaderValue(req, a.OpenCodeSessionID())
+}
+
+// setOpencodeSessionHeaderValue is the single write of X-Opencode-Session. Chat
+// transports reach it through setOpencodeSessionHeader and tools through
+// stampOpencodeSessionHeader, so the header name and value are set one way.
+func setOpencodeSessionHeaderValue(req *http.Request, id string) {
+	req.Header.Set(opencodeSessionHeader, id)
 }
 
 // setSessionAffinityHeaders mirrors real opencode's non-zen session headers
