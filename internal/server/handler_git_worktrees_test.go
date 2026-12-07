@@ -146,6 +146,38 @@ func TestGitWorktreeCreateListRemove(t *testing.T) {
 	}
 }
 
+func TestGitWorktreeRemoveForceDeletesDirtyCheckout(t *testing.T) {
+	dir := worktreeFixture(t)
+	h := gitStashHandler(t, dir)
+	want := filepath.Join(dir, ".worktrees", "forced")
+
+	if rec := worktreePost(t, h, "/api/git/worktree", gitWorktreeCreateRequest{Branch: "forced"}, h.HandleGitWorktreeCreate); rec.Code != http.StatusOK {
+		t.Fatalf("setup create status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	writeFile(t, filepath.Join(want, "scratch.txt"), "wip\n")
+
+	// Without force, git refuses the dirty checkout and it must survive.
+	rec := worktreePost(t, h, "/api/git/worktree/remove", gitWorktreeRemoveRequest{Path: want}, h.HandleGitWorktreeRemove)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("dirty remove without force status = %d, want 409 (body %s)", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("refused remove deleted the checkout: %v", err)
+	}
+
+	// With force, the same checkout is removed, uncommitted files included.
+	rec = worktreePost(t, h, "/api/git/worktree/remove", gitWorktreeRemoveRequest{Path: want, Force: true}, h.HandleGitWorktreeRemove)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("forced remove status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if list := decodeBody[[]GitWorktree](t, rec); len(list) != 1 {
+		t.Errorf("after forced remove want only main, got %+v", list)
+	}
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Errorf("forced remove left the checkout on disk: %v", err)
+	}
+}
+
 func TestGitWorktreeCreateChecksOutExistingBranch(t *testing.T) {
 	dir := worktreeFixture(t)
 	run(t, dir, "git", "branch", "existing")

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, GitBranch, Plus, Trash2 } from "lucide-react";
-import { api } from "@/api/client";
+import { ApiError, api } from "@/api/client";
 import type { GitWorktree } from "@/api/types";
 import ConfirmDialog from "@/components/common/ConfirmDialog";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -114,6 +114,9 @@ export default function WorktreesSection({
   const [createError, setCreateError] = useState<string | null>(null);
 
   const [pendingRemove, setPendingRemove] = useState<GitWorktree | null>(null);
+  // Set only after git refuses a plain remove (409): the dialog then offers
+  // Force delete, which passes --force and discards uncommitted changes.
+  const [removeForce, setRemoveForce] = useState(false);
 
   const isRemote = Boolean(projectHost);
   // Loaded even while collapsed: the header uses the result to flag checkouts
@@ -176,9 +179,19 @@ export default function WorktreesSection({
 
   const confirmRemove = async () => {
     if (!pendingRemove || !projectPath) return;
-    const list = await api.gitWorktreeRemove(pendingRemove.path, projectPath);
-    setWorktrees(list);
-    setPendingRemove(null);
+    try {
+      const list = await api.gitWorktreeRemove(pendingRemove.path, removeForce, projectPath);
+      setWorktrees(list);
+      setPendingRemove(null);
+      setRemoveForce(false);
+    } catch (err) {
+      console.error("Failed to remove worktree:", pendingRemove.path, { force: removeForce }, err);
+      // Only git's refusal (409) is offered a force retry; other failures
+      // (network, 5xx, a stale path) would fail the same way with --force.
+      setRemoveForce(err instanceof ApiError && err.status === 409);
+      // Rethrow so ConfirmDialog shows the reason and keeps the dialog open.
+      throw err;
+    }
   };
 
   const count = worktrees ? worktrees.length : 0;
@@ -378,16 +391,29 @@ export default function WorktreesSection({
           pendingRemove ? (
             <>
               <AlertTriangle className="inline w-4 h-4 text-amber-500 mr-1" />
-              Remove <span className="font-mono text-foreground break-all">{pendingRemove.path}</span>? Git
-              refuses if it has uncommitted or untracked changes, or is locked. The directory is deleted; the
-              branch is kept.
+              {removeForce ? (
+                <>
+                  Git refused to remove <span className="font-mono text-foreground break-all">{pendingRemove.path}</span>:
+                  it has uncommitted or untracked changes, or is locked. Force delete discards all uncommitted and
+                  untracked changes in that checkout and cannot be undone. The branch is kept.
+                </>
+              ) : (
+                <>
+                  Remove <span className="font-mono text-foreground break-all">{pendingRemove.path}</span>? Git
+                  refuses if it has uncommitted or untracked changes, or is locked. The directory is deleted; the
+                  branch is kept.
+                </>
+              )}
             </>
           ) : null
         }
-        confirmLabel="Remove"
-        pendingLabel="Removing…"
+        confirmLabel={removeForce ? "Force delete" : "Remove"}
+        pendingLabel={removeForce ? "Deleting…" : "Removing…"}
         onConfirm={confirmRemove}
-        onCancel={() => setPendingRemove(null)}
+        onCancel={() => {
+          setPendingRemove(null);
+          setRemoveForce(false);
+        }}
       />
     </div>
   );

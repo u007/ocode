@@ -287,13 +287,15 @@ func (h *Handler) HandleGitWorktreeCreate(w http.ResponseWriter, r *http.Request
 
 // gitWorktreeRemoveRequest is the body of POST /api/git/worktree/remove.
 type gitWorktreeRemoveRequest struct {
-	Path string `json:"path"`
+	Path  string `json:"path"`
+	Force bool   `json:"force"`
 }
 
 // HandleGitWorktreeRemove removes one linked worktree. Path must exactly match
 // a listed checkout; the main worktree and the project currently open are
 // refused. Git itself refuses a dirty or locked tree, and that refusal is
-// returned as 409. Returns the refreshed worktree list.
+// returned as 409; force passes --force to git (one flag, no retry). Returns
+// the refreshed worktree list.
 func (h *Handler) HandleGitWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	if !rejectRemoteWorktree(w, r) {
 		return
@@ -338,9 +340,15 @@ func (h *Handler) HandleGitWorktreeRemove(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusConflict, "git worktree prune failed: "+err.Error())
 			return
 		}
-	} else if _, err := gitRunInDir(dir, "worktree", "remove", target.Path); err != nil {
-		writeError(w, http.StatusConflict, "git worktree remove failed: "+err.Error())
-		return
+	} else {
+		args := []string{"worktree", "remove"}
+		if req.Force {
+			args = append(args, "--force")
+		}
+		if _, err := gitRunInDir(dir, append(args, target.Path)...); err != nil {
+			writeError(w, http.StatusConflict, "git worktree remove failed: "+err.Error())
+			return
+		}
 	}
 	removeEmptyWorktreeParents(entries[0].Path, target.Path)
 	h.writeWorktreeList(r.Context(), w, dir)

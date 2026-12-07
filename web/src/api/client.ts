@@ -2829,11 +2829,12 @@ export const api = {
     }),
 
   /** Remove one linked worktree. Git refuses a dirty or locked checkout
-   *  (409); the message carries git's reason. Returns the refreshed list. */
-  gitWorktreeRemove: (path: string, project?: string) =>
+   *  (409); the message carries git's reason. `force` passes --force, which
+   *  discards uncommitted and untracked changes. Returns the refreshed list. */
+  gitWorktreeRemove: (path: string, force: boolean, project?: string) =>
     fetchJSON<GitWorktree[]>(`/api/git/worktree/remove${projQuery(project)}`, {
       method: "POST",
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, force }),
     }),
   gitCommit: (
     message: string,

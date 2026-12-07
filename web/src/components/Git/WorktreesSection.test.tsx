@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitWorktree } from "@/api/types";
+import { ApiError } from "@/api/client";
 import WorktreesSection from "./WorktreesSection";
 
 const mocks = vi.hoisted(() => ({
@@ -10,7 +11,10 @@ const mocks = vi.hoisted(() => ({
   gitWorktreeRemove: vi.fn(),
 }));
 
-vi.mock("@/api/client", () => ({ api: mocks }));
+vi.mock("@/api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api/client")>();
+  return { ...actual, api: mocks };
+});
 
 const main: GitWorktree = {
   path: "/proj",
@@ -190,7 +194,7 @@ describe("WorktreesSection", () => {
     fireEvent.click(screen.getByRole("button", { name: `Remove worktree ${linked.path}` }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 
-    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenCalledWith(linked.path, "/proj"));
+    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenCalledWith(linked.path, false, "/proj"));
     expect(await screen.findByText("(1)")).toBeTruthy();
   });
 
@@ -203,6 +207,37 @@ describe("WorktreesSection", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 
     expect(await screen.findByText(/modified or untracked files/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
+  });
+
+  it("offers Force delete after git refuses with 409, and force-removes on click", async () => {
+    mocks.gitWorktreeRemove
+      .mockRejectedValueOnce(new ApiError("contains modified or untracked files", 409))
+      .mockResolvedValueOnce([main]);
+    renderSection();
+    await screen.findByText("feature/x");
+
+    fireEvent.click(screen.getByRole("button", { name: `Remove worktree ${linked.path}` }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByText(/modified or untracked files/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Force delete" }));
+
+    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenLastCalledWith(linked.path, true, "/proj"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("(1)")).toBeTruthy();
+  });
+
+  it("does not offer Force delete for a refusal that is not a 409", async () => {
+    mocks.gitWorktreeRemove.mockRejectedValue(new ApiError("internal error", 500));
+    renderSection();
+    await screen.findByText("feature/x");
+
+    fireEvent.click(screen.getByRole("button", { name: `Remove worktree ${linked.path}` }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByText(/internal error/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Force delete" })).toBeNull();
     expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
   });
 
