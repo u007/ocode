@@ -2135,6 +2135,11 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 		}
 
 		if len(resp.ToolCalls) == 0 {
+			// Calls an external executor ran itself (claude-code) are counted here,
+			// so the done checkpoint sees them. The plan checkpoint and the commit
+			// hold stay with ToolCalls: those tools have already run, so there is
+			// nothing left to review before they execute.
+			ckpt.countBatch(resp.ExecutedTools)
 			// The claude-code CLI returned early because a user message was queued
 			// while it waited on a background task. The loop top drains that
 			// message, and the next call sends it to the same process.
@@ -6505,6 +6510,9 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	// server, so without this todowrite/todoread/todo_update refuse to run
 	// there and the Pulse/todo_updated readers never see a plan.
 	toolCtx = tool.WithTodoScope(toolCtx, a.todoScope())
+	// Let tools that call an opencode backend stamp X-Opencode-Session with this
+	// agent's conversation id, through the same helper the chat client uses.
+	toolCtx = tool.WithOpencodeSessionStamp(toolCtx, a.stampOpencodeSessionHeader)
 	// Declare whether this agent's UI keeps the streamed text as the transcript.
 	// Tools that would otherwise return an unbounded result (bash) cap their
 	// output unless this is set. See Agent.RetainFullToolOutput.

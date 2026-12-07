@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/u007/ocode/internal/config"
 )
 
 func TestOpenAIResponsesAutoFillsMissingOutput(t *testing.T) {
@@ -2355,5 +2357,43 @@ func TestChatAnthropicSendsOpencodeSessionHeader(t *testing.T) {
 	}
 	if got == "" {
 		t.Fatal("chatAnthropic did not send x-opencode-session")
+	}
+}
+
+// A tool's opencode request is stamped through Agent.stampOpencodeSessionHeader.
+// For the same session it must carry the id the opencode chat client sends, however
+// the session was set (SetSessionID or SetOpenCodeSessionID).
+func TestImageStampMatchesChatClientSession(t *testing.T) {
+	const id = "ses_image_stamp"
+	setters := map[string]func(*Agent){
+		"SetSessionID":         func(a *Agent) { a.SetSessionID(id) },
+		"SetOpenCodeSessionID": func(a *Agent) { a.SetOpenCodeSessionID(id) },
+	}
+	for name, set := range setters {
+		t.Run(name, func(t *testing.T) {
+			client := &GenericClient{Provider: "opencode", Model: "gemini-nano-banana-2.1", BaseURL: "https://example.test/v1"}
+			a := newTestAgent(client, nil, &config.Config{}, nil)
+			set(a)
+
+			chatReq, err := http.NewRequest(http.MethodPost, "https://example.test/v1/chat", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.setOpencodeSessionHeader(chatReq)
+
+			toolReq, err := http.NewRequest(http.MethodPost, "https://example.test/v1/images", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.stampOpencodeSessionHeader(toolReq)
+
+			want := chatReq.Header.Get(opencodeSessionHeader)
+			if want != id {
+				t.Fatalf("chat client sent %s = %q, want %q", opencodeSessionHeader, want, id)
+			}
+			if got := toolReq.Header.Get(opencodeSessionHeader); got != want {
+				t.Fatalf("tool request %s = %q, want the chat client's %q", opencodeSessionHeader, got, want)
+			}
+		})
 	}
 }

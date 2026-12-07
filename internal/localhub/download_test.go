@@ -493,3 +493,47 @@ func mustRead(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+// chunkedServer sends data with no Content-Length (the client sees -1), so the
+// whole-file path has no length to check against.
+func chunkedServer(t *testing.T, data []byte) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+		w.(http.Flusher).Flush() // headers go out now, so the body is chunked
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// With no length and no pinned SHA256 a 200 cannot be checked for truncation,
+// so it is refused before any bytes are written.
+func TestDownloadUnknownLengthWithoutHashRefused(t *testing.T) {
+	data := testData(100_000)
+	srv := chunkedServer(t, data)
+
+	dest := filepath.Join(t.TempDir(), "m.gguf")
+	err := Download(context.Background(), srv.Client(), DownloadSpec{URL: srv.URL + "/m.gguf", Dest: dest}, nil)
+	if err == nil || !strings.Contains(err.Error(), "Content-Length") {
+		t.Fatalf("Download error = %v, want a refusal naming Content-Length", err)
+	}
+	assertNoFile(t, dest)
+	assertNoFile(t, dest+".part")
+	assertNoFile(t, dest+".part.etag")
+}
+
+// The same unknown-length response is accepted once a SHA256 is pinned, because
+// the hash check then verifies the file.
+func TestDownloadUnknownLengthWithHashAccepted(t *testing.T) {
+	data := testData(100_000)
+	srv := chunkedServer(t, data)
+
+	dest := filepath.Join(t.TempDir(), "m.gguf")
+	spec := DownloadSpec{URL: srv.URL + "/m.gguf", Dest: dest, SHA256: sha256Hex(data)}
+	if err := Download(context.Background(), srv.Client(), spec, nil); err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	assertFile(t, dest, data)
+}

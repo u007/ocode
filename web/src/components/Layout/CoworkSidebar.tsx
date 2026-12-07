@@ -4,6 +4,7 @@ import { useChatSelector, useChatDispatch, getSessionSlice } from "../../stores/
 import { useProjectState } from "../../stores/projectStore";
 import { resolveSessionHost } from "../../hooks/useSessionHost";
 import { eventBus } from "../../lib/eventBus";
+import { branchFromGitStatusEvent } from "../../lib/gitStatusEvent";
 import { reportActionError } from "../../lib/actionErrors";
 import { truncateTitle } from "../../lib/title";
 import { matchesKeywords, parseKeywords } from "../../lib/keywordFilter";
@@ -310,8 +311,7 @@ export default function CoworkSidebar({
       // The git section reflects the active project; events for other viewed
       // projects (another tab in a different project) are ignored.
       if (env.project && activeProject && env.project !== activeProject.path) return;
-      // data is null when a local git action failed (no status came back).
-      const branch = (env.data as { branch?: string } | null)?.branch;
+      const branch = branchFromGitStatusEvent(env);
       if (branch) setGitBranch(branch);
     });
     return () => {

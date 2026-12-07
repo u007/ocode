@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -5601,10 +5602,35 @@ func SaveOcodePluginsConfig(cfg PluginsConfig) error {
 	})
 }
 
+// ErrLocalModelPortInUse marks a whole-map save that would drop a registered
+// model whose port still accepts connections. The caller reports it as a
+// conflict. The entry stays on disk.
+var ErrLocalModelPortInUse = errors.New("local model port still in use")
+
+// localModelPortDialTimeout bounds the liveness dial of a dropped model's port.
+const localModelPortDialTimeout = 500 * time.Millisecond
+
+// localModelPortAccepts reports whether something accepts TCP connections on
+// port at loopback. It does not send a request, so a busy server that misses a
+// health probe still counts.
+func localModelPortAccepts(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), localModelPortDialTimeout)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
 // SaveOcodeLocalModels replaces the registered local model set (the web PUT).
 // A port the caller supplies is ignored: an id already on disk keeps its
 // persisted port and a new id is assigned one. It returns the map as saved,
 // ports included, so the caller can mirror exactly what is on disk.
+//
+// An id that is on disk but missing from models is dropped only if its port no
+// longer accepts connections. Dropping it frees the port for the next new model,
+// and a live server there would then be proxied to. Such a save fails with
+// ErrLocalModelPortInUse and writes nothing.
 func SaveOcodeLocalModels(models map[string]LocalModelConfig) (map[string]LocalModelConfig, error) {
 	var saved map[string]LocalModelConfig
 	err := withOcodeConfigLock(func(c *OcodeConfig) error {
@@ -5612,6 +5638,18 @@ func SaveOcodeLocalModels(models map[string]LocalModelConfig) (map[string]LocalM
 		// old scheme's ports when a new id is merged in.
 		if err := assignLocalModelPorts(c.LocalModels); err != nil {
 			return err
+		}
+		var dropped []string
+		for id := range c.LocalModels {
+			if _, kept := models[id]; !kept {
+				dropped = append(dropped, id)
+			}
+		}
+		sort.Strings(dropped)
+		for _, id := range dropped {
+			if port := c.LocalModels[id].Port; localModelPortAccepts(port) {
+				return fmt.Errorf("%s: port %d still accepts connections, so it is not dropped; stop its server, then remove it: %w", id, port, ErrLocalModelPortInUse)
+			}
 		}
 		next := make(map[string]LocalModelConfig, len(models))
 		for id, lm := range models {

@@ -75,11 +75,6 @@ type localGateway struct {
 	// applyMu serialises applyLocalGateway and stopLocalGateway. No request
 	// path takes it, so a settings save never blocks an inference request.
 	applyMu sync.Mutex
-	// admitMu makes the start claim, the loaded-model count and the cap decision
-	// one step, so the earlier cold request is admitted and a later one counts it.
-	// Lock order: admitMu, then localHub.modelsMu. Nothing waits on a model
-	// start while it is held.
-	admitMu sync.Mutex
 
 	// mu guards the fields below. It is held only to read or set them.
 	mu        sync.Mutex
@@ -457,26 +452,28 @@ func (h *Handler) localGatewayProxy(w http.ResponseWriter, r *http.Request, llam
 // listens is recovered from the Models view, which re-probes before it reclaims.
 //
 // A start in flight is joined before the port is checked, because the server
-// a start spawns holds the port while it loads. A request that wins the claim
-// checks the loaded-model cap first and refuses with 503 when it is full. The
-// request then waits for readiness, bounded by ctx. On failure it returns the
-// HTTP status to report.
+// a start spawns holds the port while it loads. Otherwise the loaded-model cap
+// is checked and the start claimed in one step (admitLocalGatewayStart), which
+// refuses with 503 when the cap is full. The request then waits for readiness,
+// bounded by ctx. On failure it returns the HTTP status to report.
 func (h *Handler) ensureLocalGatewayModel(ctx context.Context, id string, port, maxLoaded int) (int, error) {
-	if !h.localStartingNow(id) && h.localGatewayPortHeld(id, port) {
-		return 0, nil
-	}
-	adm, status, err := h.admitLocalGatewayStart(id, port, maxLoaded)
-	if err != nil {
-		return status, err
-	}
-	switch adm {
-	case gatewayAdmitProxy:
-		return 0, nil
-	case gatewayAdmitLaunch:
-		// Outside admitMu: the launch writes config and the start itself can run
-		// for minutes. The claim it holds keeps later requests counting it.
-		if status, err := h.launchClaimedLocalModelStart(id); err != nil {
+	// A start in flight is joined without the admission lock. Only a request that
+	// may claim a start takes it.
+	if !h.localStartingNow(id) {
+		if h.localGatewayPortHeld(id, port) {
+			return 0, nil
+		}
+		admission, status, err := h.admitLocalGatewayStart(id, port, maxLoaded)
+		if err != nil {
 			return status, err
+		}
+		switch admission {
+		case admitServing:
+			return 0, nil
+		case admitLaunch:
+			if status, err := h.launchClaimedLocalModelStart(id); err != nil {
+				return status, err
+			}
 		}
 	}
 	if err := h.waitLocalModelReady(ctx, id, port); err != nil {
@@ -485,56 +482,84 @@ func (h *Handler) ensureLocalGatewayModel(ctx context.Context, id string, port, 
 	return 0, nil
 }
 
-// gatewayAdmission is the outcome of admitLocalGatewayStart. A refusal comes
-// back as an error, so the zero value is gatewayAdmitRefused.
-type gatewayAdmission int
+// localGatewayAdmission is what admitLocalGatewayStart decided for a request.
+type localGatewayAdmission int
 
 const (
-	// gatewayAdmitRefused: the claim failed or the cap refused; the error carries the status.
-	gatewayAdmitRefused gatewayAdmission = iota
-	// gatewayAdmitProxy: the port already answers, so the request goes straight through.
-	gatewayAdmitProxy
-	// gatewayAdmitJoin: a start for the model is already in flight, so the request waits on it.
-	gatewayAdmitJoin
-	// gatewayAdmitLaunch: the caller holds the start claim and was admitted under the cap.
-	gatewayAdmitLaunch
+	// admitServing: the port already accepts connections, so the request is
+	// proxied straight through.
+	admitServing localGatewayAdmission = iota + 1
+	// admitJoin: a start for the model is already in flight, so the request
+	// waits on it.
+	admitJoin
+	// admitLaunch: this request took the start claim and must launch the start.
+	admitLaunch
 )
 
-// admitLocalGatewayStart takes the start claim for id and decides admission
-// against maxLoaded in one step under admitMu. A refusal returns the HTTP status
-// and error, with the claim released. The mutex covers the probes, which may be
-// slow; it never covers the launch or the readiness wait.
-func (h *Handler) admitLocalGatewayStart(id string, port, maxLoaded int) (gatewayAdmission, int, error) {
-	h.localGW.admitMu.Lock()
-	defer h.localGW.admitMu.Unlock()
-	joined, status, err := h.claimLocalModelStart(id)
-	if err != nil {
-		return gatewayAdmitRefused, status, err
+// admitLocalGatewayStart is the loaded-model cap check and the start claim, as
+// one step under admitMu. The loaded count includes every other model with a
+// start in flight. Because the count and the claim share the lock, the first of
+// two cold requests for different models takes the free slot and counts itself
+// for the second, which is refused. Neither request can count an unclaimed slot
+// the other is about to take. A refused request takes no claim, so nothing can
+// join a refusal.
+//
+// The count probes the other models, so admitMu is held for up to one probe
+// deadline per cold admission. ensureLocalGatewayModel joins a start in flight
+// and proxies to a live port before it reaches this function, so neither takes
+// the lock.
+//
+// On a refusal the reason is recorded as the model's start error, so the Models
+// view and any request that later waits on the model report why it is not
+// loaded. The error is cleared by the next start.
+func (h *Handler) admitLocalGatewayStart(id string, port, maxLoaded int) (localGatewayAdmission, int, error) {
+	h.localHub.admitMu.Lock()
+	defer h.localHub.admitMu.Unlock()
+	if h.localStartingNow(id) {
+		return admitJoin, 0, nil
 	}
-	if joined {
-		return gatewayAdmitJoin, 0, nil
-	}
-	// Something may have come up between the caller's check and the claim.
 	if h.localGatewayPortHeld(id, port) {
-		h.clearLocalStarting(id)
-		return gatewayAdmitProxy, 0, nil
+		return admitServing, 0, nil
+	}
+	// A remove refuses a start before any cap applies, as claimLocalModelStart does.
+	h.localHub.modelsMu.Lock()
+	removing := h.localHub.removing[id]
+	h.localHub.modelsMu.Unlock()
+	if removing {
+		return 0, http.StatusConflict, fmt.Errorf("%s is being removed", id)
 	}
 	if maxLoaded <= 0 {
-		// The listener is shutting down, so its cap is no longer set. Starting
-		// a model now would outlive the gateway.
-		h.clearLocalStarting(id)
-		return gatewayAdmitRefused, http.StatusServiceUnavailable, errors.New("the local API is stopping")
+		// The listener is shutting down, so its cap is no longer set. Starting a
+		// model now would outlive the gateway.
+		return 0, http.StatusServiceUnavailable, errors.New("the local API is stopping")
 	}
 	loaded, err := h.localGatewayLoaded(id)
 	if err != nil {
-		h.clearLocalStarting(id)
-		return gatewayAdmitRefused, http.StatusInternalServerError, err
+		return 0, http.StatusInternalServerError, err
 	}
 	if len(loaded) >= maxLoaded {
-		h.clearLocalStarting(id)
-		return gatewayAdmitRefused, http.StatusServiceUnavailable, fmt.Errorf("the local API keeps at most %d models loaded (max_loaded) and %d are loaded now (%s); stop one or raise max_loaded", maxLoaded, len(loaded), strings.Join(loaded, ", "))
+		msg := fmt.Sprintf("the local API keeps at most %d models loaded (max_loaded) and %d are loaded now (%s); stop one or raise max_loaded", maxLoaded, len(loaded), strings.Join(loaded, ", "))
+		h.recordLocalStartError(id, msg)
+		return 0, http.StatusServiceUnavailable, errors.New(msg)
 	}
-	return gatewayAdmitLaunch, 0, nil
+	joined, status, err := h.claimLocalModelStart(id)
+	if err != nil {
+		return 0, status, err
+	}
+	if joined {
+		return admitJoin, 0, nil
+	}
+	return admitLaunch, 0, nil
+}
+
+// recordLocalStartError keeps msg as id's last start error.
+func (h *Handler) recordLocalStartError(id, msg string) {
+	h.localHub.modelsMu.Lock()
+	defer h.localHub.modelsMu.Unlock()
+	if h.localHub.startErr == nil {
+		h.localHub.startErr = map[string]string{}
+	}
+	h.localHub.startErr[id] = msg
 }
 
 // localGatewayPortHeld reports whether something accepts TCP connections on

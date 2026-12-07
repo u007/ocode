@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -548,6 +549,60 @@ func TestInstalledRemoveKeepsProjectorStillUsedByAnotherModel(t *testing.T) {
 	if _, err := os.Stat(mm); !os.IsNotExist(err) {
 		t.Fatalf("projector with no remaining user should be deleted, stat err = %v", err)
 	}
+}
+
+// A projector that an active download has claimed is kept when an installed
+// model using it is removed, so the download can still register the model.
+// Without the claim the projector is deleted, and the later registration names
+// a file that is gone.
+func TestInstalledRemoveKeepsProjectorClaimedByActiveDownload(t *testing.T) {
+	dir := isolatedModelsDir(t)
+	mm := writeTestFile(t, filepath.Join(dir, "shared", "mmproj.gguf"))
+	a := writeTestFile(t, filepath.Join(dir, "a", "a.gguf"))
+	b := filepath.Join(dir, "b", "b.gguf")
+	if err := AddInstalledModel(InstalledModel{ID: "local/a", File: "a.gguf", Path: a, MMProjPath: mm}); err != nil {
+		t.Fatal(err)
+	}
+	// The download of local/b holds its destinations, the projector included,
+	// from before it writes anything until it has registered the model.
+	release, ok := ClaimInstallPaths(context.Background(), []string{b, mm})
+	if !ok {
+		t.Fatal("ClaimInstallPaths refused an unclaimed path")
+	}
+	t.Cleanup(release)
+
+	if err := RemoveInstalledModel("local/a"); err != nil {
+		t.Fatalf("remove local/a: %v", err)
+	}
+	if _, err := os.Stat(mm); err != nil {
+		t.Fatalf("projector claimed by an active download was deleted: %v", err)
+	}
+	writeTestFile(t, b)
+	release()
+	if err := AddInstalledModel(InstalledModel{ID: "local/b", File: "b.gguf", Path: b, MMProjPath: mm}); err != nil {
+		t.Fatalf("register local/b after its download: %v", err)
+	}
+}
+
+// A claim waits for the holder to release, and a waiter whose context ends
+// first gives up without holding anything.
+func TestClaimInstallPathsWaitsAndHonoursContext(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.gguf")
+	release, ok := ClaimInstallPaths(context.Background(), []string{p})
+	if !ok {
+		t.Fatal("first claim refused")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, ok := ClaimInstallPaths(ctx, []string{p}); ok {
+		t.Fatal("a second claim on a held path succeeded")
+	}
+	release()
+	release2, ok := ClaimInstallPaths(context.Background(), []string{p})
+	if !ok {
+		t.Fatal("claim refused after the holder released")
+	}
+	release2()
 }
 
 func TestValidModelFilePath(t *testing.T) {

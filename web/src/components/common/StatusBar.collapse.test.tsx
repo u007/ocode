@@ -26,7 +26,10 @@ vi.mock("../../stores/projectStore", () => ({
   // StatusBar now resolves the session's host for the workspace chip; an
   // unknown path must resolve to "no host", not throw.
   findProjectPathForTab: () => undefined,
-  useProjectState: () => ({ state: {}, activeTabId: "session-1" }),
+  useProjectState: () => ({
+    state: { activeProject: { name: "my-project", path: "/my-project" }, projects: [] },
+    activeTabId: "session-1",
+  }),
 }));
 vi.mock("../../stores/chatStore", () => ({
   useChatSelector: (sel: (s: unknown) => unknown) => sel(state),
@@ -54,8 +57,8 @@ describe("StatusBar collapse", () => {
   it("renders expanded with both rows and the collapse toggle", () => {
     const { container } = render(<StatusBar />);
 
-    // the "ocode web" label lives in the expanded action row only
-    expect(screen.getByText("ocode web")).toBeInTheDocument();
+    // the project name label lives in the expanded action row
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Collapse status bar" })).toBeInTheDocument();
     // row 2 (session/cwd/context details) is present
     expect(container.querySelectorAll("div > div").length).toBeGreaterThan(1);
@@ -67,8 +70,8 @@ describe("StatusBar collapse", () => {
     // Expanded: the collapse chevron is the last control in the right cluster.
     const collapseBtn = screen.getByRole("button", { name: "Collapse status bar" });
     expect(collapseBtn.parentElement?.lastElementChild).toBe(collapseBtn);
-    // The brand label now sits to its left, not to its right.
-    expect(collapseBtn.previousElementSibling).toHaveTextContent("ocode web");
+    // The project name sits to the collapse button's left.
+    expect(collapseBtn.previousElementSibling).toHaveTextContent("my-project");
 
     fireEvent.click(collapseBtn);
 
@@ -126,7 +129,7 @@ describe("StatusBar collapse", () => {
     fireEvent.click(screen.getByRole("button", { name: "Collapse status bar" }));
 
     // details gone, expand toggle present, preference persisted
-    expect(screen.queryByText("ocode web")).not.toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand status bar" })).toBeInTheDocument();
     expect(window.localStorage.getItem(KEY)).toBe("true");
 
@@ -159,7 +162,7 @@ describe("StatusBar collapse", () => {
     window.localStorage.setItem(KEY, "true");
     render(<StatusBar />);
 
-    expect(screen.queryByText("ocode web")).not.toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand status bar" })).toBeInTheDocument();
   });
 
@@ -169,20 +172,20 @@ describe("StatusBar collapse", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Expand status bar" }));
 
-    expect(screen.getByText("ocode web")).toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(window.localStorage.getItem(KEY)).toBe("false");
   });
 
   it("follows a cross-window storage event", () => {
     render(<StatusBar />);
-    expect(screen.getByText("ocode web")).toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
 
     // storage events land outside React's event system — flush inside act
     act(() => {
       window.dispatchEvent(new StorageEvent("storage", { key: KEY, newValue: "true" }));
     });
 
-    expect(screen.queryByText("ocode web")).not.toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand status bar" })).toBeInTheDocument();
   });
 });
@@ -201,8 +204,8 @@ describe("StatusBar on phones", () => {
   it("starts on the slim row when the viewport is <=767px, even though the desktop preference is expanded", () => {
     render(<StatusBar />);
 
-    // The expanded detail rows (and their brand label) are gone...
-    expect(screen.queryByText("ocode web")).not.toBeInTheDocument();
+    // The slim row still shows the project name; detail rows are gone.
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand status bar" })).toBeInTheDocument();
     // ...and the short viewport did NOT overwrite the desktop preference.
     expect(window.localStorage.getItem(KEY)).toBeNull();
@@ -225,11 +228,11 @@ describe("StatusBar on phones", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Expand status bar" }));
 
-    expect(screen.getByText("ocode web")).toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Collapse status bar" })).toBeInTheDocument();
     // Re-collapsing on a phone must not write the desktop preference either.
     fireEvent.click(screen.getByRole("button", { name: "Collapse status bar" }));
-    expect(screen.queryByText("ocode web")).not.toBeInTheDocument();
+    expect(screen.getByText("my-project")).toBeInTheDocument();
     expect(window.localStorage.getItem(KEY)).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -718,6 +719,84 @@ func TestLocalGatewayMaxLoadedRefusesWithoutStarting(t *testing.T) {
 	}
 }
 
+// Two cold requests for different models race for the one free slot
+// (max_loaded 1). The first must take the slot and the second must be refused,
+// because the first is counted. Before the cap check and the claim shared a
+// lock, each request claimed its start before counting, so each counted the
+// other and both were refused although a slot was free.
+func TestLocalGatewayConcurrentColdStartsShareOneFreeSlot(t *testing.T) {
+	h := newGatewayHandler(t)
+	// parked is registered, so a cold request's loaded count probes it. The test
+	// holds that probe open, which keeps the first request inside its count while
+	// the second arrives.
+	registerGatewayModel(t, "local/parked", 1)
+	entered := make(chan struct{})
+	var enterOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
+
+	var started sync.Map
+	h.localHub.probeFn = func(id string, _ int) (discovery.InstanceInfo, bool) {
+		if id == "local/parked" {
+			enterOnce.Do(func() { close(entered) })
+			<-release
+			return discovery.InstanceInfo{}, false
+		}
+		_, ok := started.Load(id)
+		return discovery.InstanceInfo{}, ok
+	}
+	var starts atomic.Int32
+	h.localHub.startFn = func(_ *tool.ProcessRegistry, id string, _, _ int) error {
+		starts.Add(1)
+		started.Store(id, true)
+		return nil
+	}
+
+	type outcome struct {
+		status int
+		err    error
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	alphaCh := make(chan outcome, 1)
+	betaCh := make(chan outcome, 1)
+	go func() {
+		s, err := h.ensureLocalGatewayModel(ctx, "local/alpha", 11500, 1)
+		alphaCh <- outcome{s, err}
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("first request never reached its loaded-model count")
+	}
+	go func() {
+		s, err := h.ensureLocalGatewayModel(ctx, "local/beta", 11501, 1)
+		betaCh <- outcome{s, err}
+	}()
+	// Give the second request time to reach the cap check. Its outcome must not
+	// depend on this pause: it either waits for the first request's admission or
+	// sees the first request counted.
+	time.Sleep(200 * time.Millisecond)
+	closeRelease()
+
+	alpha := <-alphaCh
+	beta := <-betaCh
+	if alpha.err != nil || alpha.status != 0 {
+		t.Fatalf("first request: status %d err %v, want admitted (0, nil)", alpha.status, alpha.err)
+	}
+	if beta.status != http.StatusServiceUnavailable || beta.err == nil || !strings.Contains(beta.err.Error(), "max_loaded") {
+		t.Fatalf("second request: status %d err %v, want 503 naming max_loaded", beta.status, beta.err)
+	}
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("starts = %d, want exactly 1 (the admitted model)", got)
+	}
+	if h.localStartingNow("local/beta") {
+		t.Error("refused request left a start claim behind")
+	}
+}
+
 func TestLocalGatewayUpstreamDownIs502(t *testing.T) {
 	h := newGatewayHandler(t)
 	clearGatewayKey(t)
@@ -906,12 +985,13 @@ func TestLocalGatewaySettingsRoutes(t *testing.T) {
 	}
 }
 
-// Two cold models, max_loaded=1. The first request holds its admission (claim,
-// loaded-model count, admit) open at its post-claim port check. A second request
-// that arrives now must not claim a start, because the count and the claim are
-// one serialized step. Without that, the second request claims and counts while
-// the first is undecided, so both can see each other as loaded and both get 503.
-// With it, the first is admitted and the second is refused, naming the first.
+// Two cold models, max_loaded=1. The first request holds its admission open
+// inside its cap count, under admitMu and before its start claim, at the probe
+// of the other model. A second request that arrives now must not claim a start,
+// because the count and the claim are one serialized step under admitMu. Without
+// that, the second request claims and counts while the first is undecided, so
+// both can see each other as loaded and both get 503. With it, the first is
+// admitted and the second is refused, naming the first.
 func TestLocalGatewayConcurrentColdStartsAdmitOneUnderCap(t *testing.T) {
 	h := newGatewayHandler(t)
 	clearGatewayKey(t)
@@ -932,18 +1012,15 @@ func TestLocalGatewayConcurrentColdStartsAdmitOneUnderCap(t *testing.T) {
 		readyMu.Unlock()
 		return nil
 	}
-	h.localHub.probeFn = func(id string, _ int) (discovery.InstanceInfo, bool) {
-		readyMu.Lock()
-		defer readyMu.Unlock()
-		return discovery.InstanceInfo{}, ready[id]
-	}
-
 	alphaDeciding := make(chan struct{})
 	releaseAlpha := make(chan struct{})
 	var holdOnce sync.Once
-	h.localGW.portHeldFn = func(id string, _ int) bool {
-		// The post-claim check of alpha: its claim is taken and its admission is undecided.
-		if id == "local/alpha" && h.localStartingNow(id) {
+	h.localHub.probeFn = func(id string, _ int) (discovery.InstanceInfo, bool) {
+		// The undecided window is alpha's cap count, under admitMu and before alpha
+		// takes its start claim: the count probes beta here. Hold that first probe of
+		// beta so the test can send beta while alpha is undecided. Every other call,
+		// and every later probe of beta, returns the ready map.
+		if id == "local/beta" {
 			holdOnce.Do(func() {
 				close(alphaDeciding)
 				select {
@@ -952,8 +1029,12 @@ func TestLocalGatewayConcurrentColdStartsAdmitOneUnderCap(t *testing.T) {
 				}
 			})
 		}
-		return false
+		readyMu.Lock()
+		defer readyMu.Unlock()
+		return discovery.InstanceInfo{}, ready[id]
 	}
+	// Keep the port check deterministic: no real dial, and no port is held.
+	h.localGW.portHeldFn = func(string, int) bool { return false }
 
 	codes := make([]int, 2)
 	bodies := make([]string, 2)
@@ -968,7 +1049,7 @@ func TestLocalGatewayConcurrentColdStartsAdmitOneUnderCap(t *testing.T) {
 	select {
 	case <-alphaDeciding:
 	case <-time.After(5 * time.Second):
-		t.Fatal("alpha never reached its admission check")
+		t.Fatal("alpha's cap count never probed beta under admitMu")
 	}
 	wg.Add(1)
 	go send(1, "beta")

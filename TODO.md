@@ -1,3 +1,8 @@
+## Open: opencode image provider follow-ups (2026-12-06)
+
+- **The `/image model` picker does not list `gemini-nano-banana-2.1`.** The cached models.dev list (fetched 2026-12-05) showed no such image model under `opencode`. Set it with `/image model opencode/gemini-nano-banana-2.1`.
+- **No price for opencode image models**, so the cost notice reads "unknown".
+
 ## Open: local compatible-API gateway follow-ups (2026-12-05)
 
 - No idle unload of models the gateway started (`internal/server/local_gateway.go`). Models stay loaded until stopped, and `max_loaded` only caps how many can be loaded at once.

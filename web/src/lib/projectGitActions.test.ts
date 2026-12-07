@@ -94,13 +94,35 @@ describe("runProjectGitAction", () => {
     );
   });
 
-  it("emits a null frame after a failed action, never the stale before-status", async () => {
+  it("after a failed action, publishes the re-read status, never the stale before-status", async () => {
     const before = status({ behind: 1 });
-    api.getGitStatus.mockResolvedValue(before);
+    const reread = status({ behind: 1, branch: "conflicted" } as Partial<GitStatus>);
+    api.getGitStatus.mockResolvedValueOnce(before).mockResolvedValueOnce(reread);
     api.gitPull.mockRejectedValue(new Error("CONFLICT"));
 
     await runProjectGitAction("pull", target);
 
-    expect(bus.emitLocal).toHaveBeenCalledWith(expect.objectContaining({ event: "git_status", data: null }));
+    expect(bus.emitLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "git_status", project: "/work/app", data: reread }),
+    );
+    expect(bus.emitLocal).not.toHaveBeenCalledWith(expect.objectContaining({ event: "git_status", data: before }));
+    expect(bus.emitLocal).not.toHaveBeenCalledWith(expect.objectContaining({ event: "git_status", data: null }));
+  });
+
+  it("when the re-read also fails, publishes no git_status frame and calls console.error", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    api.getGitStatus
+      .mockResolvedValueOnce(status({ behind: 1 }))
+      .mockRejectedValueOnce(new Error("network down"));
+    api.gitPull.mockRejectedValue(new Error("CONFLICT"));
+
+    await runProjectGitAction("pull", target);
+
+    expect(bus.emitLocal).not.toHaveBeenCalledWith(expect.objectContaining({ event: "git_status" }));
+    expect(errSpy).toHaveBeenCalledWith(
+      "app: could not re-read git status after git pull",
+      expect.any(Error),
+    );
+    errSpy.mockRestore();
   });
 });

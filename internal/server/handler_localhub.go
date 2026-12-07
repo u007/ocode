@@ -106,18 +106,20 @@ type localHubState struct {
 	startErr map[string]string
 	stopping map[string]bool
 	removing map[string]bool
+
+	// admitMu serialises gateway cold-start admission (admitLocalGatewayStart):
+	// the loaded-model count and the start claim it gates happen under it. It is
+	// taken before modelsMu, never after, and never by a joiner or a proxied
+	// request.
+	admitMu sync.Mutex
 }
 
-// localDownloads is the in-memory job table plus the destination claims that
-// stop two runners from writing the same .part file.
+// localDownloads is the in-memory download job table. Destination claims live in
+// discovery (ClaimInstallPaths), where the installed store can see them.
 type localDownloads struct {
 	mu   sync.Mutex
 	jobs map[string]*localDownloadJob
 	seq  uint64
-	// busy marks destination paths held by a running download. released is
-	// closed (and replaced) whenever busy changes, waking every waiter.
-	busy     map[string]bool
-	released chan struct{}
 	// wg tracks runner goroutines so tests can wait for them to exit.
 	wg sync.WaitGroup
 }
@@ -542,11 +544,23 @@ func (h *Handler) resolveVerifiedAuthors(r *http.Request, hub *localhub.HFClient
 		wg.Add(1)
 		crashguard.Go(func() {
 			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			// The deadline covers the wait for a slot as well as the lookup, so a
+			// saturated pool cannot hold this author past localVerifiedTimeout.
 			ctx, cancel := context.WithTimeout(r.Context(), localVerifiedTimeout)
 			defer cancel()
-			v, err := hub.OwnerVerified(ctx, author)
+			var v bool
+			var err error
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+				// The select may pick the slot even when the deadline has already
+				// passed, so check again before starting the lookup.
+				if err = ctx.Err(); err == nil {
+					v, err = hub.OwnerVerified(ctx, author)
+				}
+			case <-ctx.Done():
+				err = fmt.Errorf("waiting for a lookup slot: %w", ctx.Err())
+			}
 			if err != nil {
 				// Deliberate: trust tags are an enrichment. A failed lookup must not
 				// fail the search, so this author is tagged unverified and not asked
@@ -854,110 +868,24 @@ func (h *Handler) updateLocalDownload(job *localDownloadJob, fn func(v *localDow
 	return true
 }
 
-// claimLocalDestinations waits until none of dests is held, then holds them all
-// atomically, so two runners never write one .part file. It returns false if
-// ctx is cancelled while waiting. A waiting runner holds nothing, so there is no
-// lock-order cycle.
-func (h *Handler) claimLocalDestinations(ctx context.Context, dests []string) bool {
-	d := &h.localHub.downloads
-	for {
-		d.mu.Lock()
-		free := true
-		for _, p := range dests {
-			if d.busy[p] {
-				free = false
-				break
-			}
-		}
-		if free {
-			if d.busy == nil {
-				d.busy = map[string]bool{}
-			}
-			for _, p := range dests {
-				d.busy[p] = true
-			}
-			d.mu.Unlock()
-			return true
-		}
-		if d.released == nil {
-			d.released = make(chan struct{})
-		}
-		wait := d.released
-		d.mu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return false
-		}
-	}
-}
-
-// claimLocalRemovalFiles holds the files a removal is about to delete, without
-// waiting. A file a download holds is not deleted: it is returned in keep, and
-// the removal leaves it on disk. The rest are held until the caller releases
-// them with releaseLocalDestinations, so a download that starts now waits for
-// the removal. The check and the claim are one step under d.mu.
-func (h *Handler) claimLocalRemovalFiles(paths []string) (held []string, keep map[string]bool) {
-	d := &h.localHub.downloads
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	keep = map[string]bool{}
-	for _, p := range paths {
-		p = filepath.Clean(p)
-		if d.busy[p] {
-			keep[p] = true
-			continue
-		}
-		held = append(held, p)
-	}
-	if len(held) > 0 && d.busy == nil {
-		d.busy = map[string]bool{}
-	}
-	for _, p := range held {
-		d.busy[p] = true
-	}
-	return held, keep
-}
-
-// installedFilePaths lists the files of id's installed entry: the model and
-// its projector, if any.
-func installedFilePaths(installed []discovery.InstalledModel, id string) []string {
-	m, ok := installedHas(installed, id)
-	if !ok {
-		return nil
-	}
-	paths := []string{m.Path}
-	if m.MMProjPath != "" {
-		paths = append(paths, m.MMProjPath)
-	}
-	return paths
-}
-
-func (h *Handler) releaseLocalDestinations(dests []string) {
-	d := &h.localHub.downloads
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, p := range dests {
-		delete(d.busy, p)
-	}
-	if d.released != nil {
-		close(d.released)
-		d.released = nil
-	}
-}
-
 // runLocalDownload fetches the projector (if any) and then the model, registers
 // the model, and records it. It runs on its own goroutine.
+//
+// The destinations are claimed in discovery (ClaimInstallPaths) before any byte
+// is written. That stops two runners from writing one .part file, and it stops
+// RemoveInstalledModel from deleting a projector this download is about to
+// register. A waiting runner holds nothing, so there is no lock-order cycle.
 func (h *Handler) runLocalDownload(job *localDownloadJob, plan localDownloadPlan) {
 	ctx := job.ctx
 	dests := []string{plan.model.spec.Dest}
 	if plan.mmproj != nil {
 		dests = append(dests, plan.mmproj.spec.Dest)
 	}
-	if !h.claimLocalDestinations(ctx, dests) {
+	release, ok := discovery.ClaimInstallPaths(ctx, dests)
+	if !ok {
 		return
 	}
-	defer h.releaseLocalDestinations(dests)
+	defer release()
 	if !h.updateLocalDownload(job, func(v *localDownloadView) { v.State = localJobDownloading }) {
 		return
 	}
@@ -1254,12 +1182,46 @@ func (h *Handler) handleLocalModelStart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !joined {
+		serving, status, err := h.localStartAlreadyServing(id)
+		if err != nil {
+			h.clearLocalStarting(id)
+			writeError(w, status, err.Error())
+			return
+		}
+		if serving {
+			// Something already holds the port. Starting would reap it when it
+			// misses the probe, or replace this process's record of a live server
+			// with one that has no process id. The model is served, so this is
+			// success with nothing to start.
+			h.clearLocalStarting(id)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		if status, err := h.launchClaimedLocalModelStart(id); err != nil {
 			writeError(w, status, err.Error())
 			return
 		}
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// localStartAlreadyServing reports whether the registered port of id already
+// accepts connections. A live server this process owns holds its port, so that
+// covers it. A dead owned record does not hold the port, so it still restarts.
+// An unregistered id has no port yet and is never reported as serving.
+func (h *Handler) localStartAlreadyServing(id string) (bool, int, error) {
+	_, registered, err := config.LocalModelConfigFor(id)
+	if err != nil {
+		return false, http.StatusInternalServerError, fmt.Errorf("read local model config: %w", err)
+	}
+	if !registered {
+		return false, 0, nil
+	}
+	port, err := config.LocalModelPort(id)
+	if err != nil {
+		return false, http.StatusInternalServerError, fmt.Errorf("read local model port: %w", err)
+	}
+	return h.localGatewayPortHeld(id, port), 0, nil
 }
 
 // claimLocalModelStart takes the start claim for id. joined reports that a
@@ -1308,9 +1270,10 @@ func (h *Handler) launchClaimedLocalModelStart(id string) (int, error) {
 		if lm.MaxParallel > 0 {
 			maxParallel = lm.MaxParallel
 		}
-		if lm.ContextSize > 0 {
-			contextSize = lm.ContextSize
-		}
+		// A registered model keeps its ContextSize as it is, 0 included: 0 is
+		// llama.cpp's "loaded from model" (the full native context), a choice
+		// the user made. Only a new model takes the default cap.
+		contextSize = lm.ContextSize
 	}
 	// Registering keeps the enabled setting as it is (false for a new model), so a
 	// failed start cannot leave the model enabled. runLocalModelStart writes
@@ -1535,10 +1498,7 @@ func (h *Handler) handleLocalModelRemove(w http.ResponseWriter, r *http.Request)
 		h.syncLocalModelsFromDisk()
 	}
 	if isInstalled {
-		held, keep := h.claimLocalRemovalFiles(installedFilePaths(installed, id))
-		err := discovery.RemoveInstalledModelKeeping(id, keep)
-		h.releaseLocalDestinations(held)
-		if err != nil {
+		if err := discovery.RemoveInstalledModel(id); err != nil {
 			writeError(w, http.StatusInternalServerError, "remove installed model files: "+err.Error())
 			return
 		}

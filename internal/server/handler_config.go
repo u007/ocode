@@ -2874,6 +2874,12 @@ func (h *Handler) HandleSetLocalModelsConfig(w http.ResponseWriter, r *http.Requ
 	// so the in-memory mirror and the response match what is on disk.
 	saved, err := config.SaveOcodeLocalModels(req)
 	if err != nil {
+		// A dropped model whose server still runs is a conflict, not a disk failure.
+		// Nothing was written, so the caller can stop the server and retry.
+		if errors.Is(err, config.ErrLocalModelPortInUse) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
 		return
 	}

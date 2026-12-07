@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,6 +181,52 @@ func TestSaveOcodeLocalModelsIgnoresCallerPorts(t *testing.T) {
 	wantPort(t, ports, "local/gamma", LocalModelPortRangeStart+1)
 	if _, ok := ports["local/beta"]; ok {
 		t.Fatal("beta still on disk after a whole-map save without it")
+	}
+}
+
+// (e2) A whole-map save does not drop a registered model whose port still
+// accepts connections. The save fails with ErrLocalModelPortInUse and the entry
+// stays on disk. Once the port is free, the same save goes through.
+func TestSaveOcodeLocalModelsRefusesToDropLivePort(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+
+	if err := SaveLocalModelConfig("local/alpha", true, 1, 0); err != nil {
+		t.Fatalf("SaveLocalModelConfig alpha: %v", err)
+	}
+	if err := SaveLocalModelConfig("local/beta", true, 1, 0); err != nil {
+		t.Fatalf("SaveLocalModelConfig beta: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	livePort := ln.Addr().(*net.TCPAddr).Port
+	// beta's server is up on its persisted port.
+	if err := withOcodeConfigLock(func(c *OcodeConfig) error {
+		lm := c.LocalModels["local/beta"]
+		lm.Port = livePort
+		c.LocalModels["local/beta"] = lm
+		return nil
+	}); err != nil {
+		t.Fatalf("set beta port: %v", err)
+	}
+
+	keepAlpha := map[string]LocalModelConfig{"local/alpha": {Enabled: true, MaxParallel: 1}}
+	if _, err := SaveOcodeLocalModels(keepAlpha); !errors.Is(err, ErrLocalModelPortInUse) {
+		t.Fatalf("drop of a live model: err = %v, want ErrLocalModelPortInUse", err)
+	}
+	if _, ok := diskLocalModelPorts(t)["local/beta"]; !ok {
+		t.Fatal("beta was dropped although its port still accepts connections")
+	}
+
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	if _, err := SaveOcodeLocalModels(keepAlpha); err != nil {
+		t.Fatalf("drop after the port is free: %v", err)
+	}
+	if _, ok := diskLocalModelPorts(t)["local/beta"]; ok {
+		t.Fatal("beta still on disk after its port was freed and the save dropped it")
 	}
 }
 

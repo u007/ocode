@@ -6,6 +6,7 @@ import {
   reportActionNotice,
 } from "./actionErrors";
 import { eventBus } from "./eventBus";
+import { gitStatusEvent } from "./gitStatusEvent";
 
 /**
  * projectGitActions — network git actions (fetch / pull / push) run on a
@@ -96,16 +97,18 @@ export async function runProjectGitAction(op: ProjectGitOp, target: ProjectGitTa
     return;
   }
   inFlight.add(key);
-  // The status the action returned, carried on the git_status frame so a
-  // listener that reads it (the sidebar branch) sees the new state. Null when
-  // the action failed: a listener must not read a stale "before" in its place.
+  // What the network op returned. Stays null when the op failed, which the
+  // finally block handles by re-reading the status.
   let after: GitStatus | null = null;
+  let opStarted = false;
   try {
     const before = await api.getGitStatus(target.path, target.host);
     if (!before.is_repo) {
       reportActionErrorMessage(`${target.name} is not a git repo`);
+      eventBus.emitLocal(gitStatusEvent(target.path, target.host, before));
       return;
     }
+    opStarted = true;
     after = await sendOp(op, target);
     const message = networkActionMessage(op, before, after);
     if (message) reportActionNotice(`${target.name}: ${message}`);
@@ -113,9 +116,26 @@ export async function runProjectGitAction(op: ProjectGitOp, target: ProjectGitTa
     reportActionError(e, `${target.name}: git ${op}`);
   } finally {
     inFlight.delete(key);
-    // Pull and fetch can move refs or stop on a conflict, so refresh on
-    // failure too. The Git tab and the sidebar badge refetch on this frame.
-    eventBus.emitLocal({ event: "git_status", project: target.path, seq: 0, data: after, host: target.host });
+    // The Git tab, the sidebar badge and the sidebar branch refetch or read
+    // this frame, so it always carries a real GitStatus. Pull and fetch can
+    // move refs or stop on a conflict, so after a failed op the status is
+    // re-read rather than reused from before the op.
+    if (after) {
+      eventBus.emitLocal(gitStatusEvent(target.path, target.host, after));
+    } else if (opStarted) {
+      await rereadAndPublishStatus(op, target);
+    }
+  }
+}
+
+/** Re-reads the project's status after a failed op and publishes it. A failed
+ *  read publishes nothing: a fabricated frame would claim a state nobody read. */
+async function rereadAndPublishStatus(op: ProjectGitOp, target: ProjectGitTarget): Promise<void> {
+  try {
+    const status = await api.getGitStatus(target.path, target.host);
+    eventBus.emitLocal(gitStatusEvent(target.path, target.host, status));
+  } catch (err) {
+    console.error(`${target.name}: could not re-read git status after git ${op}`, err);
   }
 }
 

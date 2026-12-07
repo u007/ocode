@@ -195,6 +195,9 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
     saveStatusBarCollapsed(next);
   };
   const spendingUSD = useChatSelector((s) => s.spendingUSD);
+  // Show the active project's name instead of a fixed brand label, on both the
+  // expanded bar and the collapsed slim row. No project → no label.
+  const projectName = projectState.activeProject?.name ?? "";
   // Scoped to the active tab's session: other tabs' streamed tokens don't
   // re-render this always-mounted status bar.
   const { isStreaming, error, live, tuiStatus, turnActive, lastDispatchedModel } = useChatSelector((s) => getSessionSlice(s, activeTabId));
@@ -326,6 +329,11 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
               {error}
             </span>
           )}
+          {projectName && (
+            <span className="truncate min-w-0" title={projectName}>
+              {projectName}
+            </span>
+          )}
           {/* The cowork/sidebar toggle stays reachable while collapsed: this
               status bar is its ONLY trigger on desktop (and the only one at
               all on a phone, where the slim row is the default), so hiding it
@@ -422,7 +430,11 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
             </Button>
           )}
           <SpeechToolbarToggle />
-          <span>ocode web</span>
+          {projectName && (
+            <span className="truncate min-w-0" title={projectName}>
+              {projectName}
+            </span>
+          )}
           <Button
             type="button"
             variant="ghost"

@@ -2,7 +2,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import CoworkSidebar from "./CoworkSidebar";
 import { ChatProvider } from "../../stores/chatStore";
-import type { ManageableSkill } from "../../api/types";
+import type { GitStatus, ManageableSkill } from "../../api/types";
 import { eventBus } from "../../lib/eventBus";
 
 // The Skills section lists every discoverable skill for the active project with
@@ -90,7 +90,7 @@ afterEach(() => {
 });
 
 describe("CoworkSidebar git_status frame", () => {
-  it("a failed git action emits git_status with null data: the sidebar handler does not throw", async () => {
+  it("a failed git action emits a real GitStatus frame: the sidebar handler does not throw", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     // render() flushes the sidebar's effects, so its git_status handler is subscribed.
     render(
@@ -98,7 +98,19 @@ describe("CoworkSidebar git_status frame", () => {
         <CoworkSidebar isOpen onClose={() => {}} activeAgent="build" />
       </ChatProvider>,
     );
-    eventBus.emitLocal({ event: "git_status", seq: 0, data: null });
+    // After a failed action the re-read status is published, so the frame carries a full GitStatus.
+    const status: GitStatus = {
+      branch: "main",
+      staged_files: [],
+      changed_files: [],
+      conflicts: [],
+      has_changes: false,
+      is_repo: true,
+      ahead: 0,
+      behind: 1,
+      has_upstream: true,
+    };
+    eventBus.emitLocal({ event: "git_status", seq: 0, data: status });
 
     expect(errSpy).not.toHaveBeenCalledWith("eventBus: handler for 'git_status' threw", expect.anything());
     errSpy.mockRestore();
