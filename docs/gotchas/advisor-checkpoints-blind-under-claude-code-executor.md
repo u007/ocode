@@ -14,7 +14,7 @@ status: active
 ---
 # Advisor plan checkpoint, commit hold and advisor tool are blind under a claude-code executor
 
-**Status: the end-of-turn "done" review is fixed in the working tree (2026-12-06, uncommitted). It is not live-verified on a running server, and the remote host runs 0.9.55 without the fix.** The plan checkpoint, the before-commit hold and the advisor tool are still blind under a claude-code executor (see "Still open").
+**Status: the end-of-turn "done" review is fixed and committed (`countBatch(resp.ExecutedTools)` in `internal/agent/agent.go`, test `TestClaudeCodeExecutedWritesReachDoneCheckpoint`). It is not live-verified on a running server, and the remote host runs 0.9.55 without the fix.** The plan checkpoint, the before-commit hold and the advisor tool are still blind under a claude-code executor (see "Still open").
 
 ## Symptom (before the fix)
 
