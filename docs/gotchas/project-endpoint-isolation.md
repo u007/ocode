@@ -1,8 +1,8 @@
 ---
 type: Gotcha
 title: Project/Endpoint Isolation — one project must never halt another
-description: 'Gotcha: one project endpoint must never halt another — Handler.mu map-only invariant, per-item deadlines in shared loops, and the git-status emitter isolation fix.'
-resource: internal/server/handler_git.go; internal/server/emitters.go; internal/server/agent_session.go; CLAUDE.md
+description: 'Gotcha: one project endpoint must never halt another — Handler.mu map-only invariant, per-item deadlines in shared loops, the git-status emitter isolation fix, and the sidebar git-counts rerun-on-settle contract.'
+resource: internal/server/handler_git.go; internal/server/emitters.go; internal/server/agent_session.go; web/src/lib/projectGitCounts.ts; CLAUDE.md
 tags:
   - gotcha
   - server
@@ -13,7 +13,8 @@ tags:
   - deadline
   - concurrency
   - project
-timestamp: 2026-11-22T15:41:37Z
+  - git-counts
+timestamp: 2026-12-07T16:16:18Z
 ---
 # Project/Endpoint Isolation — one project must never halt another
 
@@ -56,6 +57,32 @@ These are the correct patterns to reference when adding new shared-state code:
   entries with `sync.Once` autostart.
 - **Remote git/files endpoints** resolve via `remoteWorkFor` and shell out per-request
   (`remoteRun`/`runWithContext`, bounded by `remoteExecTimeout=30s`) — no shared registry lock.
+
+## Sidebar git counts: a mid-read trigger earns one rerun (2026-12-07)
+
+`web/src/lib/projectGitCounts.ts` keeps one shared entry per `host\0project`, and a refresh
+that arrives while a read is in flight is **not** dropped outright. `refresh(entry, opts)`
+sets `pendingRefresh` only for a trigger that observed a NEWER repo state
+(`opts.rerun`, passed by the `git_status` bus push and the 60s poll tick); a duplicate
+mount-time refresh passes no opts and still drops, so N sidebar rows remain one request.
+
+### Symptom
+
+After a commit in the Git tab, the sidebar badge kept the pre-commit counts until the next
+60s poll — minutes longer for a remote project whose read sat in the host queue behind a slow
+ssh exec — while the Git tab (its own read) showed the working tree as clean.
+
+### Rule
+
+When the in-flight read settles, a set `pendingRefresh` triggers exactly one re-read (it is
+cleared first), and the re-read is skipped when the entry has no listeners left. Only
+bus-push and poll-tick triggers qualify for `rerun`; mount-time subscribers must not, or the
+single shared read per project doubles.
+
+### Test
+
+`web/src/lib/projectGitCounts.test.ts` — "re-reads when a git_status push lands mid-read, so
+the newer counts win" (red without the rerun, green with it).
 
 ## Incident: git-status emitter stalls every viewed project (2026-09-18)
 

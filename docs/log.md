@@ -1,5 +1,13 @@
 # Directory Update Log
 
+## 2026-12-08
+
+* **Update**: Sidebar git counts: a git_status push or poll tick that lands mid-read sets pendingRefresh and earns exactly one re-read on settle (skipped with no listeners), while mount-time duplicates still drop; added the symptom, rule and regression test. ([gotchas/project-endpoint-isolation.md](/gotchas/project-endpoint-isolation.md))
+
+## 2026-12-07
+
+* **Update**: Force delete for a dirty or untracked checkout: remove takes force (one --force, never --force --force; prunable ignores it) and the dialog offers it only after a 409; re-derived all code anchors, the remove rules and tests. ([concepts/git-worktrees.md](/concepts/git-worktrees.md))
+
 ## 2026-12-06
 
 * **Update**: Section 6: the sidebar git_status frame now carries the returned status (null on failure) and the sidebar ignores null; emitLocal isolates each handler's errors so one throw cannot skip the rest. ([gotchas/git-action-errors-disappear.md](/gotchas/git-action-errors-disappear.md))
