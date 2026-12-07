@@ -33,21 +33,29 @@ vi.mock("../api/client", () => ({
       apiFake.calls.push({ project, host });
       if (apiFake.failNext) {
         apiFake.failNext = false;
-        return Promise.reject(apiFake.failNextError ?? new Error("git status unavailable"));
+        return Promise.reject(
+          apiFake.failNextError ?? new Error("git status unavailable"),
+        );
       }
       if (apiFake.holdAll) {
+        // Capture the snapshot AT CALL TIME: a real read returns the repo
+        // state as of when the server ran it, so a read released after a
+        // commit still carries the pre-commit counts.
+        const snapshot = apiFake.status;
         return new Promise((resolve) => {
           apiFake.held.push(() =>
-            resolve({
-              branch: "main",
-              staged_files: [],
-              changed_files: [],
-              has_changes: false,
-              is_repo: true,
-              ahead: 0,
-              behind: 0,
-              has_upstream: false,
-            }),
+            resolve(
+              snapshot ?? {
+                branch: "main",
+                staged_files: [],
+                changed_files: [],
+                has_changes: false,
+                is_repo: true,
+                ahead: 0,
+                behind: 0,
+                has_upstream: false,
+              },
+            ),
           );
         });
       }
@@ -138,7 +146,10 @@ afterEach(() => {
 
 describe("useProjectGitCounts", () => {
   it("fetches on first subscription and reports staged, unstaged, and their total", async () => {
-    apiFake.status = statusOf({ staged_files: ["a.ts"], changed_files: ["b.ts", "c.ts"] });
+    apiFake.status = statusOf({
+      staged_files: ["a.ts"],
+      changed_files: ["b.ts", "c.ts"],
+    });
     const { result } = renderHook(() => useProjectGitCounts("/proj"));
 
     await waitFor(() => expect(result.current.total).toBe(3));
@@ -194,7 +205,9 @@ describe("useProjectGitCounts", () => {
     apiFake.status = statusOf({ changed_files: ["local.ts"] });
     const local = renderHook(() => useProjectGitCounts("/same/path"));
     apiFake.status = statusOf({ staged_files: ["r1.ts", "r2.ts"] });
-    const remote = renderHook(() => useProjectGitCounts("/same/path", "devbox"));
+    const remote = renderHook(() =>
+      useProjectGitCounts("/same/path", "devbox"),
+    );
 
     await waitFor(() => expect(remote.result.current.staged).toBe(2));
     await waitFor(() => expect(local.result.current.unstaged).toBe(1));
@@ -216,7 +229,50 @@ describe("useProjectGitCounts", () => {
     await waitFor(() => expect(result.current.total).toBe(2));
     // The envelope has no host and its payload is never applied directly —
     // the refresh must go out with the entry's own host.
-    expect(apiFake.calls[apiFake.calls.length - 1]).toEqual({ project: "/proj", host: "devbox" });
+    expect(apiFake.calls[apiFake.calls.length - 1]).toEqual({
+      project: "/proj",
+      host: "devbox",
+    });
+  });
+
+  // Regression: a git_status push landing while a read is in flight used to
+  // be dropped (refresh() returned early on inFlight). The read that
+  // finishes saw the repo BEFORE the change that fired the push — e.g. a
+  // commit in the Git tab — so the sidebar badge kept showing the old
+  // counts until the next 60s poll, while the Git tab (its own read) was
+  // already clean. For a remote project the in-flight read can sit in the
+  // host queue behind a slow ssh exec, stretching the stale window to
+  // minutes. The trigger must be remembered and re-read once on settle —
+  // the same `rerun` contract TopTabs already honors.
+  it("re-reads when a git_status push lands mid-read, so the newer counts win", async () => {
+    apiFake.holdAll = true;
+    apiFake.status = statusOf({ changed_files: ["one.ts", "two.ts"] });
+    const { result } = renderHook(() => useProjectGitCounts("/proj", "devbox"));
+    await flush();
+    // The first read is in flight (held); the badge still shows nothing.
+    expect(apiFake.calls.length).toBe(1);
+    expect(result.current.total).toBe(0);
+
+    // The repo changes (commit) while that read is still out: the server
+    // push arrives mid-read. The held read resolves with the PRE-change
+    // snapshot, so applying it would leave the badge at 2.
+    apiFake.status = statusOf({ has_changes: false });
+    act(() => emitGitStatus("/proj"));
+    // Release the pre-change read: it applies its stale counts (2), and the
+    // mid-read push must then trigger exactly one rerun, which reads the
+    // CURRENT (clean) snapshot and wins.
+    await act(async () => {
+      for (const release of apiFake.held.splice(0)) release();
+    });
+    await flush();
+    expect(result.current.total).toBe(2);
+
+    await act(async () => {
+      for (const release of apiFake.held.splice(0)) release();
+    });
+    await flush();
+    await waitFor(() => expect(result.current.total).toBe(0));
+    expect(apiFake.calls.length).toBe(2);
   });
 
   it("ignores a git_status event for a different project", async () => {
@@ -232,7 +288,8 @@ describe("useProjectGitCounts", () => {
   it("never fetches while disabled, and reports no changes until it is enabled", async () => {
     apiFake.status = statusOf({ changed_files: ["remote.ts"] });
     const { result, rerender } = renderHook(
-      ({ enabled }: { enabled: boolean }) => useProjectGitCounts("/proj", "devbox", enabled),
+      ({ enabled }: { enabled: boolean }) =>
+        useProjectGitCounts("/proj", "devbox", enabled),
       { initialProps: { enabled: false } },
     );
 
@@ -288,7 +345,8 @@ describe("useProjectGitCounts", () => {
 
   it("asks a remote host for one project at a time, not every project at once", async () => {
     apiFake.holdAll = true;
-    for (const p of ["/a", "/b", "/c", "/d"]) renderHook(() => useProjectGitCounts(p, "devbox"));
+    for (const p of ["/a", "/b", "/c", "/d"])
+      renderHook(() => useProjectGitCounts(p, "devbox"));
     await flush();
     expect(apiFake.calls.length).toBe(1);
   });
@@ -300,7 +358,8 @@ describe("useProjectGitCounts", () => {
   it("serves every project on a host eventually, not just the first one", async () => {
     vi.useFakeTimers();
     apiFake.holdAll = true;
-    for (const p of ["/a", "/b", "/c"]) renderHook(() => useProjectGitCounts(p, "devbox"));
+    for (const p of ["/a", "/b", "/c"])
+      renderHook(() => useProjectGitCounts(p, "devbox"));
     await flush();
     // One read is in flight; the others are queued behind it.
     expect(apiFake.calls.length).toBe(1);
@@ -347,7 +406,9 @@ describe("useProjectGitCounts", () => {
     // so it must not arm the host-wide retry window. Regressing this froze
     // every terminal and panel on the host for two minutes after one bad
     // project read (TODO.md W: projectGitCounts blacklists the whole host).
-    apiFake.failNextError = Object.assign(new Error("unknown project"), { status: 400 });
+    apiFake.failNextError = Object.assign(new Error("unknown project"), {
+      status: 400,
+    });
     renderHook(() => useProjectGitCounts("/a", "devbox"));
     await flush();
     expect(apiFake.calls.length).toBe(1);

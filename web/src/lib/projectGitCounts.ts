@@ -87,6 +87,13 @@ type Entry = {
   /** Wall time of the last SUCCESSFUL status read (0 = never). */
   lastOkAt: number;
   inFlight: boolean;
+  /** A refresh was asked for while a read was in flight. The poll tick that
+   *  finds `inFlight` set DROPS its refresh, so without this flag a
+   *  `git_status` push landing mid-read (a commit in the Git tab, a push
+   *  settling) is lost and the badge shows the pre-change counts until the
+   *  next 60s poll — for a remote project whose read sat in the host queue
+   *  behind a wedged ssh exec, much longer. Mirrors TopTabs' `rerun`. */
+  pendingRefresh: boolean;
   timer: ReturnType<typeof setInterval> | null;
   readonly listeners: Set<() => void>;
 };
@@ -137,8 +144,16 @@ function snapshot(entry: Entry | undefined): ProjectGitCounts {
   return entry.counts;
 }
 
-function refresh(entry: Entry): Promise<void> {
-  if (!entry.enabled || entry.inFlight) return Promise.resolve();
+function refresh(entry: Entry, opts?: { rerun?: boolean }): Promise<void> {
+  if (!entry.enabled) return Promise.resolve();
+  if (entry.inFlight) {
+    // Only a trigger that observed a NEWER repo state (a bus push, a poll
+    // tick a full interval later) earns a rerun. A second subscriber's
+    // mount-time refresh asks for the same instant the in-flight read is
+    // already covering — honouring it would double every shared read.
+    if (opts?.rerun) entry.pendingRefresh = true;
+    return Promise.resolve();
+  }
   entry.inFlight = true;
 
   const read = async (): Promise<boolean> => {
@@ -165,12 +180,24 @@ function refresh(entry: Entry): Promise<void> {
   // A remote host's reads are queued (see remoteHostGate.ts): one at a time
   // per host, and a failed host is left alone for the retry window. A local
   // project is not gated — it never leaves this machine.
-  const run = entry.host === undefined ? read() : withRemoteRead(entry.host, entry.project, read);
+  const run =
+    entry.host === undefined
+      ? read()
+      : withRemoteRead(entry.host, entry.project, read);
   return run
     .catch(() => false)
     .then(() => undefined)
     .finally(() => {
       entry.inFlight = false;
+      // A trigger that arrived mid-read asked for THE LATEST state, which
+      // this read already missed. The repository changed under it (that is
+      // why the push fired), so re-read once instead of leaving the badge
+      // stale until the next poll tick.
+      if (entry.pendingRefresh) {
+        entry.pendingRefresh = false;
+        // Nobody is listening anymore: skip the wasted read.
+        if (entry.listeners.size > 0) void refresh(entry);
+      }
     });
 }
 
@@ -183,7 +210,7 @@ function startTimer(entry: Entry): void {
       entry.lastOkAt > 0 &&
       Date.now() - entry.lastOkAt < GIT_COUNTS_NON_REPO_BACKOFF_MS;
     if (backedOff) return;
-    void refresh(entry);
+    void refresh(entry, { rerun: true });
   }, GIT_COUNTS_POLL_MS);
 }
 
@@ -198,7 +225,8 @@ function stopTimer(entry: Entry): void {
 function onGitStatus(env: BusEnvelope): void {
   if (!env.project) return;
   for (const entry of entries.values()) {
-    if (entry.listeners.size > 0 && entry.project === env.project) void refresh(entry);
+    if (entry.listeners.size > 0 && entry.project === env.project)
+      void refresh(entry, { rerun: true });
   }
 }
 
@@ -231,6 +259,7 @@ function subscribeEntry(
       counts: NO_GIT_COUNTS,
       lastOkAt: 0,
       inFlight: false,
+      pendingRefresh: false,
       timer: null,
       listeners: new Set(),
     };
@@ -244,7 +273,10 @@ function subscribeEntry(
     // Fetch on first subscription and on re-subscription after the poll
     // window (row collapsed/expanded, group toggled), but not on every
     // remount within it — that would turn tab switching into request spam.
-    if (entry.lastOkAt === 0 || Date.now() - entry.lastOkAt >= GIT_COUNTS_POLL_MS) {
+    if (
+      entry.lastOkAt === 0 ||
+      Date.now() - entry.lastOkAt >= GIT_COUNTS_POLL_MS
+    ) {
       void refresh(entry);
     }
   } else {
@@ -277,7 +309,10 @@ export function useProjectGitCounts(
     (listener: () => void) => subscribeEntry(project, host, enabled, listener),
     [project, host, enabled],
   );
-  const getSnapshot = useCallback(() => snapshot(getSnapshotEntry(project, host)), [project, host]);
+  const getSnapshot = useCallback(
+    () => snapshot(getSnapshotEntry(project, host)),
+    [project, host],
+  );
   return useSyncExternalStore(subscribe, getSnapshot, () => NO_GIT_COUNTS);
 }
 
