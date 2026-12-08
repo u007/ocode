@@ -2,6 +2,9 @@
 
 ## 2026-12-08
 
+* **Update**: Re-derived all code anchors after the TS/JS review fixes; documented class-view node cap, Mixed package language, per-file .gitignore, declaration exclusion, per-language import routing, and signature redaction ([concepts/uml-viewer.md](/concepts/uml-viewer.md))
+* **Creation**: Monaco drops the first keystroke typed over a backward selection in WebKit (Safari/WKWebView textarea path swaps offsets, WebKit collapses the reversed range, deduceInput discards via composition; patched at Monaco setup by ordering offsets, upstream 0.58 still affected) ([gotchas/monaco-webkit-backward-selection-keystroke-drop.md](/gotchas/monaco-webkit-backward-selection-keystroke-drop.md))
+* **Update**: Record TS/JS support landed 2026-12-08: pure-Go tokenizer scanner in tsanalyze.go, fingerprint/collectFiles cover TS, presentLangs/DEFAULT_LANGS widening, isDrawableKind class/enum, pan-vs-click guard and clickable package clusters; Python still deferred, real SSH host still unverified ([concepts/uml-viewer.md](/concepts/uml-viewer.md))
 * **Update**: Sidebar git counts: a git_status push or poll tick that lands mid-read sets pendingRefresh and earns exactly one re-read on settle (skipped with no listeners), while mount-time duplicates still drop; added the symptom, rule and regression test. ([gotchas/project-endpoint-isolation.md](/gotchas/project-endpoint-isolation.md))
 
 ## 2026-12-07

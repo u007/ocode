@@ -179,6 +179,41 @@ func TestHandleUmlProxiesToTheRemoteHost(t *testing.T) {
 	}
 }
 
+// A TS-only remote project must index non-empty through the ?host= proxy:
+// the host's TS index (class + method symbols, Lang TS) passes through
+// unchanged, never replaced by an empty local Go index.
+func TestHandleUmlRemoteTSOnlyProject(t *testing.T) {
+	f := newPulseRemoteFake(t, "", 80, 24)
+	f.umlTSOnly = true
+	h := pulseRemoteTestHandler(t, f)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/api/uml?project="+pulseRemoteTestPath+"&host="+pulseRemoteTestHost, nil)
+	h.HandleUml(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 from the host, got %d body %s", w.Code, w.Body.String())
+	}
+	var resp umlResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != "ready" || resp.Index == nil {
+		t.Fatalf("expected ready index, got %+v", resp)
+	}
+	if len(resp.Index.Packages) != 1 || resp.Index.Packages[0].Lang != "TS" {
+		t.Fatalf("expected one TS package, got %+v", resp.Index.Packages)
+	}
+	if len(resp.Index.Symbols) != 2 {
+		t.Fatalf("expected 2 TS symbols (class + method), got %+v", resp.Index.Symbols)
+	}
+	if resp.Index.Symbols[0].Name != "App" || resp.Index.Symbols[0].Kind != "class" || resp.Index.Symbols[0].Lang != "TS" {
+		t.Fatalf("unexpected first symbol %+v", resp.Index.Symbols[0])
+	}
+	if resp.Index.Symbols[1].Receiver != "App" {
+		t.Fatalf("method symbol must carry Receiver=App, got %+v", resp.Index.Symbols[1])
+	}
+}
+
 // A host still building its index answers 202; the local server passes that
 // through so the client's poll loop is identical for local and remote projects.
 func TestHandleUmlRemoteIndexingPassesThrough(t *testing.T) {

@@ -6,6 +6,8 @@
  * Opened-tab persistence (sub_tab: "uml") is tabs.json's job, not this one.
  */
 
+import { DEFAULT_KINDS, DEFAULT_LANGS } from "./umlFilter";
+
 const KEY = "ocode.ui.umlViewState.v1";
 
 export interface UmlViewStateV1 {
@@ -47,8 +49,8 @@ export function loadUmlViewState(scope: string): UmlViewStateV1 | undefined {
     panY: typeof s.panY === "number" && Number.isFinite(s.panY) ? s.panY : 0,
     selectedId: typeof s.selectedId === "string" ? s.selectedId : null,
     query: typeof s.query === "string" ? s.query : "",
-    langs: Array.isArray(s.langs) ? s.langs.filter((l) => typeof l === "string") : ["Go"],
-    kinds: Array.isArray(s.kinds) ? s.kinds.filter((k) => typeof k === "string") : ["struct", "interface", "func", "method"],
+    langs: Array.isArray(s.langs) ? s.langs.filter((l) => typeof l === "string") : [...DEFAULT_LANGS],
+    kinds: Array.isArray(s.kinds) ? s.kinds.filter((k) => typeof k === "string") : [...DEFAULT_KINDS],
     pkg: typeof s.pkg === "string" ? s.pkg : "all",
   };
 }

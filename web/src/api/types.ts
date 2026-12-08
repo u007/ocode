@@ -2083,7 +2083,7 @@ export interface STTTranscribeResult {
 
 // ── UML tab (AST symbol index) ──
 
-export type UmlSymbolKind = "struct" | "interface" | "type" | "func" | "method";
+export type UmlSymbolKind = "struct" | "interface" | "class" | "enum" | "type" | "func" | "method";
 
 export interface UmlMember {
   kind: "field" | "method";

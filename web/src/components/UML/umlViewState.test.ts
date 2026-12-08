@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import { loadUmlViewState, saveUmlViewState, umlViewStateKey } from "./umlViewState";
+import { DEFAULT_KINDS, DEFAULT_LANGS } from "./umlFilter";
 
 describe("umlViewState", () => {
   beforeEach(() => localStorage.clear());
@@ -22,6 +23,17 @@ describe("umlViewState", () => {
     const b = umlViewStateKey("prod", "/root", "s1");
     const c = umlViewStateKey("local", "/root", "s2");
     expect(new Set([a, b, c]).size).toBe(3);
+  });
+
+  it("falls back to the widened defaults when arrays are missing", () => {
+    const key = umlViewStateKey("local", "/root", "sess-2");
+    localStorage.setItem("ocode.ui.umlViewState.v1", JSON.stringify({
+      [key]: { view: "map", zoom: 1, panX: 0, panY: 0, selectedId: null, query: "", pkg: "all" },
+    }));
+    const got = loadUmlViewState(key);
+    expect(got?.langs).toEqual([...DEFAULT_LANGS]);
+    expect(got?.kinds).toEqual([...DEFAULT_KINDS]);
+    expect(got?.kinds).toContain("class");
   });
 
   it("tolerates corrupt JSON", () => {

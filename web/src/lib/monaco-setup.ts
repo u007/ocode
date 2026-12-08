@@ -6,6 +6,7 @@ import cssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker";
 import htmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker";
 import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
 import { disableMonacoWebKitClipboardWorkaround } from "./monacoClipboardPatch";
+import { fixWebKitBackwardSelectionKeystroke } from "./monacoSelectionPatch";
 
 // Must run before the first editor mounts: Monaco installs a WebKit
 // click/keydown clipboard workaround in the clipboard service's constructor.
@@ -13,6 +14,11 @@ import { disableMonacoWebKitClipboardWorkaround } from "./monacoClipboardPatch";
 // every click and keystroke (console spam + input lag). See
 // lib/monacoClipboardPatch.ts.
 disableMonacoWebKitClipboardWorkaround();
+
+// Same timing requirement: WebKit collapses the reversed textarea range Monaco
+// encodes for a backward selection, dropping the first keystroke typed over it.
+// See lib/monacoSelectionPatch.ts.
+fixWebKitBackwardSelectionKeystroke();
 
 // Workers are bundled locally via Vite's `?worker` imports so the editor runs
 // fully offline in the ocode-desktop webview — no CDN fetch. Without this,

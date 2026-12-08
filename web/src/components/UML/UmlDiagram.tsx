@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { UmlEdge, UmlIndex, UmlPackage, UmlSymbol } from "../../api/types";
+import { CLASS_VIEW_NODE_CAP, isDrawableKind, UML_LANG_ORDER } from "./umlFilter";
 
 export type UmlView = "map" | "classes";
 
@@ -13,6 +14,8 @@ interface Props {
   onSelect: (id: string, focus: boolean) => void;
   onOpenSource: (s: UmlSymbol) => void;
   onOpenLine: (file: string, line: number) => void;
+  /** Map-view cluster click: switch to the class view centred on the package. */
+  onClusterActivate: (pkgId: string) => void;
   /** Nonce-incremented request to zoom-focus a symbol (from list click/Enter). */
   focusRequest: { id: string; nonce: number } | null;
 }
@@ -20,11 +23,19 @@ interface Props {
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 2.6;
 
-const clusterColors: Record<string, { fill: string; stroke: string; title: string }> = {
+const clusterPalette: Record<string, { fill: string; stroke: string; title: string }> = {
   Go: { fill: "#131c29", stroke: "#2d3b52", title: "#9fb3cc" },
   TS: { fill: "#161d2c", stroke: "#2b3c5e", title: "#8fb3e8" },
   Python: { fill: "#1d1a12", stroke: "#4a3b1a", title: "#e6c97a" },
+  Mixed: { fill: "#181d29", stroke: "#3a4663", title: "#a8badd" },
 };
+
+/** Cluster colour for a package lang; derived from UML_LANG_ORDER keys so
+ *  the palette cannot drift from the filter's language list. Mixed folders
+ *  (Go+TS in one directory) get their own neutral palette. */
+function clusterColors(lang: string): { fill: string; stroke: string; title: string } {
+  return clusterPalette[lang] ?? clusterPalette[UML_LANG_ORDER[0]];
+}
 
 interface DisplayMember {
   kind: "field" | "method";
@@ -44,6 +55,7 @@ interface ClusterBoxNode {
 }
 
 interface ClusterBox {
+  totalNodes: number;
   p: UmlPackage;
   x: number;
   y: number;
@@ -70,22 +82,34 @@ function buildMethodsByReceiver(index: UmlIndex): Map<string, UmlSymbol[]> {
   return m;
 }
 
-/** Fields (from members) + receiver-matched methods, in display order. */
+/** Fields (from members) + receiver-matched methods, in display order.
+ *  Analyzers on both sides put methods in members AND emit receiver method
+ *  symbols, so dedupe by kind+name. Visibility prefers the member's own
+ *  vis (TS carries it); the Go name-case rule is only the fallback for
+ *  Go method symbols, which carry no vis. */
 function membersForSymbol(
   s: UmlSymbol,
   methodsByReceiver: Map<string, UmlSymbol[]>,
 ): DisplayMember[] {
-  const fields: DisplayMember[] = (s.members ?? []).map((m) => ({
-    kind: m.kind,
-    name: m.name,
-    line: m.line,
-    vis: m.vis,
-    file: s.file,
-  }));
-  const methods: DisplayMember[] = (methodsByReceiver.get(`${s.pkg}\u0000${s.name}`) ?? []).map(
-    (m) => ({ kind: "method", name: m.name, line: m.line, vis: memberVis(m.name), file: m.file }),
-  );
-  return [...fields, ...methods];
+  const out: DisplayMember[] = [];
+  const seen = new Set<string>();
+  for (const m of s.members ?? []) {
+    const key = `${m.kind}\u0000${m.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind: m.kind, name: m.name, line: m.line, vis: m.vis, file: s.file });
+  }
+  for (const m of methodsByReceiver.get(`${s.pkg}\u0000${s.name}`) ?? []) {
+    const key = `method\u0000${m.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const member = (s.members ?? []).find((x) => x.kind === "method" && x.name === m.name);
+    out.push({
+      kind: "method", name: m.name, line: m.line,
+      vis: member?.vis ?? memberVis(m.name), file: m.file,
+    });
+  }
+  return out;
 }
 
 /** Longest-path layering over package import edges; cycles fall back to 0. */
@@ -144,7 +168,7 @@ function layoutMap(index: UmlIndex): Map<string, ClusterBox> {
       // big packages stay visibly bigger.
       const h = Math.min(150, Math.max(64, Math.round(Math.sqrt(Math.max(1, p.symbol_count)) * 9)));
       const x = 40 + l * 300;
-      boxes.set(p.id, { p, x, y, w: 220, h, nodes: [] });
+      boxes.set(p.id, { totalNodes: 0, p, x, y, w: 220, h, nodes: [] });
       y += h + 28;
     }
   }
@@ -154,11 +178,12 @@ function layoutMap(index: UmlIndex): Map<string, ClusterBox> {
 function layoutClasses(
   index: UmlIndex,
   methodsByReceiver: Map<string, UmlSymbol[]>,
+  focusId: string | null,
 ): Map<string, ClusterBox> {
   const layer = layerPackages(index.packages, index.edges);
   const byPkg = new Map<string, UmlSymbol[]>();
   for (const s of index.symbols) {
-    if (s.kind !== "struct" && s.kind !== "interface") continue;
+    if (!isDrawableKind(s.kind)) continue;
     const arr = byPkg.get(s.pkg) ?? [];
     arr.push(s);
     byPkg.set(s.pkg, arr);
@@ -198,7 +223,16 @@ function layoutClasses(
     arr.sort((a, b) => (byPkg.get(b.id)?.length ?? 0) - (byPkg.get(a.id)?.length ?? 0));
     let y = 40;
     for (const p of arr) {
-      const syms = byPkg.get(p.id) ?? [];
+      const allSyms = byPkg.get(p.id) ?? [];
+      // Cap materialised nodes per cluster (layout + SVG); overflow is
+      // labelled below the cluster title instead of rendering unboundedly.
+      // The focused/selected symbol is always kept in the visible slice,
+      // swapped in for the last slot, so focus never misses at the cap.
+      let syms = allSyms.slice(0, CLASS_VIEW_NODE_CAP);
+      const mustShow = focusId ? allSyms.find((s) => s.id === focusId) : undefined;
+      if (mustShow && !syms.includes(mustShow)) {
+        syms = [...syms.slice(0, CLASS_VIEW_NODE_CAP - 1), mustShow];
+      }
       const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(Math.max(1, syms.length)))));
       const colH: number[] = new Array(cols).fill(0);
       const nodes: ClusterBoxNode[] = [];
@@ -216,6 +250,7 @@ function layoutClasses(
       const w = Math.max(260, cols * (NODE_W + 14) + 20);
       const h = bodyH + 52;
       boxes.set(p.id, {
+        totalNodes: allSyms.length,
         p,
         x: 40 + (layerOffset.get(l) ?? 0),
         y,
@@ -239,6 +274,7 @@ export default function UmlDiagram({
   onSelect,
   onOpenSource,
   onOpenLine,
+  onClusterActivate,
   focusRequest,
 }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -248,9 +284,11 @@ export default function UmlDiagram({
   const dragMoved = useRef(false);
 
   const methodsByReceiver = useMemo(() => buildMethodsByReceiver(index), [index]);
+  // The cap-exempt symbol: a pending focus request wins, else the selection.
+  const mustShowId = focusRequest?.id ?? selectedId;
   const boxes = useMemo(
-    () => (view === "map" ? layoutMap(index) : layoutClasses(index, methodsByReceiver)),
-    [view, index, methodsByReceiver],
+    () => (view === "map" ? layoutMap(index) : layoutClasses(index, methodsByReceiver, mustShowId)),
+    [view, index, methodsByReceiver, mustShowId],
   );
   const nodeIndex = useMemo(() => {
     const m = new Map<string, { x: number; y: number; w: number; h: number }>();
@@ -308,9 +346,16 @@ export default function UmlDiagram({
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-    dragStart.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+    // Every press starts a fresh gesture: clear a stale dragMoved from a
+    // previous pan, or the early return below would leave every later
+    // node/cluster click permanently refused.
     dragMoved.current = false;
+    // A press that starts on a node or cluster is a click, not a pan: never
+    // capture it into the drag (that retargeted the click and made nodes
+    // feel dead). Capture on the svg itself so pan still tracks outside.
+    if ((e.target as Element).closest?.("[data-id], [data-cluster]")) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragStart.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
     setDragging(true);
   };
   const onPointerMove = (e: React.PointerEvent) => {
@@ -330,9 +375,32 @@ export default function UmlDiagram({
 
   const renderCluster = (box: ClusterBox): ReactNode => {
     const { p } = box;
-    const palette = clusterColors[p.lang] ?? clusterColors.Go;
+    const palette = clusterColors(p.lang);
+    const clickable = view === "map";
     return (
-      <g key={p.id}>
+      <g
+        key={p.id}
+        data-cluster={clickable ? p.id : undefined}
+        role={clickable ? "button" : undefined}
+        tabIndex={clickable ? 0 : undefined}
+        aria-label={clickable ? `${p.label}: open class diagram` : undefined}
+        style={clickable ? { cursor: "pointer" } : undefined}
+        onClick={
+          clickable
+            ? (e) => {
+                e.stopPropagation();
+                if (!dragMoved.current) onClusterActivate(p.id);
+              }
+            : undefined
+        }
+        onKeyDown={
+          clickable
+            ? (e) => {
+                if (e.key === "Enter") onClusterActivate(p.id);
+              }
+            : undefined
+        }
+      >
         <rect
           x={box.x}
           y={box.y}
@@ -350,6 +418,11 @@ export default function UmlDiagram({
         <text x={box.x + 12} y={box.y + 34} fill="#5b6a7f" fontSize={9}>
           {p.symbol_count} symbols · {p.lang}
         </text>
+        {showNodes && box.nodes.length < box.totalNodes && (
+          <text x={box.x + 12} y={box.y + 46} fill="#5b6a7f" fontSize={8.5}>
+            showing {box.nodes.length} of {box.totalNodes} classes
+          </text>
+        )}
         {showNodes && box.nodes.map((n) => renderNode(box, n))}
       </g>
     );

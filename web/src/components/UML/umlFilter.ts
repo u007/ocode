@@ -7,8 +7,31 @@ export interface UmlFilter {
   pkg: string; // "all" or a package id
 }
 
-export const DEFAULT_KINDS = ["struct", "interface", "func", "method"] as const;
-export const DEFAULT_LANGS = ["Go"] as const;
+export const DEFAULT_KINDS = ["struct", "interface", "class", "enum", "type", "func", "method"] as const;
+export const DEFAULT_LANGS = ["Go", "TS"] as const;
+
+/** Every language the panel can filter by, in chip/cluster order. */
+export const UML_LANG_ORDER = ["Go", "TS", "Python"] as const;
+
+/** Languages actually present in an index, in chip order. Derived from
+ *  symbols (per-file Lang), not packages: a mixed Go+TS folder's package
+ *  Lang is "Mixed", which would hide its TS symbols from the list. */
+export function presentLangs(index: { symbols: { lang: string }[]; packages: { lang: string }[] }): string[] {
+  const seen = new Set<string>();
+  for (const s of index.symbols) seen.add(s.lang);
+  for (const p of index.packages) if (p.lang !== "Mixed") seen.add(p.lang);
+  return UML_LANG_ORDER.filter((l) => seen.has(l));
+}
+
+/** Cap on class-view nodes rendered per package cluster. Beyond this the
+ *  overflow is labelled instead of materialising tens of thousands of SVG
+ *  nodes (the list already caps at LIST_RENDER_CAP). */
+export const CLASS_VIEW_NODE_CAP = 400;
+
+/** Kinds the class diagram draws as nodes (Go structs + TS classes). */
+export function isDrawableKind(kind: string): boolean {
+  return kind === "struct" || kind === "interface" || kind === "class" || kind === "enum";
+}
 
 export function matchesFilter(s: UmlSymbol, f: UmlFilter): boolean {
   if (!f.langs.has(s.lang)) return false;

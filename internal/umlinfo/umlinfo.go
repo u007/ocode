@@ -2,10 +2,9 @@
 // AST-derived map of a project's packages, symbols (types, interfaces,
 // funcs, methods) and package-level import edges.
 //
-// v1 ships the Go analyzer only; the package is deliberately
-// language-agnostic at the edges so TS/JS/Python can be added behind the
-// same Index shape later (see mockups/uml-viewer-spec.md in the
-// uml-viewer worktree).
+// It ships a Go AST analyzer and a pure-Go TS/JS tokenizer scanner
+// behind the same Index shape; Python analysis is deferred (see
+// mockups/uml-viewer-spec.md in the uml-viewer worktree).
 package umlinfo
 
 import (
@@ -30,7 +29,7 @@ import (
 // shortcut: 20k-file / 1 MiB / 50k-symbol caps keep the index bounded on huge monorepos, and the cache holds only 4 projects. The UI surfaces `truncated` when these hit; upgrade to sharded parsing + a merge pass (or a persisted SQLite index) if a repo needs more.
 const (
 	SchemaVersion       = 1
-	MaxGoFiles          = 20000
+	MaxSourceFiles      = 20000
 	MaxFileBytes        = 1 << 20 // 1 MiB
 	MaxSymbols          = 50000
 	MaxMembersPerSymbol = 40
@@ -111,7 +110,7 @@ func BuildIndex(ctx context.Context, root string) (*Index, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	files, truncated, err := collectFiles(ctx, abs, ".go")
+	files, truncated, err := collectFiles(ctx, abs)
 	if err != nil {
 		return nil, err
 	}
@@ -129,14 +128,22 @@ func BuildIndex(ctx context.Context, root string) (*Index, error) {
 		if err != nil {
 			continue
 		}
-		syms, imports, err := analyzeGoFile(abs, f, data)
+		var syms []Symbol
+		var imports []string
+		if strings.HasSuffix(f, ".go") {
+			syms, imports, err = analyzeGoFile(abs, f, data)
+		} else {
+			syms, imports, err = analyzeTSFile(f, data)
+		}
 		if err != nil {
 			// A file that doesn't parse is skipped, not fatal: the
 			// index is a best-effort map, never a build gate.
 			continue
 		}
+		lang := fileLang(f)
 		for i := range syms {
 			syms[i].Pkg = pkgID(f)
+			syms[i].Lang = lang
 		}
 		if len(idx.Symbols)+len(syms) > MaxSymbols {
 			idx.Truncated = true
@@ -145,13 +152,25 @@ func BuildIndex(ctx context.Context, root string) (*Index, error) {
 		idx.Symbols = append(idx.Symbols, syms...)
 		p := pkgs[pkgID(f)]
 		if p == nil {
-			p = &Package{ID: pkgID(f), Label: pkgID(f), Lang: "Go"}
+			p = &Package{ID: pkgID(f), Label: pkgID(f), Lang: lang}
 			pkgs[p.ID] = p
+		} else if p.Lang != lang {
+			// Mixed-language folder: the package label names no single
+			// language. Per-symbol Lang (set above) stays authoritative;
+			// the UI clusters by package id and colours per symbol lang.
+			p.Lang = "Mixed"
 		}
 		p.FileCount++
 		p.SymbolCount += len(syms)
 		for _, imp := range imports {
-			if rel, ok := importToRel(mod, imp); ok && rel != pkgID(f) {
+			var rel string
+			var ok bool
+			if lang == "Go" {
+				rel, ok = importToRel(mod, imp)
+			} else {
+				rel, ok = tsImportToRel(abs, f, imp)
+			}
+			if ok && rel != pkgID(f) {
 				edgeSet[[2]string{pkgID(f), rel}] = struct{}{}
 			}
 		}
@@ -191,6 +210,63 @@ func pkgID(relFile string) string {
 	return d
 }
 
+// sourceExts are the file suffixes the index scans. Declaration files
+// (.d.ts/.d.mts/.d.cts) are excluded: they carry signatures but nothing
+// navigable beats the implementation file a click should land on.
+var sourceExts = []string{".go", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
+
+func isSourceFile(rel string) bool {
+	if strings.HasSuffix(rel, ".d.ts") || strings.HasSuffix(rel, ".d.mts") ||
+		strings.HasSuffix(rel, ".d.cts") {
+		return false
+	}
+	for _, ext := range sourceExts {
+		if strings.HasSuffix(rel, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func fileLang(rel string) string {
+	if strings.HasSuffix(rel, ".go") {
+		return "Go"
+	}
+	return "TS"
+}
+
+// tsImportToRel resolves a relative TS/JS import specifier against the
+// importing file's directory and returns the target package id (directory
+// relative to root). Bare specifiers (node_modules) and paths escaping the
+// root resolve to nothing — no edge.
+func tsImportToRel(root, fromFile, spec string) (string, bool) {
+	if !strings.HasPrefix(spec, ".") {
+		return "", false
+	}
+	joined := filepath.Join(filepath.Dir(fromFile), spec)
+	rel, err := filepath.Rel(root, filepath.Join(root, joined))
+	rel = filepath.ToSlash(rel)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	// Folder import (`from "./components"` -> components/index.ts): the
+	// specifier names the directory itself, not a file inside it. A sibling
+	// file (components.ts) wins over the folder, matching TS resolution.
+	if info, serr := os.Stat(filepath.Join(root, rel)); serr == nil && info.IsDir() {
+		siblingFile := false
+		for _, ext := range sourceExts {
+			if st, serr2 := os.Stat(filepath.Join(root, rel+ext)); serr2 == nil && !st.IsDir() {
+				siblingFile = true
+				break
+			}
+		}
+		if !siblingFile {
+			return rel, true
+		}
+	}
+	return pkgID(rel), true
+}
+
 // fingerprint walks root (cheap, stat-only) and hashes the sorted
 // (path, size, mtime) list. Two trees with the same hash produce the same
 // index, so the cache can be keyed on content without parsing twice.
@@ -199,8 +275,8 @@ func fingerprint(ctx context.Context, root string) (string, error) {
 	truncated := false
 	n := 0
 	err := walkRoot(ctx, root, func(rel string, d fs.DirEntry, info fs.FileInfo) error {
-		if strings.HasSuffix(rel, ".go") {
-			if n >= MaxGoFiles {
+		if isSourceFile(rel) {
+			if n >= MaxSourceFiles {
 				truncated = true
 				return errLimit
 			}
@@ -225,9 +301,9 @@ func fingerprint(ctx context.Context, root string) (string, error) {
 
 var errLimit = fmt.Errorf("umlinfo: file limit reached")
 
-// collectFiles returns Go source files relative to root, honoring
-// .gitignore plus a hard cap.
-func collectFiles(ctx context.Context, root, ext string) ([]string, bool, error) {
+// collectFiles returns source files (see sourceExts) relative to root,
+// honoring .gitignore (files and dirs) plus a hard cap.
+func collectFiles(ctx context.Context, root string) ([]string, bool, error) {
 	var files []string
 	truncated := false
 	ignore := newRootIgnore(root)
@@ -246,7 +322,10 @@ func collectFiles(ctx context.Context, root, ext string) ([]string, bool, error)
 			}
 			return ctx.Err()
 		}
-		if !strings.HasSuffix(rel, ext) {
+		if !isSourceFile(rel) {
+			return nil
+		}
+		if ignore != nil && ignore.ignored(rel, false) {
 			return nil
 		}
 		// Symlinks are listed but never followed: WalkDir reports the link
@@ -257,7 +336,7 @@ func collectFiles(ctx context.Context, root, ext string) ([]string, bool, error)
 		if info, ierr := d.Info(); ierr != nil || info.Size() > MaxFileBytes {
 			return nil
 		}
-		if len(files) >= MaxGoFiles {
+		if len(files) >= MaxSourceFiles {
 			truncated = true
 			return errLimit
 		}
@@ -357,6 +436,9 @@ func walkRoot(ctx context.Context, root string, fn func(rel string, d fs.DirEntr
 				return filepath.SkipDir
 			}
 			return ctx.Err()
+		}
+		if ignore != nil && ignore.ignored(rel, false) {
+			return nil
 		}
 		info, ierr := d.Info()
 		if ierr != nil {

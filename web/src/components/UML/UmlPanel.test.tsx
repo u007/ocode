@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import UmlPanel from "./UmlPanel";
 import { OPEN_FILE_EVENT } from "../../lib/fileLinks";
 import type { UmlIndex, UmlResponse } from "../../api/types";
+import { saveUmlViewState, umlViewStateKey } from "./umlViewState";
 
 const index: UmlIndex = {
   version: 1,
@@ -56,7 +57,7 @@ describe("UmlPanel", () => {
   it("polls through 202 and renders symbols when ready", async () => {
     stubFetchSequence(() => ({ state: "indexing" }), () => ({ state: "ready", index }));
     render(<UmlPanel projectRoot="/proj" sessionId="s1" embedded={false} />);
-    expect(screen.getByText(/Indexing Go sources/i)).toBeTruthy();
+    expect(screen.getByText(/Indexing sources/i)).toBeTruthy();
     await waitFor(() => expect(screen.getByText("Agent")).toBeTruthy(), { timeout: 3000 });
     expect(screen.getByText("LLMClient")).toBeTruthy();
   });
@@ -74,6 +75,26 @@ describe("UmlPanel", () => {
     await waitFor(() => expect(screen.getByText(/Open in editor at line 10/)).toBeTruthy());
     fireEvent.click(screen.getByText(/Open in editor at line 10/));
     expect(seen).toEqual([{ path: "/proj/internal/agent/agent.go", line: 10 }]);
+  });
+
+  it("widens a pre-TS restored kinds filter so TS classes appear in the list", async () => {
+    // Saved state from before TS existed: kinds lack class/enum/type.
+    const key = umlViewStateKey(undefined, "/proj", "s1");
+    saveUmlViewState(key, {
+      view: "map", zoom: 1, panX: 0, panY: 0, selectedId: null, query: "",
+      langs: ["Go"], kinds: ["struct", "interface", "func", "method"], pkg: "all",
+    });
+    const idx: UmlIndex = {
+      version: 1, root: "/proj", generated_at: "2026-12-08T00:00:00Z", monorepo: "none",
+      packages: [{ id: "src", label: "src", lang: "TS", file_count: 1, symbol_count: 1 }],
+      symbols: [
+        { id: "src/a.ts:1:Widget", name: "Widget", kind: "class", lang: "TS", pkg: "src", file: "src/a.ts", line: 1, end_line: 3 },
+      ],
+      edges: [],
+    };
+    stubFetchSequence(() => ({ state: "ready", index: idx }));
+    render(<UmlPanel projectRoot="/proj" sessionId="s1" embedded={false} />);
+    await waitFor(() => expect(screen.getByText("Widget")).toBeTruthy(), { timeout: 3000 });
   });
 
   it("collapses the symbol list in embedded mode and expands on toggle", async () => {

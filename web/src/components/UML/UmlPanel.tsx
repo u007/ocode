@@ -4,7 +4,7 @@ import { api } from "@/api/client";
 import type { UmlIndex, UmlSymbol } from "@/api/types";
 import UmlDiagram, { type UmlView } from "./UmlDiagram";
 import { loadUmlViewState, saveUmlViewState, umlViewStateKey, type UmlViewStateV1 } from "./umlViewState";
-import { matchesFilter, DEFAULT_KINDS, DEFAULT_LANGS, LIST_RENDER_CAP, type UmlFilter } from "./umlFilter";
+import { matchesFilter, DEFAULT_KINDS, DEFAULT_LANGS, LIST_RENDER_CAP, UML_LANG_ORDER, presentLangs, isDrawableKind, type UmlFilter } from "./umlFilter";
 import { OPEN_FILE_EVENT, type OpenFileDetail } from "../../lib/fileLinks";
 
 interface Props {
@@ -21,8 +21,7 @@ interface Props {
   initialFocus?: { id?: string; file?: string; line?: number; nonce: number };
 }
 
-const LANGS = ["Go", "TS", "Python"] as const;
-const KINDS = ["struct", "interface", "func", "method"] as const;
+const LANGS = UML_LANG_ORDER;
 
 export default function UmlPanel({ host, projectRoot, sessionId, embedded, initialFocus }: Props) {
   const scope = umlViewStateKey(host, projectRoot, sessionId);
@@ -98,6 +97,32 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
 
   const symbols = useMemo(() => index?.symbols ?? [], [index]);
   const packages = useMemo(() => index?.packages ?? [], [index]);
+  const present = useMemo(() => new Set(index ? presentLangs(index) : []), [index]);
+  const presentKinds = useMemo(() => new Set(symbols.map((s) => s.kind)), [symbols]);
+
+  // A restored filter saved before TS existed hides every TS symbol. Widen
+  // once per distinct language set the index reports — keyed on the set,
+  // not generated_at, so a deliberate toggle-off sticks across reindexes
+  // and only a newly appearing language is unioned in.
+  const presentKey = [...present].sort().join(",");
+  const widenedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!index || widenedFor.current === presentKey) return;
+    widenedFor.current = presentKey;
+    setLangs((prev) => {
+      const next = new Set(prev);
+      for (const l of present) next.add(l);
+      return next.size === prev.size ? prev : next;
+    });
+    // Same heal for kinds: a pre-TS saved kind set must not hide every
+    // class/enum/type the diagram draws. Union what the index actually
+    // contains; a deliberate toggle-off sticks until a new kind appears.
+    setKinds((prev) => {
+      const next = new Set(prev);
+      for (const k of presentKinds) next.add(k);
+      return next.size === prev.size ? prev : next;
+    });
+  }, [index, present, presentKinds, presentKey]);
 
   const filter: UmlFilter = useMemo(() => ({ query, langs, kinds, pkg }), [query, langs, kinds, pkg]);
   const hits = useMemo(() => symbols.filter((s) => matchesFilter(s, filter)), [symbols, filter]);
@@ -113,20 +138,21 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
     if (focus) setFocusRequest((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 }));
   }, []);
 
-  // Resolve an embedded open request to a DRAWABLE symbol (struct/interface —
-  // the only kinds the class diagram renders), then focus it. A method maps to
-  // its receiver struct. A file-only request picks the lowest-line struct; a
-  // file+line picks an exact or narrowest-containing struct. An unresolvable
-  // request is marked applied (no retry loop) and surfaces a notice.
+  // Resolve an embedded open request to a DRAWABLE symbol (struct/interface/
+  // class/enum — the kinds the class diagram renders), then focus it. A
+  // method maps to its receiver. A file-only request picks the lowest-line
+  // drawable; a file+line picks an exact or narrowest-containing one. An
+  // unresolvable request is marked applied (no retry loop) and surfaces a
+  // notice.
   useEffect(() => {
     const f = initialFocus;
     if (!f || f.nonce === appliedFocusNonce.current) return;
 
-    const drawable = symbols.filter((s) => s.kind === "struct" || s.kind === "interface");
+    const drawable = symbols.filter((s) => isDrawableKind(s.kind));
     const byKey = new Map(drawable.map((s) => [`${s.pkg}\u0000${s.name}`, s]));
     const toDrawable = (s: UmlSymbol | null | undefined): UmlSymbol | null => {
       if (!s) return null;
-      if (s.kind === "struct" || s.kind === "interface") return s;
+      if (isDrawableKind(s.kind)) return s;
       if (s.kind === "method" && s.receiver) return byKey.get(`${s.pkg}\u0000${s.receiver}`) ?? null;
       return null;
     };
@@ -230,9 +256,9 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
       {/* header */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[#26303f] bg-[#0a0e14] px-3 py-1.5 text-xs">
         <span className="flex items-center gap-1.5 font-semibold"><Network size={13} className="text-[#58a6ff]" />UML</span>
-        {index && <span className="rounded border border-[#26303f] px-1.5 py-0.5 font-mono text-[10px] text-[#8b98a9]">{index.monorepo === "none" ? "go module" : index.monorepo}</span>}
+        {index && <span className="rounded border border-[#26303f] px-1.5 py-0.5 font-mono text-[10px] text-[#8b98a9]">{index.monorepo === "none" ? "single project" : index.monorepo}</span>}
         {status === "indexing" && (
-          <span className="flex items-center gap-1.5 text-[#8b98a9]"><Loader2 size={12} className="animate-spin" />Indexing Go sources…</span>
+          <span className="flex items-center gap-1.5 text-[#8b98a9]"><Loader2 size={12} className="animate-spin" />Indexing sources…</span>
         )}
         {status === "ready" && index && (
           <span className="text-[#8b98a9]">{index.packages.length} packages · {total.toLocaleString()} symbols · {index.edges.length} import edges</span>
@@ -282,13 +308,15 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1">
               {LANGS.map((l) => {
-                const available = l === "Go"; // TS/Python land with the umltreesitter build tag
+                // A language is available once the index contains packages
+                // in it (Go and TS both scan now; Python is still deferred).
+                const available = present.has(l);
                 return (
                   <button
                     key={l}
                     type="button"
                     disabled={!available}
-                    title={available ? undefined : "TypeScript/Python analysis ships behind the umltreesitter build tag (deferred)"}
+                    title={available ? undefined : l === "Python" ? "Python analysis is not implemented yet" : `No ${l} sources in this index`}
                     onClick={() => toggle(langs, l, setLangs)}
                     className={`rounded-full border px-2 py-0.5 text-[10px] ${langs.has(l) ? "border-[#58a6ff] bg-[#58a6ff] text-[#03152e]" : "border-[#33405a] text-[#8b98a9]"} ${available ? "" : "cursor-not-allowed opacity-40"}`}
                   >
@@ -296,7 +324,7 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
                   </button>
                 );
               })}
-              {KINDS.map((k) => (
+              {DEFAULT_KINDS.map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -400,11 +428,21 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
               onSelect={(id, focus) => selectSymbol(id, focus)}
               onOpenSource={openSource}
               onOpenLine={openLine}
+              onClusterActivate={(pkgId) => {
+                setView("classes");
+                setPkg(pkgId);
+                setQuery("");
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+                // Scope the symbol list to the clicked package too.
+                const first = symbols.find((s) => s.pkg === pkgId && isDrawableKind(s.kind));
+                if (first) setSelectedId(first.id);
+              }}
               focusRequest={focusRequest}
             />
           )}
           <div className="pointer-events-none absolute bottom-2 left-2 z-10 rounded border border-[#33405a] bg-[#141a22e6] px-2 py-1 text-[9px] text-[#8b98a9]">
-            ctrl/⌘+scroll to zoom · drag to pan · click node to inspect · double-click to open source
+            ctrl/⌘+scroll to zoom · drag empty space to pan · click package to open · click node to inspect · double-click to open source
           </div>
         </div>
 
@@ -485,7 +523,7 @@ export default function UmlPanel({ host, projectRoot, sessionId, embedded, initi
               <Braces size={22} />
               <p className="text-[11px]">Select a symbol in the list<br />or click a node in the diagram.</p>
               <p className="mt-1 flex items-center gap-1 text-[9px]"><Package size={10} />Doc comments come from the source.</p>
-              <p className="flex items-center gap-1 text-[9px]"><FileCode2 size={10} />TS/JS/Python analysis is deferred (umltreesitter tag).</p>
+              <p className="flex items-center gap-1 text-[9px]"><FileCode2 size={10} />Go and TypeScript sources are indexed; Python is not yet.</p>
             </div>
           )}
         </div>
