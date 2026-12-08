@@ -145,7 +145,7 @@ share is running with its browse mount.
 
 - **Gate.** `tailnetTabOriginAvailable` (`internal/server/browse_tab_origin.go:527`) is
   true when the share is running and has a browse URL. It is the same predicate
-  `browseOriginFor` (`internal/server/server.go:1605`) uses to hand such a client the
+  `browseOriginFor` (`internal/server/server.go:1630`) uses to hand such a client the
   shared browse URL. Without it the endpoint answers the 409 prefix-mode refusal.
 - **Expose.** `tailscaleShare.exposeTab` (`internal/server/tailscale_share.go:565`) runs
   `tailscale serve --bg --https=<port> http://<bind host>:<port>` through
@@ -177,7 +177,7 @@ share is running with its browse mount.
 
 **Boot order.** The auto-share must start after the browse proxy exists. The share reads
 the browse-proxy port that `StartBrowse` records (`setBrowseProxyPort`,
-`internal/server/server.go:1525`). `internal/desktop/boot.go` used to call
+`internal/server/server.go:1553`). `internal/desktop/boot.go` used to call
 `startAutoShareIfEnabled` before `server.StartBrowse`. The auto-share goroutine could finish `start` while the port was still 0,
 so `browseExpose` returned no URL and the browse mount was never created. `start` is
 first-wins, so the mount was never created later either. The share then had no browse

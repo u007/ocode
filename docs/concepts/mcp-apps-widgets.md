@@ -59,7 +59,7 @@ A tool whose visibility lacks `"model"` is not registered for the model at all
 5. **Web card.** `ToolBlock` renders `McpAppView` under the block when the tool
    message has an `mcp_app` ref (`web/src/components/Chat/TurnParts.tsx:669`).
 6. **Resource.** `McpAppView` fetches `GET /api/sessions/{id}/mcp-app/resource`
-   (`web/src/api/client.ts:1928`). `HandleMCPAppResource` runs `resources/read` and
+   (`web/src/api/client.ts:2027`). `HandleMCPAppResource` runs `resources/read` and
    returns the HTML inside JSON (`internal/server/handler_mcp_app.go:85`). The HTML
    is wrapped with a CSP meta by `buildMcpAppSrcDoc`
    (`web/src/components/Chat/mcpApp/mcpAppHost.ts:68`) and set as `srcdoc` on an
@@ -70,7 +70,7 @@ A tool whose visibility lacks `"model"` is not registered for the model at all
    `web/src/components/Chat/mcpApp/McpAppView.tsx:288`). It then
    hands the message to `createMcpAppHost` (`web/src/components/Chat/mcpApp/mcpAppHost.ts:115`).
 8. **Widget tool call.** A widget `tools/call` request becomes
-   `POST /api/sessions/{id}/mcp-app/tools/call` (`web/src/api/client.ts:1941`).
+   `POST /api/sessions/{id}/mcp-app/tools/call` (`web/src/api/client.ts:2040`).
    `HandleMCPAppToolCall` checks `AppToolAllowed` (`internal/server/handler_mcp_app.go:200`)
    and calls `CallToolRaw` (`internal/server/handler_mcp_app.go:204`).
 

@@ -64,8 +64,8 @@ The run loop is `runToolDigestLoop` (`tool_digest_loop.go:102`). It owns the too
 
 | Limit | Value | Where |
 |---|---|---|
-| Whole run, queue time included | 80 s | `toolDigestRunTimeout` (`tool_digest_loop.go:24`) |
-| One direct model request | 25 s | `toolDigestModelCallTimeout` (`:26`) |
+| Whole run, queue time included | 300 s | `toolDigestRunTimeout` (`tool_digest_loop.go:24`) |
+| One direct model request | 120 s | `toolDigestModelCallTimeout` (`:26`) |
 | Model round trips | 10 | `toolDigestModelSteps` (`:28`), step loop at `:121` |
 | Inspection calls (read, glob, grep, list, inspect_shell) | 12 | `toolDigestInspectionCalls` (`:30`), `toolDigestInspectionTools` (`:64`) |
 | Masked evidence per result | 8 KiB, marked `[evidence truncated]` | `toolDigestEvidenceResultBytes` (`:35`), `capEvidence` (`:202`) |
@@ -110,13 +110,13 @@ All six tools are read-only. The model sees only the tools registered on the run
 
 - **Supersession.** The flight key is `toolDigestKey` (`internal/agent/tool_digest_contract.go:139`). With a request id it keys on the id, so a newer request for the same ask replaces the older run. Without one it keys on the masked payload hash. The replaced run is cancelled and its caller gets `ErrToolDigestSuperseded` (`tool_digest_coordinator.go:14`). That is benign: no error is shown. Runs for different asks are independent.
 - **Cache.** Only successful, non-superseded results are cached (`storeLocked`, `:107`). The key is `toolDigestCacheKey` (`tool_digest_contract.go:152`): owner, request id and masked payload hash together. A provider that reuses a tool-call id for a different call therefore misses the cache. Entries last 2 minutes (`toolDigestCacheTTL`, `tool_digest_loop.go:41`) in an LRU of 128 (`toolDigestCacheEntries`, `:43`). A cache hit returns at once and takes no semaphore slot.
-- **Concurrency.** Three runs at most (`toolDigestMaxConcurrent`, `:39`). The semaphore is acquired in `execute` (`tool_digest_coordinator.go:123`, slot at `:125`). The 80 s run deadline starts in `run` (`:79`), before the wait, so queue time spends the same budget.
+- **Concurrency.** Three runs at most (`toolDigestMaxConcurrent`, `:39`). The semaphore is acquired in `execute` (`tool_digest_coordinator.go:123`, slot at `:125`). The 300 s run deadline starts in `run` (`:79`), before the wait, so queue time spends the same budget.
 - **Invalidation.** `InvalidateToolDigests(owner)` (`internal/agent/tool_digest.go:137`) cancels the owner's in-flight runs and drops its cache entries (`invalidate`, `tool_digest_coordinator.go:138`). The owner is the agent's `OpenCodeSessionID()`. The server calls it through `invalidateToolDigests` (`internal/server/handler_tool_digest.go:170`) when an ask resolves (`internal/server/handler_permissions_resolve.go:336` and `:595`), when a session closes (`internal/server/handler_close.go:70`) and when a session is evicted (`internal/server/handler.go:932`).
 - The cache is in memory. A process restart drops it.
 
 ## Server endpoint
 
-`POST /api/sessions/{id}/tool-call-digest` is registered at `internal/server/server.go:584`. The handler is `HandleToolCallDigest` (`internal/server/handler_tool_digest.go:41`). It is synchronous. The response is `{summary, model}`.
+`POST /api/sessions/{id}/tool-call-digest` is registered at `internal/server/server.go:609`. The handler is `HandleToolCallDigest` (`internal/server/handler_tool_digest.go:41`). It is synchronous. The response is `{summary, model}`.
 
 Request body: `{request_id?, tool?, command?, args?, rule?, scope?}`.
 

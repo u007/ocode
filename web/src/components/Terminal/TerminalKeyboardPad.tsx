@@ -225,7 +225,7 @@ export function TerminalKeyboardPad({ getTerm, enabled, inputGuard, ctrlArmed, o
       </button>
       {/* The scroll region excludes `children`: its overflow would clip the voice status bubble. */}
       {open && (
-        <div data-testid="terminal-keyboard-keys" className="scrollbar-hide flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        <div data-testid="terminal-keyboard-keys" className="scrollbar-hide flex min-w-0 flex-1 touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain">
           {CTRL_SHORTCUTS.map(renderKey)}
           {ARROW_SHORTCUTS.map(renderKey)}
           {NAV_SHORTCUTS.map(renderKey)}

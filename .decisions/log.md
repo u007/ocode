@@ -41,3 +41,20 @@
 - Image exclusion: granted image files get no checkbox and are never sent. The server embeds `@` image references into the request with no permission check (`internal/agent/client.go`, `IsImageFile`), which would inject content directly. Text files are sent as paths only, and the server leaves them as literal text.
 - Verified: a read outside the agent's roots asks for permission (`internal/agent/permissions.go`, `tool.read.out_of_scope`). Web `@path` text is not expanded on the server.
 - Revisit if the user asks for write access, for prompt-free reads, or for granted images.
+
+## 2026-12-08 MoE detection for the local-model fit badge
+- Level: council
+- Options: A heuristic name / B GGUF header read / C HF repo metadata / D no detection
+- Recommendation: D - keep the size-only badge; easiest to undo, no profile or stated wish breaks the tie
+- Debate:
+  - skeptic: D now, then B for installed files only - size badge is correct, exact header beats guesses
+  - visionary: B - GGUF header holds exact expert counts; resolve lazily and cache
+  - operator: D - memory figures already right for MoE; detection adds latency and failure modes
+- Picked: D (by: council)
+- Risk: a too-large MoE file may still run with --n-cpu-moe offload, so the badge understates it; mitigation is total-memory wording, no "cannot run", no speed figure
+- First step: debug-log-only count of too-large files whose names match the A<n>B pattern, no UI or handler change
+- Concern raised: yes
+- Own pick: B
+- User verdict: pending (the user asked for the council; a verdict on D is still open)
+- Correction (advisor review, same day): the council's risk premise was wrong. On Apple Silicon, --n-cpu-moe keeps expert weights in the same RAM pool, so a too-large MoE file stays too large. The open question is whether expert buffers fall outside the 78% Metal budget, which would only affect the partial tier; unverified. Also, the visionary was the only seat that picked B outright; the skeptic's first step was D, with B later for installed files only. ocode passes no -ngl, --fit or cpu-moe flags; llama-server b9777 defaults are -ngl auto and --fit on, so the "Partial GPU Offload" label describes llama.cpp's own auto-fit, not an ocode setting (not verified by starting a model).
+- User verdict: overrode to C (2026-12-08). Scope: one lazy GET /api/local/catalog/arch per selected repo, GGUF architecture checked against an allowlist of MoE architectures present in the pinned llama-b9777 build; label only, memory figures unchanged; no active-parameter display.

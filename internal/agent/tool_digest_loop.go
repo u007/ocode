@@ -21,9 +21,9 @@ import (
 // values are the contract: see docs/superpowers/specs/2026-11-25-permission-command-explainer-design.md section 8.
 var (
 	// toolDigestRunTimeout bounds one explanation end to end, queue time included.
-	toolDigestRunTimeout = 80 * time.Second
+	toolDigestRunTimeout = 300 * time.Second
 	// toolDigestModelCallTimeout bounds one direct side-client request.
-	toolDigestModelCallTimeout = 25 * time.Second
+	toolDigestModelCallTimeout = 120 * time.Second
 	// toolDigestModelSteps bounds model round trips, call_parameters included.
 	toolDigestModelSteps = 10
 	// toolDigestInspectionCalls bounds read/glob/grep/list/inspect_shell calls.

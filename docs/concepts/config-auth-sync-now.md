@@ -22,8 +22,8 @@ that URL changes.
 
 ## Sync now: `POST /api/sync/sync`
 
-Registered at `internal/server/server.go:775`. The wrapper `handleSyncSync`
-(`internal/server/server.go:2235`) calls `Handler.HandleSyncNow`
+Registered at `internal/server/server.go:786`. The wrapper `handleSyncSync`
+(`internal/server/server.go:2262`) calls `Handler.HandleSyncNow`
 (`internal/server/handler_sync.go:284`).
 
 | Case | Answer | Contacts the hub |

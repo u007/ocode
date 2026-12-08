@@ -90,7 +90,7 @@ merges the live `kakiit/` ids into the picker list
   the picker never blocks on the gateway; `PreloadKakiitModels()`
   (`models_registry_kakiit.go:283-285`, via `crashguard.Go`) warms it at TUI
   Init (`internal/tui/model.go:3154`) and server Serve
-  (`internal/server/server.go:2542`).
+  (`internal/server/server.go:2570`).
 - **Failure behaviour is split by cause:**
   - *Fetch failure / malformed body / empty list* → nil list + one debug line;
     the picker section is simply empty (`TestKakiitFetchFailureYieldsEmptyListAndDebugLineNotStaleFallback`).
@@ -276,7 +276,7 @@ commit `8ab8d978` touched, in the order that matters:
 3. **`keyOptionalProviders` non-membership** (`client.go:4548-4553`): decide
    keyless-allowed vs typed refusal; kakiit is refused (see Setup).
 4. **Preload sites**: TUI `Init` (`internal/tui/model.go:3154`) and server
-   `Serve` (`internal/server/server.go:2545`) call `PreloadKakiitModels()`.
+   `Serve` (`internal/server/server.go:2570`) call `PreloadKakiitModels()`.
 5. **Registry branches**: `providerModelsFromRegistry` /
    `allProviderModelsFromRegistry` (`internal/agent/models_registry.go:1412`,
    `:1267`) — live-only here, snapshot-fallback for models.dev providers.

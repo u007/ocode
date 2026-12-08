@@ -265,9 +265,10 @@ function dispatchTouch(el: HTMLElement, type: string, touches: Array<{ clientX: 
 const at = (clientY: number, clientX = 5) => [{ clientX, clientY }];
 
 describe("TerminalPanel touch drags scroll the terminal", () => {
-  it("opts the container out of native touch panning", async () => {
+  it("opts only the terminal host out of native touch panning, so the key bar can pan", async () => {
     await mountPanel();
-    expect(containerOf().className).toContain("touch-none");
+    expect(containerOf().className).not.toContain("touch-none");
+    expect(containerOf().querySelector(".terminal-host")?.className).toContain("touch-none");
   });
 
   it("scrolls scrollback by whole rows, carrying the remainder (drag down scrolls up)", async () => {

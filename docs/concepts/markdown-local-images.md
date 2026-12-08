@@ -48,7 +48,7 @@ with auth). A bare disk path is also answered by the SPA fallback — an HTML
 page, not bytes — so the image would be broken rather than forbidden.
 
 `MarkdownImage` therefore fetches `api.fetchFileRaw(local, projectRoot,
-projectHost)` (`web/src/api/client.ts:3813`) — `GET /api/files/raw`, Bearer
+projectHost)` (`web/src/api/client.ts:4058`) — `GET /api/files/raw`, Bearer
 auth, `?host=` for a remote project — and renders
 `URL.createObjectURL(new Blob([bytes]))` (`MarkdownViewer.tsx:128`). The object
 URL is revoked when the source changes or the image unmounts (`MarkdownViewer.tsx:134-137`).

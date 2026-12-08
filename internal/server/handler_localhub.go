@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,6 +79,9 @@ type localHubState struct {
 	// supportedFn reports whether this platform has a pinned llama-server, so a
 	// downloaded model can start. Nil means the running host.
 	supportedFn func() bool
+	// memoryFn reports this machine's total memory and whether its GPU shares
+	// that memory. Nil means the running host.
+	memoryFn func() (total uint64, unified bool, err error)
 	// verifyingHook, when set, runs in a download runner right after its job
 	// moves to "verifying" and before the model is registered. Tests use it to
 	// cancel at the last moment; production leaves it nil.
@@ -180,6 +184,13 @@ type catalogFileView struct {
 	Downloadable bool   `json:"downloadable"`
 	Installed    bool   `json:"installed"`
 	MMProj       bool   `json:"mmproj"`
+	// Fit and the three byte figures are set only for downloadable model files.
+	// Fit is "" when the machine's memory is unknown or the file is not
+	// classed as too large on a RAM-only host.
+	Fit           string `json:"fit,omitempty"`
+	RequiredBytes uint64 `json:"required_bytes,omitempty"`
+	IdealBytes    uint64 `json:"ideal_bytes,omitempty"`
+	RAMBytes      uint64 `json:"ram_bytes,omitempty"`
 }
 
 type localModelView struct {
@@ -444,8 +455,8 @@ func (h *Handler) handleLocalCatalog(w http.ResponseWriter, r *http.Request) {
 	if format == "" {
 		format = "gguf"
 	}
-	if format != "gguf" && format != "mlx" {
-		writeError(w, http.StatusBadRequest, "format must be gguf or mlx")
+	if format != "gguf" && format != "mlx" && format != localhub.FormatGGUFOrMLX {
+		writeError(w, http.StatusBadRequest, "format must be gguf, mlx or gguf/mlx")
 		return
 	}
 	// shortcut: MLX repos are browse-only (no download or start path); upgrade
@@ -490,14 +501,20 @@ func (h *Handler) handleLocalCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authors := make([]string, 0, len(page.Models))
+	rows := make([]localhub.HFModel, 0, len(page.Models))
 	for _, m := range page.Models {
+		if keepCatalogFormat(format, m.Tags) {
+			rows = append(rows, m)
+		}
+	}
+	authors := make([]string, 0, len(rows))
+	for _, m := range rows {
 		authors = append(authors, m.Author)
 	}
 	verified := h.resolveVerifiedAuthors(r, hub, authors)
 
-	models := make([]catalogModelView, 0, len(page.Models))
-	for _, m := range page.Models {
+	models := make([]catalogModelView, 0, len(rows))
+	for _, m := range rows {
 		tags := m.Tags
 		if tags == nil {
 			tags = []string{}
@@ -519,6 +536,16 @@ func (h *Handler) handleLocalCatalog(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"models": models, "next": page.Next})
+}
+
+// keepCatalogFormat reports whether a catalog row belongs in the listing. The
+// combined listing has no Hugging Face filter, so it keeps only rows tagged gguf
+// or mlx. The page can come back short; the cursor still pages on.
+func keepCatalogFormat(format string, tags []string) bool {
+	if format != localhub.FormatGGUFOrMLX {
+		return true
+	}
+	return slices.Contains(tags, "gguf") || slices.Contains(tags, "mlx")
 }
 
 // resolveVerifiedAuthors looks up "verified" for each distinct author of a page,
@@ -647,20 +674,89 @@ func (h *Handler) handleLocalCatalogFiles(w http.ResponseWriter, r *http.Request
 	for _, m := range installed {
 		installedIDs[m.ID] = true
 	}
+	total, unified, err := h.hostMemory()
+	if err != nil {
+		// A zero total is unknown to ClassifyFit, so every file gets no fit claim.
+		log.Printf("catalog files repo=%s: host memory read failed, fit fields omitted: %v", repo, err)
+		total = 0
+	}
 	out := make([]catalogFileView, 0, len(files))
 	for _, f := range files {
 		downloadable, mmproj := classifyLocalFile(f.Path, f.SHA256)
 		downloadable = downloadable && discovery.ValidModelFilePath(f.Path)
-		out = append(out, catalogFileView{
+		view := catalogFileView{
 			Path:         f.Path,
 			Size:         f.Size,
 			SHA256:       f.SHA256,
 			Downloadable: downloadable,
 			Installed:    installedIDs[discovery.InstalledModelID(repo, f.Path)],
 			MMProj:       mmproj,
-		})
+		}
+		if downloadable {
+			// The download fetches a projector only when the client sends
+			// mmproj_file, so the model file's size is its whole weight.
+			weights := uint64(f.Size)
+			needs := localhub.NeedsFor(weights, unified)
+			fit := localhub.ClassifyFit(weights, total, unified)
+			view.Fit = string(fit)
+			view.RequiredBytes = needs.Required
+			view.IdealBytes = needs.Ideal
+			view.RAMBytes = needs.RAM
+		}
+		out = append(out, view)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": out, "downloads_supported": h.localDownloadsSupported()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"files":               out,
+		"downloads_supported": h.localDownloadsSupported(),
+		"memory_bytes":        total,
+	})
+}
+
+// handleLocalCatalogCard returns one repo's model card as markdown. A repo with
+// no card answers with "" rather than an error.
+// GET /api/local/catalog/card?repo=owner/name
+func (h *Handler) handleLocalCatalogCard(w http.ResponseWriter, r *http.Request) {
+	repo := r.URL.Query().Get("repo")
+	if !localRepoRe.MatchString(repo) {
+		writeError(w, http.StatusBadRequest, "repo must be owner/name")
+		return
+	}
+	hub := h.newLocalHub(&http.Client{Timeout: localCatalogTimeout})
+	markdown, err := hub.ModelCard(r.Context(), repo)
+	if err != nil {
+		writeLocalHubError(w, "model card", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"markdown": markdown})
+}
+
+// handleLocalCatalogArch returns one repo's GGUF architecture and whether
+// llama.cpp builds it as a mixture-of-experts model. A repo with no GGUF
+// architecture answers with "" and moe false.
+// GET /api/local/catalog/arch?repo=owner/name
+func (h *Handler) handleLocalCatalogArch(w http.ResponseWriter, r *http.Request) {
+	repo := r.URL.Query().Get("repo")
+	if !localRepoRe.MatchString(repo) {
+		writeError(w, http.StatusBadRequest, "repo must be owner/name")
+		return
+	}
+	hub := h.newLocalHub(&http.Client{Timeout: localCatalogTimeout})
+	arch, err := hub.ModelArchitecture(r.Context(), repo)
+	if err != nil {
+		writeLocalHubError(w, "model architecture", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"architecture": arch, "moe": localhub.IsMoEArchitecture(arch)})
+}
+
+// hostMemory is this machine's total memory and whether its GPU shares it. The
+// seam lets a test pick a machine; nil means the running host.
+func (h *Handler) hostMemory() (uint64, bool, error) {
+	if fn := h.localHub.memoryFn; fn != nil {
+		return fn()
+	}
+	total, err := localhub.HostMemoryBytes()
+	return total, localhub.HostHasUnifiedGPU(), err
 }
 
 // localDownloadsSupported reports whether this platform can start a downloaded

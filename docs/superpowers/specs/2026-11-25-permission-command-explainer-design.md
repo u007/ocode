@@ -343,8 +343,8 @@ The `-race` invariant is scoped to explainer snapshot reads versus `applySpecMod
 
 | Limit | Value | Scope |
 |---|---:|---|
-| Overall run | 80 seconds | Starts before coordinator admission; includes all model calls, all tools, context-window budget checks, and finalization. |
-| Model call | 25 seconds | Each direct side-client request, bounded by the 80-second overall cap. |
+| Overall run | 300 seconds | Starts before coordinator admission; includes all model calls, all tools, context-window budget checks, and finalization. |
+| Model call | 120 seconds | Each direct side-client request, bounded by the 300-second overall cap. |
 | Model steps | 6 | Assistant/tool round trips, including `call_parameters`. |
 | Project/shell inspection calls | 12 | `read`, `glob`, `grep`, `list`, and `inspect_shell` combined; excludes `call_parameters`. |
 | Parameter page | 8 KiB maximum | Exact UTF-8-safe window of the masked canonical payload. |
@@ -367,7 +367,7 @@ At the start of the final (10th) model step, the runner appends one user-role me
 
 Failure behavior:
 
-- **Overall timeout:** explicit `explain timed out after 80s` error.
+- **Overall timeout:** explicit `explain timed out after 300s` error.
 - **Model-call timeout:** explicit error naming the 25-second model deadline; if the overall deadline also expired, report the overall timeout.
 - **Step exhaustion:** explicit error stating the ten-step limit was reached without a final answer.
 - **Inspection-call exhaustion:** explicit error stating the twelve-call project/shell limit was reached without a final answer.

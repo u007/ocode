@@ -492,6 +492,8 @@ func (s *Server) registerRoutes() {
 	// with no project, session or ?host= scope.
 	s.mux.HandleFunc("GET /api/local/catalog", s.authMiddleware(s.handler.handleLocalCatalog))
 	s.mux.HandleFunc("GET /api/local/catalog/files", s.authMiddleware(s.handler.handleLocalCatalogFiles))
+	s.mux.HandleFunc("GET /api/local/catalog/card", s.authMiddleware(s.handler.handleLocalCatalogCard))
+	s.mux.HandleFunc("GET /api/local/catalog/arch", s.authMiddleware(s.handler.handleLocalCatalogArch))
 	s.mux.HandleFunc("POST /api/local/downloads", s.authMiddleware(s.handler.handleLocalDownloadStart))
 	s.mux.HandleFunc("GET /api/local/downloads", s.authMiddleware(s.handler.handleLocalDownloadList))
 	s.mux.HandleFunc("DELETE /api/local/downloads/{id}", s.authMiddleware(s.handler.handleLocalDownloadCancel))

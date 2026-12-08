@@ -111,6 +111,8 @@ import type {
   UmlStatusResponse,
   LocalCatalogQuery,
   CatalogPage,
+  CatalogCardResponse,
+  CatalogArchResponse,
   CatalogFilesResponse,
   LocalDownloadJob,
   LocalDownloadsResponse,
@@ -2533,6 +2535,10 @@ export const api = {
       `/api/local/catalog/files?repo=${encodeURIComponent(repo)}`,
       { signal },
     ),
+  getLocalCatalogCard: (repo: string, signal?: AbortSignal) =>
+    fetchJSON<CatalogCardResponse>(`/api/local/catalog/card?repo=${encodeURIComponent(repo)}`, { signal }),
+  getLocalCatalogArch: (repo: string, signal?: AbortSignal) =>
+    fetchJSON<CatalogArchResponse>(`/api/local/catalog/arch?repo=${encodeURIComponent(repo)}`, { signal }),
   startLocalDownload: (req: StartLocalDownloadRequest) =>
     fetchJSON<{ job: LocalDownloadJob }>("/api/local/downloads", {
       method: "POST",

@@ -1,3 +1,8 @@
+## Open: Models fit estimate shortcuts (2026-12-08)
+
+- **The fit badge and the three memory figures rest on two shortcuts.** `NeedsFor` and `ClassifyFit` (`internal/localhub/sysmem.go`) use a flat 10% plus 1 GiB overhead for KV cache and compute, and a fixed 5% compute buffer for Required, not values read from the GGUF; upgrade by reading the GGUF metadata. The unified GPU budget is `unifiedBudgetPercent` (78%), calibrated once on an Apple M1 Max with 32 GiB (Metal recommended working set); other RAM tiers are unmeasured. On linux, and on darwin/amd64 when the kernel is not Apple silicon, the fit is RAM-only, because the pinned llama-server (`internal/discovery/manifest.go`, `pinnedLlamaServer`) is the CPU-only build and no GPU offload claim is made.
+- **The "Mixture of experts" label uses a hand-copied architecture allowlist.** `moeArchitectures` (`internal/localhub/moe.go`) is copied from the llama-b9777 model table, the pin in `internal/discovery/manifest.go`. Re-copy it when that pin moves. Upgrade: read `expert_count` from the GGUF header. Until then, a model whose architecture is generic (for example `llama` with experts, as in Mixtral) gets no label.
+
 ## Open: opencode image provider follow-ups (2026-12-06)
 
 - **The `/image model` picker does not list `gemini-nano-banana-2.1`.** The cached models.dev list (fetched 2026-12-05) showed no such image model under `opencode`. Set it with `/image model opencode/gemini-nano-banana-2.1`.

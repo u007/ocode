@@ -64,7 +64,7 @@ exclude it from the free-text field without duplicating it
 ## Endpoints
 
 The paths routes are registered behind `authMiddleware`
-(`internal/server/server.go:692-696`):
+(`internal/server/server.go:714-718`):
 
 | Route | Handler | Contract |
 |---|---|---|
@@ -142,7 +142,7 @@ installed.
 Result shape (`officeAddinAccessResult`, `:19-25`):
 `{app, path, status, message, opened_settings}`.
 
-Declared statuses and the web labels (`web/src/api/client.ts:157`,
+Declared statuses and the web labels (`web/src/api/client.ts:169`,
 `ACCESS_LABEL` in `PathsForm.tsx:22-29`):
 
 | Status | Meaning | Label |

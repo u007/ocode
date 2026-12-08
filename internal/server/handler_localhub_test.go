@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +59,9 @@ type localHubFake struct {
 	overviewBlock bool
 	overviewLive  int
 	overviewPeak  int
+	// architectures maps repo -> GGUF architecture served by /api/models/{repo};
+	// "" omits the gguf object.
+	architectures map[string]string
 }
 
 func (f *localHubFake) overviewHitCount(owner string) int {
@@ -74,11 +79,12 @@ func (f *localHubFake) overviewPeakInFlight() int {
 func newLocalHubFake(t *testing.T) *localHubFake {
 	t.Helper()
 	f := &localHubFake{
-		repos:        map[string]map[string]*localHubFakeFile{},
-		overview:     map[string]int{},
-		verified:     map[string]bool{},
-		stalled:      make(chan struct{}, 4),
-		overviewHits: map[string]int{},
+		repos:         map[string]map[string]*localHubFakeFile{},
+		overview:      map[string]int{},
+		verified:      map[string]bool{},
+		stalled:       make(chan struct{}, 4),
+		overviewHits:  map[string]int{},
+		architectures: map[string]string{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
@@ -156,6 +162,16 @@ func (f *localHubFake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeLocalHubFakeJSON(w, map[string]any{"isVerified": verified})
+	case strings.HasSuffix(p, "/raw/main/README.md"):
+		repo := strings.TrimSuffix(strings.TrimPrefix(p, "/"), "/raw/main/README.md")
+		f.mu.Lock()
+		card, ok := f.repos[repo]["README.md"]
+		f.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(card.content)
 	case strings.HasPrefix(p, "/api/models/") && strings.HasSuffix(p, "/tree/main"):
 		repo := strings.TrimSuffix(strings.TrimPrefix(p, "/api/models/"), "/tree/main")
 		f.mu.Lock()
@@ -178,6 +194,21 @@ func (f *localHubFake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeLocalHubFakeJSON(w, entries)
+	case strings.HasPrefix(p, "/api/models/"):
+		repo := strings.TrimPrefix(p, "/api/models/")
+		f.mu.Lock()
+		_, ok := f.repos[repo]
+		arch := f.architectures[repo]
+		f.mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		info := map[string]any{"id": repo}
+		if arch != "" {
+			info["gguf"] = map[string]any{"architecture": arch}
+		}
+		writeLocalHubFakeJSON(w, info)
 	default:
 		f.serveResolve(w, r)
 	}
@@ -264,6 +295,9 @@ func newLocalHubTestHandler(t *testing.T, hub *localHubFake) *Handler {
 	// Every download test assumes a platform with a pinned llama-server; the
 	// refusal test overrides this.
 	h.localHub.supportedFn = func() bool { return true }
+	// Host memory is pinned so these tests do not read this machine's sysctl or
+	// /proc/meminfo. The fit tests override it per case.
+	h.localHub.memoryFn = func() (uint64, bool, error) { return 32 * fitGiB, true, nil }
 	// No real port is held unless a test says so; a live model server on this
 	// machine must not change the outcome of these tests.
 	h.localGW.portHeldFn = func(string, int) bool { return false }
@@ -296,6 +330,8 @@ func localHubMux(h *Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/local/catalog", h.handleLocalCatalog)
 	mux.HandleFunc("GET /api/local/catalog/files", h.handleLocalCatalogFiles)
+	mux.HandleFunc("GET /api/local/catalog/card", h.handleLocalCatalogCard)
+	mux.HandleFunc("GET /api/local/catalog/arch", h.handleLocalCatalogArch)
 	mux.HandleFunc("POST /api/local/downloads", h.handleLocalDownloadStart)
 	mux.HandleFunc("GET /api/local/downloads", h.handleLocalDownloadList)
 	mux.HandleFunc("DELETE /api/local/downloads/{id}", h.handleLocalDownloadCancel)
@@ -1812,5 +1848,198 @@ func TestLocalHubSiblingRemoveKeepsProjectorClaimedByDownload(t *testing.T) {
 	}
 	if installed[0].ID != secondID || installed[0].MMProjPath != mmPath {
 		t.Fatalf("new entry = %+v, want it to reference %s", installed[0], mmPath)
+	}
+}
+
+// fitGiB is one gibibyte, the unit the memory figures are checked in.
+const fitGiB = 1 << 30
+
+// catalogFilesResponse calls catalog/files for repo and returns its rows by
+// path and the reported memory_bytes.
+func catalogFilesResponse(t *testing.T, mux http.Handler, repo string) (map[string]catalogFileView, uint64) {
+	t.Helper()
+	w := doLocalHub(t, mux, http.MethodGet, "/api/local/catalog/files?repo="+repo, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("catalog/files = %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Files       []catalogFileView `json:"files"`
+		MemoryBytes uint64            `json:"memory_bytes"`
+	}
+	decodeLocalHub(t, w, &resp)
+	rows := map[string]catalogFileView{}
+	for _, f := range resp.Files {
+		rows[f.Path] = f
+	}
+	return rows, resp.MemoryBytes
+}
+
+// The weights are the model file's own size. The projector is not counted: it is
+// fetched only when the client sends mmproj_file.
+func TestLocalHubCatalogFilesFitClasses(t *testing.T) {
+	hub := newLocalHubFake(t)
+	model, _ := tinyRepo(t, hub)
+	weights := uint64(len(model))
+	cases := []struct {
+		name    string
+		total   uint64
+		unified bool
+		wantFit string
+		// wantRAM is the ram_bytes figure: Required on unified memory, Ideal on RAM-only.
+		wantRAM uint64
+	}{
+		{"unified full", 32 * fitGiB, true, "full", weights + weights/20},
+		{"unified partial at required boundary", weights + weights/20, true, "partial", weights + weights/20},
+		{"unified too large", weights / 2, true, "too_large", weights + weights/20},
+		{"RAM-only no claim", 16 * fitGiB, false, "", weights + weights/10 + fitGiB},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLocalHubTestHandler(t, hub)
+			h.localHub.memoryFn = func() (uint64, bool, error) { return tc.total, tc.unified, nil }
+			rows, memory := catalogFilesResponse(t, localHubMux(h), "acme/tiny")
+			if memory != tc.total {
+				t.Fatalf("memory_bytes = %d, want %d", memory, tc.total)
+			}
+			f := rows["tiny-Q4.gguf"]
+			if f.Fit != tc.wantFit {
+				t.Errorf("fit = %q, want %q", f.Fit, tc.wantFit)
+			}
+			if want := weights + weights/10 + fitGiB; f.IdealBytes != want {
+				t.Errorf("ideal_bytes = %d, want %d", f.IdealBytes, want)
+			}
+			if want := weights + weights/20; f.RequiredBytes != want {
+				t.Errorf("required_bytes = %d, want %d", f.RequiredBytes, want)
+			}
+			if f.RAMBytes != tc.wantRAM {
+				t.Errorf("ram_bytes = %d, want %d", f.RAMBytes, tc.wantRAM)
+			}
+			if p := rows["tiny-mmproj-f16.gguf"]; p.Fit != "" || p.RequiredBytes != 0 {
+				t.Errorf("projector row carries fit figures: %+v", p)
+			}
+			if p := rows["README.md"]; p.Fit != "" || p.IdealBytes != 0 {
+				t.Errorf("non-model row carries fit figures: %+v", p)
+			}
+		})
+	}
+}
+
+// A failed memory read is logged and the listing still answers 200. With no
+// total, ClassifyFit makes no claim, so no file carries a fit.
+func TestLocalHubCatalogFilesMemoryErrorLeavesFitUnknown(t *testing.T) {
+	hub := newLocalHubFake(t)
+	tinyRepo(t, hub)
+	h := newLocalHubTestHandler(t, hub)
+	h.localHub.memoryFn = func() (uint64, bool, error) { return 0, false, errors.New("sysctl failed") }
+	rows, memory := catalogFilesResponse(t, localHubMux(h), "acme/tiny")
+	if memory != 0 {
+		t.Fatalf("memory_bytes = %d, want 0 when unknown", memory)
+	}
+	if f := rows["tiny-Q4.gguf"]; f.Fit != "" {
+		t.Fatalf("fit = %q, want no claim", f.Fit)
+	}
+}
+
+func TestLocalHubCatalogCard(t *testing.T) {
+	hub := newLocalHubFake(t)
+	tinyRepo(t, hub)
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+
+	w := doLocalHub(t, mux, http.MethodGet, "/api/local/catalog/card?repo=acme/tiny", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("card = %d: %s", w.Code, w.Body.String())
+	}
+	var card struct {
+		Markdown string `json:"markdown"`
+	}
+	decodeLocalHub(t, w, &card)
+	if card.Markdown != "# tiny" {
+		t.Errorf("markdown = %q, want %q", card.Markdown, "# tiny")
+	}
+
+	// A repo with no README is a real state: 200 with empty markdown.
+	w = doLocalHub(t, mux, http.MethodGet, "/api/local/catalog/card?repo=acme/nocard", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("card for a repo with no README = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	decodeLocalHub(t, w, &card)
+	if card.Markdown != "" {
+		t.Errorf("markdown for a repo with no README = %q, want empty", card.Markdown)
+	}
+
+	for _, target := range []string{"/api/local/catalog/card", "/api/local/catalog/card?repo=../etc", "/api/local/catalog/card?repo=noslash"} {
+		if w := doLocalHub(t, mux, http.MethodGet, target, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", target, w.Code)
+		}
+	}
+}
+
+func TestLocalHubCatalogArch(t *testing.T) {
+	hub := newLocalHubFake(t)
+	tinyRepo(t, hub)
+	hub.addRepo("acme/dense", map[string]*localHubFakeFile{"dense-Q4.gguf": {content: []byte("dense model")}})
+	hub.addRepo("acme/plain", map[string]*localHubFakeFile{})
+	hub.architectures["acme/tiny"] = "qwen3moe"
+	hub.architectures["acme/dense"] = "llama"
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+
+	cases := []struct {
+		repo string
+		arch string
+		moe  bool
+	}{
+		{"acme/tiny", "qwen3moe", true},
+		{"acme/dense", "llama", false},
+		{"acme/plain", "", false},
+	}
+	for _, c := range cases {
+		w := doLocalHub(t, mux, http.MethodGet, "/api/local/catalog/arch?repo="+c.repo, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("arch for %s = %d: %s", c.repo, w.Code, w.Body.String())
+		}
+		var got struct {
+			Architecture string `json:"architecture"`
+			MoE          bool   `json:"moe"`
+		}
+		decodeLocalHub(t, w, &got)
+		if got.Architecture != c.arch || got.MoE != c.moe {
+			t.Errorf("arch for %s = %+v, want architecture %q moe %v", c.repo, got, c.arch, c.moe)
+		}
+	}
+
+	for _, target := range []string{"/api/local/catalog/arch", "/api/local/catalog/arch?repo=../etc", "/api/local/catalog/arch?repo=noslash"} {
+		if w := doLocalHub(t, mux, http.MethodGet, target, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", target, w.Code)
+		}
+	}
+}
+
+func TestLocalHubCatalogCombinedFormatKeepsGGUFAndMLXRows(t *testing.T) {
+	hub := newLocalHubFake(t)
+	hub.catalog = []map[string]any{
+		{"id": "acme/gguf-one", "author": "acme", "downloads": 3, "tags": []string{"gguf"}},
+		{"id": "acme/mlx-one", "author": "acme", "downloads": 2, "tags": []string{"mlx", "safetensors"}},
+		{"id": "acme/other", "author": "acme", "downloads": 1, "tags": []string{"safetensors"}},
+	}
+	h := newLocalHubTestHandler(t, hub)
+
+	w := doLocalHub(t, localHubMux(h), http.MethodGet, "/api/local/catalog?format=gguf/mlx", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("catalog = %d: %s", w.Code, w.Body.String())
+	}
+	var page struct {
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	decodeLocalHub(t, w, &page)
+	var ids []string
+	for _, m := range page.Models {
+		ids = append(ids, m.ID)
+	}
+	if want := []string{"acme/gguf-one", "acme/mlx-one"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("combined listing ids = %v, want %v", ids, want)
 	}
 }

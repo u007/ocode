@@ -47,6 +47,8 @@ vi.mock("@/api/client", async (importOriginal) => {
       startLocalDownload: vi.fn(),
       listLocalCatalog: vi.fn(),
       getLocalCatalogFiles: vi.fn(),
+      getLocalCatalogCard: vi.fn(),
+      getLocalCatalogArch: vi.fn(),
     },
   };
 });
@@ -130,6 +132,8 @@ beforeEach(() => {
   mocked.listLocalDownloads.mockResolvedValue({ jobs: [] });
   mocked.listLocalCatalog.mockResolvedValue({ models: [], next: "" });
   mocked.getLocalCatalogFiles.mockResolvedValue({ files: [], downloads_supported: true });
+  mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "" });
+  mocked.getLocalCatalogArch.mockResolvedValue({ architecture: "", moe: false });
 });
 
 afterEach(() => {
@@ -446,6 +450,180 @@ describe("DiscoverTab files and downloads", () => {
     expect(console.error).toHaveBeenCalledWith(
       "Models: failed to start download of org/vision-model/model-Q4.gguf",
       expect.any(ApiError),
+    );
+  });
+});
+
+describe("DiscoverTab model card and fit estimates", () => {
+  const GIB = 1024 * 1024 * 1024;
+
+  const openRepo = async (files: CatalogFile[], memoryBytes = 32 * GIB) => {
+    mocked.listLocalCatalog.mockResolvedValue({ models: [catalog({ id: "org/vision-model" })], next: "" });
+    mocked.getLocalCatalogFiles.mockResolvedValue({ files, downloads_supported: true, memory_bytes: memoryBytes });
+    render(<ModelsView />);
+    openDiscover();
+    fireEvent.click(await screen.findByRole("button", { name: "org/vision-model" }));
+    await screen.findByText(files[0].path);
+  };
+
+  it("labels each downloadable model file with its fit and shows the three memory figures", async () => {
+    await openRepo([
+      file({
+        path: "full-Q4.gguf",
+        fit: "full",
+        required_bytes: 4 * GIB,
+        ideal_bytes: 5 * GIB,
+        ram_bytes: 4 * GIB,
+      }),
+      file({
+        path: "partial-Q8.gguf",
+        fit: "partial",
+        required_bytes: 26 * GIB,
+        ideal_bytes: 29 * GIB,
+        ram_bytes: 29 * GIB,
+      }),
+      file({
+        path: "huge-F16.gguf",
+        fit: "too_large",
+        required_bytes: 60 * GIB,
+        ideal_bytes: 66 * GIB,
+        ram_bytes: 66 * GIB,
+      }),
+      file({ path: "unknown.gguf" }),
+    ]);
+
+    const fullRow = within(screen.getByText("full-Q4.gguf").closest("li")!);
+    expect(fullRow.getByText("Full GPU Offload Possible")).toBeInTheDocument();
+    expect(fullRow.getByText("Required VRAM 4.0 GB · Ideal VRAM 5.0 GB · RAM needed 4.0 GB")).toBeInTheDocument();
+    expect(within(screen.getByText("partial-Q8.gguf").closest("li")!).getByText("Partial GPU Offload")).toBeInTheDocument();
+    expect(
+      within(screen.getByText("huge-F16.gguf").closest("li")!).getByText("Exceeds this machine's memory"),
+    ).toBeInTheDocument();
+
+    const unknownRow = within(screen.getByText("unknown.gguf").closest("li")!);
+    expect(unknownRow.queryByText(/GPU Offload|memory$|Exceeds/)).toBeNull();
+    expect(unknownRow.queryByText(/Required VRAM/)).toBeNull();
+  });
+
+  it("explains a fit badge as an estimate against this machine's memory", async () => {
+    await openRepo([file({ path: "full-Q4.gguf", fit: "full", required_bytes: GIB, ideal_bytes: GIB, ram_bytes: GIB })], 32 * GIB);
+    const badge = screen.getByText("Full GPU Offload Possible");
+    expect(badge).toHaveAttribute("tabindex", "0");
+    fireEvent.focus(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Estimate from the file size and this machine's memory (32 GB). Not a guarantee.",
+    );
+  });
+
+  it("renders the model card above the file list", async () => {
+    mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "# Vision Model\n\nA **fast** model." });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const card = await screen.findByRole("region", { name: "Model card" });
+    expect(within(card).getByRole("heading", { name: "Vision Model" })).toBeInTheDocument();
+    expect(within(card).getByText("fast").tagName).toBe("STRONG");
+    expect(mocked.getLocalCatalogCard).toHaveBeenCalledWith("org/vision-model", expect.any(AbortSignal));
+    expect(card.compareDocumentPosition(screen.getByText("model-Q4.gguf"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("does not render raw HTML from a card", async () => {
+    mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "Intro\n\n<script>window.pwned = true</script>\n" });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const card = await screen.findByRole("region", { name: "Model card" });
+    expect(card.querySelector("script")).toBeNull();
+    expect(card).toHaveTextContent("Intro");
+  });
+
+  it("does not load an image from a card and shows its alt text instead", async () => {
+    mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "Intro ![x](https://tracker.example/p.png)\n" });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const card = await screen.findByRole("region", { name: "Model card" });
+    expect(card.querySelector("img")).toBeNull();
+    expect(card.querySelector("[src]")).toBeNull();
+    expect(card).toHaveTextContent("Intro");
+    expect(card).toHaveTextContent("x");
+  });
+
+  it("shows nothing for a repo with an empty card and still lists its files", async () => {
+    mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "" });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    await waitFor(() => expect(mocked.getLocalCatalogCard).toHaveBeenCalled());
+    expect(screen.queryByRole("region", { name: "Model card" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("model-Q4.gguf")).toBeInTheDocument();
+  });
+
+  it("shows a card error inline with Retry while the file list stays usable", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocked.getLocalCatalogCard.mockRejectedValueOnce(new ApiError("boom", 500));
+    mocked.getLocalCatalogCard.mockResolvedValueOnce({ markdown: "# Back" });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    expect(await screen.findByText("Could not load the model card: boom")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download model-Q4.gguf" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Back" })).toBeInTheDocument();
+    expect(mocked.getLocalCatalogCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a Mixture of experts badge with its architecture for a MoE repo", async () => {
+    mocked.getLocalCatalogArch.mockResolvedValue({ architecture: "qwen3moe", moe: true });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const badge = await screen.findByText("Mixture of experts");
+    expect(badge).toHaveAttribute("tabindex", "0");
+    fireEvent.focus(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "GGUF architecture qwen3moe. All experts stay in memory, so the memory figures count every expert.",
+    );
+    expect(mocked.getLocalCatalogArch).toHaveBeenCalledWith("org/vision-model", expect.any(AbortSignal));
+  });
+
+  it("shows no MoE label for a dense architecture and still lists the files", async () => {
+    mocked.getLocalCatalogArch.mockResolvedValue({ architecture: "llama", moe: false });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    await waitFor(() => expect(mocked.getLocalCatalogArch).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByText("Mixture of experts")).toBeNull();
+    expect(screen.queryByText(/Architecture unavailable/)).toBeNull();
+    expect(screen.getByText("model-Q4.gguf")).toBeInTheDocument();
+  });
+
+  it("shows an architecture error line while the file list and the card stay usable", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocked.getLocalCatalogArch.mockRejectedValue(new ApiError("boom", 500));
+    mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "# Still here" });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    expect(await screen.findByText("Architecture unavailable: boom")).toBeInTheDocument();
+    expect(screen.queryByText("Mixture of experts")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download model-Q4.gguf" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Still here" })).toBeInTheDocument();
+  });
+
+  it("reads an MLX-tagged repo picked from the combined listing as read-only", async () => {
+    mocked.listLocalCatalog.mockResolvedValue({
+      models: [catalog({ id: "org/mlx-model", tags: ["mlx", "safetensors"] })],
+      next: "",
+    });
+    mocked.getLocalCatalogFiles.mockResolvedValue({
+      files: [file({ path: "model.safetensors", downloadable: false })],
+      downloads_supported: true,
+    });
+    render(<ModelsView />);
+    openDiscover();
+    pickOption("Format", "GGUF / MLX");
+    fireEvent.click(await screen.findByRole("button", { name: "org/mlx-model" }));
+    expect(await screen.findByText("MLX downloads are not available yet. The files are listed for reference only.")).toBeInTheDocument();
+    expect(screen.getByText("model.safetensors")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Download/ })).toBeNull();
+  });
+
+  it("sends the combined GGUF / MLX format", async () => {
+    render(<ModelsView />);
+    openDiscover();
+    pickOption("Format", "GGUF / MLX");
+    await waitFor(() =>
+      expect(mocked.listLocalCatalog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ format: "gguf/mlx" }),
+        expect.any(AbortSignal),
+      ),
     );
   });
 });

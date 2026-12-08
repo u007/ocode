@@ -1626,12 +1626,14 @@ export default function TerminalPanel({
     // nothing. Synthetic wheel events cannot stand in for it. Drive it through
     // the API instead — whole cell rows of drag become `scrollLines`, or, when
     // a TUI owns the mouse (mouse tracking on), one wheel report per row sent
-    // to the app. The container is `touch-none`, so the browser never claims
+    // to the app. The host is `touch-none` (not the whole column, which would also block panning the key bar), so the browser never claims
     // the pan and these listeners can stay passive.
     let touchY: number | null = null;
     let touchRemainder = 0;
     const onTouchStart = (event: TouchEvent) => {
-      touchY = event.touches.length === 1 ? event.touches[0].clientY : null;
+      // A drag on the key bar pans the bar, never the terminal.
+      const onChrome = event.target instanceof Element && event.target.closest("[data-terminal-chrome]") !== null;
+      touchY = event.touches.length === 1 && !onChrome ? event.touches[0].clientY : null;
       touchRemainder = 0;
     };
     const onTouchMove = (event: TouchEvent) => {
@@ -2511,7 +2513,7 @@ export default function TerminalPanel({
       // overflows (font resize before refit, tiny windows where even one row
       // doesn't fit). Horizontal overflow belongs to the terminal, hence
       // overflow-x-hidden.
-      className="relative flex h-full w-full flex-col bg-card overflow-y-auto overflow-x-hidden overscroll-contain touch-none"
+      className="relative flex h-full w-full flex-col bg-card overflow-y-auto overflow-x-hidden overscroll-contain"
       onContextMenu={handleContextMenu}
       // Capture phase: under mouse tracking terminalMouse.ts stops a left press on the
       // host, which would leave these refs stale and the link-click guard (dragMovedRef) stuck.
@@ -2551,7 +2553,7 @@ export default function TerminalPanel({
       {/* ghostty-web's open() makes this host contenteditable; its native caret would
           blink at column 0 and span the whole canvas height. The canvas draws the
           real cursor. */}
-      <div ref={hostRef} className="terminal-host min-h-0 w-full flex-1 p-2 caret-transparent" />
+      <div ref={hostRef} className="terminal-host min-h-0 w-full flex-1 touch-none p-2 caret-transparent" />
       {loadError && (
         <div
           role="alert"

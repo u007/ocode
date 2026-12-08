@@ -27,11 +27,11 @@ POST /api/sessions/{id}/compact/cancel        →  200 {"cancelled": true | fals
                                                  404 {"error": "session not found"}   (unknown session)
 ```
 
-- Route: `internal/server/server.go:587` (registered next to `POST /api/sessions/{id}/compact` at `:586`, behind `s.authMiddleware`); wrapper `handleCancelCompaction` at `internal/server/server.go:3061`.
+- Route: `internal/server/server.go:597` (registered next to `POST /api/sessions/{id}/compact` at `:596`, behind `s.authMiddleware`); wrapper `handleCancelCompaction` at `internal/server/server.go:3078`.
 - Handler: `Handler.HandleCancelCompaction` (`internal/server/handler_cancel.go:94-104`). It resolves the session (404 if unknown), then calls `as.agent.CancelCompaction()` and returns `{"cancelled": <bool>}`.
 - **Idempotent by design:** cancelling with nothing in flight returns `200 {"cancelled": false}`, not an error, so a stale or double-clicked Cancel button can never surface as a failure (`TestCancelCompactionEndpointNoPassIsNoop`, `internal/server/compact_cancel_test.go:198`).
 - **No lifecycle bookkeeping in this handler.** The running pass retires its own slot and publishes the terminal `compaction_done` frame itself — a second publisher here would double-decrement the session's compaction counter (see the indicator spec §5 ordering rules).
-- Client: `api.cancelCompaction(id, host)` (`web/src/api/client.ts:3486-3490`) POSTs the route through the optional `/api/remote/{host}` prefix.
+- Client: `api.cancelCompaction(id, host)` (`web/src/api/client.ts:3870`) POSTs the route through the optional `/api/remote/{host}` prefix.
 
 ## 2. Agent primitive: a registry of in-flight passes
 

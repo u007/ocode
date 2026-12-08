@@ -85,7 +85,7 @@ Both handlers call `applyExtraAllowedPathsToRuntime` with the full effective lis
 (`tool.SetPersistentExtraAllowedPaths`, a full replace), so the permission scope and
 the file tools see the change without a restart. Both return
 `{"extra_allowed_paths": …}`. The web client is `addExtraAllowedPath` and
-`removeExtraAllowedPath` (`web/src/api/client.ts:2275`, `:2281`). Both take the
+`removeExtraAllowedPath` (`web/src/api/client.ts:2337`, `:2343`). Both take the
 session host, so a remote (SSH/WSL) project writes the remote host's config. A
 remote host still running an older binary has no such routes and returns 404, so
 add and remove fail loudly until the host is restarted onto the new binary. See
@@ -140,7 +140,7 @@ What the rule means:
 
 ## Endpoints
 
-Registered in `Server.registerRoutes()` (`server.go:508-510`), all behind `authMiddleware`:
+Registered in `Server.registerRoutes()` (`server.go:529-531`), all behind `authMiddleware`:
 
 - `POST /api/files/grant` — body `{"path": "..."}` → `{"root","path","granted","roots"}`.
   `path` is the requested file spelled under the canonical `root` (symlinks resolved;
@@ -157,7 +157,7 @@ response returns), `HandleRevokeFilePath` (`:215`), `HandleListFileGrants` (`:23
 
 ### Access probe (`GET /api/files/access`)
 
-`GET /api/files/access?path=…&project_root=…&host=…` (route at `server.go:500`;
+`GET /api/files/access?path=…&project_root=…&host=…` (route at `server.go:521`;
 `Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1368`)
 answers one question: would the editor serve this path? It is **containment
 only**. A local path runs the same resolver as the raw endpoint

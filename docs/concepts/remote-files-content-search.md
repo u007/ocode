@@ -28,7 +28,7 @@ dispatch on `hostParam(r)`:
 | `GET /api/files/search` | `HandleFileSearch` (`handler_files.go:728`) | `remoteFileSearch` (`handler_remote_files.go:1041`) |
 | `GET /api/files/search/stream` | `HandleFileSearchStream` (`handler_search_stream.go:40`) | `remoteFileSearchStream` (`handler_remote_files.go:1102`) |
 
-Routes: `internal/server/server.go:508-509`. Dispatch: `handler_files.go:732` and
+Routes: `internal/server/server.go:517-518`. Dispatch: `handler_files.go:732` and
 `handler_search_stream.go:43`.
 
 The paginated handler calls `remoteSearchFiles` (`handler_remote_files.go:70`), and the

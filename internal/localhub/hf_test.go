@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // seenRequest is what a test server recorded about one request.
@@ -635,5 +636,397 @@ func TestStatusMapping(t *testing.T) {
 				t.Errorf("%s HTTP %d: error leaks the token", name, tc.code)
 			}
 		}
+	}
+}
+
+func TestSearchModelsCombinedQueriesBothFormats(t *testing.T) {
+	var seen seenLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.add(r)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	page, err := c.SearchModels(context.Background(), HFQuery{Search: "qwen", Format: FormatGGUFOrMLX, Sort: "downloads", Limit: 5, Author: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Next != "" || len(page.Models) != 0 {
+		t.Fatalf("empty streams gave Next=%q models=%d", page.Next, len(page.Models))
+	}
+	reqs := seen.list()
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests, want 2 (one per format)", len(reqs))
+	}
+	filters := map[string]bool{}
+	for _, r := range reqs {
+		filters[r.query.Get("filter")] = true
+		for k, want := range map[string]string{"search": "qwen", "author": "acme", "sort": "downloads", "limit": "5"} {
+			if got := r.query.Get(k); got != want {
+				t.Errorf("query %s = %q, want %q", k, got, want)
+			}
+		}
+	}
+	if !filters["gguf"] || !filters["mlx"] {
+		t.Fatalf("filters sent = %v, want gguf and mlx", filters)
+	}
+}
+
+// combinedStreams serves the gguf and mlx streams of the combined listing from
+// fixed rows, with the same rows for every sort.
+func combinedStreams(t *testing.T, seen *seenLog) *httptest.Server {
+	t.Helper()
+	const gguf = `[{"id":"acme/g1","author":"acme","downloads":50,"likes":50},` +
+		`{"id":"acme/both","author":"acme","downloads":30,"likes":30,"tags":["gguf"]},` +
+		`{"id":"acme/g2","author":"acme","downloads":10,"likes":10}]`
+	const mlx = `[{"id":"acme/m1","author":"acme","downloads":40,"likes":40},` +
+		`{"id":"acme/both","author":"acme","downloads":30,"likes":30,"tags":["mlx"]},` +
+		`{"id":"acme/m2","author":"acme","downloads":5,"likes":5}]`
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.add(r)
+		switch r.URL.Query().Get("filter") {
+		case "gguf":
+			_, _ = w.Write([]byte(gguf))
+		case "mlx":
+			_, _ = w.Write([]byte(mlx))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func modelIDs(models []HFModel) []string {
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func TestSearchModelsCombinedMergesAndDedupes(t *testing.T) {
+	var seen seenLog
+	srv := combinedStreams(t, &seen)
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	for _, sortBy := range []string{"downloads", "likes"} {
+		t.Run(sortBy, func(t *testing.T) {
+			page, err := c.SearchModels(context.Background(), HFQuery{Format: FormatGGUFOrMLX, Sort: sortBy, Limit: 5})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// acme/both sits in both streams. Its gguf row comes first on the tie.
+			want := []string{"acme/g1", "acme/m1", "acme/both", "acme/g2", "acme/m2"}
+			if got := modelIDs(page.Models); !reflect.DeepEqual(got, want) {
+				t.Fatalf("merged ids = %v, want %v", got, want)
+			}
+			if page.Models[2].Tags[0] != "gguf" {
+				t.Fatalf("duplicate kept the mlx row: %v", page.Models[2].Tags)
+			}
+		})
+	}
+}
+
+func TestSearchModelsCombinedTrendingAlternates(t *testing.T) {
+	var seen seenLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.add(r)
+		if r.URL.Query().Get("filter") == "gguf" {
+			_, _ = w.Write([]byte(`[{"id":"acme/g1"},{"id":"acme/g2"},{"id":"acme/g3"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":"acme/m1"},{"id":"acme/m2"}]`))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	page, err := c.SearchModels(context.Background(), HFQuery{Format: FormatGGUFOrMLX, Sort: "trending", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"acme/g1", "acme/m1", "acme/g2", "acme/m2", "acme/g3"}
+	if got := modelIDs(page.Models); !reflect.DeepEqual(got, want) {
+		t.Fatalf("trending ids = %v, want %v", got, want)
+	}
+	for _, r := range seen.list() {
+		if r.query.Get("sort") != "trendingScore" {
+			t.Fatalf("trending stream sent sort=%q, want trendingScore", r.query.Get("sort"))
+		}
+	}
+}
+
+func TestSearchModelsCombinedCursorRoundTrip(t *testing.T) {
+	var seen seenLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.add(r)
+		q := r.URL.Query()
+		switch {
+		case q.Get("filter") == "gguf" && q.Get("page") == "":
+			// Point the next link at this server so it stays on the BaseURL host.
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s/api/models?filter=gguf&page=2>; rel="next"`, r.Host))
+			_, _ = w.Write([]byte(`[{"id":"acme/g1","downloads":9}]`))
+		case q.Get("filter") == "gguf" && q.Get("page") == "2":
+			_, _ = w.Write([]byte(`[{"id":"acme/g2","downloads":5}]`))
+		case q.Get("filter") == "mlx":
+			_, _ = w.Write([]byte(`[{"id":"acme/m1","downloads":7}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	q := HFQuery{Format: FormatGGUFOrMLX, Sort: "downloads", Limit: 5}
+
+	first, err := c.SearchModels(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"acme/g1", "acme/m1"}; !reflect.DeepEqual(modelIDs(first.Models), want) {
+		t.Fatalf("first page ids = %v, want %v", modelIDs(first.Models), want)
+	}
+	cu, err := url.Parse(first.Next)
+	if err != nil || !cu.IsAbs() || cu.Path != "/" {
+		t.Fatalf("composite cursor = %q, want an absolute URL with path /", first.Next)
+	}
+	if cu.Query().Get("mlx") != combinedDone || cu.Query().Get("gguf") == "" {
+		t.Fatalf("composite cursor params = %v, want gguf sub-cursor and mlx done", cu.Query())
+	}
+
+	before := seen.count()
+	q.Cursor = first.Next
+	second, err := c.SearchModels(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"acme/g2"}; !reflect.DeepEqual(modelIDs(second.Models), want) {
+		t.Fatalf("second page ids = %v, want %v", modelIDs(second.Models), want)
+	}
+	added := seen.list()[before:]
+	if len(added) != 1 || added[0].query.Get("page") != "2" {
+		t.Fatalf("second page sent %d requests %v, want one request for gguf page 2", len(added), added)
+	}
+	if second.Next != "" {
+		t.Fatalf("both streams exhausted but Next = %q", second.Next)
+	}
+}
+
+func TestSearchModelsCombinedCursorRejectsForeignSubCursor(t *testing.T) {
+	var local, other seenLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		local.add(r)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		other.add(r)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer foreign.Close()
+
+	evil := url.Values{"gguf": {foreign.URL + "/api/models?filter=gguf&page=2"}, "mlx": {combinedDone}}
+	cursors := []string{
+		srv.URL + "/?" + evil.Encode(),
+		srv.URL + "/?gguf=relative%2Fpath",
+		srv.URL + "/api/models?filter=gguf&page=2", // a single-stream cursor, not a composite one
+	}
+	c := &HFClient{BaseURL: srv.URL}
+	for _, cur := range cursors {
+		if _, err := c.SearchModels(context.Background(), HFQuery{Format: FormatGGUFOrMLX, Sort: "downloads", Limit: 2, Cursor: cur}); err == nil {
+			t.Errorf("cursor %q: returned nil error", cur)
+		}
+	}
+	if local.count() != 0 || other.count() != 0 {
+		t.Fatalf("rejected cursors reached a server: local=%d foreign=%d", local.count(), other.count())
+	}
+}
+
+func TestTrimPartialRune(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"abc", "abc"},
+		{"café", "café"},               // whole two-byte rune
+		{"caf\xc3", "caf"},             // first byte of a two-byte rune
+		{"x\xf0\x9f", "x"},             // two of four bytes
+		{"x\xf0\x9f\x98", "x"},         // three of four bytes
+		{"x\U0001F600", "x\U0001F600"}, // whole four-byte rune
+		{"ab\xff", "ab"},               // a stray invalid byte at the end
+	}
+	for _, tc := range cases {
+		if got := string(trimPartialRune([]byte(tc.in))); got != tc.want {
+			t.Errorf("trimPartialRune(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestModelCardTrimsRuneSplitAtCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The two-byte é straddles the cap, so the read ends after its first byte.
+		_, _ = w.Write([]byte(strings.Repeat("a", maxCardBytes-1) + "é"))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	got, err := c.ModelCard(context.Background(), "acme/tiny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := maxCardBytes - 1; len(got) != want {
+		t.Fatalf("ModelCard length = %d, want %d", len(got), want)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("ModelCard kept a partial rune at the cap")
+	}
+}
+
+func TestModelCardStripsFrontmatterAndTrims(t *testing.T) {
+	var seen seenLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.add(r)
+		if r.URL.Path != "/acme/tiny/raw/main/README.md" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("---\nlicense: mit\ntags:\n  - gguf\n---\n\n# Tiny\n\nA small model.\n"))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	got, err := c.ModelCard(context.Background(), "acme/tiny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# Tiny\n\nA small model."; got != want {
+		t.Fatalf("ModelCard = %q, want %q", got, want)
+	}
+}
+
+func TestModelCardWithoutFrontmatterIsUnchanged(t *testing.T) {
+	cases := map[string]string{
+		"no frontmatter":        "# Plain\n\nBody\n",
+		"unclosed frontmatter":  "---\nlicense: mit\n# not closed\n",
+		"rule later in the doc": "# Title\n\n---\n\nmore\n",
+	}
+	for name, body := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		c := &HFClient{BaseURL: srv.URL}
+		got, err := c.ModelCard(context.Background(), "acme/tiny")
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if want := strings.TrimSpace(body); got != want {
+			t.Errorf("%s: ModelCard = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestModelCardMissingIsEmptyNoError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	got, err := c.ModelCard(context.Background(), "acme/tiny")
+	if err != nil || got != "" {
+		t.Fatalf("ModelCard on 404 = %q, %v; want \"\", nil", got, err)
+	}
+}
+
+func TestModelCardErrorStatusIsReturned(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	if _, err := c.ModelCard(context.Background(), "acme/tiny"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("ModelCard on 429 = %v, want ErrRateLimited", err)
+	}
+}
+
+func TestModelCardBodyIsCapped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("a", maxCardBytes+4096)))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	got, err := c.ModelCard(context.Background(), "acme/tiny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != maxCardBytes {
+		t.Fatalf("ModelCard length = %d, want %d", len(got), maxCardBytes)
+	}
+}
+
+func TestModelCardRejectsBadRepoWithoutRequest(t *testing.T) {
+	var seen seenLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.add(r)
+		_, _ = w.Write([]byte("# card"))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	for _, repo := range []string{"", "noslash", "a/b/c", "../etc", "a/..", "a/b?x=1"} {
+		if _, err := c.ModelCard(context.Background(), repo); err == nil {
+			t.Errorf("repo %q: returned nil error", repo)
+		}
+	}
+	if n := seen.count(); n != 0 {
+		t.Fatalf("bad repos made %d requests", n)
+	}
+}
+
+func TestModelArchitectureReadsGGUFArchitecture(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/models/acme/tiny" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"acme/tiny","gguf":{"architecture":"qwen3moe","total":1}}`))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	got, err := c.ModelArchitecture(context.Background(), "acme/tiny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "qwen3moe" {
+		t.Fatalf("ModelArchitecture = %q, want qwen3moe", got)
+	}
+}
+
+func TestModelArchitectureMissingGGUFIsEmptyNoError(t *testing.T) {
+	bodies := []string{`{"id":"acme/tiny"}`, `{"id":"acme/tiny","gguf":{}}`}
+	for _, body := range bodies {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		c := &HFClient{BaseURL: srv.URL}
+		got, err := c.ModelArchitecture(context.Background(), "acme/tiny")
+		srv.Close()
+		if err != nil || got != "" {
+			t.Fatalf("body %s: ModelArchitecture = %q, %v; want \"\", nil", body, got, err)
+		}
+	}
+}
+
+func TestModelArchitectureNotFoundIsStatusError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	_, err := c.ModelArchitecture(context.Background(), "acme/tiny")
+	var se *statusError
+	if !errors.As(err, &se) || se.code != http.StatusNotFound {
+		t.Fatalf("ModelArchitecture on 404 = %v, want a statusError with code 404", err)
+	}
+}
+
+func TestModelArchitectureMalformedBodyIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"gguf":`))
+	}))
+	defer srv.Close()
+	c := &HFClient{BaseURL: srv.URL}
+	if _, err := c.ModelArchitecture(context.Background(), "acme/tiny"); err == nil {
+		t.Fatal("ModelArchitecture on a malformed body returned nil error")
 	}
 }

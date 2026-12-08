@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Lock } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api } from "@/api/client";
 import type {
   CatalogFile,
@@ -21,21 +23,25 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import MarkdownLink from "@/components/common/MarkdownLink";
+import { cn } from "@/lib/utils";
 import type { LocalDownloadsStore } from "./useLocalDownloads";
 import {
   describeCatalogError,
   errorMessage,
   FORMAT_LABEL,
   formatCount,
+  formatGB,
   formatSize,
   isActiveDownload,
+  wholeGB,
 } from "./format";
 
 /** Results per page; the server's `next` cursor drives paging. */
 const PAGE_SIZE = 30;
 const SEARCH_DEBOUNCE_MS = 300;
 
-const FORMAT_OPTIONS: LocalCatalogFormat[] = ["gguf", "mlx"];
+const FORMAT_OPTIONS: LocalCatalogFormat[] = ["gguf", "gguf/mlx", "mlx"];
 
 const SORT_OPTIONS: { value: LocalCatalogSort; label: string }[] = [
   { value: "downloads", label: "Most downloaded" },
@@ -70,16 +76,50 @@ interface ListState {
 
 interface SelectedRepo {
   repo: string;
-  /** The format the repo was listed under. MLX rows are read-only. */
-  format: LocalCatalogFormat;
+  /** The format the repo is read as. MLX rows are read-only. */
+  format: Exclude<LocalCatalogFormat, "gguf/mlx">;
 }
 
 interface FilesState {
   status: "idle" | "loading" | "ready" | "error";
   files: CatalogFile[];
   downloadsSupported: boolean;
+  /** This machine's total memory, 0 when unknown. */
+  memoryBytes: number;
   error: string;
 }
+
+interface CardState {
+  status: "idle" | "loading" | "ready" | "error";
+  markdown: string;
+  error: string;
+}
+
+const IDLE_FILES: FilesState = { status: "idle", files: [], downloadsSupported: false, memoryBytes: 0, error: "" };
+const IDLE_CARD: CardState = { status: "idle", markdown: "", error: "" };
+
+interface ArchState {
+  status: "idle" | "loading" | "ready" | "error";
+  architecture: string;
+  moe: boolean;
+  error: string;
+}
+
+const IDLE_ARCH: ArchState = { status: "idle", architecture: "", moe: false, error: "" };
+
+type CatalogFit = NonNullable<CatalogFile["fit"]>;
+
+const GB_HELP_PREFIX = "Estimate from the file size and this machine's memory";
+
+const FIT_INFO: Record<CatalogFit, { label: string; variant: "secondary" | "destructive"; className?: string }> = {
+  full: {
+    label: "Full GPU Offload Possible",
+    variant: "secondary",
+    className: "border-transparent bg-green-500/15 text-green-700 hover:bg-green-500/20 dark:text-green-400",
+  },
+  partial: { label: "Partial GPU Offload", variant: "secondary" },
+  too_large: { label: "Exceeds this machine's memory", variant: "destructive" },
+};
 
 export interface DiscoverTabProps {
   downloads: LocalDownloadsStore;
@@ -104,8 +144,16 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
 
   const [selected, setSelected] = useState<SelectedRepo | null>(null);
   const selectedRef = useRef<SelectedRepo | null>(null);
-  const [filesState, setFilesState] = useState<FilesState>({ status: "idle", files: [], downloadsSupported: false, error: "" });
+  const [filesState, setFilesState] = useState<FilesState>(IDLE_FILES);
   const fileController = useRef<AbortController | null>(null);
+  // The model card loads alongside the file list, on its own controller, so a
+  // slow or failed card never blocks the files.
+  const [cardState, setCardState] = useState<CardState>(IDLE_CARD);
+  const cardController = useRef<AbortController | null>(null);
+  // The GGUF architecture loads the same way: its own controller, so a slow or
+  // failed lookup never blocks the files or the card.
+  const [archState, setArchState] = useState<ArchState>(IDLE_ARCH);
+  const archController = useRef<AbortController | null>(null);
 
   const [downloadBusy, setDownloadBusy] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState("");
@@ -182,16 +230,58 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
     fileController.current?.abort();
     const controller = new AbortController();
     fileController.current = controller;
-    setFilesState({ status: "loading", files: [], downloadsSupported: false, error: "" });
+    setFilesState({ ...IDLE_FILES, status: "loading" });
     api.getLocalCatalogFiles(repo, controller.signal).then(
       (res) => {
         if (controller.signal.aborted) return;
-        setFilesState({ status: "ready", files: res.files, downloadsSupported: res.downloads_supported, error: "" });
+        setFilesState({
+          status: "ready",
+          files: res.files,
+          downloadsSupported: res.downloads_supported,
+          memoryBytes: res.memory_bytes ?? 0,
+          error: "",
+        });
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
         console.error(`Models: failed to list files for ${repo} (GET /api/local/catalog/files)`, err);
-        setFilesState({ status: "error", files: [], downloadsSupported: false, error: describeCatalogError(err) });
+        setFilesState({ ...IDLE_FILES, status: "error", error: describeCatalogError(err) });
+      },
+    );
+  }, []);
+
+  const loadCard = useCallback((repo: string) => {
+    cardController.current?.abort();
+    const controller = new AbortController();
+    cardController.current = controller;
+    setCardState({ ...IDLE_CARD, status: "loading" });
+    api.getLocalCatalogCard(repo, controller.signal).then(
+      (res) => {
+        if (controller.signal.aborted) return;
+        setCardState({ status: "ready", markdown: res.markdown, error: "" });
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error(`Models: failed to load the model card for ${repo} (GET /api/local/catalog/card)`, err);
+        setCardState({ ...IDLE_CARD, status: "error", error: describeCatalogError(err) });
+      },
+    );
+  }, []);
+
+  const loadArch = useCallback((repo: string) => {
+    archController.current?.abort();
+    const controller = new AbortController();
+    archController.current = controller;
+    setArchState({ ...IDLE_ARCH, status: "loading" });
+    api.getLocalCatalogArch(repo, controller.signal).then(
+      (res) => {
+        if (controller.signal.aborted) return;
+        setArchState({ status: "ready", architecture: res.architecture, moe: res.moe, error: "" });
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error(`Models: failed to read the architecture for ${repo} (GET /api/local/catalog/arch)`, err);
+        setArchState({ ...IDLE_ARCH, status: "error", error: describeCatalogError(err) });
       },
     );
   }, []);
@@ -200,23 +290,35 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
     () => () => {
       listController.current?.abort();
       fileController.current?.abort();
+      cardController.current?.abort();
+      archController.current?.abort();
     },
     [],
   );
 
   const selectRepo = (model: CatalogModel) => {
-    const next: SelectedRepo = { repo: model.id, format };
+    // The combined listing mixes both formats. A repo tagged gguf reads as GGUF
+    // (the downloadable path) even when it is also tagged mlx.
+    const repoFormat =
+      format === "gguf/mlx" ? (model.tags.includes("gguf") ? "gguf" : "mlx") : format;
+    const next: SelectedRepo = { repo: model.id, format: repoFormat };
     selectedRef.current = next;
     setSelected(next);
     setDownloadError("");
     loadFiles(model.id);
+    loadCard(model.id);
+    loadArch(model.id);
   };
 
   const closeFiles = () => {
     fileController.current?.abort();
+    cardController.current?.abort();
+    archController.current?.abort();
     selectedRef.current = null;
     setSelected(null);
-    setFilesState({ status: "idle", files: [], downloadsSupported: false, error: "" });
+    setFilesState(IDLE_FILES);
+    setCardState(IDLE_CARD);
+    setArchState(IDLE_ARCH);
     setDownloadError("");
   };
 
@@ -364,6 +466,9 @@ export function DiscoverTab({ downloads }: DiscoverTabProps) {
           <FilePanel
             selected={selected}
             filesState={filesState}
+            cardState={cardState}
+            archState={archState}
+            onRetryCard={() => loadCard(selected.repo)}
             downloadBusy={downloadBusy}
             downloadError={downloadError}
             activeDownload={activeDownload}
@@ -401,6 +506,9 @@ function TrustBadges({ trust }: { trust: LocalCatalogTrust[] }) {
 interface FilePanelProps {
   selected: SelectedRepo;
   filesState: FilesState;
+  cardState: CardState;
+  archState: ArchState;
+  onRetryCard: () => void;
   downloadBusy: string | null;
   downloadError: string;
   activeDownload: (repo: string, path: string) => boolean;
@@ -409,9 +517,98 @@ interface FilePanelProps {
   onRetry: () => void;
 }
 
+/** The repo's model card, rendered as markdown. A repo with no card shows nothing. */
+function ModelCard({ cardState, onRetry }: { cardState: CardState; onRetry: () => void }) {
+  if (cardState.status === "loading") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Loading model card...
+      </p>
+    );
+  }
+  if (cardState.status === "error") {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+        <span>Could not load the model card: {cardState.error}</span>
+        <Button size="sm" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  if (cardState.status !== "ready" || cardState.markdown === "") return null;
+  // No rehype-raw: raw HTML in the card is not rendered. Links go through
+  // MarkdownLink, which asks before opening anything. Images go through
+  // CardImage, which never requests the remote source.
+  return (
+    <section aria-label="Model card" className="max-h-96 overflow-y-auto rounded-md bg-muted/40 p-3">
+      <div className="prose prose-invert prose-sm max-w-none break-words text-sm [overflow-wrap:anywhere]">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: MarkdownLink, img: CardImage }}>
+          {cardState.markdown}
+        </ReactMarkdown>
+      </div>
+    </section>
+  );
+}
+
+/** An image in a model card is a remote request the user did not ask for, so none is loaded. The alt text stands in for it. */
+function CardImage({ alt }: { alt?: string }) {
+  const label = alt?.trim() ? alt : "image";
+  return <span className="italic text-muted-foreground">{label}</span>;
+}
+
+/** Under the repo title: a MoE label when the architecture is one, or a muted line when the lookup failed. Nothing otherwise. */
+function ArchitectureNote({ archState }: { archState: ArchState }) {
+  if (archState.status === "error") {
+    return <p className="text-xs text-muted-foreground">Architecture unavailable: {archState.error}</p>;
+  }
+  if (archState.status !== "ready" || !archState.moe) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge variant="secondary" tabIndex={0} className="cursor-help">
+          Mixture of experts
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent>
+        {`GGUF architecture ${archState.architecture}. All experts stay in memory, so the memory figures count every expert.`}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The three memory figures for one model file, in GB. Absent for non-model files. */
+function memoryLine(file: CatalogFile) {
+  if (file.required_bytes === undefined || file.ideal_bytes === undefined || file.ram_bytes === undefined) {
+    return null;
+  }
+  return (
+    <p className="text-xs text-muted-foreground">
+      {`Required VRAM ${formatGB(file.required_bytes)} · Ideal VRAM ${formatGB(file.ideal_bytes)} · RAM needed ${formatGB(file.ram_bytes)}`}
+    </p>
+  );
+}
+
+function FitBadge({ fit, memoryBytes }: { fit: CatalogFit; memoryBytes: number }) {
+  const info = FIT_INFO[fit];
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge variant={info.variant} tabIndex={0} className={cn("cursor-help", info.className)}>
+          {info.label}
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent>{`${GB_HELP_PREFIX} (${wholeGB(memoryBytes)} GB). Not a guarantee.`}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function FilePanel({
   selected,
   filesState,
+  cardState,
+  archState,
+  onRetryCard,
   downloadBusy,
   downloadError,
   activeDownload,
@@ -430,8 +627,10 @@ function FilePanel({
         <div className="min-w-0">
           <p className="break-all font-mono text-xs">{file.path}</p>
           <p className="text-xs text-muted-foreground">{formatSize(file.size)}</p>
+          {memoryLine(file)}
         </div>
         <div className="flex items-center gap-2">
+          {file.fit && <FitBadge fit={file.fit} memoryBytes={filesState.memoryBytes} />}
           {file.installed && <Badge variant="secondary">Installed</Badge>}
           {!file.installed && !readOnly && !file.mmproj && file.downloadable && (
             <Button
@@ -456,11 +655,16 @@ function FilePanel({
   return (
     <section aria-label={`Files in ${selected.repo}`} className="min-w-0 space-y-3 rounded-md border p-3">
       <div className="flex items-start justify-between gap-2">
-        <h3 className="break-all text-sm font-semibold">{selected.repo}</h3>
+        <div className="min-w-0 space-y-1">
+          <h3 className="break-all text-sm font-semibold">{selected.repo}</h3>
+          <ArchitectureNote archState={archState} />
+        </div>
         <Button size="sm" variant="ghost" aria-label="Close file list" onClick={onClose}>
           Close
         </Button>
       </div>
+
+      <ModelCard cardState={cardState} onRetry={onRetryCard} />
 
       {filesState.status === "loading" && (
         <p role="status" className="text-sm text-muted-foreground">

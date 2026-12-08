@@ -2,6 +2,7 @@ package localhub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,13 +17,25 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	hfUserAgent    = "ocode-localhub/1.0"
 	maxSearchLimit = 100
 	maxJSONBytes   = 16 << 20
+	// maxCardBytes caps the model card read. A card longer than this is cut.
+	maxCardBytes = 512 << 10
 )
+
+// FormatGGUFOrMLX is the combined listing. Hugging Face ANDs its filter
+// parameter, so no single query matches either format. SearchModels runs one
+// search per format (filter=gguf and filter=mlx) and merges the two streams;
+// see searchCombined for the composite cursor.
+const FormatGGUFOrMLX = "gguf/mlx"
+
+// combinedDone marks a stream of the combined listing that has no next page.
+const combinedDone = "done"
 
 // segmentRe is the allowlist for an owner or repo name. It also keeps "." and
 // ".." out of URL paths.
@@ -49,11 +62,11 @@ type HFClient struct {
 // HFQuery describes a model search.
 type HFQuery struct {
 	Search string
-	Format string // "gguf" | "mlx" | ""
+	Format string // "gguf" | "mlx" | FormatGGUFOrMLX | ""
 	Sort   string // "downloads" | "likes" | "trending"; always descending
 	Author string
 	Limit  int    // 1..100
-	Cursor string // the Next URL of a previous page, on the BaseURL host
+	Cursor string // the Next URL of a previous page, on the BaseURL host; for FormatGGUFOrMLX, the composite cursor of a previous page
 }
 
 // HFPage is one page of search results. Next is the absolute URL of the next
@@ -164,17 +177,28 @@ func (c *HFClient) SearchModels(ctx context.Context, q HFQuery) (HFPage, error) 
 		return HFPage{}, fmt.Errorf("localhub: limit must be 1..%d, got %d", maxSearchLimit, q.Limit)
 	}
 	switch q.Format {
-	case "", "gguf", "mlx":
+	case "", "gguf", "mlx", FormatGGUFOrMLX:
 	default:
-		return HFPage{}, fmt.Errorf("localhub: format must be gguf, mlx or empty, got %q", q.Format)
+		return HFPage{}, fmt.Errorf("localhub: format must be gguf, mlx, gguf/mlx or empty, got %q", q.Format)
 	}
 	if q.Author != "" && !segmentRe.MatchString(q.Author) {
 		return HFPage{}, errors.New("localhub: author is not a valid owner name")
 	}
 
+	if q.Format == FormatGGUFOrMLX {
+		return c.searchCombined(ctx, base, q, sortKey)
+	}
+	return c.searchStream(ctx, base, q, sortKey, q.Cursor)
+}
+
+// searchStream fetches one page of a single-format search (q.Format is "gguf",
+// "mlx" or ""). cursor is "" for the first page, or the absolute Next URL of a
+// previous page of the same stream. The cursor is checked against base before
+// any request is sent.
+func (c *HFClient) searchStream(ctx context.Context, base *url.URL, q HFQuery, sortKey, cursor string) (HFPage, error) {
 	var target *url.URL
-	if q.Cursor != "" {
-		cu, err := url.Parse(q.Cursor)
+	if cursor != "" {
+		cu, err := url.Parse(cursor)
 		if err != nil || !cu.IsAbs() {
 			return HFPage{}, errors.New("localhub: cursor must be an absolute URL")
 		}
@@ -197,6 +221,7 @@ func (c *HFClient) SearchModels(ctx context.Context, q HFQuery) (HFPage, error) 
 		v.Set("direction", "-1")
 		v.Set("limit", strconv.Itoa(q.Limit))
 		v.Set("full", "false")
+		var err error
 		target, err = url.Parse(c.apiRoot() + "/api/models?" + v.Encode())
 		if err != nil {
 			return HFPage{}, fmt.Errorf("localhub: build search URL: %w", err)
@@ -213,6 +238,234 @@ func (c *HFClient) SearchModels(ctx context.Context, q HFQuery) (HFPage, error) 
 		page.Models = append(page.Models, w.model())
 	}
 	return page, nil
+}
+
+// searchCombined returns one page of the combined listing: the gguf stream and
+// the mlx stream, each searched with the same Search, Sort, Limit and Author,
+// merged by mergeCombined.
+//
+// The composite cursor is an absolute URL on the BaseURL origin with path "/"
+// and two query parameters, gguf and mlx. Each holds that stream's Next URL, or
+// "done" once the stream is exhausted. A stream whose parameter is absent
+// starts fresh. A cursor with neither parameter is refused. Every sub-cursor is
+// checked against the BaseURL origin before any request is sent.
+//
+// A page can hold up to 2*Limit rows. Nothing is cut: a dropped row would be
+// skipped for good, since the cursor has already moved past it. Deduplication
+// is per page only, so a repo that sits on page N of one stream and page M of
+// the other can appear twice across pages.
+func (c *HFClient) searchCombined(ctx context.Context, base *url.URL, q HFQuery, sortKey string) (HFPage, error) {
+	subs, err := parseCombinedCursor(q.Cursor, base)
+	if err != nil {
+		return HFPage{}, err
+	}
+	var lists [][]HFModel
+	next := map[string]string{}
+	for _, format := range []string{"gguf", "mlx"} {
+		cur := subs[format]
+		if cur == combinedDone {
+			next[format] = combinedDone
+			continue
+		}
+		sq := q
+		sq.Format = format
+		page, err := c.searchStream(ctx, base, sq, sortKey, cur)
+		if err != nil {
+			return HFPage{}, err
+		}
+		lists = append(lists, page.Models)
+		next[format] = combinedDone
+		if page.Next != "" {
+			next[format] = page.Next
+		}
+	}
+	out := HFPage{Models: mergeCombined(lists, q.Sort)}
+	if next["gguf"] != combinedDone || next["mlx"] != combinedDone {
+		out.Next = combinedCursor(base, next["gguf"], next["mlx"])
+	}
+	return out, nil
+}
+
+// parseCombinedCursor reads a composite cursor into one value per stream. A
+// stream with no parameter is absent from the map, which means it starts fresh.
+// A value is either combinedDone or an absolute sub-cursor on the BaseURL origin.
+func parseCombinedCursor(cursor string, base *url.URL) (map[string]string, error) {
+	subs := map[string]string{}
+	if cursor == "" {
+		return subs, nil
+	}
+	cu, err := url.Parse(cursor)
+	if err != nil || !cu.IsAbs() {
+		return nil, errors.New("localhub: cursor must be an absolute URL")
+	}
+	if !sameOrigin(cu, base) {
+		return nil, errors.New("localhub: cursor is not on the BaseURL host")
+	}
+	query := cu.Query()
+	if !query.Has("gguf") && !query.Has("mlx") {
+		return nil, errors.New("localhub: cursor is not a combined catalog cursor")
+	}
+	for _, format := range []string{"gguf", "mlx"} {
+		if !query.Has(format) {
+			continue
+		}
+		v := query.Get(format)
+		if v == combinedDone {
+			subs[format] = combinedDone
+			continue
+		}
+		su, err := url.Parse(v)
+		if err != nil || !su.IsAbs() || !sameOrigin(su, base) {
+			return nil, fmt.Errorf("localhub: %s sub-cursor is not on the BaseURL host", format)
+		}
+		subs[format] = v
+	}
+	return subs, nil
+}
+
+// combinedCursor builds the composite cursor on the BaseURL origin.
+func combinedCursor(base *url.URL, gguf, mlx string) string {
+	v := url.Values{"gguf": {gguf}, "mlx": {mlx}}
+	u := url.URL{Scheme: base.Scheme, Host: base.Host, Path: "/", RawQuery: v.Encode()}
+	return u.String()
+}
+
+// mergeCombined merges the page lists of the combined streams. Downloads and
+// likes sort descending on their own key. The stable sort keeps gguf rows ahead
+// of mlx rows on a tie, since gguf is listed first. Trending has no comparable
+// score, so the streams alternate row by row. A model ID that appears again
+// keeps its first row.
+func mergeCombined(lists [][]HFModel, sortBy string) []HFModel {
+	var rows []HFModel
+	if sortBy == "trending" {
+		for i := 0; ; i++ {
+			more := false
+			for _, l := range lists {
+				if i < len(l) {
+					rows = append(rows, l[i])
+					more = true
+				}
+			}
+			if !more {
+				break
+			}
+		}
+	} else {
+		for _, l := range lists {
+			rows = append(rows, l...)
+		}
+		key := func(m HFModel) int64 {
+			if sortBy == "likes" {
+				return m.Likes
+			}
+			return m.Downloads
+		}
+		slices.SortStableFunc(rows, func(a, b HFModel) int { return cmp.Compare(key(b), key(a)) })
+	}
+	seen := make(map[string]bool, len(rows))
+	out := make([]HFModel, 0, len(rows))
+	for _, m := range rows {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// ModelCard returns the README of repo (main branch) with its leading YAML
+// frontmatter removed, trimmed. A repo with no README gives "" and no error.
+// At most maxCardBytes are read. The card is untrusted markdown for the UI to
+// render safely, so nothing is interpreted here.
+func (c *HFClient) ModelCard(ctx context.Context, repo string) (string, error) {
+	base, err := c.base()
+	if err != nil {
+		return "", err
+	}
+	if err := checkRepo(repo); err != nil {
+		return "", err
+	}
+	target, err := url.Parse(c.apiRoot() + "/" + repo + "/raw/main/README.md")
+	if err != nil {
+		return "", fmt.Errorf("localhub: build README URL: %w", err)
+	}
+	resp, err := c.get(ctx, base, target)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return "", nil
+	default:
+		return "", &statusError{host: target.Host, code: resp.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCardBytes))
+	if err != nil {
+		return "", fmt.Errorf("localhub: read README from %s: %w", target.Host, err)
+	}
+	if len(body) == maxCardBytes {
+		body = trimPartialRune(body)
+	}
+	return stripFrontmatter(string(body)), nil
+}
+
+// trimPartialRune drops the incomplete UTF-8 sequence at the end of a body that
+// was cut at a byte limit. A cut can leave up to utf8.UTFMax-1 bytes of a rune
+// behind, and only a trailing invalid byte is dropped, so a body that ends in a
+// whole rune is returned unchanged.
+func trimPartialRune(b []byte) []byte {
+	for i := 0; i < utf8.UTFMax-1 && len(b) > 0; i++ {
+		r, size := utf8.DecodeLastRune(b)
+		if r != utf8.RuneError || size != 1 {
+			break
+		}
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+// ModelArchitecture returns the GGUF architecture of repo (for example
+// "qwen3moe"), read from the model info. A repo whose info has no gguf object
+// or no architecture gives "" and no error. Every other failure is returned.
+func (c *HFClient) ModelArchitecture(ctx context.Context, repo string) (string, error) {
+	base, err := c.base()
+	if err != nil {
+		return "", err
+	}
+	if err := checkRepo(repo); err != nil {
+		return "", err
+	}
+	target, err := url.Parse(c.apiRoot() + "/api/models/" + repo)
+	if err != nil {
+		return "", fmt.Errorf("localhub: build model URL: %w", err)
+	}
+	var info struct {
+		GGUF struct {
+			Architecture string `json:"architecture"`
+		} `json:"gguf"`
+	}
+	if _, err := c.getJSON(ctx, base, target, &info); err != nil {
+		return "", err
+	}
+	return info.GGUF.Architecture, nil
+}
+
+// stripFrontmatter removes a leading YAML block: a first line "---" through the
+// next line "---". Text with no closing line is returned unchanged.
+func stripFrontmatter(s string) string {
+	lines := strings.SplitAfter(s, "\n")
+	if len(lines) == 0 || strings.TrimRight(lines[0], "\r\n") != "---" {
+		return strings.TrimSpace(s)
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimRight(lines[i], "\r\n") == "---" {
+			return strings.TrimSpace(strings.Join(lines[i+1:], ""))
+		}
+	}
+	return strings.TrimSpace(s)
 }
 
 // ListFiles returns every file of repo (owner/name, main branch), following

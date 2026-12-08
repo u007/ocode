@@ -2148,7 +2148,8 @@ export interface UmlStatusResponse {
 
 // ── Local models (the app-wide Models view; contract: /api/local/*) ──
 
-export type LocalCatalogFormat = "gguf" | "mlx";
+/** "gguf/mlx" lists both; the server keeps rows tagged gguf or mlx. */
+export type LocalCatalogFormat = "gguf" | "mlx" | "gguf/mlx";
 export type LocalCatalogSort = "downloads" | "likes" | "trending";
 export type LocalCatalogTrust = "verified" | "official" | "converter";
 
@@ -2187,12 +2188,34 @@ export interface CatalogFile {
   downloadable: boolean;
   installed: boolean;
   mmproj: boolean;
+  /** Set only on downloadable model files. An estimate, never a guarantee. */
+  fit?: "full" | "partial" | "too_large";
+  /** Weights plus a 5% compute buffer: the least VRAM that loads the file. */
+  required_bytes?: number;
+  /** Full GPU offload at the default context. */
+  ideal_bytes?: number;
+  /** System RAM the model needs: the required figure on unified memory, else ideal. */
+  ram_bytes?: number;
 }
 
 export interface CatalogFilesResponse {
   files: CatalogFile[];
   /** False where this platform has no llama-server, so a download could never start. */
   downloads_supported: boolean;
+  /** Total physical memory of this machine. Absent or 0 when unknown. */
+  memory_bytes?: number;
+}
+
+export interface CatalogCardResponse {
+  /** The model card with its frontmatter removed. "" when the repo has no card. */
+  markdown: string;
+}
+
+export interface CatalogArchResponse {
+  /** The GGUF architecture, e.g. "qwen3moe". "" when the repo has none. */
+  architecture: string;
+  /** Whether llama.cpp builds that architecture as a mixture-of-experts model. */
+  moe: boolean;
 }
 
 export type LocalDownloadState =

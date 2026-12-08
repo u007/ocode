@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Local Model Hub (Models view)
-description: Models view for local GGUF chat models - Hugging Face downloads, installed-model store, per-model ports, start/stop/remove invariants, and the loopback OpenAI/Anthropic API gateway.
+description: "Models view for local GGUF chat models: Hugging Face downloads, model card, fit estimate, MoE label, installed-model store, per-model ports, start/stop/remove rules, loopback API gateway."
 resource: internal/localhub
 tags:
   - local-models
@@ -10,7 +10,9 @@ tags:
   - ports
   - local-api
   - gateway
-timestamp: 2026-12-06T14:08:44Z
+  - model-card
+  - fit-estimate
+timestamp: 2026-12-08T08:52:22Z
 status: active
 ---
 # Local Model Hub (Models view)
@@ -86,8 +88,80 @@ The server side (`handler_localhub.go`) adds the rules that matter for trust:
 ## Catalog and trust
 
 - **Search.** `HFClient.SearchModels` pages with the `Link` header's `rel="next"`. A cursor is followed only if it is on the BaseURL origin (`sameOrigin`). `ListFiles` applies the same check.
+- **Combined listing.** `format=gguf/mlx` is one listing of both formats, with its own rules; see [Combined gguf/mlx listing](#combined-ggufmlx-listing).
 - **Verified owners.** `HFClient.OwnerVerified` reads `isVerified` from `/api/organizations/<owner>/overview`. A 404 means a user account: false, with no error. Errors are never cached. The handler runs at most `localVerifiedConcurrency` (6) lookups at once, each capped at `localVerifiedTimeout` (4 s). A failed lookup counts as "not verified" for `localVerifiedFailTTL` (60 s). A lookup cut short because its request went away is not a failure of the owner, so it is not remembered (`resolveVerifiedAuthors` checks the request context first).
 - **Tags.** `OwnerTags` returns any of `verified`, `official` and `converter`, from the sorted lists `officialOwners` and `converterOwners` in `trust.go`. The tests enforce the sort order. A tag is a hint for the user, not a safety check.
+
+## Model card
+
+`GET /api/local/catalog/card?repo=owner/name` returns `{"markdown": string}` (`handleLocalCatalogCard`, `internal/server/handler_localhub.go:718`). The Discover tab shows the card above the file list.
+
+- `repo` must match `localRepoRe`, otherwise 400. `HFClient.ModelCard` applies the segment allowlist again (`checkRepo`).
+- The card is the README on the `main` branch, fetched from `<BaseURL>/<owner>/<name>/raw/main/README.md`. The target is built from BaseURL, and the bearer token goes only to the BaseURL origin (`HFClient.get`).
+- A repo with no README gets 404 upstream, which becomes `""` with no error. Any other upstream status is an error and goes through `writeLocalHubError`.
+- At most 512 KiB is read (`maxCardBytes`). A longer card is cut silently: nothing in the response marks the cut.
+- The leading YAML frontmatter is removed by `stripFrontmatter`: from a first line `---` through the next `---` line. A block with no closing line is left in place. The result is trimmed.
+- The server only strips the frontmatter and never renders the card. The SPA renders the card with `ReactMarkdown` and `remark-gfm` and without `rehype-raw`, so raw HTML in a card is not rendered (`web/src/components/Models/DiscoverTab.tsx`, `ModelCard`). Links go through `MarkdownLink` (`web/src/components/common/MarkdownLink.tsx`): an http(s) click asks the app's chooser between an embedded tab and the external browser, and every other href is prevented.
+- The card loads on its own AbortController, beside the file list. A failed card shows an error with a retry, and an empty card shows nothing, so a slow card never holds up the files.
+
+## Mixture-of-experts label
+
+`GET /api/local/catalog/arch?repo=owner/name` returns `{"architecture": string, "moe": bool}` (`handleLocalCatalogArch`, `internal/server/handler_localhub.go:737`), registered at `internal/server/server.go:496` behind `authMiddleware`. A bad `repo` is 400. The SPA client is `api.getLocalCatalogArch` (`web/src/api/client.ts:2540`).
+
+- **Architecture.** `HFClient.ModelArchitecture` reads `gguf.architecture` from `GET {apiRoot}/api/models/{repo}` (`internal/localhub/hf.go:433`). A repo with no `gguf` object, or no architecture in it, gives `""` with no error. Any other upstream failure is returned.
+- **Flag.** `moe` is `IsMoEArchitecture(arch)`, an allowlist of 25 names in `internal/localhub/moe.go`. The list is copied from the llama-b9777 model table, so it goes stale when the llama.cpp pin in `pinnedLlamaServer` (`internal/discovery/manifest.go`) moves. Update it then.
+- **Known gap.** A Mixtral-style repo whose GGUF architecture is `llama` gets no label. The upgrade is to read `expert_count` from the GGUF header.
+- **Discover tab.** Selecting a repo calls the route on its own AbortController. `ArchitectureNote` (`web/src/components/Models/DiscoverTab.tsx`) shows a "Mixture of experts" badge under the repo title when `moe` is true, and a muted "Architecture unavailable" line when the lookup fails. Nothing else changes: the label changes no fit or memory figure.
+
+## Fit and memory figures
+
+`GET /api/local/catalog/files` adds fields to each file (`catalogFileView`, `handleLocalCatalogFiles`, `internal/server/handler_localhub.go:656`). They are set only on downloadable model files. A projector (`mmproj`), a split part, or a file without a SHA256 gets none (`classifyLocalFile`).
+
+| Field | Value |
+|---|---|
+| `required_bytes` | `NeedsFor(...).Required` |
+| `ideal_bytes` | `NeedsFor(...).Ideal` |
+| `ram_bytes` | `NeedsFor(...).RAM` |
+| `fit` | `full`, `partial` or `too_large`. Omitted when the classifier makes no claim. |
+
+The three byte fields are omitted when zero. The top-level `memory_bytes` is this host's total memory, and `0` when unknown.
+
+**Weights** are the model file's size from the tree listing, and nothing else. A projector is not counted: the download fetches one only when the client sends `mmproj_file`, so the estimate covers the model file alone.
+
+Formulas, in `internal/localhub/sysmem.go` (`NeedsFor`):
+
+- **Required** = weights × 1.05 (`weights + weights/20`), the least VRAM that loads the weights.
+- **Ideal** = weights × 1.10 + 1 GiB, full GPU offload at the default context. The overhead is a flat allowance, not read from the GGUF metadata.
+- **RAM** = Ideal, or Required when the GPU shares unified memory.
+
+Classification (`ClassifyFit`):
+
+- **Total memory unknown (0):** no fit, and the `fit` field is omitted. The byte fields are still sent.
+- **Unified memory** (darwin/arm64, or darwin/amd64 when the kernel reports Apple silicon, `HostHasUnifiedGPU`): `too_large` when Required > total. The boundary is the required figure here, because RAM is Required on unified memory. Otherwise budget = total × 78% (`unifiedBudgetPercent`): Ideal ≤ budget gives `full`, and anything else gives `partial`.
+- **Anywhere else** (linux, Intel-Mac darwin/amd64, other platforms): `too_large` when Ideal > total, and no claim otherwise. The code comment gives the reason: the Linux llama-server build is CPU-only and Intel Macs are treated as RAM-only, so no GPU-offload claim is made.
+
+**Calibration.** The 78% is calibrated on one machine, an Apple M1 Max with 32 GiB, where Metal's `recommendedMaxWorkingSetSize` was 26800603136 of 34359738368 bytes (about 78.00002%). No other RAM tier has been measured. The badge tooltip ends "Not a guarantee."
+
+**Host memory.** `HostMemoryBytes` reads `hw.memsize` on darwin (`internal/localhub/sysmem_darwin.go`). Elsewhere (`sysmem_other.go`) linux reads `MemTotal` from `/proc/meminfo`, and other platforms report 0. If the read fails, the files route logs the error and answers 200 with `memory_bytes` 0. With no total, `ClassifyFit` makes no claim, so no file gets a `fit`.
+
+`HostHasUnifiedGPU` is true on darwin/arm64, and on darwin/amd64 when the kernel reports Apple silicon. That second case is `hw.optional.arm64` read by `platformAppleSilicon` (`sysmem_darwin.go`), so an amd64 build under Rosetta 2 counts as unified. The answer is cached for the life of the process. A sysctl error is logged and reads as not Apple silicon.
+
+The badge labels are "Full GPU Offload Possible", "Partial GPU Offload" and "Exceeds this machine's memory" (`FIT_INFO` in `DiscoverTab.tsx`). The shortcuts behind these figures are tracked in `TODO.md` under "Models fit estimate shortcuts".
+
+## Combined gguf/mlx listing
+
+`format=gguf/mlx` (`localhub.FormatGGUFOrMLX`, `internal/localhub/hf.go:35`) lists GGUF and MLX repos in one listing. The default format stays `gguf`.
+
+Hugging Face ANDs its `filter` parameter, so no single query matches both formats. `SearchModels` therefore runs two searches with the same `search`, `sort`, `limit` and `author`, one with `filter=gguf` and one with `filter=mlx` (`searchCombined`, `internal/localhub/hf.go`). It then merges the two pages (`mergeCombined`):
+
+- `downloads` and `likes` sort descending on their own key. A repo that carries both tags appears in both streams and keeps its first row, which is the gguf one on a tie.
+- `trending` alternates the two streams row by row, since trending scores do not compare across them.
+
+The composite cursor is an absolute URL on the BaseURL origin with path `/` and two query parameters, `gguf` and `mlx`. Each holds that stream's next URL, or `done` once the stream is exhausted. A stream whose parameter is absent starts fresh. A cursor with neither parameter is refused, and so is any sub-cursor on another origin. The response's `next` is empty only when both streams are done.
+
+A page can hold up to twice `limit` rows. Nothing is cut, because the cursor has already moved past any row that would be dropped. Deduplication is per page, so a repo can repeat across pages when it sits on different pages of the two streams.
+
+`handleLocalCatalog` still keeps only rows whose tags include `gguf` or `mlx` (`keepCatalogFormat`, `internal/server/handler_localhub.go`). Each stream is already filtered upstream, so the check is a guard and drops nothing in practice. MLX rows stay browse-only, as in every other format.
 
 ## Start, stop and remove
 
@@ -106,8 +180,10 @@ Hub state lives in `localHubState`, and each piece has its own mutex: `modelsMu`
 
 | Method and path | Handler |
 |---|---|
-| `GET /api/local/catalog` | `handleLocalCatalog` (`format=gguf\|mlx`, `sort`, `limit`, `cursor`) |
-| `GET /api/local/catalog/files` | `handleLocalCatalogFiles` |
+| `GET /api/local/catalog` | `handleLocalCatalog` (`format=gguf\|mlx\|gguf/mlx`, `sort`, `limit`, `cursor`) |
+| `GET /api/local/catalog/files` | `handleLocalCatalogFiles` (per-file fit fields, see [Fit and memory figures](#fit-and-memory-figures)) |
+| `GET /api/local/catalog/card` | `handleLocalCatalogCard` (`repo=owner/name`, see [Model card](#model-card)) |
+| `GET /api/local/catalog/arch` | `handleLocalCatalogArch` (`repo=owner/name`, see [Mixture-of-experts label](#mixture-of-experts-label)) |
 | `POST /api/local/downloads` | `handleLocalDownloadStart` (202 with the job) |
 | `GET /api/local/downloads` | `handleLocalDownloadList` |
 | `DELETE /api/local/downloads/{id}` | `handleLocalDownloadCancel` |
@@ -187,6 +263,8 @@ The cap applies only to gateway starts. The Models view's start (`handleLocalMod
 ## Known limits
 
 Tracked in `TODO.md` under "Local model hub — known limits": in-memory jobs, no split GGUF downloads, MLX repos browse-only, no free-disk-space check, no idle unload, and the built-in alias gap above. The Models view's start has no loaded-model cap. The gateway's `max_loaded` applies only to the models it starts.
+
+The fit estimate's shortcuts (the flat overhead in `NeedsFor`, and the 78% unified budget measured on one machine) are tracked in `TODO.md` under "Models fit estimate shortcuts". The hand-copied MoE allowlist (see [Mixture-of-experts label](#mixture-of-experts-label)) is tracked under the same heading.
 
 Tracked in `TODO.md` under "Open: local compatible-API gateway follow-ups": no idle unload for models the gateway started, no embeddings or rerank routes, no LM Studio native `/api/v1/*`, MLX limited to chat completions, and the gateway port is not narrowed away from the per-model range.
 

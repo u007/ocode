@@ -73,4 +73,17 @@ export const DOWNLOAD_STATE_LABEL: Record<LocalDownloadState, string> = {
 export const FORMAT_LABEL: Record<LocalCatalogFormat, string> = {
   gguf: "GGUF",
   mlx: "MLX",
+  "gguf/mlx": "GGUF / MLX",
 };
+
+const GIB = 1024 * 1024 * 1024;
+
+/** Bytes as GB with one decimal. Binary, so a 32 GB Mac reports 32.0. */
+export function formatGB(bytes: number): string {
+  return `${(bytes / GIB).toFixed(1)} GB`;
+}
+
+/** Whole GB, for a machine's total memory in prose. */
+export function wholeGB(bytes: number): number {
+  return Math.round(bytes / GIB);
+}

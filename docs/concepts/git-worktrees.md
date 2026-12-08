@@ -33,7 +33,7 @@ Registered in `internal/server/server.go:472-474` behind `s.authMiddleware`. Han
 | `POST /api/git/worktree?project=` | `HandleGitWorktreeCreate` (`:218`) | `{"branch": "..."}` | refreshed `[]GitWorktree` |
 | `POST /api/git/worktree/remove?project=` | `HandleGitWorktreeRemove` (`:299`) | `{"path": "...", "force": false}`; `force` is optional and defaults to false | refreshed `[]GitWorktree` |
 
-`GitWorktree` is declared at `internal/server/handler_git_worktrees.go:19`. The TypeScript mirror is `web/src/api/types.ts:1019`. Client methods are `gitWorktrees`, `gitWorktreeCreate` and `gitWorktreeRemove(path, force, project?)` in `web/src/api/client.ts:2811-2838`.
+`GitWorktree` is declared at `internal/server/handler_git_worktrees.go:19`. The TypeScript mirror is `web/src/api/types.ts:1019`. Client methods are `gitWorktrees`, `gitWorktreeCreate` and `gitWorktreeRemove(path, force, project?)` in `web/src/api/client.ts:2817-2844`.
 
 Listing parses `git worktree list --porcelain` in `parseGitWorktreeList` (`handler_git_worktrees.go:84`) and then `gitWorktreesForDir` (`:130`). Bare entries are skipped. Git always prints the main checkout first, so `IsMain` marks the first record even when a later record is skipped. The result is sorted with the main checkout first, then by path. `IsCurrent` compares each path to `git rev-parse --show-toplevel` through `samePath` (`:156`).
 
