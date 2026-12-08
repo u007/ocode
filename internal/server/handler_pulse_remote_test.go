@@ -74,7 +74,10 @@ type pulseRemoteFake struct {
 	// umlIndexing makes GET /api/uml answer 202 instead of an index, the way the
 	// real host does while its own build runs. umlQueries records each request's
 	// query so a test can prove the caller's host param is not forwarded.
+	// umlTSOnly makes the fake answer with a TS-only index (no Go packages),
+	// the shape a remote TypeScript project produces now that TS scans.
 	umlIndexing bool
+	umlTSOnly   bool
 	umlQueries  []string
 }
 
@@ -260,10 +263,34 @@ func newPulseRemoteFake(t *testing.T, log string, cols, rows uint16) *pulseRemot
 		f.mu.Lock()
 		f.umlQueries = append(f.umlQueries, r.URL.RawQuery)
 		indexing := f.umlIndexing
+		tsOnly := f.umlTSOnly
 		f.mu.Unlock()
 		if indexing {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]string{"state": "indexing"})
+			return
+		}
+		if tsOnly {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": "ready",
+				"index": map[string]any{
+					"version":      1,
+					"root":         pulseRemoteTestPath,
+					"generated_at": "2026-12-08T00:00:00Z",
+					"monorepo":     "package.json",
+					"packages":     []map[string]any{{"id": "src", "label": "src", "lang": "TS", "file_count": 2, "symbol_count": 2}},
+					"symbols": []map[string]any{
+						{
+							"id": "src/app.ts:1:App", "name": "App", "kind": "class", "lang": "TS",
+							"pkg": "src", "file": "src/app.ts", "line": 1, "end_line": 9,
+						},
+						{
+							"id": "src/app.ts:3:App.render", "name": "render", "kind": "method", "lang": "TS",
+							"pkg": "src", "file": "src/app.ts", "line": 3, "end_line": 5, "receiver": "App",
+						},
+					},
+				},
+			})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{

@@ -271,6 +271,38 @@ func (as *agentSession) addUsageFromMessages(msgs []agent.Message) {
 	as.totalTokens.Add(total)
 }
 
+// countMessageLive adds one streamed assistant message's usage and spend to the
+// session totals the moment it completes, so the sidebar moves per round
+// instead of only when Step returns. It reports whether the message was
+// counted; the turn-end sum skips it (dropLiveCounted).
+func (as *agentSession) countMessageLive(m agent.Message) bool {
+	if as == nil || m.Usage == nil {
+		return false
+	}
+	if _, dup := as.liveCounted.LoadOrStore(m.Usage, struct{}{}); dup {
+		return false
+	}
+	one := []agent.Message{m}
+	as.addSpendFromMessages(one)
+	as.addUsageFromMessages(one)
+	return true
+}
+
+// dropLiveCounted returns msgs without the ones countMessageLive already
+// counted, and forgets them.
+func (as *agentSession) dropLiveCounted(msgs []agent.Message) []agent.Message {
+	out := make([]agent.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Usage != nil {
+			if _, ok := as.liveCounted.LoadAndDelete(m.Usage); ok {
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // addRawUsage accumulates side-channel LLM token counts (advisor, compaction,
 // title generation, sub-agent tasks, …) that do not produce agent.Message
 // values. Mirrors the TUI's sidebarTelemetry.addRawUsage.
@@ -1586,8 +1618,9 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		// Accumulate this Step's main-path spend and token usage into the
 		// session totals so the web/desktop sidebar can show a per-session
 		// figure (the headless counterpart of the TUI's sidebarTelemetry).
-		as.addSpendFromMessages(resp)
-		as.addUsageFromMessages(resp)
+		uncounted := as.dropLiveCounted(resp)
+		as.addSpendFromMessages(uncounted)
+		as.addUsageFromMessages(uncounted)
 		// Mirror the TUI's usage ledger for headless turns: web/desktop LLM
 		// calls were never recorded, so /api/spending and /usage undercounted
 		// them. Records carry the session id, so a session's spend can be
@@ -3214,6 +3247,9 @@ func (h *Handler) wireLivePersist(sessionID string, as *agentSession, base []age
 			prev(m)
 		}
 		appendLive(m)
+		if as.countMessageLive(m) {
+			h.publishTurnStatusSnapshot(sessionID)
+		}
 	}
 	as.liveAppend = appendLive
 	// liveReset restarts the live view from a transcript that was rewritten and

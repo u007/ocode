@@ -778,6 +778,11 @@ type agentSession struct {
 	outTokens    atomic.Int64
 	cachedTokens atomic.Int64
 	totalTokens  atomic.Int64
+	// liveCounted holds the Usage pointers of messages already added to the
+	// token/spend totals as they streamed (countMessageLive), so the turn-end
+	// addUsageFromMessages/addSpendFromMessages skip them instead of counting
+	// them twice. Keyed by pointer: a Message copy shares its *TokenUsage.
+	liveCounted sync.Map
 	// memoryMaintMu guards memoryMaintDeferred. Own mutex, never as.mu: a job
 	// that completes while a turn holds as.mu records its memory maintenance
 	// pass here instead of running it (see queueJobMemoryMaintenance).

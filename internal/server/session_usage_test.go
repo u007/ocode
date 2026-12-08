@@ -392,3 +392,30 @@ func TestRunTurnAccumulatesSessionTokens(t *testing.T) {
 			cold.InputTokens, cold.OutputTokens, cold.CachedTokens, cold.TotalTokens)
 	}
 }
+
+// A message counted live while it streams must not be counted again by the
+// turn-end sum, and must still be counted once if it never streamed.
+func TestCountMessageLiveThenTurnEndCountsOnce(t *testing.T) {
+	as := &agentSession{}
+	in, out, cr := int64(100), int64(10), int64(900)
+	streamed := agent.Message{Role: "assistant", Usage: &agent.TokenUsage{PromptTokens: &in, CompletionTokens: &out, CacheReadTokens: &cr}}
+	in2 := int64(50)
+	unstreamed := agent.Message{Role: "assistant", Usage: &agent.TokenUsage{PromptTokens: &in2}}
+
+	if !as.countMessageLive(streamed) {
+		t.Fatal("streamed message not counted live")
+	}
+	if as.countMessageLive(streamed) {
+		t.Fatal("same message counted live twice")
+	}
+	_, _, cachedLive, _ := as.usageSnapshot()
+	if cachedLive != 900 {
+		t.Fatalf("live cached = %d, want 900", cachedLive)
+	}
+	rest := as.dropLiveCounted([]agent.Message{streamed, unstreamed})
+	as.addUsageFromMessages(rest)
+	gotIn, _, gotCached, _ := as.usageSnapshot()
+	if gotCached != 900 || gotIn != 150 {
+		t.Fatalf("in=%d cached=%d, want 150/900 (no double count)", gotIn, gotCached)
+	}
+}
