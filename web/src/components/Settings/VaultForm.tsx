@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog";
-import { Copy, Eye, Loader2, Lock, Pencil, Plus, Trash2, Wand2 } from "lucide-react";
+import { Copy, Eye, EyeOff, Loader2, Lock, Pencil, Plus, Trash2, Wand2 } from "lucide-react";
 
 // The Settings surface id. The server tracks unlock state per surface, so this
 // must match the id used by the api.vault* calls below.
@@ -37,9 +37,10 @@ const EMPTY_DRAFT: Draft = {
 
 /**
  * Settings → Passwords. Server-side password vault management: create/unlock,
- * list, reveal, add/edit/delete, generate, lock. The master password lives only
+ * list, reveal/hide, add/edit/delete, generate, lock. The master password lives only
  * in the two inputs (and is cleared after init/unlock); revealed passwords are
- * transient per-row state, never persisted client-side.
+ * transient per-row state, never persisted client-side, and hiding a row drops
+ * the cached plaintext again.
  */
 export default function VaultForm() {
   const [status, setStatus] = useState<{ exists: boolean; unlocked: boolean } | null>(null);
@@ -53,6 +54,7 @@ export default function VaultForm() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [showDraftPw, setShowDraftPw] = useState(false);
 
   const loadItems = useCallback(async () => {
     try {
@@ -119,12 +121,14 @@ export default function VaultForm() {
       setMaster("");
       setRevealed({});
       setItems([]);
+      setShowDraftPw(false);
       setStatus((s) => (s ? { ...s, unlocked: false } : s));
     });
 
   const openAdd = () => {
     setEditingId(null);
     setDraft(EMPTY_DRAFT);
+    setShowDraftPw(false);
     setDialogOpen(true);
   };
 
@@ -140,32 +144,52 @@ export default function VaultForm() {
         password: it.password,
         notes: it.notes,
       });
+      setShowDraftPw(false);
       setDialogOpen(true);
+    });
+
+  // Drop a row's cached plaintext — used by hide, delete, and after an edit
+  // save so the old password never lingers on screen.
+  const forgetRevealed = (id: string) =>
+    setRevealed((r) => {
+      const next = { ...r };
+      delete next[id];
+      return next;
     });
 
   const saveDraft = () =>
     run("save", async () => {
       if (editingId) {
         await api.vaultUpdate(editingId, draft, SURFACE);
+        // The row may still show the pre-edit password; drop the stale one.
+        forgetRevealed(editingId);
       } else {
         await api.vaultCreate(draft, SURFACE);
       }
       setDialogOpen(false);
+      setShowDraftPw(false);
       await loadItems();
     });
 
-  const revealItem = (id: string) =>
+  const toggleReveal = (id: string) => {
+    if (revealed[id] !== undefined) {
+      // Hiding is a pure local state change: no network call, no busy cycle.
+      forgetRevealed(id);
+      return;
+    }
     run("reveal", async () => {
       const it = await api.vaultReveal(id, SURFACE);
       setRevealed((r) => ({ ...r, [id]: it.password }));
     });
+  };
 
   const copyItem = (id: string) =>
     run("copy", async () => {
       let password = revealed[id];
       if (password === undefined) {
+        // Copy must NOT write to `revealed`: copying should never reveal the
+        // password on screen.
         password = (await api.vaultReveal(id, SURFACE)).password;
-        setRevealed((r) => ({ ...r, [id]: password as string }));
       }
       // jsdom has no clipboard; the optional call keeps the UI inert there.
       await navigator.clipboard?.writeText(password);
@@ -174,11 +198,7 @@ export default function VaultForm() {
   const deleteItem = (id: string) =>
     run("delete", async () => {
       await api.vaultDelete(id, SURFACE);
-      setRevealed((r) => {
-        const next = { ...r };
-        delete next[id];
-        return next;
-      });
+      forgetRevealed(id);
       await loadItems();
     });
 
@@ -314,8 +334,17 @@ export default function VaultForm() {
                   ) : null}
                 </td>
                 <td className="py-2 text-right whitespace-nowrap">
-                  <Button size="sm" variant="ghost" aria-label="Reveal" onClick={() => revealItem(m.id)}>
-                    <Eye className="w-4 h-4" />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={revealed[m.id] !== undefined ? "Hide" : "Reveal"}
+                    onClick={() => toggleReveal(m.id)}
+                  >
+                    {revealed[m.id] !== undefined ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
                   </Button>
                   <Button size="sm" variant="ghost" aria-label="Copy" onClick={() => copyItem(m.id)}>
                     <Copy className="w-4 h-4" />
@@ -387,10 +416,18 @@ export default function VaultForm() {
               <div className="flex gap-2">
                 <Input
                   id="vault-password"
-                  type="password"
+                  type={showDraftPw ? "text" : "password"}
                   value={draft.password}
                   onChange={(e) => setDraft((d) => ({ ...d, password: e.target.value }))}
                 />
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={showDraftPw ? "Hide password" : "Show password"}
+                  onClick={() => setShowDraftPw((v) => !v)}
+                >
+                  {showDraftPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </Button>
                 <Button type="button" variant="outline" onClick={generatePassword} disabled={busy}>
                   <Wand2 className="w-4 h-4 mr-1" />
                   Generate

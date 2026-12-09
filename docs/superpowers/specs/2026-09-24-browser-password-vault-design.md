@@ -297,8 +297,10 @@ New settings group `vault` labelled **"Passwords"** in `SettingsPanel.tsx`
 - **Locked:** master password prompt → `api.vaultUnlock("settings")` + a
   "Forget / Lock" button.
 - **Unlocked:** item table (site, username, URL) with add/edit/delete,
-  reveal/copy password, password generator (length/upper/digits/symbols), and
-  change-master. `CredentialPicker` is reused by the browser surfaces.
+  per-row reveal/hide password toggle, copy, password generator
+  (length/upper/digits/symbols), and change-master. The add/edit dialog's
+  password field also carries a show/hide toggle. `CredentialPicker` is reused
+  by the browser surfaces.
 
 ## 9. Security properties & threat model
 

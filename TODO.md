@@ -1,3 +1,11 @@
+## Open: vault reveal race + bundle write rule break (2026-12-09)
+
+From the Settings → Passwords reveal/hide toggle work (`VaultForm.tsx`):
+
+- **A slow reveal reply can write plaintext back after Lock or an edit save.** The reveal branch of `toggleReveal` caches `api.vaultReveal`'s answer with no generation guard: click Lock (or save an edit) while a reveal is in flight and the resolved promise still calls `setRevealed` afterwards. After Lock the rows are cleared, so the leak is invisible until unlock; after a save it could briefly re-show the pre-edit password. Pre-existing pattern (the old `revealItem` had the same shape), rare. Upgrade: drop replies whose id is no longer revealed/unlocked (per-row request token checked in the setter).
+- **Cancel/Esc leaves the edited password in `draft`** until the next Add/Edit resets it (in-memory only, never sent anywhere). Not fixed; the reopen guard resets visibility. Mentioned per advisor review.
+- **The vault design spec bullet was edited directly by the main agent** (`docs/superpowers/specs/2026-09-24-browser-password-vault-design.md`, "as built" section 8 bullet) — the OKF bundle makes `context` the sole writer. The context agent currently resolves to a dead model (see the backlog-batch section above), so routing through it is blocked. ACTION: once context works, verify the bullet survived; if the bundle owner rewrites it, re-check the wording against `VaultForm.tsx`.
+
 ## Open: preference memory follow-ups (2026-12-09)
 
 - **`claude-code/*` main-model sessions never receive the preference-memory fragment.** `PrepareMessages` builds it, but `internal/agent/claude_code_client.go` forwards only the latest user text, so the rules and the global preference file never reach the model. Upgrade: send the fragment through the Claude Code system prompt path, or document the native-only limit.
