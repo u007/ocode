@@ -17,6 +17,7 @@ import {
   FileX2,
   Sparkles,
   Loader2,
+  RotateCcw,
 } from "lucide-react";
 import { api } from "@/api/client";
 import { eventBus } from "@/lib/eventBus";
@@ -328,7 +329,19 @@ export default function GitPanel({
     index: number;
     paths: string[];
     overwrites: string[];
+    // Stash commit the index denoted when the restore was requested; apply
+    // re-verifies it so a list shift while the dialog is open cannot restore
+    // a different stash that reused the index.
+    hash: string;
   } | null>(null);
+  // Latest project identity, updated every render. Async stash flows capture
+  // the project at click and compare after each await: GitPanel is not
+  // remounted on project switch, so a resumed flow must not apply to (or
+  // overwrite state for) the previous project.
+  const projectRef = useRef({ path: projectPath, host: projectHost });
+  projectRef.current = { path: projectPath, host: projectHost };
+  const projectChangedSince = (snap: { path?: string; host?: string }) =>
+    projectRef.current.path !== snap.path || projectRef.current.host !== snap.host;
   // Snapshot of paths awaiting the destructive discard/delete confirmation.
   // Native window.confirm() silently returns false in the Wails/WKWebView
   // desktop webview, so the flow must use a rendered dialog (same rule as
@@ -1002,15 +1015,21 @@ export default function GitPanel({
     }
   };
 
+  // Shared stash loader: fetch only, no state. Callers own busy/error state
+  // so selectStash and restoreWholeStash cannot drift apart on fetch errors.
+  const loadStashFiles = (index: number) =>
+    api.gitStashShow(index, projectPath, projectHost);
+
   const selectStash = async (s: GitStash) => {
     setSelection({ kind: "stash", index: s.index });
     setStashFiles(null);
     setCheckedStashFiles([]);
     try {
-      const files = await api.gitStashShow(s.index, projectPath, projectHost);
+      const files = await loadStashFiles(s.index);
       setStashFiles(files);
       if (isMobile) setMobileFilePaneOpen(false);
     } catch (e) {
+      console.error("Failed to load stash files:", e);
       setError(e instanceof Error ? e.message : "failed to load stash files");
       setStashFiles([]);
     }
@@ -1026,17 +1045,41 @@ export default function GitPanel({
       paths.length > 0 && paths.every((p) => prev.includes(p)) ? [] : [...paths],
     );
 
+  // Verify the stash at `index` is still `hash`. A drop elsewhere shifts
+  // indices, so index alone can silently address a different stash by apply
+  // time. Failures surface loudly instead of restoring the wrong entry.
+  const stashHashUnchanged = async (
+    index: number,
+    hash: string,
+    snap: { path?: string; host?: string },
+  ) => {
+    const list = await api.gitStashList(snap.path, snap.host);
+    if (list.find((s) => s.index === index)?.hash !== hash) {
+      setStashes(list);
+      throw new Error("stash changed; list refreshed — try again");
+    }
+  };
+
   // restoreStashFiles applies the selected files from the open stash into the
   // working tree. The stash entry is kept — only the working tree changes.
-  const restoreStashFiles = async (index: number, paths: string[]) => {
+  const restoreStashFiles = async (
+    index: number,
+    paths: string[],
+    snap: { path?: string; host?: string },
+    hash: string,
+  ) => {
     setBusy(true);
     setError(null);
     try {
-      const ws = await api.gitStashApply(index, paths, projectPath, projectHost);
+      await stashHashUnchanged(index, hash, snap);
+      if (projectChangedSince(snap)) return;
+      const ws = await api.gitStashApply(index, paths, snap.path, snap.host);
+      if (projectChangedSince(snap)) return;
       setWorkspace(ws);
       setCheckedStashFiles([]);
       showNotice(`restored ${paths.length} file${paths.length === 1 ? "" : "s"} from stash`);
     } catch (e) {
+      console.error("Failed to restore stash files:", e);
       setError(e instanceof Error ? e.message : "failed to restore stash files");
     } finally {
       setBusy(false);
@@ -1045,25 +1088,82 @@ export default function GitPanel({
 
   // requestRestore gates on local changes: `git restore --source` overwrites
   // the working-tree copy silently, so a selected file that is also locally
-  // modified goes through a confirmation dialog first.
-  const requestRestore = (index: number, paths: string[]) => {
+  // modified goes through a confirmation dialog first. `ws` is the dirty
+  // source: callers that awaited before calling pass a freshly fetched
+  // workspace so the gate never decides from click-time state.
+  const requestRestore = (
+    index: number,
+    paths: string[],
+    hash: string,
+    snap: { path?: string; host?: string },
+    ws: GitWorkspace,
+  ) => {
     if (paths.length === 0) return;
-    const dirty = new Set(
-      [...(workspace?.staged ?? []), ...(workspace?.unstaged ?? [])].map((f) => f.path),
-    );
+    const dirty = new Set([...ws.staged, ...ws.unstaged].map((f) => f.path));
     const overwrites = paths.filter((p) => dirty.has(p));
     if (overwrites.length > 0) {
-      setPendingRestoreStash({ index, paths, overwrites });
+      setPendingRestoreStash({ index, paths, overwrites, hash });
       return;
     }
-    restoreStashFiles(index, paths);
+    void restoreStashFiles(index, paths, snap, hash);
   };
 
-  const doRestoreStash = () => {
+  // Restore a whole stash from its list row: load its file list, then reuse
+  // requestRestore so local-change overwrites still confirm first. The stash
+  // entry is kept — delete stays the separate confirmed action.
+  const restoreWholeStash = async (s: GitStash) => {
+    const snap = { path: projectPath, host: projectHost };
+    setBusy(true);
+    setError(null);
+    let files: GitDiffFile[];
+    try {
+      // Reuse the open stash's already-loaded list; only the selected stash
+      // is cached, and an empty/error cache still refetches.
+      const cached =
+        selection?.kind === "stash" && selection.index === s.index ? stashFiles : null;
+      files = cached && cached.length > 0 ? cached : await loadStashFiles(s.index);
+    } catch (e) {
+      console.error("Failed to load stash files:", e);
+      setError(e instanceof Error ? e.message : "failed to load stash files");
+      setBusy(false);
+      return;
+    }
+    if (projectChangedSince(snap)) {
+      setBusy(false);
+      return;
+    }
+    if (files.length === 0) {
+      setBusy(false);
+      setError("No file changes in this stash");
+      return;
+    }
+    // Overwrite gate needs post-load state: click-time workspace may be
+    // stale after a slow (remote) load. A fetch failure restores nothing.
+    // Busy stays set through this fetch so a second click cannot start a
+    // second restore; requestRestore hands off to restoreStashFiles (which
+    // owns busy) or the confirm dialog.
+    let fresh: GitWorkspace;
+    try {
+      fresh = await api.getGitWorkspace(snap.path, snap.host);
+    } catch (e) {
+      console.error("Failed to refresh workspace before stash restore:", e);
+      setBusy(false);
+      setError(e instanceof Error ? e.message : "failed to restore stash files");
+      return;
+    }
+    if (projectChangedSince(snap)) {
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    requestRestore(s.index, files.map((f) => f.path), s.hash, snap, fresh);
+  };
+
+  const doRestoreStash = async () => {
     if (!pendingRestoreStash) return;
-    const { index, paths } = pendingRestoreStash;
+    const { index, paths, hash } = pendingRestoreStash;
     setPendingRestoreStash(null);
-    restoreStashFiles(index, paths);
+    await restoreStashFiles(index, paths, { path: projectPath, host: projectHost }, hash);
   };
 
   const doStash = () => {
@@ -1861,6 +1961,19 @@ export default function GitPanel({
                             {s.author} · {timeAgo(s.date)}
                           </div>
                         </button>
+                        {/* Always visible: one-click whole-stash restore is new; discoverability beats hover symmetry until familiar. */}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void restoreWholeStash(s);
+                          }}
+                          disabled={busy || opInProgress}
+                          title={`Restore ${s.ref}`}
+                          aria-label={`Restore ${s.ref}`}
+                          className="p-0.5 rounded text-purple-400 hover:text-purple-300 disabled:opacity-40"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1912,7 +2025,17 @@ export default function GitPanel({
               busy={busy}
               onToggle={toggleStashFile}
               onToggleAll={toggleAllStashFiles}
-              onRestore={() => requestRestore(selection.index, checkedStashFiles)}
+              onRestore={() => {
+                const stash = stashes.find((s) => s.index === selection.index);
+                if (!stash) return;
+                requestRestore(
+                  selection.index,
+                  checkedStashFiles,
+                  stash.hash,
+                  { path: projectPath, host: projectHost },
+                  workspace,
+                );
+              }}
             />
           ) : shownFile ? (
             <>

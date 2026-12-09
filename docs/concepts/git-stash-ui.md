@@ -1,19 +1,19 @@
 ---
 type: Concept
-title: 'Git stash UI: list, per-file restore, delete'
-description: The Git tab's stash surface, per-file/multi-file stash, multi-select, and the server endpoints behind them.
+title: 'Git stash UI: stash list, per-file restore, whole-stash row restore, delete'
+description: The Git tab's stash surface: per-file/multi-file stash, multi-select, row-level whole-stash restore, delete, and the server endpoints behind them.
 tags: [git, stash, ui, git-panel, filetree]
-timestamp: 2026-11-03T13:00:06Z
+timestamp: 2026-12-09T12:57:31Z
 ---
-# Git stash UI: list, per-file restore, delete, stash-from-context-menu
+# Git stash UI: stash list, per-file restore, whole-stash row restore, delete, stash-from-context-menu
 
 **Type:** Concept  
-**Description:** The Git tab's stash surface, per-file/multi-file stash, and multi-select; the server endpoints behind them.  
+**Description:** The Git tab's stash surface: per-file/multi-file stash, multi-select, row-level whole-stash restore, delete, and the server endpoints behind them.  
 **Tags:** git, stash, ui, git-panel, filetree  
 
 ---
 
-# Git stash UI: list, per-file restore, delete, stash-from-context-menu
+# Git stash UI: stash list, per-file restore, whole-stash row restore, delete, stash-from-context-menu
 
 ## Overview
 
@@ -68,6 +68,7 @@ A stash is a merge-shaped commit: tree = working tree, parents = [HEAD-at-stash-
 
 - `git restore` requires git >= 2.23.
 - The web UI shows an "Overwrite local changes?" confirmation before restoring when a selected file is also present in the current staged/unstaged lists, because `git restore --source` overwrites the working-tree copy silently.
+- **Row-level whole-stash restore:** each stash list row also has a one-click "Restore stash@{N}" button (RotateCcw icon, `aria-label="Restore stash@{N}"`) beside the Delete button — always visible, not hover-only, for discoverability. It reuses the shared `loadStashFiles` loader: the open stash's already-loaded file list is reused when non-empty (an empty or errored cache refetches). It then delegates to the same `requestRestore(index, allPaths, s.hash)` as per-file restore, which now carries the stash hash, so all paths are restored UNSTAGED through `POST /api/git/stash/apply {index, paths}` — locally-modified targets still raise the "Overwrite local changes?" confirmation first, the stash entry is KEPT, and drop stays the separate confirmed action. Three guards apply: `stashHashUnchanged` re-fetches `gitStashList` after the load and aborts with "stash changed; list refreshed — try again" (refreshing the stashes state) if the hash at the index shifted; `restoreWholeStash` refetches `api.getGitWorkspace` after loading the file list and passes it to `requestRestore`, so the overwrite gate decides from post-load state and a fetch failure restores nothing and shows an error; and every async step re-checks `projectChangedSince` against the path/host snapshot taken at click, bailing silently on a project switch. Disabled while busy or a git operation is in progress; load failure surfaces via the panel error. No new endpoint, no `git stash apply/pop`.
 
 ## Security / shape
 
@@ -81,9 +82,12 @@ Stash indices are integers formatted server-side into `stash@{N}`; a caller neve
 - Dropping a stash shifts the indices of the entries below it, so `drop` returns the refreshed list and the panel re-reconciles its selection against it (a dropped/shifted entry clears the detail pane) rather than keeping a stale index.
 - The periodic 10s refresh and the `git_status` eventBus refresh must not clobber a user-visible error: the stash list fetch is fail-soft (`.catch(() => [])`) so an older server can't take down the whole workspace refresh.
 - Shift-click range selection is **repeat-safe**: if the anchor and the clicked row are both already selected, the block is deselected rather than re-selected. This prevents the "can't unselect a range" trap present in many codebase multi-select implementations.
+- **Hash re-verification (index-shift guard):** the stash hash travels from the stash list through `requestRestore` into `restoreStashFiles`, where `stashHashUnchanged` re-fetches `gitStashList` and aborts with "stash changed; list refreshed — try again" — refreshing the stashes state — when a drop elsewhere shifted indices and a different stash now occupies `index`. Nothing is applied on a mismatch.
+- **Fresh workspace recheck:** `restoreWholeStash` refetches `api.getGitWorkspace` after loading the stash's file list and passes that workspace to `requestRestore`, so the "Overwrite local changes?" gate runs on post-load state rather than click-time state. If the refresh fails, nothing is restored and the error is shown and logged.
+- **Project-switch guard:** GitPanel is not remounted when the project switches, so async restore flows capture `projectRef` (path + host) at click and re-check `projectChangedSince` after the load, after the hash check, after apply, and before applying; on a switch they bail silently and never write to the previous project's tree.
 
 ## Tests
 
 - Go: `internal/server/handler_git_stash_test.go` (list/show, bad-index 400s, per-file restore including untracked + deleted-in-stash while proving the un-selected files are untouched, empty/unknown-path 400s, drop, include_untracked push, `TestGitStashPushSelectedPaths` — two selected files revert to HEAD and land in the stash while an unselected third keeps its change, and the remote path via installFakeSSH).
-- Web: the `GitPanel stash` and `GitPanel per-file stash & multi-select` describes in `web/src/components/Git/GitPanel.test.tsx` (per-path stash, staged-pane "Stash file" item, Cmd-click → "Stash 2 files" arguments, Shift-click select→deselect).
+- Web: the `GitPanel stash` and `GitPanel per-file stash & multi-select` describes in `web/src/components/Git/GitPanel.test.tsx` (per-path stash, staged-pane "Stash file" item, Cmd-click → "Stash 2 files" arguments, Shift-click select→deselect), plus row-level whole-stash restore: restoring stash@{1} from its row button, error with no apply and the button re-enabled when `gitStashShow` fails, "No file changes in this stash" for an empty stash, abort on hash mismatch ("stash changed; list refreshed — try again"), and the fresh-workspace recheck that forces the overwrite confirm even when the click-time workspace is clean.
 - Web: `web/src/components/Files/FileTree.multiSelect.test.tsx` (Cmd-click toggle without opening the file; Shift-click range select→deselect).

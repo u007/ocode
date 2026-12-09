@@ -1205,6 +1205,7 @@ describe("GitPanel stash", () => {
     mocks.getGitWorkspace.mockResolvedValue(workspace);
     mocks.gitLog.mockResolvedValue([]);
     mocks.gitStashList.mockResolvedValue(stashEntries);
+    mocks.gitWorktrees.mockResolvedValue([]);
     mocks.gitStashShow.mockResolvedValue([
       { path: "stash-a.ts", status: "modified", patch: "" },
       { path: "stash-b.ts", status: "modified", patch: "" },
@@ -1270,6 +1271,133 @@ describe("GitPanel stash", () => {
 
     fireEvent.click(confirm);
     await waitFor(() => expect(mocks.gitStashDrop).toHaveBeenCalledWith(0, "/proj", undefined));
+  });
+
+  it("restores the whole stash from its row button", async () => {
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{0}: WIP on main: abc123 base subject");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{0}" }));
+
+    await waitFor(() =>
+      expect(mocks.gitStashApply).toHaveBeenCalledWith(
+        0,
+        ["stash-a.ts", "stash-b.ts"],
+        "/proj",
+        undefined,
+      ),
+    );
+  });
+
+  it("confirms before a row restore overwrites local changes", async () => {
+    mocks.gitStashShow.mockResolvedValue([
+      { path: "src/unstaged.ts", status: "modified", patch: "" },
+    ]);
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{0}: WIP on main: abc123 base subject");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{0}" }));
+
+    expect(await screen.findByText("Overwrite local changes?")).toBeTruthy();
+    expect(mocks.gitStashApply).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite and restore" }));
+    await waitFor(() =>
+      expect(mocks.gitStashApply).toHaveBeenCalledWith(0, ["src/unstaged.ts"], "/proj", undefined),
+    );
+  });
+
+  it("restores the whole stash at index 1 from its row button", async () => {
+    mocks.gitStashList.mockResolvedValue([
+      ...stashEntries,
+      {
+        index: 1,
+        ref: "stash@{1}",
+        hash: "def456",
+        short: "def456",
+        message: "WIP on main: second subject",
+        author: "Test",
+        date: new Date().toISOString(),
+      },
+    ]);
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{1}: WIP on main: second subject");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{1}" }));
+
+    await waitFor(() =>
+      expect(mocks.gitStashApply).toHaveBeenCalledWith(
+        1,
+        ["stash-a.ts", "stash-b.ts"],
+        "/proj",
+        undefined,
+      ),
+    );
+    expect(mocks.gitStashShow).toHaveBeenCalledWith(1, "/proj", undefined);
+  });
+
+  it("shows an error and does not apply when the stash has no files", async () => {
+    mocks.gitStashShow.mockResolvedValue([]);
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{0}: WIP on main: abc123 base subject");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{0}" }));
+
+    expect(await screen.findByText("No file changes in this stash")).toBeTruthy();
+    expect(mocks.gitStashApply).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Restore stash@{0}" })).not.toBeDisabled();
+  });
+
+  it("shows the load error and re-enables the button when stash show fails", async () => {
+    mocks.gitStashShow.mockRejectedValue(new Error("boom load"));
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{0}: WIP on main: abc123 base subject");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{0}" }));
+
+    expect(await screen.findByText("boom load")).toBeTruthy();
+    expect(mocks.gitStashApply).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Restore stash@{0}" })).not.toBeDisabled();
+    consoleSpy.mockRestore();
+  });
+
+  it("aborts restore when the stash hash changed before apply", async () => {
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{0}: WIP on main: abc123 base subject");
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{0}" }));
+    // Refreshed list now shows a different stash at index 0.
+    mocks.gitStashList.mockResolvedValue([
+      { ...stashEntries[0], hash: "zzz999", short: "zzz999" },
+    ]);
+
+    expect(await screen.findByText("stash changed; list refreshed — try again")).toBeTruthy();
+    expect(mocks.gitStashApply).not.toHaveBeenCalled();
+  });
+
+  it("gates row restore on fresh workspace, not click-time state", async () => {
+    // Click-time workspace is clean for stash-a.ts; the post-load fetch
+    // reports it dirty, so the overwrite confirm must appear.
+    let workspaceCalls = 0;
+    mocks.getGitWorkspace.mockImplementation(async () => {
+      workspaceCalls += 1;
+      return workspaceCalls <= 1
+        ? workspace
+        : {
+            ...workspace,
+            unstaged: [
+              { path: "stash-a.ts", status: "modified", patch: "" },
+              ...workspace.unstaged,
+            ],
+          };
+    });
+    render(<GitPanel projectPath="/proj" />);
+    await screen.findByTitle("stash@{0}: WIP on main: abc123 base subject");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore stash@{0}" }));
+
+    expect(await screen.findByText("Overwrite local changes?")).toBeTruthy();
+    expect(mocks.gitStashApply).not.toHaveBeenCalled();
   });
 
   it("stashes all changes with the dialog's message and untracked flag", async () => {
