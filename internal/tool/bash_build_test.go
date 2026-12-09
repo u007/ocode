@@ -366,13 +366,13 @@ func TestBashExportsSessionIDPerCall(t *testing.T) {
 	bt := BashTool{}
 	const cmd = `printf '[%s]' "$OCODE_SESSION_ID"`
 
-	ctxA := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_a"})
+	ctxA := WithExplicitSessionID(WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_a"}), "ses_a")
 	got, err := bt.ExecuteStreamCtx(ctxA, jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
 	if err != nil || strings.TrimSpace(got) != "[ses_a]" {
 		t.Fatalf("first call = %q, %v; want ses_a", got, err)
 	}
 
-	ctxB := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_b"})
+	ctxB := WithExplicitSessionID(WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_b"}), "ses_b")
 	got, err = bt.ExecuteStreamCtx(ctxB, jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
 	if err != nil || strings.TrimSpace(got) != "[ses_b]" {
 		t.Fatalf("second call = %q, %v; want ses_b (per-call id, not cached)", got, err)
@@ -381,6 +381,33 @@ func TestBashExportsSessionIDPerCall(t *testing.T) {
 	got, err = bt.ExecuteStreamCtx(context.Background(), jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
 	if err != nil || strings.TrimSpace(got) != "[]" {
 		t.Fatalf("no-session call = %q, %v; want [] (nothing set)", got, err)
+	}
+}
+
+// TestBashSessionIDIsExplicitOnly: the bash env carries ONLY an explicitly-set
+// session id (WithExplicitSessionID). A todo scope whose SessionID is a
+// generated fallback — what an agent without a real session id produces —
+// must NOT leak into OCODE_SESSION_ID (TODO.md: peer control follow-ups).
+func TestBashSessionIDIsExplicitOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell expansion")
+	}
+	t.Setenv(SessionIDEnv, "")
+	bt := BashTool{}
+	const cmd = `printf '[%s]' "$OCODE_SESSION_ID"`
+
+	// A fallback-shaped id in the todo scope alone: no explicit id, no env.
+	fallbackCtx := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "0123456789abcdef0123456789abcdef"})
+	got, err := bt.ExecuteStreamCtx(fallbackCtx, jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
+	if err != nil || strings.TrimSpace(got) != "[]" {
+		t.Fatalf("fallback-id-only call = %q, %v; want [] (the fallback must not leak)", got, err)
+	}
+
+	// An explicitly-set id: carried even when the todo scope differs.
+	expl := WithExplicitSessionID(WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_real"}), "ses_real")
+	got, err = bt.ExecuteStreamCtx(expl, jsonRaw(`{"command":`+jsonQuote(cmd)+`}`), nil)
+	if err != nil || strings.TrimSpace(got) != "[ses_real]" {
+		t.Fatalf("explicit call = %q, %v; want ses_real", got, err)
 	}
 }
 
@@ -395,7 +422,7 @@ func TestBashBackgroundExportsSessionID(t *testing.T) {
 	reg := NewProcessRegistry()
 	t.Cleanup(reg.KillAll)
 	bt := BashTool{Procs: reg}
-	ctx := WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_bg"})
+	ctx := WithExplicitSessionID(WithTodoScope(context.Background(), TodoScope{ProjectRoot: t.TempDir(), SessionID: "ses_bg"}), "ses_bg")
 	cmd := `printf '%s' "$OCODE_SESSION_ID" > ` + out
 	if _, err := bt.ExecuteStreamCtx(ctx, jsonRaw(`{"command":`+jsonQuote(cmd)+`,"run_in_background":true}`), nil); err != nil {
 		t.Fatalf("background launch failed: %v", err)

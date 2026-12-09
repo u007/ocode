@@ -22,6 +22,7 @@ import {
 } from "@univerjs/core";
 import {
   assertWithinFileLimit,
+  isDateOnlyFormat,
   MAX_COLS,
   MAX_FILE_BYTES,
   MAX_ROWS,
@@ -265,6 +266,60 @@ describe("workbookFromExcelJs dates, through ExcelJS's own reader", () => {
     const { data } = workbookFromExcelJs(wb);
     expect(cellAt(data, 1, 1)?.v).toBe("1904-01-01");
     expect(cellAt(data, 2, 1)?.v).toBe("1904-01-02");
+  });
+});
+
+describe("isDateOnlyFormat", () => {
+  it("accepts date-only formats and rejects time-carrying ones", () => {
+    expect(isDateOnlyFormat("yyyy-mm-dd")).toBe(true);
+    expect(isDateOnlyFormat("m/d/yy")).toBe(true);
+    expect(isDateOnlyFormat("mm/dd/yyyy")).toBe(true);
+    expect(isDateOnlyFormat("d-mmm-yy")).toBe(true);
+    expect(isDateOnlyFormat("[$-409]m/d/yy")).toBe(true);
+    expect(isDateOnlyFormat("[Red]yyyy-mm-dd")).toBe(true);
+    // Time tokens (hour, second, AM/PM) mean the format carries a time.
+    expect(isDateOnlyFormat("yyyy-mm-dd h:mm")).toBe(false);
+    expect(isDateOnlyFormat("h:mm:ss")).toBe(false);
+    expect(isDateOnlyFormat("m/d/yy h:mm AM/PM")).toBe(false);
+    expect(isDateOnlyFormat("[h]:mm")).toBe(false);
+    // Non-dates and a missing format are not date-only.
+    expect(isDateOnlyFormat("General")).toBe(false);
+    expect(isDateOnlyFormat("#,##0.00")).toBe(false);
+    expect(isDateOnlyFormat(undefined)).toBe(false);
+    // Quoted literals are ignored, so a literal h/s does not misclassify.
+    expect(isDateOnlyFormat('yyyy-mm-dd "h"')).toBe(true);
+  });
+});
+
+describe("date-only cells are tagged for serial round-trips", () => {
+  it("tags a date-only cell with its format and date system", () => {
+    const { wb, ws } = memoryBook("D");
+    wb.properties.date1904 = false;
+    ws.getCell("A1").value = new Date(Date.UTC(2023, 2, 15));
+    ws.getCell("A1").numFmt = "m/d/yy";
+    const { data } = workbookFromExcelJs(wb);
+    expect(cellAt(data, 1, 1)?.custom).toEqual({
+      xlsxDate: { numFmt: "m/d/yy", date1904: false },
+    });
+  });
+
+  it("does not tag a date-time cell (a date-only parse would drop the time)", () => {
+    const { wb, ws } = memoryBook("D");
+    ws.getCell("A1").value = new Date(Date.UTC(2023, 2, 15, 14, 30));
+    ws.getCell("A1").numFmt = "yyyy-mm-dd h:mm";
+    const { data } = workbookFromExcelJs(wb);
+    expect(cellAt(data, 1, 1)?.custom).toBeUndefined();
+  });
+
+  it("records the 1904 date system on the tag", () => {
+    const { wb, ws } = memoryBook("D");
+    wb.properties.date1904 = true;
+    ws.getCell("A1").value = new Date(Date.UTC(1904, 0, 1));
+    ws.getCell("A1").numFmt = "yyyy-mm-dd";
+    const { data } = workbookFromExcelJs(wb);
+    expect(cellAt(data, 1, 1)?.custom).toEqual({
+      xlsxDate: { numFmt: "yyyy-mm-dd", date1904: true },
+    });
   });
 });
 
@@ -542,10 +597,10 @@ describe("prefixDrawingNamespaces", () => {
     );
     const buf = await zip.generateAsync({ type: "arraybuffer" });
     const { extractDrawingExtentsBySheet } = await import("./univerData");
-    const values = [...(await extractDrawingExtentsBySheet(buf)).values()].flat();
-    expect(values).toEqual([
-      { width: 100, height: 50 },
-    ]);
+    const values = [
+      ...(await extractDrawingExtentsBySheet(buf)).values(),
+    ].flat();
+    expect(values).toEqual([{ width: 100, height: 50 }]);
   });
 
   it("pairs extents with multiple pictures in drawing order", async () => {
@@ -563,7 +618,9 @@ describe("prefixDrawingNamespaces", () => {
     );
     const buf = await zip.generateAsync({ type: "arraybuffer" });
     const { extractDrawingExtentsBySheet } = await import("./univerData");
-    const values = [...(await extractDrawingExtentsBySheet(buf)).values()].flat();
+    const values = [
+      ...(await extractDrawingExtentsBySheet(buf)).values(),
+    ].flat();
     expect(values).toEqual([
       { width: 20, height: 10 },
       { width: 50, height: 25 },

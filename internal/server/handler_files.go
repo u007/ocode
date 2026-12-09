@@ -24,6 +24,7 @@ import (
 
 	"github.com/u007/ocode/internal/projects"
 	"github.com/u007/ocode/internal/remote"
+	"github.com/u007/ocode/internal/tool"
 )
 
 type FileNode struct {
@@ -514,6 +515,15 @@ func (h *Handler) parseSearchParams(r *http.Request) (fileSearchParams, error) {
 // returned as-is). It returns the number of matches emitted, whether the scan
 // was stopped by the cap, and any aborting error (emit error or ctx.Err()).
 // emit is called synchronously inside the walk.
+//
+// When includeIgnored is false, root .gitignore/.ignore patterns are honoured:
+// matching files are skipped and matching directories are pruned whole (like
+// git and ripgrep — a negation cannot re-include a file inside an excluded
+// directory). The remote ripgrep path honours ignore files by default and
+// --no-ignore under includeIgnored, so the two paths stay in step. Root-level
+// ignore files only, mirroring internal/tui/files_search.go; nested ignore
+// files are not loaded.
+//
 // newSearchLineMatcher compiles the per-line predicate shared by the local walk
 // and the remote ripgrep stream. A regex query matches as one pattern; otherwise
 // every keyword must match the line (whitespace-AND). Plain case-insensitive
@@ -573,6 +583,12 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 	total := 0
 	capped := false
 	var abortErr error
+	// Honour root .gitignore/.ignore unless the caller asked for ignored files
+	// (the remote path's --no-ignore equivalent). Built once, before the walk.
+	var ign *tool.IgnoreMatcher
+	if !includeIgnored {
+		ign = tool.NewIgnoreMatcher(anchor, nil)
+	}
 	_ = filepath.WalkDir(anchor, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -608,6 +624,14 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 					return filepath.SkipDir
 				}
 			}
+			// Prune directories matched by root .gitignore/.ignore, the way git and
+			// ripgrep skip ignored directories whole.
+			if ign != nil {
+				relDir, _ := filepath.Rel(anchor, path)
+				if relDir != "." && ign.IsIgnored(relDir, true) {
+					return filepath.SkipDir
+				}
+			}
 			return nil
 		}
 		if !includeIgnored {
@@ -633,6 +657,9 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 			return nil
 		}
 		if len(ignorePatterns) > 0 && matchesIgnore(d.Name(), ignorePatterns) {
+			return nil
+		}
+		if ign != nil && ign.IsIgnored(rel, false) {
 			return nil
 		}
 		info, err := d.Info()
@@ -720,7 +747,7 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 //	regex / match : when regex=1 or match=regex, query is a single RE2 regex instead of keywords-AND
 //	caseSensitive / case : when 1, matching is case-sensitive (default case-insensitive)
 //	wholeWord     : when 1, matches must be whole words (Unicode \pL\pN_ boundaries)
-//	includeIgnored: when 1, hidden files/dirs are walked; default walks only visible files (skips .git, node_modules, dotfiles)
+//	includeIgnored: when 1, hidden files/dirs are walked and root .gitignore/.ignore is not applied; default walks only visible files (skips .git, node_modules, dotfiles) and honours root .gitignore/.ignore (ignored directories are pruned)
 //
 // Pagination: `limit` is page size (default 50, max 100, see maxSearchPageSize) with `offset`.
 // Stream variant `limit` is a total-result cap instead (see HandleFileSearchStream).

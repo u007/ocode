@@ -452,3 +452,104 @@ func TestHandlePulseDoesNotBlockOnARunningTurn(t *testing.T) {
 		t.Errorf("status = %q, want running", got.Status)
 	}
 }
+
+// parkPulseQuestion registers one parked Claude Code question on the session's
+// registry, the way the bridge's asker does (newServerQuestionAsker), so a
+// test can exercise the board's registry read without driving a real turn.
+func parkPulseQuestion(t *testing.T, reg *childQuestionAsks, id string, q tool.QuestionPrompt) {
+	t.Helper()
+	if !reg.add(id, &childQuestionAsk{
+		event:  QuestionEvent{RequestID: id, Questions: []tool.QuestionPrompt{q}},
+		respCh: make(chan childQuestionOutcome, 1),
+	}) {
+		t.Fatalf("parking question %s failed", id)
+	}
+	t.Cleanup(func() { reg.denyAll() })
+}
+
+// TestHandlePulseShowsParkedChildQuestion pins the Claude Code bridge blind
+// spot on the board: a parked question has NO transcript row — it lives on
+// as.childQuestions while the turn holds as.mu — so the transcript-only read
+// used to leave the row without a pending ask. The registry is read
+// unconditionally, mirroring livePendingAsks.
+func TestHandlePulseShowsParkedChildQuestion(t *testing.T) {
+	h := pulseTestHandler(t)
+	id := session.NewSessionID()
+	h.sessions.Register(id, t.TempDir())
+	h.sessions.setTurnActive(id, true) // a parked question lives inside a running turn
+	h.mu.Lock()
+	as := &agentSession{childQuestions: newChildQuestionAsks()}
+	h.agents[id] = as
+	h.mu.Unlock()
+
+	parkPulseQuestion(t, as.childQuestions, "q-1", sampleQuestion())
+
+	rec, body := getPulse(t, h, "?scope=live")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	row, ok := ids(body.Items)[id]
+	if !ok {
+		t.Fatalf("session %s missing from %v", id, pulseIDsOf(body.Items))
+	}
+	if row.Status != "needs_question" {
+		t.Errorf("status = %q, want needs_question", row.Status)
+	}
+	if row.PendingAsk == nil || row.PendingAsk.Kind != "question" {
+		t.Fatalf("pending_ask = %+v, want a question ask", row.PendingAsk)
+	}
+	if row.PendingAsk.Summary != "Where should I deploy?" {
+		t.Errorf("summary = %q, want the first prompt's question text", row.PendingAsk.Summary)
+	}
+}
+
+// TestHandlePulseParkedQuestionUnderHeldTurnLock pins the TryLock fallback:
+// while a running turn holds as.mu the transcript read is skipped, but the
+// parked-question registry is still read (its own mutex, never as.mu), so the
+// row reports the ask instead of going silent — and HandlePulse never blocks.
+func TestHandlePulseParkedQuestionUnderHeldTurnLock(t *testing.T) {
+	h := pulseTestHandler(t)
+	id := session.NewSessionID()
+	h.sessions.Register(id, t.TempDir())
+	h.sessions.setTurnActive(id, true)
+	h.mu.Lock()
+	as := &agentSession{childQuestions: newChildQuestionAsks()}
+	h.agents[id] = as
+	h.mu.Unlock()
+
+	parkPulseQuestion(t, as.childQuestions, "q-1", sampleQuestion())
+
+	// Simulate runTurn holding the turn lock for its whole duration.
+	as.mu.Lock()
+	defer as.mu.Unlock()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/pulse?scope=live", nil)
+	done := make(chan struct{})
+	go func() {
+		h.HandlePulse(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HandlePulse blocked on a running turn's as.mu")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body pulsePageBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	row, ok := ids(body.Items)[id]
+	if !ok {
+		t.Fatalf("session %s missing from a live-scope page while its turn holds as.mu", id)
+	}
+	if row.Status != "needs_question" {
+		t.Errorf("status = %q, want needs_question", row.Status)
+	}
+	if row.PendingAsk == nil || row.PendingAsk.Kind != "question" {
+		t.Fatalf("pending_ask = %+v, want a question ask", row.PendingAsk)
+	}
+}

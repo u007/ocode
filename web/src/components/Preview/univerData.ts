@@ -347,6 +347,34 @@ function excelJsSheet(ws: Worksheet, ctx: ExcelJsContext): BuiltSheet {
   };
 }
 
+/**
+ * A date-only cell's format, captured at load time on the cell's Univer
+ * `custom` data so a save can rewrite an edited value back as a date serial
+ * (see `xlsxPackagePatch.dateSerialForEdit`). Unedited cells keep their
+ * original XML byte-for-byte; the tag is only read for cells that changed.
+ */
+export interface XlsxDateTag {
+  /** The cell's number format (e.g. "yyyy-mm-dd"); drives edit parsing. */
+  numFmt?: string;
+  /** The workbook date system the cell was read under. */
+  date1904: boolean;
+}
+
+/**
+ * True when a number format draws a date with no time of day. Hour (`h`),
+ * second (`s`) and an AM/PM marker are time tokens: a format carrying them
+ * holds a time, and a date-only parse would silently drop it, so such cells
+ * are NOT tagged for serial round-trips and stay text on edit. Quoted literal
+ * text is ignored so a literal "h"/"s" does not misclassify.
+ */
+export function isDateOnlyFormat(numFmt: string | undefined): boolean {
+  if (numFmt === undefined) return false;
+  const stripped = numFmt.replace(/"[^"]*"/g, "");
+  if (/[hs]/i.test(stripped)) return false;
+  if (/[Aa][Mm]?\/[Pp][Mm]?/.test(stripped)) return false;
+  return /[Ymd]/.test(stripped);
+}
+
 function excelJsCell(cell: Cell, ctx: ExcelJsContext): ICellData {
   const text = formatCell(cell.value, cell.numFmt, ctx.date1904);
   const style = univerCellStyle(
@@ -363,6 +391,11 @@ function excelJsCell(cell: Cell, ctx: ExcelJsContext): ICellData {
   if (text !== "") {
     data.v = text;
     data.t = CellValueType.STRING;
+  }
+  // Tag date-only cells so an edited value can be written back as a serial.
+  if (cell.value instanceof Date && isDateOnlyFormat(cell.numFmt)) {
+    const tag: XlsxDateTag = { numFmt: cell.numFmt, date1904: ctx.date1904 };
+    data.custom = { xlsxDate: tag };
   }
   return data;
 }

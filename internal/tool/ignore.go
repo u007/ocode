@@ -17,7 +17,9 @@ type IgnoreMatcher struct {
 // root, NOT the process cwd. The server hosts sessions for many projects in
 // one process, and the desktop shell launched from Finder has cwd "/", so a
 // cwd-relative read silently finds no .gitignore there and every search
-// walks node_modules/dist/build output unfiltered.
+// walks node_modules/dist/build output unfiltered. Lines are trimmed like
+// internal/tui/files_search.go's loader, so CRLF line endings and padded
+// patterns parse the same everywhere.
 func NewIgnoreMatcher(root string, extraPatterns []string) *IgnoreMatcher {
 	var patterns []gitignore.Pattern
 
@@ -25,7 +27,7 @@ func NewIgnoreMatcher(root string, extraPatterns []string) *IgnoreMatcher {
 	if data, err := os.ReadFile(filepath.Join(root, ".gitignore")); err == nil {
 		scanner := bufio.NewScanner(strings.NewReader(string(data)))
 		for scanner.Scan() {
-			line := scanner.Text()
+			line := strings.TrimSpace(scanner.Text())
 			if line != "" && !strings.HasPrefix(line, "#") {
 				patterns = append(patterns, gitignore.ParsePattern(line, nil))
 			}
@@ -36,7 +38,7 @@ func NewIgnoreMatcher(root string, extraPatterns []string) *IgnoreMatcher {
 	if data, err := os.ReadFile(filepath.Join(root, ".ignore")); err == nil {
 		scanner := bufio.NewScanner(strings.NewReader(string(data)))
 		for scanner.Scan() {
-			line := scanner.Text()
+			line := strings.TrimSpace(scanner.Text())
 			if line != "" && !strings.HasPrefix(line, "#") {
 				patterns = append(patterns, gitignore.ParsePattern(line, nil))
 			}

@@ -5,7 +5,8 @@ import {
   type IWorkbookData,
   type IWorksheetData,
 } from "@univerjs/core";
-import { colWidthPx } from "./xlsxStyle";
+import { colWidthPx, excelSerial } from "./xlsxStyle";
+import type { XlsxDateTag } from "./univerData";
 
 const MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS_NS =
@@ -16,7 +17,11 @@ const LOG = "[xlsxPackagePatch]";
  * Patches the ORIGINAL xlsx package by diffing the live Univer snapshot against
  * the baseline snapshot captured when the file was opened. Cells the user did
  * not edit stay byte-identical in the original XML, including formatted dates
- * and numbers whose raw <v> differs from their displayed text. Drawings, media,
+ * and numbers whose raw <v> differs from their displayed text. An EDITED cell
+ * keeps its original type when the edit can be parsed back: numeric text on a
+ * numeric cell, TRUE/FALSE on a boolean cell, and a date-only cell (tagged at
+ * load time on its Univer `custom` data) whose edited text parses to a date is
+ * written as a serial. Drawings, media,
  * styles, sharedStrings, relationships and theme are always carried through;
  * only changed worksheet XML (and, on a formula edit, calcChain/workbook.xml)
  * is replaced.
@@ -268,6 +273,167 @@ function numericFromDisplay(text: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+/** Month abbreviations a textual date edit can name, indexed 0-11. */
+const MONTH_NAMES: Record<string, number> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function monthFromName(name: string): number | null {
+  const month = MONTH_NAMES[name.slice(0, 3).toLowerCase()];
+  return month === undefined ? null : month;
+}
+
+/** Excel's two-digit-year window: 00-29 read as 2000s, 30-99 as 1900s. */
+function expandYear(year: number): number {
+  if (year >= 100) return year;
+  return year < 30 ? 2000 + year : 1900 + year;
+}
+
+/**
+ * The serial for a y/m/d triple in the workbook's date system, or null when it
+ * is not a real date. Rejects the phantom 29 Feb 1900 (the Lotus leap-year bug
+ * Excel preserves as serial 60) and any triple that does not survive
+ * Date.UTC unchanged (Feb 30 rolls to Mar 1, so it never round-trips).
+ */
+function dateSerialFromYMD(
+  year: number,
+  month: number,
+  day: number,
+  date1904: boolean,
+): number | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (!date1904 && year === 1900 && month === 2 && day === 29) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  )
+    return null;
+  try {
+    return excelSerial(date, date1904);
+  } catch {
+    // intentionally not logged: a date before the system's epoch is a normal
+    // parse rejection (the cell is written as text), not a failure.
+    return null;
+  }
+}
+
+/**
+ * The y/m/d field order a numeric date uses, taken from the cell's number
+ * format ("m/d/yy" -> ["m","d","y"]). Literal text and bracketed colour /
+ * condition / locale sections are ignored. Null when the format names fewer
+ * than three fields, so an ambiguous numeric edit is never guessed.
+ */
+function dateFieldOrder(
+  numFmt: string | undefined,
+): ("y" | "m" | "d")[] | null {
+  if (numFmt === undefined) return null;
+  const stripped = numFmt.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "");
+  const order: ("y" | "m" | "d")[] = [];
+  for (const char of stripped.toLowerCase()) {
+    if (char === "y" || char === "m" || char === "d") {
+      if (!order.includes(char)) order.push(char);
+    }
+  }
+  return order.length >= 3 ? order : null;
+}
+
+/**
+ * Parse an edited display text back to a date serial, or null when it is not a
+ * date this module recognises. The textual-month forms are unambiguous (the
+ * month name fixes the field), so they ignore the format order; numeric forms
+ * follow the cell's own format order.
+ */
+function parseDateText(
+  text: string,
+  numFmt: string | undefined,
+  date1904: boolean,
+): number | null {
+  const trimmed = text.trim();
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (iso !== null)
+    return dateSerialFromYMD(
+      Number(iso[1]),
+      Number(iso[2]),
+      Number(iso[3]),
+      date1904,
+    );
+  const numeric = /^(\d{1,4})([-/])(\d{1,2})\2(\d{1,4})$/.exec(trimmed);
+  if (numeric !== null) {
+    const order = dateFieldOrder(numFmt);
+    if (order === null) return null;
+    const positions = [
+      Number(numeric[1]),
+      Number(numeric[3]),
+      Number(numeric[4]),
+    ];
+    const fields: Record<"y" | "m" | "d", number> = { y: 0, m: 0, d: 0 };
+    fields[order[0]] = positions[0];
+    fields[order[1]] = positions[1];
+    fields[order[2]] = positions[2];
+    return dateSerialFromYMD(
+      expandYear(fields.y),
+      fields.m,
+      fields.d,
+      date1904,
+    );
+  }
+  const dayFirst = /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{2,4})$/.exec(trimmed);
+  if (dayFirst !== null) {
+    const month = monthFromName(dayFirst[2]);
+    if (month === null) return null;
+    return dateSerialFromYMD(
+      expandYear(Number(dayFirst[3])),
+      month + 1,
+      Number(dayFirst[1]),
+      date1904,
+    );
+  }
+  const monthFirst = /^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{2,4})$/.exec(
+    trimmed,
+  );
+  if (monthFirst !== null) {
+    const month = monthFromName(monthFirst[1]);
+    if (month === null) return null;
+    return dateSerialFromYMD(
+      expandYear(Number(monthFirst[3])),
+      month + 1,
+      Number(monthFirst[2]),
+      date1904,
+    );
+  }
+  return null;
+}
+
+/**
+ * The date serial for an edited value of a date-only cell, or null when the
+ * cell is not a tagged date-only cell or the edited text is not a date this
+ * module can parse back. Null means the save writes the cell as text (and the
+ * save dialog warns); the viewer's gate calls this same function so the dialog
+ * and the writer cannot drift apart.
+ */
+export function dateSerialForEdit(
+  cell: ICellData | undefined,
+  text: string,
+): number | null {
+  const custom = cell?.custom as Record<string, unknown> | undefined;
+  const tag = custom?.xlsxDate as XlsxDateTag | undefined;
+  if (tag === undefined || typeof tag.date1904 !== "boolean") return null;
+  return parseDateText(text, tag.numFmt, tag.date1904);
+}
+
 function valueWrite(
   doc: Document,
   cell: ICellData,
@@ -275,12 +441,20 @@ function valueWrite(
   part: string,
   ref: string,
   originalType: string | null,
+  dateSerial: number | null,
 ): ValueWrite {
   const value = cell.v;
   const type = cell.t;
   // An explicit empty value clears the cell (and its formula), whatever its type.
   if (value === null || value === undefined || text === "")
     return { type: null, value: null };
+  // A date-only cell whose edited value parsed back to a date: write the
+  // serial (numeric, no t attr) so the cell keeps its Excel date type.
+  if (dateSerial !== null) {
+    const v = doc.createElementNS(MAIN_NS, "v");
+    v.textContent = String(dateSerial);
+    return { type: null, value: v };
+  }
   // The loader stores display text. When the ORIGINAL cell was numeric and the
   // edited text is still a number, preserve the numeric type (with its style).
   if (
@@ -346,8 +520,17 @@ function rewriteCell(
   ref: string,
   formula: FormulaPlan,
   originalType: string | null,
+  dateSerial: number | null,
 ): void {
-  const write = valueWrite(doc, cell, text, part, ref, originalType);
+  const write = valueWrite(
+    doc,
+    cell,
+    text,
+    part,
+    ref,
+    originalType,
+    dateSerial,
+  );
   const clear = formula.clear || write.value === null;
   const preserved: Element[] = [];
   let hasFormula = false;
@@ -380,6 +563,7 @@ function insertCell(
   text: string,
   part: string,
   formula: FormulaPlan,
+  dateSerial: number | null,
 ): void {
   const rowNumber = rowNumberFromRef(ref, part);
   let row = childrenNamed(sheetData, "row").find(
@@ -395,7 +579,7 @@ function insertCell(
   }
   const element = doc.createElementNS(MAIN_NS, "c");
   element.setAttribute("r", ref);
-  const write = valueWrite(doc, cell, text, part, ref, null);
+  const write = valueWrite(doc, cell, text, part, ref, null, dateSerial);
   const clear = formula.clear || write.value === null;
   if (!clear && formula.text !== null) {
     const f = doc.createElementNS(MAIN_NS, "f");
@@ -500,6 +684,7 @@ function applyCellChanges(
       state.formulaChanged = true;
     const plan = formulaPlan(baseline, live);
     const text = liveCellText(live);
+    const dateSerial = dateSerialForEdit(baseline, text);
     if (element)
       rewriteCell(
         doc,
@@ -510,8 +695,9 @@ function applyCellChanges(
         ref,
         plan,
         element.getAttribute("t"),
+        dateSerial,
       );
-    else insertCell(doc, sheetData, ref, live, text, part, plan);
+    else insertCell(doc, sheetData, ref, live, text, part, plan, dateSerial);
   }
 }
 

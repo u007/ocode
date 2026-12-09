@@ -123,3 +123,51 @@ func TestPendingPermissionAsksDoesNotBlockOnRunningTurn(t *testing.T) {
 		t.Fatal("PendingPermissionAsks blocked on a session whose turn holds as.mu")
 	}
 }
+
+// TestPendingPermissionAsksCountsParkedChildQuestions pins the Claude Code
+// bridge blind spot: a parked question lives on as.childQuestions and has NO
+// transcript row, and the turn that parked it holds as.mu for its whole
+// duration — so the badge must read the registry unconditionally (its own
+// mutex, never as.mu), exactly as it already does for childAsks and as
+// livePendingAsks does for both. A session parked on BOTH a transcript ask and
+// a registry question still counts ONCE.
+func TestPendingPermissionAsksCountsParkedChildQuestions(t *testing.T) {
+	h := NewHandler()
+
+	parked := &agentSession{childQuestions: newChildQuestionAsks()}
+	quiet := &agentSession{childQuestions: newChildQuestionAsks()}
+	both := &agentSession{
+		childQuestions: newChildQuestionAsks(),
+		messages: []agent.Message{
+			{Role: "tool", Content: tool.SentinelPermissionAsk + `{"toolName":"bash"}`},
+		},
+	}
+	h.agents["sess-parked-question"] = parked
+	h.agents["sess-quiet"] = quiet
+	h.agents["sess-both"] = both
+
+	// The parked question is raised from inside the turn, which holds as.mu
+	// for the whole dispatch — the TryLock-skip shape must not hide it.
+	parked.mu.Lock()
+	defer parked.mu.Unlock()
+	if !parked.childQuestions.add("q-1", &childQuestionAsk{
+		event:  QuestionEvent{RequestID: "q-1", Questions: []tool.QuestionPrompt{sampleQuestion()}},
+		respCh: make(chan childQuestionOutcome, 1),
+	}) {
+		t.Fatal("add failed")
+	}
+	if !both.childQuestions.add("q-2", &childQuestionAsk{
+		event:  QuestionEvent{RequestID: "q-2", Questions: []tool.QuestionPrompt{sampleQuestion()}},
+		respCh: make(chan childQuestionOutcome, 1),
+	}) {
+		t.Fatal("add failed")
+	}
+	t.Cleanup(func() {
+		parked.childQuestions.denyAll()
+		both.childQuestions.denyAll()
+	})
+
+	if got := h.PendingPermissionAsks(); got != 2 {
+		t.Fatalf("PendingPermissionAsks = %d, want 2 (parked question + transcript ask; quiet must not count)", got)
+	}
+}

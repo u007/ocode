@@ -132,7 +132,11 @@ describe("chatStore per-session isolation", () => {
       kind: "text",
       delta: "working on it",
     });
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     // Disk still holds only the opening user message when the reconcile lands.
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
@@ -143,7 +147,10 @@ describe("chatStore per-session isolation", () => {
     const slice = getSessionSlice(state, "a");
     expect(slice.turnActive).toBe(true);
     expect(slice.live).toHaveLength(1);
-    expect(slice.live[0]).toMatchObject({ kind: "text", text: "working on it" });
+    expect(slice.live[0]).toMatchObject({
+      kind: "text",
+      text: "working on it",
+    });
     expect(slice.messages).toEqual([{ role: "user", content: "fix the bug" }]);
     // Metadata still refreshes so spinners/hasMore stay truthful.
     expect(slice.initialized).toBe(true);
@@ -155,7 +162,11 @@ describe("chatStore per-session isolation", () => {
     // no in-memory state newer than disk, so the snapshot must apply —
     // otherwise the tab stays empty until turn_done.
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
       sessionId: "a",
@@ -186,7 +197,11 @@ describe("chatStore per-session isolation", () => {
       kind: "text",
       delta: "streaming",
     });
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
       sessionId: "a",
@@ -213,7 +228,11 @@ describe("chatStore per-session isolation", () => {
         { role: "assistant", content: "working on it" },
       ],
     });
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
       sessionId: "a",
@@ -240,11 +259,19 @@ describe("chatStore per-session isolation", () => {
       kind: "text",
       delta: "partial",
     });
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     // reconcileOpenSessions dispatches SET_TURN_STATE from the authoritative
     // server snapshot BEFORE the merge — a finished turn flips turnActive
     // first, so the recovery merge below must apply (not be blocked).
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: false });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: false,
+    });
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
       sessionId: "a",
@@ -269,7 +296,10 @@ describe("chatStore per-session isolation", () => {
     state = chatReducer(state, {
       type: "SET_MESSAGES",
       sessionId: "a",
-      messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "hello" },
+      ],
     });
     const slice = getSessionSlice(state, "a");
     expect(slice.messages).toHaveLength(2);
@@ -299,7 +329,11 @@ describe("chatStore per-session isolation", () => {
 describe("chatStore Part 05 turn/status state", () => {
   it("SET_TURN_STATE true activates the turn and stamps a heartbeat", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     const s = getSessionSlice(state, "a");
     expect(s.turnActive).toBe(true);
     expect(s.lastHeartbeatAt).not.toBeNull();
@@ -308,9 +342,21 @@ describe("chatStore Part 05 turn/status state", () => {
 
   it("SET_TURN_STATE false clears turn state and the streaming flag", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
-    state = chatReducer(state, { type: "SET_STREAMING", sessionId: "a", isStreaming: true });
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: false });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
+    state = chatReducer(state, {
+      type: "SET_STREAMING",
+      sessionId: "a",
+      isStreaming: true,
+    });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: false,
+    });
     const s = getSessionSlice(state, "a");
     expect(s.turnActive).toBe(false);
     expect(s.lastHeartbeatAt).toBeNull();
@@ -319,8 +365,16 @@ describe("chatStore Part 05 turn/status state", () => {
 
   it("SET_TURN_HEARTBEAT refreshes lastHeartbeatAt and clears a stall", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
-    state = chatReducer(state, { type: "SET_TURN_STALLED", sessionId: "a", stalled: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
+    state = chatReducer(state, {
+      type: "SET_TURN_STALLED",
+      sessionId: "a",
+      stalled: true,
+    });
     state = chatReducer(state, { type: "SET_TURN_HEARTBEAT", sessionId: "a" });
     const s = getSessionSlice(state, "a");
     expect(s.lastHeartbeatAt).not.toBeNull();
@@ -329,18 +383,30 @@ describe("chatStore Part 05 turn/status state", () => {
 
   it("SET_BOOTSTRAP_STAGE records the stage", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_BOOTSTRAP_STAGE", sessionId: "a", stage: "mcp" });
+    state = chatReducer(state, {
+      type: "SET_BOOTSTRAP_STAGE",
+      sessionId: "a",
+      stage: "mcp",
+    });
     expect(getSessionSlice(state, "a").bootstrapStage).toBe("mcp");
   });
 
   it("SET_TRANSCRIPT_SCROLLED_UP is per-session and starts false", () => {
     let state = initial();
     expect(getSessionSlice(state, "a").transcriptScrolledUp).toBe(false);
-    state = chatReducer(state, { type: "SET_TRANSCRIPT_SCROLLED_UP", sessionId: "a", scrolledUp: true });
+    state = chatReducer(state, {
+      type: "SET_TRANSCRIPT_SCROLLED_UP",
+      sessionId: "a",
+      scrolledUp: true,
+    });
     expect(getSessionSlice(state, "a").transcriptScrolledUp).toBe(true);
     // Per-session: scrolling one transcript up must not light up another's strip.
     expect(getSessionSlice(state, "b").transcriptScrolledUp).toBe(false);
-    state = chatReducer(state, { type: "SET_TRANSCRIPT_SCROLLED_UP", sessionId: "a", scrolledUp: false });
+    state = chatReducer(state, {
+      type: "SET_TRANSCRIPT_SCROLLED_UP",
+      sessionId: "a",
+      scrolledUp: false,
+    });
     expect(getSessionSlice(state, "a").transcriptScrolledUp).toBe(false);
   });
 
@@ -350,16 +416,28 @@ describe("chatStore Part 05 turn/status state", () => {
     // re-render the composer (and every subscriber) for a value that did not
     // change — the store-churn class the narrow-selector design exists to avoid.
     let state = initial();
-    state = chatReducer(state, { type: "SET_TRANSCRIPT_SCROLLED_UP", sessionId: "a", scrolledUp: true });
+    state = chatReducer(state, {
+      type: "SET_TRANSCRIPT_SCROLLED_UP",
+      sessionId: "a",
+      scrolledUp: true,
+    });
     const before = getSessionSlice(state, "a");
-    const after = chatReducer(state, { type: "SET_TRANSCRIPT_SCROLLED_UP", sessionId: "a", scrolledUp: true });
+    const after = chatReducer(state, {
+      type: "SET_TRANSCRIPT_SCROLLED_UP",
+      sessionId: "a",
+      scrolledUp: true,
+    });
     expect(getSessionSlice(after, "a").transcriptScrolledUp).toBe(true);
     expect(getSessionSlice(after, "a")).toBe(before);
   });
 
   it("SET_TUI_STATUS is per-session and marks status ready", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TUI_STATUS", sessionId: "a", status: { session_title: "T" } });
+    state = chatReducer(state, {
+      type: "SET_TUI_STATUS",
+      sessionId: "a",
+      status: { session_title: "T" },
+    });
     expect(getSessionSlice(state, "a").tuiStatus?.session_title).toBe("T");
     expect(getSessionSlice(state, "b").tuiStatus).toBeNull();
     expect(state.tuiStatusReady).toBe(true);
@@ -404,7 +482,11 @@ describe("chatStore Part 05 turn/status state", () => {
     state = chatReducer(state, {
       type: "SET_TUI_STATUS",
       sessionId: "a",
-      status: { advisor_enabled: true, session_title: "T", updated_at: "2026-09-19T12:00:10Z" },
+      status: {
+        advisor_enabled: true,
+        session_title: "T",
+        updated_at: "2026-09-19T12:00:10Z",
+      },
     });
     expect(getSessionSlice(state, "a").tuiStatus?.session_title).toBe("T");
     // No parseable timestamp on either side: never treated as stale.
@@ -478,36 +560,64 @@ describe("chatStore Part 05 turn/status state", () => {
   it("SET_SESSION_MODEL is per-session, never touches the global model", () => {
     let state = initial();
     state = chatReducer(state, { type: "SET_MODEL", model: "openai/global" });
-    state = chatReducer(state, { type: "SET_SESSION_MODEL", sessionId: "a", model: "anthropic/pick" });
+    state = chatReducer(state, {
+      type: "SET_SESSION_MODEL",
+      sessionId: "a",
+      model: "anthropic/pick",
+    });
     expect(getSessionSlice(state, "a").model).toBe("anthropic/pick");
     // Other tabs keep no pick (undefined → fall back to the global default),
     // and the global model is untouched.
     expect(getSessionSlice(state, "b").model).toBeUndefined();
     expect(state.model).toBe("openai/global");
     // Clearing the draft pick returns the slice to "no pick".
-    state = chatReducer(state, { type: "SET_SESSION_MODEL", sessionId: "a", model: undefined });
+    state = chatReducer(state, {
+      type: "SET_SESSION_MODEL",
+      sessionId: "a",
+      model: undefined,
+    });
     expect(getSessionSlice(state, "a").model).toBeUndefined();
   });
 
   it("REKEY_SESSION carries a draft tab's model pick to the real session id", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_SESSION_MODEL", sessionId: "new-9", model: "anthropic/pick" });
-    state = chatReducer(state, { type: "REKEY_SESSION", oldId: "new-9", newId: "ses_real" });
+    state = chatReducer(state, {
+      type: "SET_SESSION_MODEL",
+      sessionId: "new-9",
+      model: "anthropic/pick",
+    });
+    state = chatReducer(state, {
+      type: "REKEY_SESSION",
+      oldId: "new-9",
+      newId: "ses_real",
+    });
     expect(getSessionSlice(state, "ses_real").model).toBe("anthropic/pick");
     expect(getSessionSlice(state, "new-9").model).toBeUndefined();
   });
 
   it("SET_STATUS_LOADING is per-session", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_STATUS_LOADING", sessionId: "a", loading: true });
+    state = chatReducer(state, {
+      type: "SET_STATUS_LOADING",
+      sessionId: "a",
+      loading: true,
+    });
     expect(getSessionSlice(state, "a").statusLoading).toBe(true);
     expect(getSessionSlice(state, "b").statusLoading).toBe(false);
   });
 
   it("getTurnState selector returns the session's turn fields", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
-    state = chatReducer(state, { type: "SET_BOOTSTRAP_STAGE", sessionId: "a", stage: "ready" });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
+    state = chatReducer(state, {
+      type: "SET_BOOTSTRAP_STAGE",
+      sessionId: "a",
+      stage: "ready",
+    });
     const turn = getTurnState(state, "a");
     expect(turn.turnActive).toBe(true);
     expect(turn.bootstrapStage).toBe("ready");
@@ -643,7 +753,9 @@ describe("chatStore permission dialog lifecycle", () => {
   }
 
   it("PERMISSION_REQUEST sets and PERMISSION_RESOLVED clears the dialog (auto-close)", () => {
-    expect(getSessionSlice(withPendingPermission(), "a").pendingPermission).toEqual(ask);
+    expect(
+      getSessionSlice(withPendingPermission(), "a").pendingPermission,
+    ).toEqual(ask);
 
     const state = chatReducer(withPendingPermission(), {
       type: "PERMISSION_RESOLVED",
@@ -667,7 +779,9 @@ describe("chatStore permission dialog lifecycle", () => {
       requestId: "call-1",
     });
     // The stale dismissal must not close the newer ask.
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-2");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-2",
+    );
 
     state = chatReducer(state, {
       type: "PERMISSION_RESOLVED",
@@ -682,26 +796,44 @@ describe("chatStore permission dialog lifecycle", () => {
     // or a stale turn_done cleared turnActive, the approved tool and re-Step were
     // invisible (no running indicator) until the terminal frames landed.
     let state = withPendingPermission();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: false });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: false,
+    });
     expect(getSessionSlice(state, "a").turnActive).toBe(false);
 
-    state = chatReducer(state, { type: "PERMISSION_RESOLVED", sessionId: "a", requestId: "call-1" });
+    state = chatReducer(state, {
+      type: "PERMISSION_RESOLVED",
+      sessionId: "a",
+      requestId: "call-1",
+    });
     expect(getSessionSlice(state, "a").pendingPermission).toBeNull();
     expect(getSessionSlice(state, "a").turnActive).toBe(true);
   });
 
   it("a stale PERMISSION_RESOLVED does not re-arm a turn it did not resolve", () => {
     let state = withPendingPermission();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: false });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: false,
+    });
     state = chatReducer(state, {
       type: "PERMISSION_REQUEST",
       sessionId: "a",
       permission: { ...ask, tool: "delete", request_id: "call-2" },
     });
 
-    state = chatReducer(state, { type: "PERMISSION_RESOLVED", sessionId: "a", requestId: "call-1" });
+    state = chatReducer(state, {
+      type: "PERMISSION_RESOLVED",
+      sessionId: "a",
+      requestId: "call-1",
+    });
     // A stale dismissal for call-1 must not touch call-2's dialog or turn state.
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-2");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-2",
+    );
     expect(getSessionSlice(state, "a").turnActive).toBe(false);
   });
 
@@ -715,7 +847,9 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       permission: { ...ask, tool: "delete", request_id: "call-2" },
     });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-2");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-2",
+    );
     expect(getSessionSlice(state, "a").permissionQueue).toHaveLength(1);
 
     state = chatReducer(state, {
@@ -723,7 +857,9 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       requestId: "call-2",
     });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-1");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-1",
+    );
     expect(getSessionSlice(state, "a").permissionQueue).toHaveLength(0);
 
     state = chatReducer(state, {
@@ -779,12 +915,24 @@ describe("chatStore permission dialog lifecycle", () => {
     });
     expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBeNull();
 
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "call-hide" });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-hide");
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "call-hide",
+    });
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-hide",
+    );
     // The ask is still pending — hiding never resolves it.
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-hide");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-hide",
+    );
 
-    state = chatReducer(state, { type: "PERMISSION_SHOW", sessionId: "a", requestId: "call-hide" });
+    state = chatReducer(state, {
+      type: "PERMISSION_SHOW",
+      sessionId: "a",
+      requestId: "call-hide",
+    });
     expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBeNull();
   });
 
@@ -796,8 +944,14 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       permission: p1,
     });
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "call-p1" });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-p1");
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "call-p1",
+    });
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-p1",
+    );
 
     // Replay of the same request while hidden must stay hidden.
     state = chatReducer(state, {
@@ -805,7 +959,9 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       permission: p1,
     });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-p1");
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-p1",
+    );
 
     // A genuinely new request is not covered by the old local hide.
     state = chatReducer(state, {
@@ -813,7 +969,9 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       permission: p2,
     });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-p2");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-p2",
+    );
     expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBeNull();
   });
 
@@ -830,16 +988,34 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       permission: p2,
     });
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "call-p2" });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-p2");
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "call-p2",
+    });
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-p2",
+    );
 
     // Hide for a different/superseded request is a no-op.
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "call-p1" });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-p2");
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "call-p1",
+    });
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-p2",
+    );
 
     // Show for a different request is a no-op.
-    state = chatReducer(state, { type: "PERMISSION_SHOW", sessionId: "a", requestId: "call-p1" });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-p2");
+    state = chatReducer(state, {
+      type: "PERMISSION_SHOW",
+      sessionId: "a",
+      requestId: "call-p1",
+    });
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-p2",
+    );
 
     // Resolve for a stale request must not clear the current hide.
     state = chatReducer(state, {
@@ -847,8 +1023,12 @@ describe("chatStore permission dialog lifecycle", () => {
       sessionId: "a",
       requestId: "call-p1",
     });
-    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe("call-p2");
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("call-p2");
+    expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBe(
+      "call-p2",
+    );
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "call-p2",
+    );
 
     state = chatReducer(state, {
       type: "PERMISSION_RESOLVED",
@@ -863,24 +1043,62 @@ describe("chatStore permission dialog lifecycle", () => {
     const perm = (requestId: string) => ({ ...ask, request_id: requestId });
     let state = initial();
 
-    state = chatReducer(state, { type: "PERMISSION_REQUEST", sessionId: "a", permission: perm("resolve") });
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "resolve" });
-    state = chatReducer(state, { type: "PERMISSION_RESOLVED", sessionId: "a", requestId: "resolve" });
+    state = chatReducer(state, {
+      type: "PERMISSION_REQUEST",
+      sessionId: "a",
+      permission: perm("resolve"),
+    });
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "resolve",
+    });
+    state = chatReducer(state, {
+      type: "PERMISSION_RESOLVED",
+      sessionId: "a",
+      requestId: "resolve",
+    });
     expect(getSessionSlice(state, "a").pendingPermission).toBeNull();
     expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBeNull();
 
-    state = chatReducer(state, { type: "PERMISSION_REQUEST", sessionId: "a", permission: perm("interrupt") });
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "interrupt" });
+    state = chatReducer(state, {
+      type: "PERMISSION_REQUEST",
+      sessionId: "a",
+      permission: perm("interrupt"),
+    });
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "interrupt",
+    });
     state = chatReducer(state, { type: "INTERRUPT", sessionId: "a" });
     expect(getSessionSlice(state, "a").hiddenPermissionRequestId).toBeNull();
 
-    state = chatReducer(state, { type: "PERMISSION_REQUEST", sessionId: "a", permission: perm("rekey") });
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "a", requestId: "rekey" });
-    state = chatReducer(state, { type: "REKEY_SESSION", oldId: "a", newId: "b" });
-    expect(getSessionSlice(state, "b").pendingPermission?.request_id).toBe("rekey");
+    state = chatReducer(state, {
+      type: "PERMISSION_REQUEST",
+      sessionId: "a",
+      permission: perm("rekey"),
+    });
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "a",
+      requestId: "rekey",
+    });
+    state = chatReducer(state, {
+      type: "REKEY_SESSION",
+      oldId: "a",
+      newId: "b",
+    });
+    expect(getSessionSlice(state, "b").pendingPermission?.request_id).toBe(
+      "rekey",
+    );
     expect(getSessionSlice(state, "b").hiddenPermissionRequestId).toBeNull();
 
-    state = chatReducer(state, { type: "PERMISSION_HIDE", sessionId: "b", requestId: "rekey" });
+    state = chatReducer(state, {
+      type: "PERMISSION_HIDE",
+      sessionId: "b",
+      requestId: "rekey",
+    });
     state = chatReducer(state, { type: "RESET", sessionId: "b" });
     expect(getSessionSlice(state, "b").hiddenPermissionRequestId).toBeNull();
   });
@@ -888,20 +1106,51 @@ describe("chatStore permission dialog lifecycle", () => {
 
 describe("chatStore reload rehydration from transcript snapshot", () => {
   it("preserves complete parameters in live events, queued asks, and transcript recovery", () => {
-    const args = { command: "echo ready", timeout: 600, run_in_background: false, nested: { values: [1, null, true] } };
-    const permission = { tool: "bash", command: args.command, args, request_id: "call-params" };
-    let state = chatReducer(initial(), { type: "PERMISSION_REQUEST", sessionId: "a", permission });
-    expect(getSessionSlice(state, "a").pendingPermission?.args).toEqual(args);
-    state = chatReducer(state, { type: "PERMISSION_REQUEST", sessionId: "a", permission: { ...permission, request_id: "call-next" } });
-    const slice = getSessionSlice(state, "a");
-    expect([slice.pendingPermission, ...slice.permissionQueue].map((ask) => ask?.args)).toEqual([args, args]);
-    const recovered = chatReducer(initial(), {
-      type: "SET_MESSAGES", sessionId: "a", messages: [{
-        role: "tool", tool_call_id: "call-params",
-        content: "PERMISSION_ASK:" + JSON.stringify({ tool_name: "bash", command: args.command, args }),
-      }],
+    const args = {
+      command: "echo ready",
+      timeout: 600,
+      run_in_background: false,
+      nested: { values: [1, null, true] },
+    };
+    const permission = {
+      tool: "bash",
+      command: args.command,
+      args,
+      request_id: "call-params",
+    };
+    let state = chatReducer(initial(), {
+      type: "PERMISSION_REQUEST",
+      sessionId: "a",
+      permission,
     });
-    expect(getSessionSlice(recovered, "a").pendingPermission?.args).toEqual(args);
+    expect(getSessionSlice(state, "a").pendingPermission?.args).toEqual(args);
+    state = chatReducer(state, {
+      type: "PERMISSION_REQUEST",
+      sessionId: "a",
+      permission: { ...permission, request_id: "call-next" },
+    });
+    const slice = getSessionSlice(state, "a");
+    expect(
+      [slice.pendingPermission, ...slice.permissionQueue].map(
+        (ask) => ask?.args,
+      ),
+    ).toEqual([args, args]);
+    const recovered = chatReducer(initial(), {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: [
+        {
+          role: "tool",
+          tool_call_id: "call-params",
+          content:
+            "PERMISSION_ASK:" +
+            JSON.stringify({ tool_name: "bash", command: args.command, args }),
+        },
+      ],
+    });
+    expect(getSessionSlice(recovered, "a").pendingPermission?.args).toEqual(
+      args,
+    );
   });
 
   it("keeps elevation flags when rehydrating a masked ask after reload", () => {
@@ -928,7 +1177,11 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
     expect(ask?.elevation_command).toBe("sudo whoami");
   });
 
-  const makeAskMsg = (id: string, toolName = "bash", command = "rm -rf /tmp/x") => ({
+  const makeAskMsg = (
+    id: string,
+    toolName = "bash",
+    command = "rm -rf /tmp/x",
+  ) => ({
     role: "tool" as const,
     content:
       "PERMISSION_ASK:" +
@@ -945,7 +1198,9 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
     role: "tool" as const,
     content:
       "QUESTION_PROMPT:" +
-      JSON.stringify([{ header: "h", question: "q?", options: [{ label: "a" }] }]) +
+      JSON.stringify([
+        { header: "h", question: "q?", options: [{ label: "a" }] },
+      ]) +
       "\n\nWAITING_FOR_USER_RESPONSE",
     tool_call_id: id,
   });
@@ -957,7 +1212,17 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "bash", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: { name: "bash", arguments: "{}" },
+            },
+          ],
+        },
         makeAskMsg("call-1"),
       ],
     });
@@ -974,7 +1239,22 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{}" } }, { id: "c2", type: "function", function: { name: "delete", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "bash", arguments: "{}" },
+            },
+            {
+              id: "c2",
+              type: "function",
+              function: { name: "delete", arguments: "{}" },
+            },
+          ],
+        },
         makeAskMsg("c1", "bash", "rm a"),
         makeAskMsg("c2", "delete", "delete b"),
       ],
@@ -985,8 +1265,14 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
     expect(slice.permissionQueue).toHaveLength(1);
     expect(slice.permissionQueue[0].request_id).toBe("c1");
     // resolving newest should resurface older
-    state = chatReducer(state, { type: "PERMISSION_RESOLVED", sessionId: "a", requestId: "c2" });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("c1");
+    state = chatReducer(state, {
+      type: "PERMISSION_RESOLVED",
+      sessionId: "a",
+      requestId: "c2",
+    });
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "c1",
+    );
   });
 
   it("rehydrates a pending question prompt", () => {
@@ -996,12 +1282,24 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "q1", type: "function", function: { name: "question", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
         makeQuestionMsg("q1"),
       ],
     });
     expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe("q1");
-    expect(getSessionSlice(state, "a").pendingQuestion?.questions[0].question).toBe("q?");
+    expect(
+      getSessionSlice(state, "a").pendingQuestion?.questions[0].question,
+    ).toBe("q?");
   });
 
   it("rehydrates both permission and question when both trail", () => {
@@ -1011,12 +1309,29 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{}" } }, { id: "q1", type: "function", function: { name: "question", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "bash", arguments: "{}" },
+            },
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
         makeAskMsg("c1"),
         makeQuestionMsg("q1"),
       ],
     });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("c1");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "c1",
+    );
     expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe("q1");
   });
 
@@ -1027,14 +1342,28 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "q1", type: "function", function: { name: "question", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
         makeQuestionMsg("q1"),
       ],
     });
     expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe("q1");
 
     const answers = [
-      { header: "Deploy target", question: "Where?", answers: [{ label: "Staging" }] },
+      {
+        header: "Deploy target",
+        question: "Where?",
+        answers: [{ label: "Staging" }],
+      },
     ];
     state = chatReducer(state, {
       type: "QUESTION_ANSWERED",
@@ -1084,7 +1413,11 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
         { role: "user", content: "hi" },
         makeAskMsg("old"),
         { role: "assistant", content: "done" },
-        { role: "tool", content: "PERMISSION_ASK:not-json", tool_call_id: "bad" },
+        {
+          role: "tool",
+          content: "PERMISSION_ASK:not-json",
+          tool_call_id: "bad",
+        },
       ],
     });
     expect(getSessionSlice(state, "a").pendingPermission).toBeNull();
@@ -1096,9 +1429,17 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
     state = chatReducer(state, {
       type: "PERMISSION_REQUEST",
       sessionId: "a",
-      permission: { tool: "bash", command: "rm", request_id: "c1", scope: "bash_prefix", prefix: "rm" },
+      permission: {
+        tool: "bash",
+        command: "rm",
+        request_id: "c1",
+        scope: "bash_prefix",
+        prefix: "rm",
+      },
     });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe("c1");
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      "c1",
+    );
     // server resolved it — new snapshot without sentinel should clear
     state = chatReducer(state, {
       type: "SET_MESSAGES",
@@ -1114,11 +1455,21 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
 
   it("MERGE_SNAPSHOT mid-turn guard preserves live and does not clobber pending", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     state = chatReducer(state, {
       type: "PERMISSION_REQUEST",
       sessionId: "a",
-      permission: { tool: "bash", command: "rm", request_id: "live-c1", scope: "bash_prefix", prefix: "rm" },
+      permission: {
+        tool: "bash",
+        command: "rm",
+        request_id: "live-c1",
+        scope: "bash_prefix",
+        prefix: "rm",
+      },
     });
     // give slice some committed messages so guard triggers
     state = chatReducer(state, {
@@ -1133,7 +1484,9 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       messages: [{ role: "user", content: "old disk" }],
       total: 1,
     });
-    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(before);
+    expect(getSessionSlice(state, "a").pendingPermission?.request_id).toBe(
+      before,
+    );
   });
 
   // Regression: an already-initialized slice (messages present, turn armed by
@@ -1144,7 +1497,11 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
   // pendingQuestion — the sentinel was the only recovery source.
   it("MERGE_SNAPSHOT surfaces a pending question for an already-initialized slice that missed the live event", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_TURN_STATE", sessionId: "a", turnActive: true });
+    state = chatReducer(state, {
+      type: "SET_TURN_STATE",
+      sessionId: "a",
+      turnActive: true,
+    });
     state = chatReducer(state, {
       type: "ADD_MESSAGE",
       sessionId: "a",
@@ -1156,13 +1513,25 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "q1", type: "function", function: { name: "question", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
         makeQuestionMsg("q1"),
       ],
       total: 3,
     });
     expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe("q1");
-    expect(getSessionSlice(state, "a").pendingQuestion?.questions[0].question).toBe("q?");
+    expect(
+      getSessionSlice(state, "a").pendingQuestion?.questions[0].question,
+    ).toBe("q?");
   });
 });
 
@@ -1206,9 +1575,14 @@ describe("chatStore in-memory message cap", () => {
 
   it("SET_MESSAGES caps an authoritative full transcript to the newest window", () => {
     const big: Message[] = [];
-    for (let i = 0; i < MAX_SLICE_MESSAGES + 5; i++) big.push(mkMsg("user", `s${i}`));
+    for (let i = 0; i < MAX_SLICE_MESSAGES + 5; i++)
+      big.push(mkMsg("user", `s${i}`));
     let state = initial();
-    state = chatReducer(state, { type: "SET_MESSAGES", sessionId: "cap", messages: big });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "cap",
+      messages: big,
+    });
     const s = getSessionSlice(state, "cap");
     expect(s.messages.length).toBe(MAX_SLICE_MESSAGES);
     expect(s.messages[0].content).toBe(`s${5}`);
@@ -1230,7 +1604,11 @@ describe("chatStore in-memory message cap", () => {
       content: "hello",
     });
     // Push over the cap with more deltas on the same assistant message.
-    state = chatReducer(state, { type: "APPEND_DELTA", sessionId: "cap", delta: " world" });
+    state = chatReducer(state, {
+      type: "APPEND_DELTA",
+      sessionId: "cap",
+      delta: " world",
+    });
     s = getSessionSlice(state, "cap");
     expect(s.messages.length).toBe(MAX_SLICE_MESSAGES);
     // The trimmed window's last message is still the growing assistant msg.
@@ -1239,7 +1617,8 @@ describe("chatStore in-memory message cap", () => {
 
   it("MERGE_SNAPSHOT caps the snapshot and preserves total for pagination", () => {
     const big: Message[] = [];
-    for (let i = 0; i < MAX_SLICE_MESSAGES + 3; i++) big.push(mkMsg("user", `g${i}`));
+    for (let i = 0; i < MAX_SLICE_MESSAGES + 3; i++)
+      big.push(mkMsg("user", `g${i}`));
     let state = initial();
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
@@ -1273,7 +1652,9 @@ describe("chatStore in-memory message cap", () => {
     role: "tool" as const,
     content:
       "QUESTION_PROMPT:" +
-      JSON.stringify([{ header: "h", question: "q?", options: [{ label: "a" }] }]) +
+      JSON.stringify([
+        { header: "h", question: "q?", options: [{ label: "a" }] },
+      ]) +
       "\n\nWAITING_FOR_USER_RESPONSE",
     tool_call_id: id,
   });
@@ -1285,7 +1666,17 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "q1", type: "function", function: { name: "question", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
         mkQ("q1"),
       ],
     });
@@ -1342,7 +1733,17 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "q2", type: "function", function: { name: "question", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q2",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
         mkQ("q2"),
       ],
     });
@@ -1453,7 +1854,10 @@ describe("chatStore in-memory message cap", () => {
   });
 
   it("clears hidden state on matching answer, dismissal, resolve, interrupt, reset, and rekey", () => {
-    const question = (requestId: string) => ({ request_id: requestId, questions: [] });
+    const question = (requestId: string) => ({
+      request_id: requestId,
+      questions: [],
+    });
     let state = initial();
 
     state = chatReducer(state, {
@@ -1461,7 +1865,11 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       question: question("answer"),
     });
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "a", requestId: "answer" });
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "a",
+      requestId: "answer",
+    });
     state = chatReducer(state, {
       type: "QUESTION_ANSWERED",
       sessionId: "a",
@@ -1476,8 +1884,16 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       question: question("dismiss"),
     });
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "a", requestId: "dismiss" });
-    state = chatReducer(state, { type: "QUESTION_DISMISSED", sessionId: "a", requestId: "dismiss" });
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "a",
+      requestId: "dismiss",
+    });
+    state = chatReducer(state, {
+      type: "QUESTION_DISMISSED",
+      sessionId: "a",
+      requestId: "dismiss",
+    });
     expect(getSessionSlice(state, "a").pendingQuestion).toBeNull();
     expect(getSessionSlice(state, "a").hiddenQuestionRequestId).toBeNull();
 
@@ -1486,8 +1902,16 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       question: question("resolve"),
     });
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "a", requestId: "resolve" });
-    state = chatReducer(state, { type: "QUESTION_RESOLVED", sessionId: "a", requestId: "resolve" });
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "a",
+      requestId: "resolve",
+    });
+    state = chatReducer(state, {
+      type: "QUESTION_RESOLVED",
+      sessionId: "a",
+      requestId: "resolve",
+    });
     expect(getSessionSlice(state, "a").pendingQuestion).toBeNull();
     expect(getSessionSlice(state, "a").hiddenQuestionRequestId).toBeNull();
 
@@ -1496,7 +1920,11 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       question: question("interrupt"),
     });
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "a", requestId: "interrupt" });
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "a",
+      requestId: "interrupt",
+    });
     state = chatReducer(state, { type: "INTERRUPT", sessionId: "a" });
     expect(getSessionSlice(state, "a").hiddenQuestionRequestId).toBeNull();
 
@@ -1505,12 +1933,26 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       question: question("rekey"),
     });
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "a", requestId: "rekey" });
-    state = chatReducer(state, { type: "REKEY_SESSION", oldId: "a", newId: "b" });
-    expect(getSessionSlice(state, "b").pendingQuestion?.request_id).toBe("rekey");
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "a",
+      requestId: "rekey",
+    });
+    state = chatReducer(state, {
+      type: "REKEY_SESSION",
+      oldId: "a",
+      newId: "b",
+    });
+    expect(getSessionSlice(state, "b").pendingQuestion?.request_id).toBe(
+      "rekey",
+    );
     expect(getSessionSlice(state, "b").hiddenQuestionRequestId).toBeNull();
 
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "b", requestId: "rekey" });
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "b",
+      requestId: "rekey",
+    });
     state = chatReducer(state, { type: "RESET", sessionId: "b" });
     expect(getSessionSlice(state, "b").hiddenQuestionRequestId).toBeNull();
   });
@@ -1521,7 +1963,11 @@ describe("chatStore in-memory message cap", () => {
         role: "assistant",
         content: "",
         tool_calls: [
-          { id: requestId, type: "function", function: { name: "question", arguments: "{}" } },
+          {
+            id: requestId,
+            type: "function",
+            function: { name: "question", arguments: "{}" },
+          },
         ],
       },
       mkQ(requestId),
@@ -1532,7 +1978,11 @@ describe("chatStore in-memory message cap", () => {
       sessionId: "a",
       question: { request_id: "q1", questions: [] },
     });
-    state = chatReducer(state, { type: "QUESTION_HIDE", sessionId: "a", requestId: "q1" });
+    state = chatReducer(state, {
+      type: "QUESTION_HIDE",
+      sessionId: "a",
+      requestId: "q1",
+    });
 
     state = chatReducer(state, {
       type: "SET_MESSAGES",
@@ -1688,11 +2138,16 @@ describe("SET_SESSION_ADVISOR_CONFIG", () => {
     state = chatReducer(state, {
       type: "SET_TUI_STATUS",
       sessionId: "a",
-      status: { advisor_model: "openai/gpt-5.1", advisor_checkpoints: ["done"] },
+      status: {
+        advisor_model: "openai/gpt-5.1",
+        advisor_checkpoints: ["done"],
+      },
     });
     // The truth now lives in tuiStatus, so the optimistic copy is dropped.
     expect(getSessionSlice(state, "a").advisorModel).toBeUndefined();
-    expect(getSessionSlice(state, "a").tuiStatus?.advisor_model).toBe("openai/gpt-5.1");
+    expect(getSessionSlice(state, "a").tuiStatus?.advisor_model).toBe(
+      "openai/gpt-5.1",
+    );
   });
 
   it("keeps the optimistic value when the snapshot still disagrees", () => {
@@ -1713,7 +2168,9 @@ describe("SET_SESSION_ADVISOR_CONFIG", () => {
 });
 
 describe("chatStore reopened dismissed question", () => {
-  const questions = [{ header: "Deploy", question: "Where?", options: [{ label: "Staging" }] }];
+  const questions = [
+    { header: "Deploy", question: "Where?", options: [{ label: "Staging" }] },
+  ];
   const dismissedTranscript: Message[] = [
     { role: "user", content: "deploy" },
     {
@@ -1723,7 +2180,10 @@ describe("chatStore reopened dismissed question", () => {
         {
           id: "q1",
           type: "function",
-          function: { name: "question", arguments: JSON.stringify({ questions }) },
+          function: {
+            name: "question",
+            arguments: JSON.stringify({ questions }),
+          },
         },
       ],
     },
@@ -1733,35 +2193,74 @@ describe("chatStore reopened dismissed question", () => {
 
   it("isDismissedQuestionResult matches only the dismissal notice", () => {
     expect(isDismissedQuestionResult(QUESTION_DISMISSED_RESULT)).toBe(true);
-    expect(isDismissedQuestionResult(`${QUESTION_DISMISSED_RESULT}\n`)).toBe(true);
+    expect(isDismissedQuestionResult(`${QUESTION_DISMISSED_RESULT}\n`)).toBe(
+      true,
+    );
     expect(isDismissedQuestionResult('[{"label":"Staging"}]')).toBe(false);
     expect(isDismissedQuestionResult("QUESTION_PROMPT:[]")).toBe(false);
   });
 
   it("QUESTION_ANSWERED rewrites a dismissed result with the answers", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_MESSAGES", sessionId: "a", messages: dismissedTranscript });
-    state = chatReducer(state, { type: "QUESTION_REQUEST", sessionId: "a", question: reopened });
-    const answers = [{ header: "Deploy", question: "Where?", answers: [{ label: "Staging" }] }];
-    state = chatReducer(state, { type: "QUESTION_ANSWERED", sessionId: "a", requestId: "q1", answers });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: dismissedTranscript,
+    });
+    state = chatReducer(state, {
+      type: "QUESTION_REQUEST",
+      sessionId: "a",
+      question: reopened,
+    });
+    const answers = [
+      { header: "Deploy", question: "Where?", answers: [{ label: "Staging" }] },
+    ];
+    state = chatReducer(state, {
+      type: "QUESTION_ANSWERED",
+      sessionId: "a",
+      requestId: "q1",
+      answers,
+    });
 
     const slice = getSessionSlice(state, "a");
     expect(slice.pendingQuestion).toBeNull();
-    expect(slice.messages.find((m) => m.tool_call_id === "q1")?.content).toBe(JSON.stringify(answers));
+    expect(slice.messages.find((m) => m.tool_call_id === "q1")?.content).toBe(
+      JSON.stringify(answers),
+    );
   });
 
   it("SET_MESSAGES keeps a reopened prompt open across a transcript mirror", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_MESSAGES", sessionId: "a", messages: dismissedTranscript });
-    state = chatReducer(state, { type: "QUESTION_REQUEST", sessionId: "a", question: reopened });
-    state = chatReducer(state, { type: "SET_MESSAGES", sessionId: "a", messages: dismissedTranscript });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: dismissedTranscript,
+    });
+    state = chatReducer(state, {
+      type: "QUESTION_REQUEST",
+      sessionId: "a",
+      question: reopened,
+    });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: dismissedTranscript,
+    });
     expect(getSessionSlice(state, "a").pendingQuestion).toEqual(reopened);
   });
 
   it("MERGE_SNAPSHOT keeps a reopened prompt open across a full-page snapshot", () => {
     let state = initial();
-    state = chatReducer(state, { type: "SET_MESSAGES", sessionId: "a", messages: dismissedTranscript });
-    state = chatReducer(state, { type: "QUESTION_REQUEST", sessionId: "a", question: reopened });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: dismissedTranscript,
+    });
+    state = chatReducer(state, {
+      type: "QUESTION_REQUEST",
+      sessionId: "a",
+      question: reopened,
+    });
     state = chatReducer(state, {
       type: "MERGE_SNAPSHOT",
       sessionId: "a",
@@ -1773,37 +2272,169 @@ describe("chatStore reopened dismissed question", () => {
 
   it("a mirror still clears a server-derived prompt that is no longer in the transcript", () => {
     let state = initial();
-    state = chatReducer(state, { type: "QUESTION_REQUEST", sessionId: "a", question: { request_id: "q1", questions } });
-    state = chatReducer(state, { type: "SET_MESSAGES", sessionId: "a", messages: dismissedTranscript });
+    state = chatReducer(state, {
+      type: "QUESTION_REQUEST",
+      sessionId: "a",
+      question: { request_id: "q1", questions },
+    });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: dismissedTranscript,
+    });
+    expect(getSessionSlice(state, "a").pendingQuestion).toBeNull();
+  });
+});
+
+describe("chatStore parked Claude Code questions", () => {
+  // A parked Claude Code question lives in the server's childQuestions
+  // registry and reaches the browser as a `question` frame, but it never
+  // appears in the transcript (no QUESTION_PROMPT sentinel). A mid-park
+  // messages frame must not close the open dialog while the server still
+  // waits — only the question_resolved broadcast may (TODO 2026-11-27).
+  const parked = {
+    request_id: "childquestion-abc123",
+    questions: [{ header: "h", question: "q?", options: [{ label: "a" }] }],
+  };
+
+  it("SET_MESSAGES keeps a parked question open when the frame carries no answer", () => {
+    let state = initial();
+    state = chatReducer(state, {
+      type: "QUESTION_REQUEST",
+      sessionId: "a",
+      question: parked,
+    });
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "working" },
+      ],
+    });
+    const slice = getSessionSlice(state, "a");
+    expect(slice.pendingQuestion?.request_id).toBe("childquestion-abc123");
+    expect(slice.pendingQuestion?.questions[0].question).toBe("q?");
+  });
+
+  it("MERGE_SNAPSHOT keeps a parked question open when the frame carries no answer", () => {
+    let state = initial();
+    state = chatReducer(state, {
+      type: "QUESTION_REQUEST",
+      sessionId: "a",
+      question: parked,
+    });
+    state = chatReducer(state, {
+      type: "MERGE_SNAPSHOT",
+      sessionId: "a",
+      messages: [{ role: "user", content: "hi" }],
+      total: 1,
+    });
+    expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe(
+      "childquestion-abc123",
+    );
+  });
+
+  it("a snapshot whose transcript saw the request and carries no answer still closes it", () => {
+    // Negative control: the frame carries the ANSWER (the sentinel rewritten
+    // with the answers), so the transcript is authoritative and the dialog
+    // closes even though question_resolved never arrived.
+    let state = initial();
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content:
+            "QUESTION_PROMPT:" +
+            JSON.stringify([
+              { header: "h", question: "q?", options: [{ label: "a" }] },
+            ]) +
+            "\n\nWAITING_FOR_USER_RESPONSE",
+          tool_call_id: "q1",
+        },
+      ],
+    });
+    expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe("q1");
+    const answers = [
+      { header: "h", question: "q?", answers: [{ label: "a" }] },
+    ];
+    state = chatReducer(state, {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "q1",
+              type: "function",
+              function: { name: "question", arguments: "{}" },
+            },
+          ],
+        },
+        { role: "tool", content: JSON.stringify(answers), tool_call_id: "q1" },
+      ],
+    });
     expect(getSessionSlice(state, "a").pendingQuestion).toBeNull();
   });
 });
 
 describe("questionsFromToolCallArgs", () => {
-  const questions = [{ header: "Deploy", question: "Where?", options: [{ label: "Staging" }] }];
+  const questions = [
+    { header: "Deploy", question: "Where?", options: [{ label: "Staging" }] },
+  ];
 
   it("returns the questions from a valid question call's arguments", () => {
-    expect(questionsFromToolCallArgs(JSON.stringify({ questions }))).toEqual(questions);
+    expect(questionsFromToolCallArgs(JSON.stringify({ questions }))).toEqual(
+      questions,
+    );
   });
 
   it("returns null for arguments that cannot describe a prompt", () => {
     expect(questionsFromToolCallArgs("{not json")).toBeNull();
     expect(questionsFromToolCallArgs("null")).toBeNull();
     expect(questionsFromToolCallArgs("{}")).toBeNull();
-    expect(questionsFromToolCallArgs(JSON.stringify({ questions: [] }))).toBeNull();
-    expect(questionsFromToolCallArgs(JSON.stringify({ questions: "Where?" }))).toBeNull();
     expect(
-      questionsFromToolCallArgs(JSON.stringify({ questions: [{ header: "Deploy", options: [] }] })),
+      questionsFromToolCallArgs(JSON.stringify({ questions: [] })),
     ).toBeNull();
     expect(
-      questionsFromToolCallArgs(JSON.stringify({ questions: [{ header: "Deploy", question: "Where?" }] })),
+      questionsFromToolCallArgs(JSON.stringify({ questions: "Where?" })),
     ).toBeNull();
     expect(
-      questionsFromToolCallArgs(JSON.stringify({ questions: [{ question: "Where?", options: [] }] })),
+      questionsFromToolCallArgs(
+        JSON.stringify({ questions: [{ header: "Deploy", options: [] }] }),
+      ),
+    ).toBeNull();
+    expect(
+      questionsFromToolCallArgs(
+        JSON.stringify({
+          questions: [{ header: "Deploy", question: "Where?" }],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      questionsFromToolCallArgs(
+        JSON.stringify({ questions: [{ question: "Where?", options: [] }] }),
+      ),
     ).toBeNull();
   });
 });
-
 
 describe("PERMISSION_ANSWERED echo", () => {
   it("rewrites a deny sentinel and is a no-op otherwise", () => {
@@ -1813,8 +2444,24 @@ describe("PERMISSION_ANSWERED echo", () => {
       sessionId: "a",
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "bash", arguments: "{}" } }] },
-        { role: "tool", content: 'PERMISSION_ASK:' + JSON.stringify({ tool_name: "bash", command: "rm -rf build" }), tool_call_id: "call-1" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: { name: "bash", arguments: "{}" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content:
+            "PERMISSION_ASK:" +
+            JSON.stringify({ tool_name: "bash", command: "rm -rf build" }),
+          tool_call_id: "call-1",
+        },
       ],
     });
 
@@ -1844,7 +2491,9 @@ describe("PERMISSION_ANSWERED echo", () => {
     noSentinel = chatReducer(noSentinel, {
       type: "SET_MESSAGES",
       sessionId: "a",
-      messages: [{ role: "tool", content: "some other result", tool_call_id: "call-1" }],
+      messages: [
+        { role: "tool", content: "some other result", tool_call_id: "call-1" },
+      ],
     });
     const noChange = chatReducer(noSentinel, {
       type: "PERMISSION_ANSWERED",
@@ -1852,6 +2501,8 @@ describe("PERMISSION_ANSWERED echo", () => {
       requestId: "call-1",
       decision: "deny",
     });
-    expect(getSessionSlice(noChange, "a").messages[0].content).toBe("some other result");
+    expect(getSessionSlice(noChange, "a").messages[0].content).toBe(
+      "some other result",
+    );
   });
 });

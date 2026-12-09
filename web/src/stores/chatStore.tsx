@@ -1,6 +1,21 @@
-import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { Store, useSelector } from "@tanstack/react-store";
-import type { Message, LivePart, TUIStatus, AgentActivityEvent, QuestionPrompt, QuestionAnswerPayload, McpAppRef } from "../api/types";
+import type {
+  Message,
+  LivePart,
+  TUIStatus,
+  AgentActivityEvent,
+  QuestionPrompt,
+  QuestionAnswerPayload,
+  McpAppRef,
+} from "../api/types";
 import { isRecentUserInput } from "../lib/recentInputs";
 
 // ── Rehydrate pending asks from persisted transcript ──────────────
@@ -27,8 +42,11 @@ export function trailingToolRunStart(messages: Message[]): number {
   return i;
 }
 
-export function parsePermissionFromMessage(msg: Message): PermissionRequest | null {
-  if (msg.role !== "tool" || !msg.content.startsWith(SENTINEL_PERMISSION_ASK)) return null;
+export function parsePermissionFromMessage(
+  msg: Message,
+): PermissionRequest | null {
+  if (msg.role !== "tool" || !msg.content.startsWith(SENTINEL_PERMISSION_ASK))
+    return null;
   const payload = msg.content.slice(SENTINEL_PERMISSION_ASK.length).trim();
   if (!payload) return null;
   try {
@@ -39,7 +57,10 @@ export function parsePermissionFromMessage(msg: Message): PermissionRequest | nu
     const argsRaw = req["args"];
     let command = commandRaw;
     if (!command && argsRaw != null) {
-      command = typeof argsRaw === "string" ? (argsRaw as string) : JSON.stringify(argsRaw);
+      command =
+        typeof argsRaw === "string"
+          ? (argsRaw as string)
+          : JSON.stringify(argsRaw);
     }
     const toolCallId = (msg.tool_call_id as string | undefined) ?? "";
     return {
@@ -60,7 +81,8 @@ export function parsePermissionFromMessage(msg: Message): PermissionRequest | nu
       untrusted_content: (req["untrusted_content"] as string) || undefined,
       untrusted_source: (req["untrusted_source"] as string) || undefined,
       untrusted_summary: (req["untrusted_summary"] as string) || undefined,
-      untrusted_scores: (req["untrusted_scores"] as ContentGuardScore[]) || undefined,
+      untrusted_scores:
+        (req["untrusted_scores"] as ContentGuardScore[]) || undefined,
       untrusted_failure: (req["untrusted_failure"] as string) || undefined,
       agent_name: (req["agent_name"] as string) || undefined,
       needs_password: (req["needs_password"] as boolean) || undefined,
@@ -115,7 +137,9 @@ function isQuestionPrompt(value: unknown): value is QuestionPrompt {
  *  Returns null unless the arguments hold a non-empty prompt list. Pure parser:
  *  malformed arguments are an expected outcome, so the caller shows no reopen
  *  affordance instead of an error. */
-export function questionsFromToolCallArgs(args: string): QuestionPrompt[] | null {
+export function questionsFromToolCallArgs(
+  args: string,
+): QuestionPrompt[] | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(args);
@@ -123,7 +147,8 @@ export function questionsFromToolCallArgs(args: string): QuestionPrompt[] | null
     // intentionally not logged: unparseable tool arguments are a normal, non-reopenable case
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null || !("questions" in parsed)) return null;
+  if (typeof parsed !== "object" || parsed === null || !("questions" in parsed))
+    return null;
   const questions = parsed.questions;
   if (!Array.isArray(questions) || questions.length === 0) return null;
   return questions.every(isQuestionPrompt) ? questions : null;
@@ -145,7 +170,11 @@ export function extractPendingFromMessages(messages: Message[]): {
     if (q) question = q; // last question wins (at most one pending round)
   }
   if (asks.length === 0) {
-    return { pendingPermission: null, permissionQueue: [], pendingQuestion: question };
+    return {
+      pendingPermission: null,
+      permissionQueue: [],
+      pendingQuestion: question,
+    };
   }
   const pendingPermission = asks[asks.length - 1];
   const permissionQueue = asks.slice(0, -1);
@@ -179,14 +208,21 @@ function isTransientLivePart(part: LivePart): boolean {
 // starts on the message's prose.
 function liveAskContext(live: LivePart[]): AskContext | null {
   let end = live.length;
-  while (end > 0 && (live[end - 1].kind === "tool" || isTransientLivePart(live[end - 1]))) {
+  while (
+    end > 0 &&
+    (live[end - 1].kind === "tool" || isTransientLivePart(live[end - 1]))
+  ) {
     end--;
   }
   if (end === 0) return null;
   let start = end;
   while (start > 0) {
     const part = live[start - 1];
-    if (part.kind === "thinking" || part.kind === "text" || isTransientLivePart(part)) {
+    if (
+      part.kind === "thinking" ||
+      part.kind === "text" ||
+      isTransientLivePart(part)
+    ) {
       start--;
       continue;
     }
@@ -194,7 +230,9 @@ function liveAskContext(live: LivePart[]): AskContext | null {
   }
   const parts = live.slice(start, end);
   const thinking = parts
-    .filter((p): p is { kind: "thinking"; text: string } => p.kind === "thinking")
+    .filter(
+      (p): p is { kind: "thinking"; text: string } => p.kind === "thinking",
+    )
     .map((p) => p.text)
     .join("")
     .trim();
@@ -525,7 +563,12 @@ export function getSessionStatus(
 export function getTurnState(
   state: ChatState,
   sessionId: string | null | undefined,
-): { turnActive: boolean; lastHeartbeatAt: number | null; turnStalled: boolean; bootstrapStage: string | null } {
+): {
+  turnActive: boolean;
+  lastHeartbeatAt: number | null;
+  turnStalled: boolean;
+  bootstrapStage: string | null;
+} {
   const s = getSessionSlice(state, sessionId);
   return {
     turnActive: s.turnActive,
@@ -563,7 +606,11 @@ export type ChatAction =
   | { type: "SET_SESSION_MODEL"; sessionId: string; model: string | undefined }
   // Per-session permission-mode pick for a draft ("new-*") tab — see
   // SessionSlice.permissionMode. Does NOT touch any other tab.
-  | { type: "SET_SESSION_PERMISSION_MODE"; sessionId: string; mode: string | undefined }
+  | {
+      type: "SET_SESSION_PERMISSION_MODE";
+      sessionId: string;
+      mode: string | undefined;
+    }
   | { type: "SET_SMALL_MODEL"; model: string }
   | { type: "SET_SMALL_MODEL_ENABLED"; enabled: boolean }
   | { type: "SET_ADVISOR_MODEL"; model: string }
@@ -571,9 +618,17 @@ export type ChatAction =
   // Optimistic per-session advisor gate (see SessionSlice.advisorEnabled).
   // Session-scoped: never touches the global s.advisorEnabled. `enabled:
   // undefined` clears the pending flip so the authoritative snapshot wins.
-  | { type: "SET_SESSION_ADVISOR_ENABLED"; sessionId: string; enabled?: boolean }
+  | {
+      type: "SET_SESSION_ADVISOR_ENABLED";
+      sessionId: string;
+      enabled?: boolean;
+    }
   // Optimistic per-session auto-continue gate (see SessionSlice.autoContinueEnabled).
-  | { type: "SET_SESSION_AUTO_CONTINUE_ENABLED"; sessionId: string; enabled?: boolean }
+  | {
+      type: "SET_SESSION_AUTO_CONTINUE_ENABLED";
+      sessionId: string;
+      enabled?: boolean;
+    }
   // Optimistic per-session advisor model + trigger set (see
   // SessionSlice.advisorModel). Session-scoped: never touches the global
   // s.advisorModel, which is the default NEW chats start with.
@@ -592,7 +647,12 @@ export type ChatAction =
   | { type: "SET_SUGGESTIONS"; sessionId: string; suggestions: string[] }
   | { type: "SET_ERROR"; sessionId: string; error: string | null }
   | { type: "APPEND_DELTA"; sessionId: string; delta: string }
-  | { type: "LIVE_DELTA"; sessionId: string; kind: "thinking" | "text"; delta: string }
+  | {
+      type: "LIVE_DELTA";
+      sessionId: string;
+      kind: "thinking" | "text";
+      delta: string;
+    }
   | {
       type: "LIVE_TOOL_START";
       sessionId: string;
@@ -602,19 +662,51 @@ export type ChatAction =
       /** Client clock at frame receipt, for the live elapsed display. */
       startedAt?: number;
     }
-  | { type: "LIVE_TOOL_OUTPUT"; sessionId: string; callId?: string; chunk: string }
-  | { type: "LIVE_TOOL_RESULT"; sessionId: string; callId?: string; output: string; durationMs?: number; mcpApp?: McpAppRef }
+  | {
+      type: "LIVE_TOOL_OUTPUT";
+      sessionId: string;
+      callId?: string;
+      chunk: string;
+    }
+  | {
+      type: "LIVE_TOOL_RESULT";
+      sessionId: string;
+      callId?: string;
+      output: string;
+      durationMs?: number;
+      mcpApp?: McpAppRef;
+    }
   | { type: "LIVE_RESET"; sessionId: string }
-  | { type: "LIVE_PERMISSION_CHECK"; sessionId: string; tool: string; model: string; active: boolean }
-  | { type: "LIVE_ADVISOR_CHECKPOINT"; sessionId: string; kind: string; active: boolean }
+  | {
+      type: "LIVE_PERMISSION_CHECK";
+      sessionId: string;
+      tool: string;
+      model: string;
+      active: boolean;
+    }
+  | {
+      type: "LIVE_ADVISOR_CHECKPOINT";
+      sessionId: string;
+      kind: string;
+      active: boolean;
+    }
   /** A transient informational line appended to the live buffer (discovery
    *  notices mirrored from the TUI). Append-only: unlike a permission/advisor
    *  status part it is never removed on completion. */
   | { type: "LIVE_USER"; sessionId: string; content: string; user_seq?: number }
   | { type: "LIVE_NOTICE"; sessionId: string; text: string }
-  | { type: "PERMISSION_REQUEST"; sessionId: string; permission: PermissionRequest }
+  | {
+      type: "PERMISSION_REQUEST";
+      sessionId: string;
+      permission: PermissionRequest;
+    }
   | { type: "PERMISSION_RESOLVED"; sessionId: string; requestId?: string }
-  | { type: "PERMISSION_ANSWERED"; sessionId: string; requestId: string; decision: string }
+  | {
+      type: "PERMISSION_ANSWERED";
+      sessionId: string;
+      requestId: string;
+      decision: string;
+    }
   | { type: "QUESTION_REQUEST"; sessionId: string; question: QuestionRequest }
   | { type: "QUESTION_HIDE"; sessionId: string; requestId: string }
   | { type: "QUESTION_SHOW"; sessionId: string; requestId: string }
@@ -628,15 +720,33 @@ export type ChatAction =
       answers: QuestionAnswerPayload[];
     }
   | { type: "QUESTION_DISMISSED"; sessionId: string; requestId: string }
-  | { type: "PREPEND_MESSAGES"; sessionId: string; messages: Message[]; total: number }
+  | {
+      type: "PREPEND_MESSAGES";
+      sessionId: string;
+      messages: Message[];
+      total: number;
+    }
   | { type: "SET_LOADING_MORE"; sessionId: string; loading: boolean }
-  | { type: "SET_TRANSCRIPT_SCROLLED_UP"; sessionId: string; scrolledUp: boolean }
-  | { type: "MERGE_SNAPSHOT"; sessionId: string; messages: Message[]; total: number }
+  | {
+      type: "SET_TRANSCRIPT_SCROLLED_UP";
+      sessionId: string;
+      scrolledUp: boolean;
+    }
+  | {
+      type: "MERGE_SNAPSHOT";
+      sessionId: string;
+      messages: Message[];
+      total: number;
+    }
   | { type: "SET_TOTAL"; sessionId: string; total: number }
   | { type: "SET_SPENDING"; spendingUSD: number | null }
   | { type: "SET_TUI_STATUS"; sessionId: string; status: TUIStatus }
   | { type: "SET_LAST_DISPATCHED_MODEL"; sessionId: string; model: string }
-  | { type: "SET_AGENT_ACTIVITY"; sessionId: string; activity: AgentActivityEvent }
+  | {
+      type: "SET_AGENT_ACTIVITY";
+      sessionId: string;
+      activity: AgentActivityEvent;
+    }
   | { type: "SET_STATUS_LOADING"; sessionId: string; loading: boolean }
   | { type: "SET_TURN_STATE"; sessionId: string; turnActive: boolean }
   | { type: "SET_TURN_ERROR"; sessionId: string; turnError: boolean }
@@ -754,7 +864,12 @@ function clearedActivity(status: TUIStatus | null): TUIStatus | null {
   ) {
     return status;
   }
-  return { ...status, llm_running: undefined, active_tools: undefined, active_agents: undefined };
+  return {
+    ...status,
+    llm_running: undefined,
+    active_tools: undefined,
+    active_agents: undefined,
+  };
 }
 
 function updateSession(
@@ -763,7 +878,10 @@ function updateSession(
   updater: (slice: SessionSlice) => SessionSlice,
 ): ChatState {
   const current = state.sessions[sessionId] ?? emptySessionSlice;
-  return { ...state, sessions: { ...state.sessions, [sessionId]: updater(current) } };
+  return {
+    ...state,
+    sessions: { ...state.sessions, [sessionId]: updater(current) },
+  };
 }
 
 /**
@@ -776,7 +894,8 @@ function isStaleQuestionAction(
   slice: SessionSlice,
   requestId: string | undefined,
 ): boolean {
-  if (slice.pendingQuestion && slice.pendingQuestion.request_id !== requestId) return true;
+  if (slice.pendingQuestion && slice.pendingQuestion.request_id !== requestId)
+    return true;
   if (
     requestId &&
     slice.hiddenQuestionRequestId &&
@@ -792,7 +911,8 @@ function hiddenQuestionAfterHydration(
   slice: SessionSlice,
   question: QuestionRequest | null,
 ): string | null {
-  if (!question || slice.hiddenQuestionRequestId !== question.request_id) return null;
+  if (!question || slice.hiddenQuestionRequestId !== question.request_id)
+    return null;
   return slice.hiddenQuestionRequestId;
 }
 
@@ -801,8 +921,46 @@ function hiddenPermissionAfterHydration(
   slice: SessionSlice,
   permission: PermissionRequest | null,
 ): string | null {
-  if (!permission || slice.hiddenPermissionRequestId !== permission.request_id) return null;
+  if (!permission || slice.hiddenPermissionRequestId !== permission.request_id)
+    return null;
   return slice.hiddenPermissionRequestId;
+}
+
+/** True when a snapshot's transcript holds any tool message for a question
+ *  request — its sentinel while the question waits, or the rewritten result
+ *  once it is answered or dismissed. A parked Claude Code question (the
+ *  server's as.childQuestions registry) never appears in the transcript, so a
+ *  transcript with no trace of the live request cannot resolve it: only the
+ *  question_resolved broadcast may close that dialog. */
+function transcriptSawQuestion(
+  messages: Message[],
+  requestId: string,
+): boolean {
+  return messages.some(
+    (m) => m.role === "tool" && m.tool_call_id === requestId,
+  );
+}
+
+/** The pendingQuestion a transcript snapshot commits. A reopened prompt is
+ *  client-local and the transcript cannot re-derive it, so it stays open. A
+ *  snapshot carrying its own pending question (same or newer request) wins —
+ *  the transcript is authoritative about what it carries. Otherwise the live
+ *  question survives unless the transcript HAS seen its request: a seen
+ *  request whose sentinel is gone was answered or dismissed (the dialog
+ *  closes even if question_resolved was missed), while a request the
+ *  transcript never saw — a parked Claude Code question — must not be closed
+ *  by a mid-park messages frame. */
+function questionAfterSnapshot(
+  slice: SessionSlice,
+  pendingQuestion: QuestionRequest | null,
+  messages: Message[],
+): QuestionRequest | null {
+  if (slice.pendingQuestion?.reopened) return slice.pendingQuestion;
+  if (!slice.pendingQuestion) return pendingQuestion;
+  if (pendingQuestion) return pendingQuestion;
+  if (transcriptSawQuestion(messages, slice.pendingQuestion.request_id))
+    return null;
+  return slice.pendingQuestion;
 }
 
 /** Locate the live tool part a streamed chunk or result belongs to.
@@ -839,7 +997,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...s,
           messages: capped.messages,
           windowStartServerIndex:
-            s.windowStartServerIndex >= 0 ? s.windowStartServerIndex + trimmed : -1,
+            s.windowStartServerIndex >= 0
+              ? s.windowStartServerIndex + trimmed
+              : -1,
           hasMore: capped.hasMore || s.hasMore,
           // The turn-boundary "messages" event takes this path when the snapshot
           // extends the transcript, so the row must be re-derived here too: a
@@ -857,9 +1017,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return updateSession(state, action.sessionId, (s) => {
         const pending = extractPendingFromMessages(action.messages);
         const capped = capMessages(action.messages);
-        // A reopened prompt is client-local, so the transcript cannot re-derive
-        // it: keep it while open instead of closing the dialog under the user.
-        const question = s.pendingQuestion?.reopened ? s.pendingQuestion : pending.pendingQuestion;
+        // A live question the transcript never saw (a parked Claude Code
+        // ask) stays open; a reopened one stays open; see questionAfterSnapshot.
+        const question = questionAfterSnapshot(
+          s,
+          pending.pendingQuestion,
+          action.messages,
+        );
         return {
           ...s,
           messages: capped.messages,
@@ -869,12 +1033,18 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           totalMessages: Math.max(s.totalMessages, action.messages.length),
           // The turn-boundary broadcast carries the WHOLE transcript, so the
           // window start is however many messages the cap trimmed off the head.
-          windowStartServerIndex: Math.max(0, action.messages.length - capped.messages.length),
+          windowStartServerIndex: Math.max(
+            0,
+            action.messages.length - capped.messages.length,
+          ),
           pendingPermission: pending.pendingPermission,
           permissionQueue: pending.permissionQueue,
           pendingQuestion: question,
           hiddenQuestionRequestId: hiddenQuestionAfterHydration(s, question),
-          hiddenPermissionRequestId: hiddenPermissionAfterHydration(s, pending.pendingPermission),
+          hiddenPermissionRequestId: hiddenPermissionAfterHydration(
+            s,
+            pending.pendingPermission,
+          ),
           // Restore the suggestions the last reply proposed. The transcript is
           // the source of truth on a reload — the live "suggestions" event
           // only fires when a reply ARRIVES.
@@ -893,7 +1063,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "SET_MODEL":
       return { ...state, model: action.model };
     case "SET_SESSION_MODEL":
-      return updateSession(state, action.sessionId, (s) => ({ ...s, model: action.model }));
+      return updateSession(state, action.sessionId, (s) => ({
+        ...s,
+        model: action.model,
+      }));
     case "SET_SESSION_PERMISSION_MODE":
       return updateSession(state, action.sessionId, (s) => ({
         ...s,
@@ -956,14 +1129,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }));
     case "SET_TURN_ERROR":
       return updateSession(state, action.sessionId, (s) =>
-        s.turnError === action.turnError ? s : { ...s, turnError: action.turnError },
+        s.turnError === action.turnError
+          ? s
+          : { ...s, turnError: action.turnError },
       );
     case "APPEND_DELTA":
       return updateSession(state, action.sessionId, (s) => {
         const msgs = [...s.messages];
         const last = msgs[msgs.length - 1];
         if (last && last.role === "assistant") {
-          msgs[msgs.length - 1] = { ...last, content: last.content + action.delta };
+          msgs[msgs.length - 1] = {
+            ...last,
+            content: last.content + action.delta,
+          };
         } else {
           msgs.push({ role: "assistant", content: action.delta });
         }
@@ -975,14 +1153,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...s,
           messages: capped.messages,
           windowStartServerIndex:
-            s.windowStartServerIndex >= 0 ? s.windowStartServerIndex + trimmed : -1,
+            s.windowStartServerIndex >= 0
+              ? s.windowStartServerIndex + trimmed
+              : -1,
           hasMore: capped.hasMore || s.hasMore,
         };
       });
     case "LIVE_USER":
       return updateSession(state, action.sessionId, (s) => ({
         ...s,
-        live: [...s.live, { kind: "user", content: action.content, user_seq: action.user_seq }],
+        live: [
+          ...s.live,
+          { kind: "user", content: action.content, user_seq: action.user_seq },
+        ],
       }));
     case "LIVE_DELTA":
       return updateSession(state, action.sessionId, (s) => {
@@ -1031,13 +1214,18 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           output: action.output,
           durationMs:
             action.durationMs ??
-            (part.startedAt !== undefined ? Date.now() - part.startedAt : undefined),
+            (part.startedAt !== undefined
+              ? Date.now() - part.startedAt
+              : undefined),
           mcpApp: action.mcpApp ?? part.mcpApp,
         };
         return { ...s, live };
       });
     case "LIVE_RESET":
-      return updateSession(state, action.sessionId, (s) => ({ ...s, live: [] }));
+      return updateSession(state, action.sessionId, (s) => ({
+        ...s,
+        live: [],
+      }));
     case "LIVE_PERMISSION_CHECK": {
       const text = `Checking permission for ${action.tool} (${action.model})…`;
       return updateSession(state, action.sessionId, (s) => {
@@ -1084,7 +1272,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         // wins the dialog (matching prior behavior), but the superseded one
         // is queued instead of dropped — see PERMISSION_RESOLVED, which
         // resurfaces it once the current dialog is answered.
-        if (!s.pendingPermission || s.pendingPermission.request_id === action.permission.request_id) {
+        if (
+          !s.pendingPermission ||
+          s.pendingPermission.request_id === action.permission.request_id
+        ) {
           return { ...s, pendingPermission: action.permission };
         }
         return {
@@ -1111,7 +1302,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ) {
           return {
             ...s,
-            permissionQueue: s.permissionQueue.filter((p) => p.request_id !== action.requestId),
+            permissionQueue: s.permissionQueue.filter(
+              (p) => p.request_id !== action.requestId,
+            ),
           };
         }
         const queue = [...s.permissionQueue];
@@ -1123,7 +1316,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           // Clearing the resolved ask also clears its local hide so a later
           // re-derivation of pending_asks starts from a clean slate.
           hiddenPermissionRequestId:
-            s.hiddenPermissionRequestId === action.requestId ? null : s.hiddenPermissionRequestId,
+            s.hiddenPermissionRequestId === action.requestId
+              ? null
+              : s.hiddenPermissionRequestId,
           // The approve/deny continuation runs a fresh Step on the server, so the
           // turn is active again from this moment — not just after the server's
           // turn_started, which lands only after the approved tool executed. Arm
@@ -1159,12 +1354,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           replaced = true;
           let toolName = "";
           try {
-            const req = JSON.parse(m.content.slice(SENTINEL_PERMISSION_ASK.length).trim()) as Record<string, unknown>;
+            const req = JSON.parse(
+              m.content.slice(SENTINEL_PERMISSION_ASK.length).trim(),
+            ) as Record<string, unknown>;
             toolName = (req["tool_name"] as string) || "";
           } catch {
             toolName = "";
           }
-          return { ...m, content: `denied: tool ${toolName || "unknown"} denied by user` };
+          return {
+            ...m,
+            content: `denied: tool ${toolName || "unknown"} denied by user`,
+          };
         });
         return { ...s, messages };
       });
@@ -1185,7 +1385,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (
           !s.pendingQuestion ||
           s.pendingQuestion.request_id !== action.requestId ||
-          (s.hiddenQuestionRequestId && s.hiddenQuestionRequestId !== action.requestId)
+          (s.hiddenQuestionRequestId &&
+            s.hiddenQuestionRequestId !== action.requestId)
         ) {
           return s;
         }
@@ -1208,7 +1409,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (
           !s.pendingPermission ||
           s.pendingPermission.request_id !== action.requestId ||
-          (s.hiddenPermissionRequestId && s.hiddenPermissionRequestId !== action.requestId)
+          (s.hiddenPermissionRequestId &&
+            s.hiddenPermissionRequestId !== action.requestId)
         ) {
           return s;
         }
@@ -1230,7 +1432,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return updateSession(state, action.sessionId, (s) => {
         // A resolve for an older/superseded question must not close a newer
         // dialog or clear its local hide.
-        if (action.requestId && isStaleQuestionAction(s, action.requestId)) return s;
+        if (action.requestId && isStaleQuestionAction(s, action.requestId))
+          return s;
         return {
           ...s,
           pendingQuestion: null,
@@ -1275,7 +1478,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           messages,
           pendingQuestion: null,
           hiddenQuestionRequestId:
-            s.hiddenQuestionRequestId === action.requestId ? null : s.hiddenQuestionRequestId,
+            s.hiddenQuestionRequestId === action.requestId
+              ? null
+              : s.hiddenQuestionRequestId,
           interrupted: false,
         };
       });
@@ -1305,7 +1510,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             replaced ||
             m.role !== "tool" ||
             m.tool_call_id !== action.requestId ||
-            !(m.content.includes(SENTINEL_QUESTION_PROMPT) || isDismissedQuestionResult(m.content))
+            !(
+              m.content.includes(SENTINEL_QUESTION_PROMPT) ||
+              isDismissedQuestionResult(m.content)
+            )
           ) {
             return m;
           }
@@ -1317,7 +1525,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           messages,
           pendingQuestion: null,
           hiddenQuestionRequestId:
-            s.hiddenQuestionRequestId === action.requestId ? null : s.hiddenQuestionRequestId,
+            s.hiddenQuestionRequestId === action.requestId
+              ? null
+              : s.hiddenQuestionRequestId,
         };
       });
     case "RESET": {
@@ -1375,7 +1585,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // resolve out of order, so without this a slow GET issued before a
       // mutation clobbers the fresher snapshot with the old value and only the
       // next poll repairs it ("works out of the blue later").
-      if (isStaleStatus(getSessionSlice(state, action.sessionId).tuiStatus, action.status)) {
+      if (
+        isStaleStatus(
+          getSessionSlice(state, action.sessionId).tuiStatus,
+          action.status,
+        )
+      ) {
         return state;
       }
       return {
@@ -1387,10 +1602,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           // rather than flashing the checkbox back. A snapshot without the
           // field (older payload) leaves the pending flip alone.
           const authoritative = action.status?.advisor_enabled;
-          const confirmed = s.advisorEnabled !== undefined && authoritative === s.advisorEnabled;
-          const autoContinueAuthoritative = action.status?.auto_continue_enabled;
+          const confirmed =
+            s.advisorEnabled !== undefined &&
+            authoritative === s.advisorEnabled;
+          const autoContinueAuthoritative =
+            action.status?.auto_continue_enabled;
           const autoContinueConfirmed =
-            s.autoContinueEnabled !== undefined && autoContinueAuthoritative === s.autoContinueEnabled;
+            s.autoContinueEnabled !== undefined &&
+            autoContinueAuthoritative === s.autoContinueEnabled;
           // Same reconciliation for the model + triggers: a session-tagged
           // snapshot carries THAT chat's advisor model, so once it agrees the
           // optimistic value has landed in tuiStatus and the override can go.
@@ -1401,9 +1620,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             ...s,
             tuiStatus: action.status,
             advisorEnabled: confirmed ? undefined : s.advisorEnabled,
-            autoContinueEnabled: autoContinueConfirmed ? undefined : s.autoContinueEnabled,
+            autoContinueEnabled: autoContinueConfirmed
+              ? undefined
+              : s.autoContinueEnabled,
             advisorModel: modelConfirmed ? undefined : s.advisorModel,
-            advisorCheckpoints: modelConfirmed ? undefined : s.advisorCheckpoints,
+            advisorCheckpoints: modelConfirmed
+              ? undefined
+              : s.advisorCheckpoints,
           };
         }),
         tuiStatusReady: true,
@@ -1428,7 +1651,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // same session starts from a clean state.
       return updateSession(state, action.sessionId, (s) =>
         action.turnActive
-          ? { ...s, turnActive: true, lastHeartbeatAt: Date.now(), turnStalled: false }
+          ? {
+              ...s,
+              turnActive: true,
+              lastHeartbeatAt: Date.now(),
+              turnStalled: false,
+            }
           : {
               ...s,
               turnActive: false,
@@ -1460,12 +1688,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         bootstrapStage: action.stage,
       }));
     case "SET_WAS_INTERRUPTED":
-      return updateSession(state, action.sessionId, (s) => ({ ...s, wasInterrupted: action.wasInterrupted }));
+      return updateSession(state, action.sessionId, (s) => ({
+        ...s,
+        wasInterrupted: action.wasInterrupted,
+      }));
     case "SET_INTERRUPTED":
       // Server-derived flag (see SessionSlice.interrupted). Assigned verbatim
       // from each /state payload; the client has no other clearing logic.
       return updateSession(state, action.sessionId, (s) =>
-        s.interrupted === action.interrupted ? s : { ...s, interrupted: action.interrupted },
+        s.interrupted === action.interrupted
+          ? s
+          : { ...s, interrupted: action.interrupted },
       );
     case "SET_PEER_PAUSED_BY":
       return updateSession(state, action.sessionId, (s) =>
@@ -1498,13 +1731,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // anchor yet (-1, e.g. a slice populated purely by live SSE before its
       // first page resolved) adopts the position implied by this page.
       return updateSession(state, action.sessionId, (s) => {
-        const hasMore = action.messages.length > 0 && s.messages.length + action.messages.length < action.total;
-        const nextStart = s.windowStartServerIndex >= 0
-          // Clamp at 0: a well-formed contiguous prefix never underflows, but a
-          // racing/duplicate prepend could, and a negative anchor is treated as
-          // "unknown" by consumers (silently disabling server anchoring).
-          ? Math.max(0, s.windowStartServerIndex - action.messages.length)
-          : Math.max(0, action.total - s.messages.length - action.messages.length);
+        const hasMore =
+          action.messages.length > 0 &&
+          s.messages.length + action.messages.length < action.total;
+        const nextStart =
+          s.windowStartServerIndex >= 0
+            ? // Clamp at 0: a well-formed contiguous prefix never underflows, but a
+              // racing/duplicate prepend could, and a negative anchor is treated as
+              // "unknown" by consumers (silently disabling server anchoring).
+              Math.max(0, s.windowStartServerIndex - action.messages.length)
+            : Math.max(
+                0,
+                action.total - s.messages.length - action.messages.length,
+              );
         return {
           ...s,
           messages: [...action.messages, ...s.messages],
@@ -1521,14 +1760,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         hasMore: s.messages.length < action.total,
       }));
     case "SET_LOADING_MORE":
-      return updateSession(state, action.sessionId, (s) => ({ ...s, loadingMore: action.loading }));
+      return updateSession(state, action.sessionId, (s) => ({
+        ...s,
+        loadingMore: action.loading,
+      }));
     case "SET_TRANSCRIPT_SCROLLED_UP":
       // Identity guard: the scroll handler dispatches on every animation frame
       // while the reader scrolls, and `updateSession` replaces the slice object.
       // Without this, a scroll that does not cross the threshold would still
       // re-render every subscriber of the slice on every frame.
       return updateSession(state, action.sessionId, (s) =>
-        s.transcriptScrolledUp === action.scrolledUp ? s : { ...s, transcriptScrolledUp: action.scrolledUp },
+        s.transcriptScrolledUp === action.scrolledUp
+          ? s
+          : { ...s, transcriptScrolledUp: action.scrolledUp },
       );
     case "MERGE_SNAPSHOT":
       // Merge snapshot into current state.
@@ -1587,9 +1831,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           };
         }
         const capped = capMessages(action.messages, action.total);
-        // Same reopened-prompt guard as SET_MESSAGES: a client-local prompt the
-        // transcript cannot re-derive stays open across the mirror snapshot.
-        const question = s.pendingQuestion?.reopened ? s.pendingQuestion : pending.pendingQuestion;
+        // Same guard as SET_MESSAGES (questionAfterSnapshot): a live question
+        // the transcript never saw stays open across the mirror snapshot.
+        const question = questionAfterSnapshot(
+          s,
+          pending.pendingQuestion,
+          action.messages,
+        );
         return {
           ...s,
           messages: capped.messages,
@@ -1597,7 +1845,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           // A snapshot is always a TAIL page of the transcript (getSession
           // returns the newest N), so the window start is exactly the messages
           // the snapshot is short of the server total.
-          windowStartServerIndex: Math.max(0, action.total - capped.messages.length),
+          windowStartServerIndex: Math.max(
+            0,
+            action.total - capped.messages.length,
+          ),
           hasMore: capped.hasMore,
           live: s.turnActive ? s.live : [],
           initialized: true,
@@ -1605,7 +1856,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           permissionQueue: pending.permissionQueue,
           pendingQuestion: question,
           hiddenQuestionRequestId: hiddenQuestionAfterHydration(s, question),
-          hiddenPermissionRequestId: hiddenPermissionAfterHydration(s, pending.pendingPermission),
+          hiddenPermissionRequestId: hiddenPermissionAfterHydration(
+            s,
+            pending.pendingPermission,
+          ),
           // Restore the suggestions the last reply proposed. This is the
           // RELOAD path: the live "suggestions" event only fires when a reply
           // arrives, so without this a refreshed page would show no row until
@@ -1649,13 +1903,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const storeRef = useRef<Store<ChatState> | null>(null);
   if (!storeRef.current) storeRef.current = new Store(initialState);
   return (
-    <ChatStoreContext.Provider value={storeRef.current}>{children}</ChatStoreContext.Provider>
+    <ChatStoreContext.Provider value={storeRef.current}>
+      {children}
+    </ChatStoreContext.Provider>
   );
 }
 
 function useChatStore(): Store<ChatState> {
   const store = useContext(ChatStoreContext);
-  if (!store) throw new Error("useChatState/useChatDispatch must be used within ChatProvider");
+  if (!store)
+    throw new Error(
+      "useChatState/useChatDispatch must be used within ChatProvider",
+    );
   return store;
 }
 
@@ -1673,7 +1932,11 @@ export function useChatSelector<T>(
   selector: (state: ChatState) => T,
   isEqual?: (a: T, b: T) => boolean,
 ): T {
-  return useSelector(useChatStore(), selector, isEqual ? { compare: isEqual } : undefined);
+  return useSelector(
+    useChatStore(),
+    selector,
+    isEqual ? { compare: isEqual } : undefined,
+  );
 }
 
 // For consumers that only need the latest state for an imperative read
@@ -1698,5 +1961,8 @@ export function useChatStateRef(): { readonly current: ChatState } {
 
 export function useChatDispatch(): (action: ChatAction) => void {
   const store = useChatStore();
-  return useCallback((action: ChatAction) => store.setState((prev) => chatReducer(prev, action)), [store]);
+  return useCallback(
+    (action: ChatAction) => store.setState((prev) => chatReducer(prev, action)),
+    [store],
+  );
 }

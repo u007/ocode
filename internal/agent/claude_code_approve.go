@@ -123,8 +123,10 @@ func mapClaudeCodeTool(toolName string, input json.RawMessage) (name string, arg
 }
 
 // claudeCodeElevationMessage is the denial for a sudo/su command. The bridge
-// never collects a root password, so the command has to be run by the user.
-const claudeCodeElevationMessage = "root elevation (sudo/su) is not supported through Claude Code; run that command yourself"
+// refuses elevation asks outright (user decision 2026-12-08) and stages no
+// secret: Claude Code runs sudo itself with no TTY, so a staged password would
+// never be used. The command has to be run by the user in a terminal.
+const claudeCodeElevationMessage = "root elevation (sudo/su) is not supported through Claude Code: Claude Code runs sudo itself without a TTY, so a staged password would never be used — run the command in a terminal instead"
 
 // decideClaudeCodeToolUse decides whether ocode approves a tool call the Claude
 // Code CLI wants to run. It runs ocode's normal permission pipeline (static
@@ -238,6 +240,13 @@ type claudeCodeQuestion struct {
 	MultiSelect bool `json:"multiSelect"`
 }
 
+// SetRCBridged marks this agent's Claude Code questions as RC-bridged: a
+// remote control surface owns them, and CLAUDE.md says RC-bridged prompts are
+// never auto-answered. answerClaudeCodeQuestion checks the flag before
+// offering a question to the auto-continue judge. The host sets it; the
+// default (false, not bridged) keeps today's behavior.
+func (a *Agent) SetRCBridged(bridged bool) { a.rcBridged.Store(bridged) }
+
 // answerClaudeCodeQuestion shows Claude Code's AskUserQuestion in the host's
 // question dialog and returns the updatedInput Claude Code expects: the
 // original input plus answers keyed by question text. A multi-select answer
@@ -262,9 +271,13 @@ func (a *Agent) answerClaudeCodeQuestion(ctx context.Context, input json.RawMess
 	}
 	// With auto-continue or an evaluable goal on, the question judge gets the
 	// first look. It answers only when the transcript already determines the
-	// answer; anything else falls through to the human dialog below.
-	if sets, ok := a.judgeClaudeCodeQuestion(ctx, prompts); ok {
-		return claudeCodeQuestionUpdatedInput(input, sets)
+	// answer; anything else falls through to the human dialog below. RC-bridged
+	// prompts are never auto-answered (CLAUDE.md), so the judge is skipped
+	// entirely for them and the ask is left for the human.
+	if !a.rcBridged.Load() {
+		if sets, ok := a.judgeClaudeCodeQuestion(ctx, prompts); ok {
+			return claudeCodeQuestionUpdatedInput(input, sets)
+		}
 	}
 	if a.questionAsker == nil {
 		return false, nil, claudeCodeNoSurfaceMessage

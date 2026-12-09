@@ -1,7 +1,12 @@
 import JSZip from "jszip";
-import { CellValueType, LocaleType, type IWorkbookData } from "@univerjs/core";
+import {
+  CellValueType,
+  LocaleType,
+  type ICellData,
+  type IWorkbookData,
+} from "@univerjs/core";
 import { describe, expect, it, vi } from "vitest";
-import { patchWorkbookBytes } from "./xlsxPackagePatch";
+import { patchWorkbookBytes, dateSerialForEdit } from "./xlsxPackagePatch";
 import { colWidthPx } from "./xlsxStyle";
 
 const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -455,5 +460,146 @@ describe("patchWorkbookBytes", () => {
     expect(await partText(result, "xl/worksheets/sheet1.xml")).toContain(
       '<c r="B1" s="9"><v>2000.75</v></c>',
     );
+  });
+
+  // The loader tags date-only cells on the baseline's custom data; an edit that
+  // parses back to a date is written as a serial so the cell keeps its type.
+  function taggedDateBase(): IWorkbookData {
+    const base = baseline();
+    base.sheets["sheet-1"].cellData![0][3] = {
+      v: "3/15/23",
+      t: CellValueType.STRING,
+      s: "4",
+      custom: { xlsxDate: { numFmt: "m/d/yy", date1904: false } },
+    };
+    return base;
+  }
+
+  function liveDateCell(v: string): IWorkbookData {
+    const live = baseline();
+    live.sheets["sheet-1"].cellData![0][3] = {
+      v,
+      t: CellValueType.STRING,
+      s: "4",
+    };
+    return live;
+  }
+
+  async function patchedDateXml(
+    base: IWorkbookData,
+    live: IWorkbookData,
+  ): Promise<string> {
+    const source = fixture();
+    const original = await source.generateAsync({ type: "arraybuffer" });
+    const result = await JSZip.loadAsync(
+      await patchWorkbookBytes(original, base, live),
+    );
+    return cellXml(await partText(result, "xl/worksheets/sheet1.xml"), "D1");
+  }
+
+  it("writes an edited date-only cell back as a date serial (ISO edit)", async () => {
+    // 2026-03-15 is serial 46096 in the 1900 system.
+    expect(
+      await patchedDateXml(taggedDateBase(), liveDateCell("2026-03-15")),
+    ).toBe('<c r="D1" s="4"><v>46096</v></c>');
+  });
+
+  it("writes a numeric date edit using the cell's own format order", async () => {
+    // "3/15/24" under m/d/yy is month=3, day=15, year=2024 -> 45366.
+    expect(
+      await patchedDateXml(taggedDateBase(), liveDateCell("3/15/24")),
+    ).toBe('<c r="D1" s="4"><v>45366</v></c>');
+  });
+
+  it("writes a textual-month date edit back as a date serial", async () => {
+    expect(
+      await patchedDateXml(taggedDateBase(), liveDateCell("15 Mar 2026")),
+    ).toBe('<c r="D1" s="4"><v>46096</v></c>');
+  });
+
+  it("uses the 1904 date system for a tagged 1904 workbook", async () => {
+    const base = taggedDateBase();
+    base.sheets["sheet-1"].cellData![0][3] = {
+      ...(base.sheets["sheet-1"].cellData![0][3] as object),
+      custom: { xlsxDate: { numFmt: "m/d/yy", date1904: true } },
+    };
+    // 2024-03-15 is 45366 in the 1900 system and 43904 in the 1904 system.
+    expect(await patchedDateXml(base, liveDateCell("2024-03-15"))).toBe(
+      '<c r="D1" s="4"><v>43904</v></c>',
+    );
+  });
+
+  it("leaves an untouched tagged date cell byte-identical", async () => {
+    const source = fixture();
+    const original = await source.generateAsync({ type: "arraybuffer" });
+    const base = taggedDateBase();
+    const live = baseline();
+    // Same display text as the baseline, so the cell is not a change.
+    live.sheets["sheet-1"].cellData![0][3] = {
+      v: "3/15/23",
+      t: CellValueType.STRING,
+      s: "4",
+    };
+    const result = await JSZip.loadAsync(
+      await patchWorkbookBytes(original, base, live),
+    );
+    // Nothing changed, so the worksheet part is not even re-serialized.
+    expect(await partBytes(result, "xl/worksheets/sheet1.xml")).toEqual(
+      await partBytes(source, "xl/worksheets/sheet1.xml"),
+    );
+  });
+
+  it("writes an edit that does not parse back to a date as text", async () => {
+    // 30 Feb does not exist, so the date-shaped edit cannot become a serial.
+    expect(
+      await patchedDateXml(taggedDateBase(), liveDateCell("2/30/2026")),
+    ).toBe('<c r="D1" s="4" t="inlineStr"><is><t>2/30/2026</t></is></c>');
+  });
+});
+
+describe("dateSerialForEdit", () => {
+  function tagged(numFmt: string | undefined, date1904: boolean): ICellData {
+    return {
+      custom: { xlsxDate: { numFmt, date1904 } },
+    } as ICellData;
+  }
+
+  it("returns null for a cell that is not a tagged date-only cell", () => {
+    expect(dateSerialForEdit(undefined, "2026-03-15")).toBeNull();
+    expect(dateSerialForEdit({ v: "x" } as ICellData, "2026-03-15")).toBeNull();
+  });
+
+  it("parses ISO, numeric and textual-month dates in the 1900 system", () => {
+    const cell = tagged("m/d/yy", false);
+    expect(dateSerialForEdit(cell, "2026-03-15")).toBe(46096);
+    expect(dateSerialForEdit(cell, "3/15/26")).toBe(46096);
+    expect(dateSerialForEdit(cell, "15 Mar 2026")).toBe(46096);
+    expect(dateSerialForEdit(cell, "Mar 15, 2026")).toBe(46096);
+  });
+
+  it("honours the workbook date system", () => {
+    expect(dateSerialForEdit(tagged("m/d/yy", true), "2024-03-15")).toBe(43904);
+    expect(dateSerialForEdit(tagged("m/d/yy", false), "2024-03-15")).toBe(
+      45366,
+    );
+  });
+
+  it("rejects a numeric edit when the format gives no field order", () => {
+    // A format with fewer than three y/m/d fields cannot disambiguate a/b/c,
+    // and an absent format gives no order, so a numeric edit is never guessed.
+    expect(dateSerialForEdit(tagged("mm/dd", false), "3/15/26")).toBeNull();
+    expect(dateSerialForEdit(tagged(undefined, false), "3/15/26")).toBeNull();
+  });
+
+  it("rejects the phantom 29 Feb 1900 and non-existent dates", () => {
+    expect(
+      dateSerialForEdit(tagged("yyyy-mm-dd", false), "1900-02-29"),
+    ).toBeNull();
+    expect(
+      dateSerialForEdit(tagged("yyyy-mm-dd", false), "2026-02-30"),
+    ).toBeNull();
+    expect(
+      dateSerialForEdit(tagged("yyyy-mm-dd", false), "2026-13-01"),
+    ).toBeNull();
   });
 });

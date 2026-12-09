@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Claude Code as a main LLM model and agent backend
-description: Claude Code CLI as ocode's main model over stream-json: session ids, permission-mode mapping, the approval bridge, background-task waits with queued messages, PTY comparison.
+description: Claude Code CLI as ocode's main model over stream-json: session ids, permission-mode mapping, the approval bridge, background-task waits with queued messages, kept-prefix replay after a deferred rewind or /reset-id, PTY comparison.
 tags:
   - claude-code
   - provider
@@ -10,7 +10,8 @@ tags:
   - permissions
   - approval-bridge
   - background-tasks
-timestamp: 2026-12-06T14:08:44Z
+  - rewind
+timestamp: 2026-12-08T14:43:05Z
 ---
 
 # Claude Code as a main LLM model and agent backend
@@ -108,15 +109,15 @@ prior turns failed with the missing-session-id error.
   fork left the parent's jsonl size and the project's jsonl file count unchanged.
 - **Plan mode plus a tool allowlist.** In `chatClaudeCode`, a side query always runs CLI
   mode `plan`, whatever the main chat's mode (`internal/agent/claude_code_client.go:122-124`).
-  It also passes `--permission-prompts none` (`:263-265`), because the CLI default in print
+  It also passes `--permission-prompts none` (`internal/agent/claude_code_client.go:264-266`), because the CLI default in print
   mode is `host`, which can wait on a prompt tool. `plan` alone is not read-only: a live
   write request got a plan and wrote a plan file under `~/.claude/plans/`, which contradicts
   "the aside is not kept". The side query therefore also passes `--tools Read,Glob,Grep`
-  (`:296`), a built-in allowlist rather than a denylist. On a throwaway session a read
+  (`internal/agent/claude_code_client.go:296`), a built-in allowlist rather than a denylist. On a throwaway session a read
   question got a normal answer, and a write request got "Write disabled" with no file or
   plan file created. In `yolo`, `bypassPermissions` therefore does not reach an aside.
 - **Never saved.** `persistClaudeSessionID` returns for a side client before it sets the
-  in-memory id (`internal/agent/claude_code_client.go:1199-1201`), so the fork's id is not
+  in-memory id (`internal/agent/claude_code_client.go:1204-1209`), so the fork's id is not
   kept in memory either. A second aside re-forks the main session rather than resuming a
   fork that was never written to disk. The fork's id is never written to session metadata,
   so an aside cannot repoint the main chat or clear `claude_code_rewind_pending`. The fork's
@@ -134,6 +135,12 @@ Tests: `internal/agent/ask_claude_code_test.go`
 
 ## Deferred session rewind (Restore older input message)
 
+This section is the authoritative description of the Claude Code rewind flow.
+The deferred-rewind design record
+([2026-09-25-deferred-session-rewind-design.md](../superpowers/specs/2026-09-25-deferred-session-rewind-design.md))
+describes the pending-rewind resource and its commit-before-202 turn path; its
+item 9 links here instead of repeating this flow.
+
 Rewind is transcript-only: it truncates ocode's stored transcript to a kept
 prefix and re-sends the restored message. File/worktree changes are retained and
 never touched. For ordinary models the transcript is the conversation, so
@@ -150,44 +157,60 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   place of a fresh session), clears the in-memory CLI session id, and arms the
   `ClaudeCodeRewindMetadataKey` = `claude_code_rewind_pending` marker
   (`internal/agent/claude_code_client.go:30`). It returns false for non-Claude
-  clients, so the commit paths are safe to call unconditionally.
+  clients, so the commit paths are safe to call unconditionally. The marker is
+  a durable session-metadata flag under the constant above: armed means the
+  next Claude Code turn must start a fresh CLI conversation and replay the
+  kept transcript instead of resuming a stored id.
 - The same commit paths persist `delete(claude_code_session_id)` plus
   `claude_code_rewind_pending = true` through `session.UpdateMetadataForDir`
   BEFORE the durable transcript truncation, so a metadata failure aborts
   with the transcript intact: `Handler.commitPendingRewindTurn`
-  (`internal/server/agent_session.go:2352`, reset at `:2400`),
-  `model.commitRCRequestRewind` (`internal/tui/model.go:17187`, reset at
-  `:17229`), and the TUI message-picker restore (`internal/tui/picker.go:969`,
-  which also arms the marker on a non-Claude model). A restart between
-  commit and the next send therefore cannot resume the old CLI session.
-- On the next turn `chatClaudeCode` (`internal/agent/claude_code_client.go:161-169`)
-  resolves the rewind marker before hydrating the stored id (a stale persisted id must not win), then clears the in-memory id, so `--resume` is not
-  passed and a fresh CLI session starts. The `hasPriorClaudeConversation`
-  guard is bypassed only when the marker is set (`takeClaudeRewindPending` or
-  `hydrateClaudeRewindPending`); a missing id without the marker still errors,
-  so history is never lost silently. When `lastUserStart > 0`, the kept
-  prefix is replayed into the first prompt as
-  `[ocode:rewind-context] … [/ocode:rewind-context]` via
+  (`internal/server/agent_session.go:2385`, marker write at
+  `internal/server/agent_session.go:2391-2394`, reset at
+  `internal/server/agent_session.go:2433`), `model.commitRCRequestRewind`
+  (`internal/tui/model.go:17187`, marker write at
+  `internal/tui/model.go:17191-17194`, reset at `internal/tui/model.go:17229`),
+  and the TUI message-picker restore (`internal/tui/picker.go:969`, reset at
+  `internal/tui/picker.go:969`, marker armed on a non-Claude model at
+  `internal/tui/picker.go:974`). A restart between commit and the next send
+  therefore cannot resume the old CLI session.
+- On the next turn `chatClaudeCode`
+  (`internal/agent/claude_code_client.go:161-178`) resolves the rewind marker
+  before hydrating the stored id (a stale persisted id must not win), then
+  clears the in-memory id, so `--resume` is not passed and a fresh CLI session
+  starts. The `hasPriorClaudeConversation` guard is bypassed only when the
+  marker is set (`takeClaudeRewindPending` or `hydrateClaudeRewindPending`);
+  a missing id without the marker still errors, so history is never lost
+  silently. When `lastUserStart > 0`, the kept prefix is replayed into the
+  first prompt as `[ocode:rewind-context] … [/ocode:rewind-context]` via
   `claudeCodeRewindContext` (`internal/agent/claude_code_client.go:1044`).
   A fork at the kept prefix is impossible: `claude --help` exposes `--fork-session`
   (side queries use it, see "Side queries") but no resume-at-message/uuid cut. Shortcut: tool calls and non-text blocks are not
-  replayed (`claude_code_client.go:1044-1056`).
+  replayed (`internal/agent/claude_code_client.go:1044-1071`).
 - The marker is cleared when a new CLI session id is captured:
-  `Handler.persistClaudeCodeSessionID` (`internal/server/agent_session.go:3105`)
-  and the bridge `Save` (`internal/session/claude_code_bridge.go`) both
-  delete `claude_code_rewind_pending`. `/reset-id`
-  (`session.RekeyForDir`, `internal/session/session.go:1776`) deletes the CLI
-  session id and arms `claude_code_rewind_pending` instead of dropping it: the
-  rekeyed session keeps its transcript, so the next Claude Code turn starts a
-  fresh CLI conversation and replays the kept prefix.
+  `Handler.persistClaudeCodeSessionID`
+  (`internal/server/agent_session.go:3138`, marker delete at
+  `internal/server/agent_session.go:3151-3154`), the bridge `Save`
+  (`internal/session/claude_code_bridge.go:29`, marker delete at
+  `internal/session/claude_code_bridge.go:36`), and the client capture path
+  (`persistClaudeSessionID`,
+  `internal/agent/claude_code_client.go:1210-1211`) all delete
+  `claude_code_rewind_pending`. `/reset-id` (`session.RekeyForDir`,
+  `internal/session/session.go:1776`, marker arm at
+  `internal/session/session.go:1818-1819`) deletes the CLI session id and arms
+  `claude_code_rewind_pending` instead of dropping it: the rekeyed session
+  keeps its transcript, so the next Claude Code turn starts a fresh CLI
+  conversation and replays the kept prefix.
 - Restart safety: the TUI carries the marker across saves in
   `sessionSidebarMetadata`/`restoreSessionMetadata`
-  (`internal/tui/model.go:22430`/`:22469`), and `hydrateClaudeRewindPending`
-  reads the persisted marker (`internal/agent/claude_code_client.go:1161-1168`),
-  so a restart between commit and send still starts fresh. `Agent.SetClaudeCodeRewindPending`
-  and `Agent.ClaudeCodeRewindPending` (`internal/agent/agent.go:4046`/`:4048`)
-  are the load-facing hooks, fed by `ClaudeCodeSessionStore.RewindPending`
-  (`internal/session/claude_code_bridge.go`).
+  (`internal/tui/model.go:22430`/`internal/tui/model.go:22469`), and
+  `hydrateClaudeRewindPending` reads the persisted marker
+  (`internal/agent/claude_code_client.go:1161-1176`), so a restart between
+  commit and send still starts fresh. `Agent.SetClaudeCodeRewindPending`
+  (`internal/agent/agent.go:4046`) and `Agent.ClaudeCodeRewindPending`
+  (`internal/agent/agent.go:4056`) are the load-facing hooks, fed by
+  `ClaudeCodeSessionStore.RewindPending`
+  (`internal/session/claude_code_bridge.go:39`).
 
 Tests: `internal/agent/claude_code_rewind_test.go`,
 `internal/server/handler_rewind_claude_test.go`,
@@ -201,50 +224,50 @@ and another `result`. ocode keeps reading the stream, so the follow-up reply str
 in the same chat turn, which shows as running for the whole wait.
 
 The close rule runs after each `result` in `readClaudeCodeSegment` (the `switch` at
-`claude_code_client.go:529-537`):
+`internal/agent/claude_code_client.go:529-540`):
 
 1. A user message is queued on the agent's injection queue, the segment has content,
    and the result is not an error: **park** the run and return.
 2. Otherwise, if the result is not an error and the latest `background_tasks_changed`
-   list is non-empty (`run.bgTasks`, `claude_code_client.go:407-411`): keep waiting and
+   list is non-empty (`run.bgTasks`, `internal/agent/claude_code_client.go:407-411`): keep waiting and
    add a `… waiting for N background task(s)` row.
 3. Otherwise close stdin. The CLI exits once it is idle with no background task left.
 
 Parking hands the reply so far back to Step as that call's assistant message
-(`parkClaudeCodeSegment`, `claude_code_client.go:738`) and keeps the process on
-`GenericClient.claudeRunParked` (`parkClaudeCodeRun`, `claude_code_client.go:814`). A
+(`parkClaudeCodeSegment`, `internal/agent/claude_code_client.go:738`) and keeps the process on
+`GenericClient.claudeRunParked` (`parkClaudeCodeRun`, `internal/agent/claude_code_client.go:814`). A
 second parked run would orphan the first, so the stale one is killed. Step's
 no-tool-call branch then continues the loop (`if a.claudeCodeRunParked() { continue }`,
-`agent.go:2146`) before the advisor done checkpoint. The loop top drains the injection
-queue like any mid-turn injection (`agent.go:1955`). The next `chatClaudeCode` call takes
-the parked run (`takeParkedClaudeCodeRun`, `claude_code_client.go:826`) and writes the
+`internal/agent/agent.go:2146-2148`) before the advisor done checkpoint. The loop top drains the injection
+queue like any mid-turn injection (`internal/agent/agent.go:1955`). The next `chatClaudeCode` call takes
+the parked run (`takeParkedClaudeCodeRun`, `internal/agent/claude_code_client.go:826`) and writes the
 message to the same process's stdin (`send`). The background task keeps running. The
 transcript reads: assistant reply, user message, next assistant reply.
 
 While waiting, `readClaudeCodeSegment` also selects on `ClaudeCodeInjectionSignal`
-(`claude_code_client.go:369-377`). That channel is `injectionQueue.signalChan()`, a
-buffered-1 channel pinged on every push (`agent.go:69`). `bindClaudeCodeClientHooks`
-(`agent.go:3975`) sets it, next to `ClaudeCodeInjectionPending` (`agent.go:3999`), on
+(`internal/agent/claude_code_client.go:369-377`). That channel is `injectionQueue.signalChan()`, a
+buffered-1 channel pinged on every push (`internal/agent/agent.go:69`). `bindClaudeCodeClientHooks`
+(`internal/agent/agent.go:3975`) sets it, next to `ClaudeCodeInjectionPending` (`internal/agent/agent.go:3999`), on
 construction and on every client swap. A queued message is never sent while the CLI is
 generating. It goes out only after a `result`, when the CLI is idle.
 
 A parked run whose permission mode differs from the current mode is killed, and a fresh
-`--resume` run starts (`chatClaudeCode`, `claude_code_client.go:145-153`). The CLI keeps
+`--resume` run starts (`chatClaudeCode`, `internal/agent/claude_code_client.go:145-153`). The CLI keeps
 the mode it started with.
 
 Stop, cancel and any `Step` exit kill the CLI process group, background tasks included.
-`Step` defers `closeParkedClaudeCodeRun` (`agent.go:1859`), and a cancelled wait kills the
-run directly (`claude_code_client.go:374-375`). This is intended and matches the "Cancelling
+`Step` defers `closeParkedClaudeCodeRun` (`internal/agent/agent.go:1859`), and a cancelled wait kills the
+run directly (`internal/agent/claude_code_client.go:374-375`). This is intended and matches the "Cancelling
 a turn" rule: a stopped turn leaves no background work running.
 
 Usage, rows and writes:
 
 - Each `result` reports only its own segment's usage. The results read by one chat call
-  are summed into the returned message (`addClaudeCodeUsage`, `claude_code_client.go:865`).
+  are summed into the returned message (`addClaudeCodeUsage`, `internal/agent/claude_code_client.go:865`).
 - Background rows are display-only Notice lines: `⋯ background: <description>` on
   `task_started`, `← background <summary>` on `task_notification`, and the waiting row.
   They are attached when the call returns, not live.
-- The change recorder re-baselines on park (`rebaseline`, `claude_code_client.go:695`), so
+- The change recorder re-baselines on park (`rebaseline`, `internal/agent/claude_code_client.go:695`), so
   each segment's writes are recorded.
 
 Known limits:
@@ -328,7 +351,7 @@ Before the first turn, `ModelWindow
 while models.dev's fallback for the bare name can claim 1M); it is upgraded to
 the CLI-reported value after turn one. `Agent.ContextWindow()` exposes the
 reported value (0 = unreported; callers fall back to `ModelWindow`), and is
-nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:423-432`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2066-2067`; `LastInputTokens` `internal/agent/agent.go:3901`; `result` usage `internal/agent/claude_code_client.go:518` and `:522`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:984`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3911`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:386` (bridged-TUI value 387-389, live-agent window 390-394, `ModelWindow` fallback 395); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:348` (call at 376) and `Handler.HandleSessionContext` `internal/server/handler.go:2679` (call at 2732); `buildTUIStatusSnapshot` `internal/tui/model.go:17375-17385`.
+nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:423-433`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2066-2067`; `LastInputTokens` `internal/agent/agent.go:3901`; `result` usage `internal/agent/claude_code_client.go:518` and `internal/agent/claude_code_client.go:522`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:984`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:3911`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:386` (`internal/server/handler_session_state.go:387-395`); called by `Handler.applySessionContext` `internal/server/handler_session_state.go:348` (call at `internal/server/handler_session_state.go:376`) and `Handler.HandleSessionContext` `internal/server/handler.go:2684` (call at `internal/server/handler.go:2737`); `buildTUIStatusSnapshot` `internal/tui/model.go:17251`, context values at `internal/tui/model.go:17373-17386`.
 
 ### Reasoning effort (--effort)
 
@@ -336,7 +359,7 @@ nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:4
 reasoning budget to the CLI's `--effort` flag, appended only when non-empty:
 off (0) → flag omitted; low (1024) → `low`; med (8000) → `medium`; high
 (16000) → `high`; xhigh (32000) → `xhigh`; max (65536) → `max`. The CLI
-accepts `low|medium|high|xhigh|max`. Args: `internal/agent/claude_code_client.go:275-285` (the `--effort` append at 282-284).
+accepts `low|medium|high|xhigh|max`. Args: `internal/agent/claude_code_client.go:275-285` (the `--effort` append at `internal/agent/claude_code_client.go:283-285`).
 
 ### Temperature
 
@@ -345,7 +368,7 @@ Temperature is not supported by the Claude Code CLI (verified `claude --help`
 and omitted from `TUIStatus` when the main model is `claude-code/*`, via the
 shared predicate `agent.IsClaudeCodeModel`. Other model slots
 (permission/small/recap/advisor/OCR/image/video/audio) remain enabled; the
-advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:58`; TUI sidebar `internal/tui/model.go:22810`; TUIStatus omission `internal/tui/model.go:17285`.
+advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:58`; TUI sidebar `internal/tui/model.go:22809-22813`; TUIStatus omission `internal/tui/model.go:17285`.
 
 ## Write tracking
 

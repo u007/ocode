@@ -35,6 +35,30 @@ func withSessionEnv(cmd *exec.Cmd, sessionID string) {
 	cmd.Env = append(base, SessionIDEnv+"="+sessionID)
 }
 
+// explicitSessionIDKey carries the ONLY session id a bash command may see as
+// OCODE_SESSION_ID: one the agent had set explicitly. The agent's
+// OpenCodeSessionID resolves a generated fallback when no session id was ever
+// set, and a command must never see an id that was never real (TODO.md: peer
+// control follow-ups, 2026-11-30). The agent attaches this value beside the
+// todo scope; its absence (or "") means no explicit id exists and
+// withSessionEnv sets nothing. The todo scope's own SessionID — which may be
+// that fallback — is for the todo tools and never reaches the env.
+type explicitSessionIDKey struct{}
+
+// WithExplicitSessionID returns a context carrying the explicitly-set session
+// id for the bash tool's OCODE_SESSION_ID.
+func WithExplicitSessionID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, explicitSessionIDKey{}, id)
+}
+
+// ExplicitSessionIDFromContext returns the explicitly-set session id, or ""
+// when the call carries none. The bash env reads THIS — never
+// SessionIDFromContext, whose todo-scope id may be a generated fallback.
+func ExplicitSessionIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(explicitSessionIDKey{}).(string)
+	return id
+}
+
 // loginShellOverride pins the shell the bash tool runs commands through, as a
 // login shell. Empty means the default non-login `bash -c`.
 var (

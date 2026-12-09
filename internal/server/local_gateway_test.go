@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1071,5 +1072,132 @@ func TestLocalGatewayConcurrentColdStartsAdmitOneUnderCap(t *testing.T) {
 	}
 	if got := starts.Load(); got != 1 {
 		t.Fatalf("starts = %d, want exactly 1", got)
+	}
+}
+
+// ---- idle unload --------------------------------------------------------------
+
+// TestLocalGatewayIdleUnloadDecision pins the pure clock decision: a model the
+// gateway started is due once its clock is at least localGatewayIdleUnload old
+// (the threshold is inclusive); a model served recently is not due; and a model
+// started elsewhere is simply absent from the map, so it can never be a
+// candidate.
+func TestLocalGatewayIdleUnloadDecision(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	started := map[string]time.Time{
+		"local/idle":  now.Add(-16 * time.Minute),       // past the threshold
+		"local/exact": now.Add(-localGatewayIdleUnload), // exactly at it: due
+		"local/fresh": now.Add(-14 * time.Minute),       // under it: not due
+	}
+	got := idleUnloadDue(started, now)
+	want := []string{"local/exact", "local/idle"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("idleUnloadDue = %v, want %v", got, want)
+	}
+	// A model started elsewhere is never in the map, so it is never a candidate.
+	if slices.Contains(got, "local/foreign") {
+		t.Error("a model the gateway did not start became a candidate")
+	}
+	if got := idleUnloadDue(nil, now); len(got) != 0 {
+		t.Errorf("nil map: got %v, want no candidates", got)
+	}
+}
+
+// TestLocalGatewayIdleUnloadClaim pins the re-check and claim that gate the
+// unload: an idle gateway-started model is claimed once and unmarked, while a
+// model with a request in flight, a model whose clock a request just reset, or
+// a model the gateway never started is refused.
+func TestLocalGatewayIdleUnloadClaim(t *testing.T) {
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	g := &localGateway{}
+	g.nowFn = func() time.Time { return base }
+
+	g.markLocalGatewayStart("local/idle") // idle + gateway-started -> claimable
+	g.markLocalGatewayStart("local/busy") // a request is in flight -> refused
+	g.beginLocalGatewayRequest("local/busy")
+	g.markLocalGatewayStart("local/fresh") // a request will end, resetting the clock
+
+	// Age the clock past the threshold, then let "fresh"'s request end so its
+	// clock resets to the current time.
+	g.nowFn = func() time.Time { return base.Add(16 * time.Minute) }
+	g.endLocalGatewayRequest("local/fresh")
+
+	if !g.claimIdleUnload("local/idle") {
+		t.Error("an idle gateway-started model was not claimed")
+	}
+	if g.claimIdleUnload("local/idle") {
+		t.Error("a claimed mark was claimed twice")
+	}
+	if g.claimIdleUnload("local/busy") {
+		t.Error("a model with a request in flight was claimed")
+	}
+	if g.claimIdleUnload("local/fresh") {
+		t.Error("a model whose clock a request just reset was claimed")
+	}
+	// "local/foreign" was never marked (started elsewhere): never claimable.
+	if g.claimIdleUnload("local/foreign") {
+		t.Error("a model the gateway never started was claimed")
+	}
+}
+
+// TestLocalGatewayIdleUnloadSweep drives the full sweep through the Handler's
+// seams: a gateway-started model that has gone idle is stopped and unmarked, a
+// model the gateway never started is never touched (even when asked directly),
+// and a model with a request in flight is left loaded.
+func TestLocalGatewayIdleUnloadSweep(t *testing.T) {
+	h := newGatewayHandler(t)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	h.localGW.nowFn = func() time.Time { return base }
+
+	// Each model's server is up until it is stopped. The sweep below is
+	// synchronous, so these maps need no lock.
+	loaded := map[string]bool{"local/idle": true, "local/foreign": true, "local/busy": true}
+	var stopped []string
+	h.localHub.probeFn = func(id string, _ int) (discovery.InstanceInfo, bool) {
+		return discovery.InstanceInfo{}, loaded[id]
+	}
+	h.localHub.ownsFn = func(string) bool { return true }
+	h.localHub.stopFn = func(id string) error {
+		stopped = append(stopped, id)
+		loaded[id] = false
+		return nil
+	}
+	// portHeldFn mirrors probeFn in newGatewayHandler.
+
+	registerGatewayModel(t, "local/idle", 1)
+	registerGatewayModel(t, "local/foreign", 1)
+	registerGatewayModel(t, "local/busy", 1)
+
+	// The gateway started "idle" and "busy"; "foreign" was started elsewhere
+	// and is never marked.
+	h.localGW.markLocalGatewayStart("local/idle")
+	h.localGW.markLocalGatewayStart("local/busy")
+	h.localGW.beginLocalGatewayRequest("local/busy") // a request is in flight
+
+	// Age the clocks past the idle threshold, then sweep.
+	h.localGW.nowFn = func() time.Time { return base.Add(16 * time.Minute) }
+	h.sweepIdleLocalModels()
+
+	if !slices.Contains(stopped, "local/idle") {
+		t.Errorf("the idle gateway-started model was not stopped; stopped=%v", stopped)
+	}
+	if slices.Contains(stopped, "local/busy") {
+		t.Errorf("a model with a request in flight was stopped; stopped=%v", stopped)
+	}
+	// Even asked directly, a model the gateway never started is refused.
+	h.unloadIdleLocalModel("local/foreign")
+	if slices.Contains(stopped, "local/foreign") {
+		t.Errorf("a model the gateway never started was stopped; stopped=%v", stopped)
+	}
+	// "idle" was unmarked after being stopped; "busy" keeps its mark (refused).
+	h.localGW.idleMu.Lock()
+	_, idleMarked := h.localGW.gatewayStarted["local/idle"]
+	_, busyMarked := h.localGW.gatewayStarted["local/busy"]
+	h.localGW.idleMu.Unlock()
+	if idleMarked {
+		t.Error("an unloaded model kept its mark")
+	}
+	if !busyMarked {
+		t.Error("a refused (in-flight) model lost its mark")
 	}
 }

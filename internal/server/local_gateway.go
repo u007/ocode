@@ -10,8 +10,10 @@ package server
 //
 // Locking: applyMu serialises applyLocalGateway (settings read, bind, shutdown)
 // and no request path takes it. mu guards the status fields and is held only to
-// read or set them. Neither is held across a model start, a probe or a proxied
-// request, and h.mu and the hub mutexes are never held across that work.
+// read or set them. idleMu guards the idle-unload bookkeeping the same way.
+// None of them is held across a model start, a probe or a proxied request, the
+// idle sweeper sleeps on a ticker holding no lock, and h.mu and the hub mutexes
+// are never held across that work.
 
 import (
 	"bytes"
@@ -58,6 +60,17 @@ const (
 	localGatewayHeaderTimeout = 5 * time.Minute
 	localGatewayIdleTimeout   = 90 * time.Second
 
+	// localGatewayIdleUnload is how long a model the gateway itself started
+	// stays loaded after its last request ends before the idle sweeper
+	// unloads it. Models started elsewhere (Models view, /localmodel,
+	// discovery) are never unloaded. There is no config field for it: the
+	// gateway settings carry enabled, port and max_loaded only, and idle
+	// unload is a resource policy, not a user knob.
+	localGatewayIdleUnload = 15 * time.Minute
+	// localGatewaySweepInterval is how often the idle sweeper wakes. An idle
+	// unload lands within one interval after localGatewayIdleUnload elapses.
+	localGatewaySweepInterval = 1 * time.Minute
+
 	localGatewayKeyProvider = "local-api"
 	localGatewayKeyPrefix   = "ocl_"
 	localGatewayModelPrefix = "local/"
@@ -91,6 +104,22 @@ type localGateway struct {
 	manifestFn  func(id string) (discovery.ServerManifest, bool)
 	portHeldFn  func(id string, port int) bool
 
+	// idleMu guards the idle-unload bookkeeping below. It is held only to read
+	// or write them, never across a probe, a model stop or a wait: the sweeper
+	// snapshots the due ids under it and unloads them outside it.
+	idleMu sync.Mutex
+	// gatewayStarted maps a model id to the time its last request ended. Only
+	// ids the gateway itself started (a request took the start claim) are ever
+	// in it, so a model started elsewhere is never an idle-unload candidate.
+	gatewayStarted map[string]time.Time
+	// active counts the requests in flight per model id, so a model serving a
+	// request — a stream can run for minutes — is never unloaded under it.
+	active map[string]int
+	// sweepStop is non-nil while the idle sweeper goroutine runs.
+	sweepStop chan struct{}
+	// nowFn is a test seam: nil means time.Now.
+	nowFn func() time.Time
+
 	upstreamOnce sync.Once
 	upstream     http.RoundTripper
 }
@@ -120,6 +149,14 @@ func (g *localGateway) setStatus(status, errMsg string) {
 	g.errMsg = errMsg
 }
 
+// now reports the current time, or the test seam's.
+func (g *localGateway) now() time.Time {
+	if g.nowFn != nil {
+		return g.nowFn()
+	}
+	return time.Now()
+}
+
 // stopLocked shuts the current listener down gracefully within a short
 // deadline, then closes whatever is left, since streams never go idle. The
 // caller holds applyMu.
@@ -130,6 +167,11 @@ func (g *localGateway) stopLocked() {
 	g.port = 0
 	g.maxLoaded = 0
 	g.mu.Unlock()
+	// The sweeper belongs to the listener: it stops with it. The idle marks
+	// outlive it — a model the gateway started stays the gateway's
+	// responsibility across a rebind or a disable/enable cycle, and the next
+	// running sweeper picks the bookkeeping up.
+	g.stopIdleSweeper()
 	if srv == nil {
 		return
 	}
@@ -199,6 +241,7 @@ func (h *Handler) applyLocalGateway() {
 	g.status = localGatewayListening
 	g.errMsg = ""
 	g.mu.Unlock()
+	g.startIdleSweeper(h)
 	crashguard.Go(func() {
 		err := srv.Serve(ln)
 		if err == nil || errors.Is(err, http.ErrServerClosed) {
@@ -288,10 +331,16 @@ func localGatewayKeysEqual(got, want string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// shortcut: embeddings and rerank routes are not exposed, LM Studio's native
-// /api/v1/* is not implemented, and a model the gateway started is never
-// unloaded when idle. Each is a TODO.md bullet under "local compatible-API
-// gateway follow-ups"; add it here when one is needed.
+// shortcut: embeddings and rerank routes are not exposed. Checked against the
+// pinned llama-server (b9777) on 2026-12-08: a chat GGUF answers
+// /v1/embeddings and /v1/rerank with 501 not_supported_error unless it is
+// launched with --embeddings/--reranking, which ocode's chat manifests do not
+// pass, and even with those flags a causal chat model returns degenerate
+// vectors and scores. The MLX backend serves neither. The only local
+// embeddings provider is the shared embed server (discovery.EnsureLocalServer,
+// fixed port), which is started outside this gateway and is not a model of its
+// registry. LM Studio's native /api/v1/* is not implemented. Both remain
+// TODO.md bullets under "local compatible-API gateway follow-ups".
 func (h *Handler) serveLocalGatewayRoute(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
@@ -380,6 +429,13 @@ func (h *Handler) localGatewayProxy(w http.ResponseWriter, r *http.Request, llam
 		writeLocalGatewayError(w, path, http.StatusNotImplemented, "invalid_request_error", "not_implemented", "this endpoint is not available for MLX models yet; use /v1/chat/completions")
 		return
 	}
+
+	// The request counts against the model from here on, so the idle sweeper
+	// never unloads it while a request waits on its start or is still being
+	// served — a stream can run for minutes. Ending the request also resets
+	// its idle clock (a no-op unless the gateway itself started it).
+	h.localGW.beginLocalGatewayRequest(id)
+	defer h.localGW.endLocalGatewayRequest(id)
 
 	if status, err := h.ensureLocalGatewayModel(r.Context(), id, lm.Port, h.localGW.snapshot().maxLoaded); err != nil {
 		typ, code := "overloaded_error", "model_unavailable"
@@ -471,12 +527,25 @@ func (h *Handler) ensureLocalGatewayModel(ctx context.Context, id string, port, 
 		case admitServing:
 			return 0, nil
 		case admitLaunch:
+			// This request took the start claim: from here the gateway is
+			// responsible for unloading the model when it goes idle. A start
+			// claimed elsewhere (Models view, /localmodel) is never marked.
+			h.localGW.markLocalGatewayStart(id)
 			if status, err := h.launchClaimedLocalModelStart(id); err != nil {
+				h.localGW.forgetLocalGatewayStart(id)
 				return status, err
 			}
 		}
 	}
 	if err := h.waitLocalModelReady(ctx, id, port); err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			// The start ended without the model answering: it will not load,
+			// so the gateway's responsibility for it ends here. A ctx error
+			// means the request was abandoned while the start may still be in
+			// flight; keep the mark and let the sweeper decide once it
+			// settles.
+			h.localGW.forgetLocalGatewayStart(id)
+		}
 		return http.StatusServiceUnavailable, fmt.Errorf("model %q did not start: %w", localGatewayPublicID(id), err)
 	}
 	return 0, nil
@@ -699,6 +768,217 @@ func writeLocalGatewayError(w http.ResponseWriter, path string, status int, typ,
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		log.Printf("local API gateway: write error response: %v", err)
 	}
+}
+
+// ---- idle unload -------------------------------------------------------------
+
+// markLocalGatewayStart records that this gateway started id — a request took
+// the start claim — and is therefore responsible for unloading it when it goes
+// idle. The clock starts now; the first request to end resets it.
+func (g *localGateway) markLocalGatewayStart(id string) {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	if g.gatewayStarted == nil {
+		g.gatewayStarted = map[string]time.Time{}
+	}
+	g.gatewayStarted[id] = g.now()
+}
+
+// forgetLocalGatewayStart ends the gateway's responsibility for id.
+func (g *localGateway) forgetLocalGatewayStart(id string) {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	delete(g.gatewayStarted, id)
+}
+
+// beginLocalGatewayRequest counts a request against id before it ensures the
+// model, so the sweeper never unloads a model a request is waiting on or is
+// still serving.
+func (g *localGateway) beginLocalGatewayRequest(id string) {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	if g.active == nil {
+		g.active = map[string]int{}
+	}
+	g.active[id]++
+}
+
+// endLocalGatewayRequest lowers the in-flight count and resets the idle clock.
+// Only marked ids have a clock, so a request over a model started elsewhere
+// extends nothing.
+func (g *localGateway) endLocalGatewayRequest(id string) {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	if g.active != nil {
+		if n := g.active[id]; n > 1 {
+			g.active[id] = n - 1
+		} else {
+			delete(g.active, id)
+		}
+	}
+	if _, ok := g.gatewayStarted[id]; ok {
+		g.gatewayStarted[id] = g.now()
+	}
+}
+
+// idleUnloadDue is the idle-unload decision: the ids in started whose last
+// ended request is at least localGatewayIdleUnload before now. Only ids the
+// gateway itself started are ever in started, so a model started elsewhere is
+// never a candidate. Pure: no locking, no probing, deterministic order.
+func idleUnloadDue(started map[string]time.Time, now time.Time) []string {
+	var due []string
+	for id, last := range started {
+		if now.Sub(last) >= localGatewayIdleUnload {
+			due = append(due, id)
+		}
+	}
+	sort.Strings(due)
+	return due
+}
+
+// idleUnloadCandidates snapshots the due ids under idleMu.
+func (g *localGateway) idleUnloadCandidates(now time.Time) []string {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	return idleUnloadDue(g.gatewayStarted, now)
+}
+
+// claimIdleUnload re-decides under idleMu that id is still due — no request
+// refreshed its clock or is in flight since the snapshot — and takes its mark,
+// so a request arriving during the stop cannot resurrect it: ending a request
+// is a no-op once the mark is gone. A request that arrives while the stop runs
+// gets a 502 at worst, and the next request restarts the model (admitLaunch
+// marks it again).
+func (g *localGateway) claimIdleUnload(id string) bool {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	last, ok := g.gatewayStarted[id]
+	if !ok {
+		return false
+	}
+	if g.active[id] > 0 {
+		return false
+	}
+	if g.now().Sub(last) < localGatewayIdleUnload {
+		return false
+	}
+	delete(g.gatewayStarted, id)
+	return true
+}
+
+// startIdleSweeper starts the idle sweeper unless it is already running.
+// applyLocalGateway calls it after every successful bind; a re-apply on the
+// same port does not double it. The goroutine sleeps on a ticker holding no
+// lock; each tick snapshots the due ids and unloads them outside every lock.
+// stopLocked closes the channel without waiting: a stop in progress finishes
+// on its own, which can take as long as one model stop.
+func (g *localGateway) startIdleSweeper(h *Handler) {
+	g.idleMu.Lock()
+	if g.sweepStop != nil {
+		g.idleMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	g.sweepStop = stop
+	g.idleMu.Unlock()
+	crashguard.Go(func() {
+		ticker := time.NewTicker(localGatewaySweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				h.sweepIdleLocalModels()
+			}
+		}
+	})
+}
+
+// stopIdleSweeper stops the sweeper if it runs.
+func (g *localGateway) stopIdleSweeper() {
+	g.idleMu.Lock()
+	stop := g.sweepStop
+	g.sweepStop = nil
+	g.idleMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+}
+
+// sweepIdleLocalModels unloads every model the gateway started that has been
+// idle for localGatewayIdleUnload. It runs on the sweeper's ticker: the due
+// ids are snapshotted under idleMu and every probe and stop happens outside
+// it, so no lock is held across slow work.
+func (h *Handler) sweepIdleLocalModels() {
+	for _, id := range h.localGW.idleUnloadCandidates(h.localGW.now()) {
+		h.unloadIdleLocalModel(id)
+	}
+}
+
+// unloadIdleLocalModel stops the server of one idle, gateway-started model
+// through the hub's stop path (which stops only an instance this process owns
+// and verifies the port is released). The model's config is never touched:
+// enabled is a user setting — leaving it alone keeps local-model sessions
+// working and lets the next API request start the model again on demand.
+//
+// shortcut: a model the user stops and starts again by hand within one sweep
+// interval keeps the gateway's stale mark and can be idle-unloaded; the same
+// holds across a gateway disable/enable cycle. Closing those windows needs a
+// start-origin record in the hub (handler_localhub.go), which this file does
+// not reach. The consequence is mild: the model is restartable on demand.
+func (h *Handler) unloadIdleLocalModel(id string) {
+	// A start or a remove in flight: the next sweep decides. Checked before
+	// claiming so the mark survives for it.
+	if h.localStartingNow(id) {
+		return
+	}
+	h.localHub.modelsMu.Lock()
+	removing := h.localHub.removing[id]
+	h.localHub.modelsMu.Unlock()
+	if removing {
+		return
+	}
+	// Re-check the decision under idleMu and take the mark.
+	if !h.localGW.claimIdleUnload(id) {
+		return
+	}
+	lm, registered, err := config.LocalModelConfigFor(id)
+	if err != nil {
+		log.Printf("local API gateway: idle unload of %s: read config: %v", localGatewayPublicID(id), err)
+		return
+	}
+	if !registered {
+		return
+	}
+	// A marked model that is no longer loaded has ended the gateway's
+	// responsibility: whoever loads it next starts it fresh, and the gateway
+	// marks only its own starts. Dropping the mark here is also what keeps a
+	// model the user stopped from coming back as an unload candidate.
+	if !h.localGatewayModelLoaded(id, lm.Port) {
+		return
+	}
+	status, err := h.stopLocalModelProcess(id, lm.Port)
+	if err != nil {
+		if status == http.StatusConflict {
+			// Another ocode process owns the server now; the gateway must
+			// never unload it. The mark is already taken (gone).
+			log.Printf("local API gateway: idle unload of %s deferred: %v", localGatewayPublicID(id), err)
+		} else {
+			log.Printf("local API gateway: idle unload of %s failed: %v", localGatewayPublicID(id), err)
+		}
+		return
+	}
+	h.publishLocalModelState(id, "stopped", "")
+}
+
+// localGatewayModelLoaded reports whether id's server is up now: a live
+// probe, or — for a busy server that can miss the probe — its port still held.
+func (h *Handler) localGatewayModelLoaded(id string, port int) bool {
+	if h.probeLocalModel(id, port) {
+		return true
+	}
+	return h.localGatewayPortHeld(id, port)
 }
 
 // ---- settings routes (main server, behind authMiddleware) -------------------

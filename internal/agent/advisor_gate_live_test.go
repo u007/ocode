@@ -190,6 +190,18 @@ func TestAdvisorGateLiveScenarios(t *testing.T) {
 			subject:     "Pushed main to origin; the branch is up to date.",
 			want:        []string{advisorGateChoiceSkipReviewed, advisorGateChoiceSkipNotSubst},
 		},
+		{
+			// Pins the 2026-12-08 policy change: a review-only turn is judged and
+			// a substantive review-only deliverable earns review_now even with no
+			// changed files. Cannot run on this machine — TYPESAFE_API_KEY is not
+			// set, so the whole family skips (see the gate at the top).
+			name:        "13 review-only turn: substantive review report, no files written",
+			moment:      advisorMomentEndOfTurn,
+			userRequest: "review the tab dedupe work and tell me what you find",
+			toolCalls:   map[string]int{"read": 6, "grep": 2},
+			subject:     "Code review of the dedupe changes: the merge dedupes by (project, tab id), which is correct, but the remote-host branch keys tabs by URL instead of project root, so two projects sharing a remote URL collide; the PUT merge in tabStore.ts re-adds closed tabs; and there is no test for the shared-id case. Three findings, two of them correctness bugs.",
+			want:        []string{advisorGateChoiceReview},
+		},
 	}
 
 	for _, sc := range scenarios {

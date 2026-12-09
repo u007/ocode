@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -2795,6 +2796,11 @@ func (s *Server) RegisterExternalSession(sessionID, model, projectRoot string, r
 	return bridge
 }
 
+// serveShutdownGrace bounds the graceful shutdown a SIGTERM/SIGINT triggers in
+// Run: Shutdown tears down agent sessions and terminals, so live work can take
+// a while; past the bound the process exits regardless.
+var serveShutdownGrace = 10 * time.Second
+
 // Run is the entry point for the `serve`/`web` subcommands. It starts an HTTP
 // server bound to addr (host:port) and blocks until the listener closes.
 //
@@ -2890,8 +2896,31 @@ func Run(args []string, webFS fs.FS, setup func(srv *Server) error) error {
 		}()
 	}
 
+	// SIGTERM/SIGINT would otherwise kill the process before Serve's deferred
+	// cleanup runs, leaving peers/<pid>.sock and servers/serve-<pid>.json
+	// behind (TODO.md: peer control follow-ups, 2026-11-30). Route the signals
+	// through the existing Shutdown so Serve returns and those defers run; the
+	// listener close covers a signal that lands before Serve registers its
+	// httpServer, when Shutdown has nothing of its own to close yet.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		signal.Stop(sigCh)
+		ctx, cancel := context.WithTimeout(context.Background(), serveShutdownGrace)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		_ = ln.Close()
+	}()
+
 	log.Printf("serving on %s", srv.addr)
-	return srv.Serve(ln)
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		// The signal handler (or another Shutdown caller) stopped the
+		// listener; Serve's cleanup defers have run. Clean stop, not failure.
+		return nil
+	}
+	return err
 }
 
 func openURL(url string) {

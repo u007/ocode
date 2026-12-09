@@ -102,8 +102,9 @@ func (s *Server) RunStates() []RunState {
 	return s.handler.RunStates()
 }
 
-// PendingPermissionAsks counts sessions currently blocked on a permission
-// prompt, from BOTH sources, for the same reason livePendingAsks merges them:
+// PendingPermissionAsks counts sessions currently blocked on a prompt the user
+// has not answered, from EVERY source, for the same reason livePendingAsks
+// merges them:
 //
 //   - Main-agent asks: the agent pauses a turn after emitting a PERMISSION_ASK:
 //     tool message (see Agent.Step's pauseAfterResults), so the session is
@@ -113,6 +114,11 @@ func (s *Server) RunStates() []RunState {
 //     parked on a sub-agent ask is mid-turn BY CONSTRUCTION (the parent's turn
 //     holds as.mu for the whole dispatch), so the TryLock skip below would
 //     under-count exactly the sessions this badge exists to flag.
+//   - Parked Claude Code questions: a question parked in as.childQuestions by
+//     the AskUserQuestion bridge. Same registry shape and same reasoning as
+//     childAsks: it never reaches the transcript, it is raised from inside the
+//     turn, and it is readable while the turn holds as.mu — so it is read
+//     unconditionally too.
 //
 // Each session's messages are read under its own as.mu (not h.mu): a running
 // turn mutates as.messages concurrently, so a snapshot taken under h.mu alone
@@ -122,8 +128,8 @@ func (s *Server) RunStates() []RunState {
 // whole turn, and this is polled by the desktop badge watcher and the quit
 // dialog, so a blocking Lock parks the caller until that turn ends. For the
 // SENTINEL source a failed TryLock does mean "not pending" (the turn returns
-// before the pause) — but only for that source, which is why the registry is
-// consulted outside the lock.
+// before the pause) — but only for that source, which is why the registries
+// are consulted outside the lock.
 func (h *Handler) PendingPermissionAsks() int {
 	h.mu.Lock()
 	sessions := make([]*agentSession, 0, len(h.agents))
@@ -134,7 +140,7 @@ func (h *Handler) PendingPermissionAsks() int {
 
 	count := 0
 	for _, as := range sessions {
-		if len(as.childAsks.list()) > 0 {
+		if len(as.childAsks.list()) > 0 || len(as.childQuestions.list()) > 0 {
 			count++
 			continue
 		}

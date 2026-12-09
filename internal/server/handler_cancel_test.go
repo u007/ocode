@@ -325,10 +325,19 @@ func TestCloseSessionActiveTurnSkipsRelease(t *testing.T) {
 		defer close(done)
 		_, _ = h.runTurn(id, as, "slow", turnOptions{}) //nolint:errcheck
 	}()
+	// Wait for the turn to actually reach the blocking client. Deliberately
+	// NO wall-clock deadline: under parallel load the goroutine can take
+	// arbitrarily long to be scheduled, and a fixed timeout turns that into
+	// a spurious "turn never started" failure. The wait only ends early if
+	// the turn finishes without ever blocking — runTurn returning before
+	// Chat (e.g. ErrPermissionPending) closes done — which is a genuine
+	// failure of the precondition this test needs. The two cases are
+	// mutually exclusive: done cannot close after started, because Chat
+	// only returns once release is closed further below.
 	select {
 	case <-blocking.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("turn never started")
+	case <-done:
+		t.Fatal("turn ended before reaching the blocking client")
 	}
 
 	rec := closeRequest(h, id)

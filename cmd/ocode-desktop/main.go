@@ -284,13 +284,6 @@ func main() {
 					dw.window.Focus()
 				}
 			}
-			// External links: the SPA is served by ocode's own HTTP server, so
-			// it cannot import the Wails runtime module (see the handshake note
-			// in App.tsx) and asks the shell to open the URL in the system
-			// browser over this same bridge.
-			if raw, ok := strings.CutPrefix(message, msgOpenExternal); ok {
-				openExternalURL(raw)
-			}
 			// Terminal copies: a program's OSC 52 write arrives over the
 			// terminal websocket, outside any user gesture, so WKWebView refuses
 			// navigator.clipboard and execCommand("copy") alike. The shell's
@@ -302,6 +295,16 @@ func main() {
 				if html, ok := pagePrintHTML(message, origin, dw.host, dw.clipNonce); ok {
 					openPrintWindow(html)
 				}
+				// External links: the SPA is served by ocode's own HTTP server, so
+				// it cannot import the Wails runtime module (see the handshake note
+				// in App.tsx) and asks the shell to open the URL in the system
+				// browser over this same bridge. The request is authenticated
+				// exactly like a clipboard write or print request: a frame outside
+				// the ocode page cannot make the shell open a URL, and a stale
+				// nonce (a page from before a relaunch) is refused.
+				if raw, ok := pageOpenExternalURL(message, origin, dw.host, dw.clipNonce); ok {
+					openExternalURL(raw)
+				}
 				// The desktop save streams as start → chunk* → end messages,
 				// each handled and acked to the page by handleSaveMessage.
 				handleSaveMessage(window, message, origin, dw.host, dw.clipNonce)
@@ -309,6 +312,8 @@ func main() {
 				log.Printf("ocode-desktop: refused clipboard write: window not ready")
 			} else if strings.HasPrefix(message, msgPrintDocument) {
 				log.Printf("ocode-desktop: refused print request: window not ready")
+			} else if strings.HasPrefix(message, msgOpenExternal) {
+				log.Printf("ocode-desktop: refused external URL: window not ready")
 			} else if strings.HasPrefix(message, msgSaveFileStart) ||
 				strings.HasPrefix(message, msgSaveFileChunk) ||
 				strings.HasPrefix(message, msgSaveFileEnd) {
@@ -684,8 +689,16 @@ func main() {
 const msgFocusWindow = "ocode:focus-window"
 
 // msgOpenExternal is the page → shell message asking the OS to open an http(s)
-// URL in the default browser. The URL follows the prefix verbatim.
+// URL in the default browser. The wire format is msgOpenExternal + nonce + ":"
+// + URL; the URL is deliberately never logged (it can carry a one-time token).
 const msgOpenExternal = "ocode:open-external:"
+
+// pageOpenExternalURL extracts the URL of an open-external message. It applies
+// the same checks as pageClipboardText, so only the ocode page itself can make
+// the shell open a URL in the system browser.
+func pageOpenExternalURL(message string, origin *application.OriginInfo, appHost, nonce string) (string, bool) {
+	return pageBridgePayload(message, msgOpenExternal, "external URL", origin, appHost, nonce)
+}
 
 // msgClipboardWrite is the page → shell message asking for text to be placed on
 // the system clipboard. The text follows the prefix verbatim.
@@ -698,19 +711,20 @@ func pageClipboardText(message string, origin *application.OriginInfo, appHost, 
 }
 
 // pageBridgePayload extracts the payload of a page → shell message that must be
-// authenticated, such as a clipboard write or a print request. The wire format
-// is prefix + nonce + ":" + payload, and what names the request in refusal log
-// lines. Only the ocode page itself may send one, and it must prove it holds the
-// per-launch nonce (the ?clip= query param on the window URL). Two checks, both
-// required:
+// authenticated, such as a clipboard write, a print request or an external-URL
+// open. The wire format is prefix + nonce + ":" + payload, and what names the
+// request in refusal log lines. Only the ocode page itself may send one, and it
+// must prove it holds the per-launch nonce (the ?clip= query param on the window
+// URL). Two checks, both required:
 //
 //   - The nonce must match the one the window was opened with. A cross-origin
 //     iframe cannot read the top window's location, so it never learns the
 //     nonce. This closes the gap the host check leaves open on Linux.
 //   - The host check: appHost is the host:port the window was opened on. A page
 //     loaded in an iframe (embedded browser, preview) must not be able to reach
-//     the clipboard or open print windows through the shell. The host is compared
-//     rather than OriginInfo.IsMainFrame, which Wails fills in only on darwin.
+//     the clipboard, open print windows or open external URLs through the shell.
+//     The host is compared rather than OriginInfo.IsMainFrame, which Wails fills
+//     in only on darwin.
 //     darwin and Windows report the sending frame's URL; Linux reports the
 //     webview's top URL, so there the host check alone cannot tell an iframe apart.
 func pageBridgePayload(message, prefix, what string, origin *application.OriginInfo, appHost, nonce string) (string, bool) {
@@ -803,11 +817,13 @@ func openPulseInPage(window *application.WebviewWindow) {
 type desktopWindow struct {
 	window     *application.WebviewWindow
 	sessionURL func(id string) string
-	// host is the host:port the window was opened on, the only page allowed
-	// to write the clipboard (see pageClipboardText).
+	// host is the host:port the window was opened on, the only page allowed to
+	// use the authenticated bridges — clipboard, print, save and external URLs
+	// (see pageBridgePayload).
 	host string
 	// clipNonce is the per-launch secret in the window URL's ?clip= param; the
-	// page must echo it to write the clipboard (see pageClipboardText).
+	// page must echo it on every authenticated bridge message (see
+	// pageBridgePayload).
 	clipNonce string
 }
 

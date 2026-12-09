@@ -8,7 +8,7 @@ tags:
   - sqlite
   - env
   - dotenv
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-08T16:24:34Z
 resource: internal/envfile/envfile.go; internal/dbconnect/expand.go; internal/config/db_connections.go; internal/server/dbconnect_env.go; internal/server/handler_dbconnect.go; internal/server/handler_db.go; web/src/components/Layout/DBPanel.tsx
 ---
 # DB Environment Templates
@@ -127,13 +127,13 @@ Two lookups exist. They differ in one thing: whether the process environment tak
 - **Global connections** (saved in `ocodeconfig.json`) and **SQLite paths**: `dbEnvLookup` (`dbconnect_env.go:36`), with the precedence above.
 - **Project connections** (a name defined in the project's `.ocode/db.json`): `dbFileEnvLookup` (`dbconnect_env.go:53`). With no env file selected, values come from `.env` and then `.env.local` only, and a key they do not define stays unset even when the server exports it. With an env file selected, it reads that file exactly as `dbEnvLookup` does.
 
-A name is a project connection whenever `db.json` defines it, including a name the global list also holds: the project entry wins the merge (`handler_dbconnect.go:1080-1085`, `:947-951`). The reason is the trust boundary. The repository chooses the template, so a cloned repo could ship `postgres://x:${SECRET}@attacker.example/db`, and unlocking it would send a server secret to that host as the password. The rule covers the URL template. A tunnel's `${VAR}` fields read the named env file only, for every connection (`dbTunnelEnvLookup`, `dbconnect_env.go:145`).
+A name is a project connection whenever `db.json` defines it, including a name the global list also holds: the project entry wins the merge (`handler_dbconnect.go:1080-1086`, `db_project.go:196` `MergeDBConnections`). The reason is the trust boundary. The repository chooses the template, so a cloned repo could ship `postgres://x:${SECRET}@attacker.example/db`, and unlocking it would send a server secret to that host as the password. The rule covers the URL template. A tunnel's `${VAR}` fields read the named env file only, for every connection (`dbTunnelEnvLookup`, `dbconnect_env.go:145`).
 
 ## Selecting one dotenv file per connection (`env_file`)
 
 A saved DB connection may name a single dotenv file instead of the default
 `.env` + `.env.local` pair, via the `env_file` field on `DBConnection`
-(`internal/config/db_connections.go:127` `EnvFile`). For example `".staging"`
+(`internal/config/db_connections.go:136` `EnvFile`). For example `".staging"`
 normalises to `".env.staging"` (`internal/envfile/envfile.go:192`
 `NormalizeName`: `".staging"` and `"staging"` both become `".env.staging"`;
 a leading dot, a bare suffix, or the full `.env.<suffix>` form are accepted. The
@@ -169,7 +169,7 @@ normalised with `envfile.NormalizeName` and a bad one is a 400. A non-empty
 `env_file` is refused unless the URL is a template or the tunnel uses `${VAR}`,
 because on a literal connection it would be silently ignored. `AddDBConnection`
 normalises the name again before it saves (`normalizeDBEnvFile`,
-`internal/config/db_connections.go:316`).
+`internal/config/db_connections.go:339` `normalizeDBEnvFile`, called at `:341`).
 
 Forward-compatibility: `env_file` is mirrored under the top-level `db_env_files`
 key (see below) and, for project connections, in the `.ocode/db-env-files.json`
@@ -194,8 +194,8 @@ so the password cannot leak through the message). A dotenv load failure is wrapp
 first (`dbconnect_env.go:180`), so that path names a path and line rather than a
 variable.
 
-`HandleDBConnectUnlock` (`handler_dbconnect.go:1043`) applies this per project:
-`project_path` names the project (`handler_dbconnect.go:1108`
+`HandleDBConnectUnlock` (`handler_dbconnect.go:1042`) applies this per project:
+`project_path` names the project (`handler_dbconnect.go:1107`
 `h.dbUnlockProjectRoot(req.ProjectPath, req.SessionID)`). `dbUnlockProjectRoot`
 (`handler_dbconnect.go:215`) resolves the path through `dbProjectRootFor`
 (`handler_dbconnect.go:243`): it first tries the allowlist check
@@ -214,11 +214,11 @@ fallback for callers that predate the project-scoped panel
 session registry's recorded root (server-side state, never client input) as the
 trust boundary.
 
-**A project connection reads only the project's files.** The unlock flow records each name the project's `.ocode/db.json` defines (`projectNames`, `handler_dbconnect.go:1080-1085`). For such a connection the URL template resolves through `dbFileEnvLookup` (`handler_dbconnect.go:1179-1183`): `.env` and `.env.local`, or the named file, never the process environment. A global connection of the same name is shadowed by the project entry, so the rule applies to it too. Every other connection uses `dbEnvLookup`. The reason is the trust boundary: the repository chooses the template, so it must not reach a server secret (see § Security properties).
+**A project connection reads only the project's files.** The unlock flow records each name the project's `.ocode/db.json` defines (`projectNames`, `handler_dbconnect.go:1080-1086`). For such a connection the URL template resolves through `dbFileEnvLookup` (`handler_dbconnect.go:1178-1182`): `.env` and `.env.local`, or the named file, never the process environment. A global connection of the same name is shadowed by the project entry, so the rule applies to it too. Every other connection uses `dbEnvLookup`. The reason is the trust boundary: the repository chooses the template, so it must not reach a server secret (see § Security properties).
 
 **A template needs a project.** With neither `project_path` nor a resolvable
 `session_id`, a template is reported as failed and is NEVER resolved from the
-server's own process environment (`handler_dbconnect.go:1195-1202`). That fallback was
+server's own process environment (`handler_dbconnect.go:1194-1202`). That fallback was
 removed because a remote project would otherwise connect — and allow writes — to a
 local database exported in the server's shell.
 
@@ -236,33 +236,33 @@ opened once, before the per-connection checks (a tunnel `${VAR}` field with no
 `env_file`, and a selected `env_file` that is missing). Those checks fail only their
 own connection, so a wrong master password is a 401 for the whole unlock even when
 the same connection would also fail them. The opened URL is kept for the grant, so
-no envelope is decrypted twice (`handler_dbconnect.go:1145-1154`, `:952-961`,
-`:984`). Pinned by `TestDBConnectUnlockWrongPasswordBeatsMissingEnvFileCheck`
+no envelope is decrypted twice (`handler_dbconnect.go:1145-1153`, `:1145-1146`
+`OpenURL`). Pinned by `TestDBConnectUnlockWrongPasswordBeatsMissingEnvFileCheck`
 (`internal/server/dbconnect_envfile_test.go`).
 
 Failures are **per connection**: a template that does not resolve is recorded in
 the response's `failed` array and the others are still granted
 (`handler_dbconnect.go:1205-1211`). An obsolete `${ANALYTICS_URL}` therefore no longer
 blocks unlocking a sealed connection with the correct password. An unlock that
-grants nothing is a 400 (`handler_dbconnect.go:1266`); when there are
+grants nothing is a 400 (`handler_dbconnect.go:1265-1271`); when there are
 per-connection failures the message is `connection <name>: <error>` for the first
-one (`handler_dbconnect.go:1269`), so an unreadable `.env` surfaces there as
+one (`handler_dbconnect.go:1268`), so an unreadable `.env` surfaces there as
 `connection <name>: cannot read the project's env files: …`. The grant holds the plaintext
-URLs in memory only (`handler.go:315` "dbGrants holds the plaintext URLs"), keyed by
+URLs in memory only (`handler.go:321` "dbGrants holds the plaintext URLs"), keyed by
 surface id (`db-panel:<host>:<projectPath>:<per-mount id>` in `DBPanel.tsx:137`). The
-password-less flow MERGES into the surface grant (`handler_dbconnect.go:1278`); a
-password unlock replaces it (`handler_dbconnect.go:1280`), so loading an environment connection never
+password-less flow MERGES into the surface grant (`handler_dbconnect.go:1277`); a
+password unlock replaces it (`handler_dbconnect.go:1279`), so loading an environment connection never
 revokes a sealed connection the user already unlocked.
 
 The grant is bounded: a surface idle for 30 minutes (or beyond 64 remembered
 surfaces) is retired with its pooled handle, and the client-supplied surface is
 length-bounded (256). A template that stops resolving now LOSES its grant and
 pool: the password-less unlock drops it from the surface before the "nothing
-unlocked" 400 (`handler_dbconnect.go:1263`, on `staleNames`), so a later query cannot
+unlocked" 400 (`handler_dbconnect.go:1261-1262`, on `staleNames`), so a later query cannot
 keep hitting the old database. `project_path` is resolved and validated only when at least one saved connection
 needs a project (`dbConnectionNeedsProject`, `dbconnect_tunnel_env.go:33`: a
 template, a non-empty `env_file`, or a tunnel with `${VAR}` fields;
-`handler_dbconnect.go:1101-1108`), so a sealed-only unlock works even when the
+`handler_dbconnect.go:1099-1107`), so a sealed-only unlock works even when the
 project directory has moved.
 
 `HandleDBConnectAdd` (`handler_dbconnect.go:550`) stores the connection. The URL
@@ -285,8 +285,8 @@ kept as literal text by `ExpandEnv` and would be stored in the clear. The query
 scan runs to the end of the string with no `#` truncation, and runs even when
 there is no `://` (scheme-less templates).
 
-Exactly one of the two fields must be set (`internal/config/db_connections.go:240`
-`AddDBConnection`, the exactly-one check at `:255-260`): neither (`url` and `env_template` both empty) or both
+Exactly one of the two fields must be set (`internal/config/db_connections.go:285`
+`AddDBConnection`, the exactly-one check at `:347-354` in `validateDBConnection`): neither (`url` and `env_template` both empty) or both
 (ambiguous which wins at unlock) is an error. The saved connection never holds a
 plaintext URL.
 
@@ -396,39 +396,63 @@ load-bearing one.
 ### What `db_env_templates` is (`internal/config/db_connections.go:59` `DBEnvTemplatesKey`)
 
 `DBEnvTemplatesKey` (`"db_env_templates"`) is the **top-level** key in
-`ocodeconfig.json`. It holds a flat name -> template map, for example:
+`ocodeconfig.json`. It holds a name -> entry map, where each entry is
+`{template, fingerprint}` (`dbEnvTemplateEntry`, `db_connections.go:86`), for example:
 
 ```json
-{"env":"${DATABASE_URL}"}
+{"env":{"template":"${DATABASE_URL}","fingerprint":"…"}}
 ```
 
-A top-level key that an older binary does not recognise lands in its `Extra` map
-(the raw-JSON passthrough for unknown keys: `ocodeconfig.go:2703` on load,
-`ocodeconfig.go:3474` on save) and is written back **verbatim**, so the template
-survives any binary's save. The same mechanism
-already preserves `last_model` (see `lastModelKey`). The in-section `env_template`
-field (`DBConnection` struct, `db_connections.go:117`) does not survive by itself.
+The fingerprint is `dbConnectionFingerprint` (`db_connections.go:103`: driver +
+env template + sealed URL envelope) of the connection the entry was written for,
+so the entry is bound to that database identity, not merely to the name. An
+older binary that does not recognise the key writes the whole value back
+verbatim from its `Extra` map, entry shape included, so the template survives
+any binary's save. The same mechanism already preserves `last_model` (see
+`lastModelKey`). The in-section `env_template` field (`DBConnection` struct,
+`db_connections.go:126`, field at `:133`) does not survive by itself. Values
+written before fingerprints existed are bare template strings
+(`{"env":"${DATABASE_URL}"}`): they parse in `dbEnvTemplates`
+(`db_connections.go:153`) but are dropped there — a value that carries no
+fingerprint can never be matched against a connection, so it is never applied
+(fail-closed).
 
-### Two copies, reconciled (`internal/config/db_connections.go:139` `dbEnvTemplates`)
+### Two copies, reconciled (`internal/config/db_connections.go:153` `dbEnvTemplates`)
 
-The separate map is **authoritative** (`db_connections.go:222` `reconcileDBEnvTemplates`):
+The connection's own `EnvTemplate` is **authoritative** and is never
+overwritten (`db_connections.go:256` `reconcileDBEnvTemplates`):
 
-- **On load** (`ocodeconfig.go:2716` `reconcileDBEnvTemplates`): the map from
-  `Extra` (`dbEnvTemplates(cfg.Extra)`) is copied onto the `"db"` connections
-  (`reconcileDBEnvTemplates`). A connection whose `env_template` was stripped by
-  an older binary is restored here. Only a connection with no `url` takes a template: a map entry under the name of a literal connection is stale (its connection was deleted by an older binary) and is ignored. A malformed map is logged and left on disk, and a save never deletes it because it failed to parse.
-- **On save** (`ocodeconfig.go:3331` `dbEnvTemplatesCanonical`): the canonical
-  map is rebuilt from the connections (`dbConnectionTemplates`, `db_connections.go:370`)
-  and written AFTER the `Extra` loop (`ocodeconfig.go:3483`), so the canonical
-  value always wins over any stale `Extra` copy (`ocodeconfig.go:3329` comment).
-- When no template connection remains (`ocodeconfig.go:3499` `delete`): the key
+- **On load** (`ocodeconfig.go:2745` `reconcileDBEnvTemplates`): the map from
+  `Extra` (`dbEnvTemplates(cfg.Extra)`, `ocodeconfig.go:2741`) fills an
+  **empty** `EnvTemplate` only. An entry applies only when all three hold: (a)
+  the connection has no `EncryptedURL`, (b) its own `EnvTemplate` is empty, and
+  (c) the entry's fingerprint matches. Condition (c) is the point: the
+  connection being repaired has lost its template — that is what this restores —
+  so the fingerprint is re-derived from the connection's driver plus the
+  **entry's own** template (`db_connections.go:268-271`); a match means the
+  connection is the database the entry was written for. A connection deleted
+  and re-created under the same name (different driver, template or URL) does
+  not inherit the old template, and therefore not the old database. A map entry
+  under the name of a literal connection is stale (its connection was deleted)
+  and is ignored. A malformed map is logged and left on disk, and a save never
+  deletes it because it failed to parse.
+- **On save** (`ocodeconfig.go:3365` `dbEnvTemplatesCanonical`): the canonical
+  map is rebuilt from the connections (`dbConnectionTemplates`,
+  `db_connections.go:417`) and written AFTER the `Extra` loop
+  (`ocodeconfig.go:3508`), so the canonical value always wins over any stale
+  `Extra` copy (`ocodeconfig.go:3363` comment; the write itself is at
+  `:3519-3524`).
+- When no template connection remains (`ocodeconfig.go:3533` `delete`): the key
   is removed entirely, so a stale map cannot resurrect a deleted connection.
 
 The two copies never drift: the separate key is derived from the connections at
-save time (`dbConnectionTemplates` iterates `cfg.DB.Connections` and collects
-`EnvTemplate != ""`), and repaired back onto them at load time (`reconcileDBEnvTemplates`).
+save time (`dbConnectionTemplates` iterates `cfg.DB.Connections`, collects
+`EnvTemplate != ""` and stamps each entry with that connection's fingerprint,
+`db_connections.go:421-424`), and repaired back onto them at load time
+(`reconcileDBEnvTemplates`). This mirrors the per-project sidecar fix
+(`reconcileDBEnvFiles` / `SaveProjectDBConnections` in `db_project.go`).
 
-### Why both copies exist (`internal/config/db_connections.go:117` `DBConnection` doc)
+### Why both copies exist (`internal/config/db_connections.go:110` `DBConnection` doc)
 
 - The **map** (`DBEnvTemplatesKey`) survives any binary's save — it is the one
   that protects the user's environment-backed connection.
@@ -436,9 +460,11 @@ save time (`dbConnectionTemplates` iterates `cfg.DB.Connections` and collects
   a new binary that never learns about the separate key, so a user who only looks
   at the `"db"` section still sees the template.
 
-Reading the template from the map at unlock time is the safe path (`DBConnection`
-doc: "Read the template from the map, not from here: the map is the copy that
-survives a save from an older binary.").
+The `DBConnection` doc still says to "Read the template from the map, not from
+here: the map is the copy that survives a save from an older binary"
+(`db_connections.go:123-125`) — that describes which copy *survives*, not who
+wins: on load the connection's own `EnvTemplate` is authoritative and the map
+only repairs an empty one, fingerprint-gated as above.
 
 ### Verified (`internal/config/db_connections_env_test.go`)
 
@@ -447,14 +473,22 @@ survives a save from an older binary.").
 (`TestDBEnvTemplateSurvivesALegacyBinarySave`) while stripping `env_template` from
 the `"db"` section. The next load by the new binary recovers the connection from
 the map, and the key is removed when the last template connection is deleted
-(`TestDBEnvTemplateMapIsWrittenAlongsideTheSection`).
+(`TestDBEnvTemplateMapIsWrittenAlongsideTheSection`). The fingerprint gate is
+pinned separately: a mismatched fingerprint is not applied
+(`TestReconcileDBEnvTemplatesFingerprintMismatchNotApplied`), a matching entry
+fills an empty template but never overrides the connection's own
+(`TestReconcileDBEnvTemplatesAppliesOnlyWhenOwnTemplateEmpty`), a re-created
+connection under the same name does not inherit the entry while the original
+identity is repaired from it (`TestGlobalDBEnvTemplateNotReusedByRecreatedConnection`),
+and pre-fingerprint bare-string values are dropped by the reader
+(`TestDBEnvTemplatesReaderSkipsLegacyStringValues`).
 
 ### Regression: mutation-verified (`scripts/mutcheck_dbenv.py`)
 
 A mutation-testing script (`scripts/mutcheck_dbenv.py`) verifies the mechanism by
-temporarily removing the canonical map assignment (`ocodeconfig.go:3331`) and
+temporarily removing the canonical map assignment (`ocodeconfig.go:3365`) and
 confirming the regression tests fail; removing the `reconcileDBEnvTemplates` call
-(`ocodeconfig.go:2716`) also fails the repair tests. Both mutations are verified to
+(`ocodeconfig.go:2745`) also fails the repair tests. Both mutations are verified to
 compile before it counts: the script compile-checks each mutant, so a mutant that only breaks the build is never counted as caught.
 
 
@@ -478,20 +512,20 @@ It holds a flat name -> file map, for example:
 
 It lands in an older binary's `Extra` map and is written back verbatim, so the
 selection survives any binary's save. The in-section `DBConnection.EnvFile`
-field (`db_connections.go:127`) does not survive by itself.
+field (`db_connections.go:136`) does not survive by itself.
 
-### Reconciliation (`internal/config/db_connections.go:181` `reconcileDBEnvFiles`)
+### Reconciliation (`internal/config/db_connections.go:208` `reconcileDBEnvFiles`)
 
-- **On load** (`ocodeconfig.go:2717` `dbEnvFiles`, `ocodeconfig.go:2717`
+- **On load** (`ocodeconfig.go:2746` `dbEnvFiles`, `ocodeconfig.go:2750`
   `reconcileDBEnvFiles`): the map from `Extra` is applied to the `"db"`
   connections, with the same rule as the sidecar. The map fills an **empty**
   `EnvFile` only, and only when the stored fingerprint matches the connection as
   it is now (driver, env template and sealed URL). A connection whose `env_file`
   was stripped by an older binary is restored here. A map entry for a connection
   that was deleted or re-created under the same name does not apply.
-- **On save** (`ocodeconfig.go:3334` `dbEnvFilesCanonical`):
+- **On save** (`ocodeconfig.go:3368` `dbEnvFilesCanonical`):
   the canonical map is rebuilt from the connections (`dbConnectionEnvFiles`,
-  `db_connections.go:200`) and written after the `Extra` loop, so the canonical
+  `db_connections.go:227`) and written after the `Extra` loop, so the canonical
   value wins over a stale copy.
 - When no connection selects a file: the key is deleted, so a stale map cannot
   resurrect a selection.

@@ -33,7 +33,7 @@ func init() {
 			return UpdateMetadataForDir(projectRoot, sessionID, func(md map[string]any) {
 				md[agent.ClaudeCodeSessionMetadataKey] = claudeSessionID
 				// The fresh session id proves the rewind was consumed.
-				delete(md, agent.ClaudeCodeRewindMetadataKey)
+				agent.ClearClaudeCodeRewind(md)
 			})
 		},
 		RewindPending: func(projectRoot, sessionID string) (bool, error) {

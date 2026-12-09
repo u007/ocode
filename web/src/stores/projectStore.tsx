@@ -1,14 +1,33 @@
-import { createContext, useContext, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import { Store, useSelector } from "@tanstack/react-store";
 import { api } from "../api/client";
-import type { Project, ProjectGroup, SessionInfo, ServerProjectTabs } from "../api/types";
+import type {
+  Project,
+  ProjectGroup,
+  SessionInfo,
+  ServerProjectTabs,
+} from "../api/types";
 import { eventBus } from "../lib/eventBus";
-import { loadCachedProjects, projectCacheKey, pruneProjectCache, removeProjectFromCache } from "../lib/offlineSync";
+import {
+  loadCachedProjects,
+  projectCacheKey,
+  pruneProjectCache,
+  removeProjectFromCache,
+} from "../lib/offlineSync";
 import { truncateTitle, MAX_TITLE_TOOLTIP_CHARS } from "../lib/title";
 
 // "preview" is no longer a button in the session sub-tab strip: it means the
 // session's top-strip preview tab is the focused surface.
-export type SessionSubTabId = "chat" | "agents" | "changes" | "logs" | "status" | "preview" | "uml";
+export type SessionSubTabId =
+  "chat" | "agents" | "changes" | "logs" | "status" | "preview" | "uml";
 export type ProjectMetadataStatus = "loading" | "ready" | "error";
 
 export interface Tab {
@@ -135,13 +154,33 @@ export type ProjectAction =
   | { type: "SET_LOADING"; loading: boolean }
   | { type: "SET_ACTIVE_PROJECT"; project: Project | null }
   | { type: "SET_PROJECT_SESSIONS"; sessions: SessionInfo[] }
-  | { type: "SET_PROJECT_SESSIONS_CACHE"; key: string; sessions: SessionInfo[]; fetchedAt: number }
+  | {
+      type: "SET_PROJECT_SESSIONS_CACHE";
+      key: string;
+      sessions: SessionInfo[];
+      fetchedAt: number;
+    }
   | { type: "SET_SESSIONS_LOADING"; loading: boolean }
   | { type: "SET_SESSIONS_ERROR"; error: string | null }
   | { type: "START_CHECKOUT_SESSIONS"; key: string; request: number }
-  | { type: "SET_CHECKOUT_SESSIONS"; key: string; request: number; sessions: SessionInfo[]; fetchedAt: number }
-  | { type: "SET_CHECKOUT_SESSIONS_ERROR"; key: string; request: number; error: string }
-  | { type: "SET_WORKTREE_AVAILABILITY"; projectPath: string; available: string[]; host?: string }
+  | {
+      type: "SET_CHECKOUT_SESSIONS";
+      key: string;
+      request: number;
+      sessions: SessionInfo[];
+      fetchedAt: number;
+    }
+  | {
+      type: "SET_CHECKOUT_SESSIONS_ERROR";
+      key: string;
+      request: number;
+      error: string;
+    }
+  | {
+      type: "SET_WORKTREE_AVAILABILITY";
+      projectPath: string;
+      available: string[];
+    }
   | { type: "ADD_TAB"; tab: Tab }
   | { type: "REMOVE_TAB"; id: string }
   | { type: "SET_ACTIVE_TAB"; id: string | null }
@@ -149,7 +188,11 @@ export type ProjectAction =
   | { type: "CLOSE_TAB_PREVIEW"; id: string }
   | { type: "UPDATE_TAB_TITLE"; id: string; title: string; manual?: boolean }
   | { type: "UPDATE_TAB_ID"; oldId: string; newId: string; newTitle?: string }
-  | { type: "RESTORE_TABS"; tabsByProject: Record<string, Tab[]>; activeTabByProject: Record<string, string | null> }
+  | {
+      type: "RESTORE_TABS";
+      tabsByProject: Record<string, Tab[]>;
+      activeTabByProject: Record<string, string | null>;
+    }
   | { type: "SET_SESSION_PICKER"; open: boolean }
   | { type: "SET_GROUPS"; groups: ProjectGroup[] }
   | { type: "REKEY_TABS"; oldPath: string; newPath: string }
@@ -209,7 +252,10 @@ export function selectActiveTabId(state: ProjectState): string | null {
  *  project is currently active. Needed because tab rename/rekey can be
  *  triggered by a background session (SessionTabSync, ChatPanel) whose
  *  project isn't the one the user is currently looking at. */
-export function findProjectPathForTab(state: ProjectState, tabId: string): string | null {
+export function findProjectPathForTab(
+  state: ProjectState,
+  tabId: string,
+): string | null {
   for (const [path, list] of Object.entries(state.tabsByProject)) {
     if (list.some((t) => t.id === tabId)) return path;
   }
@@ -255,7 +301,8 @@ function reconcileActiveTabs(
   for (const path of Object.keys(out)) {
     const list = tabsByProject[path];
     if (!list) delete out[path];
-    else if (!list.some((t) => t.id === out[path])) out[path] = list[list.length - 1].id;
+    else if (!list.some((t) => t.id === out[path]))
+      out[path] = list[list.length - 1].id;
   }
   return out;
 }
@@ -263,7 +310,10 @@ function reconcileActiveTabs(
 /** The Tab bound to a session id, across every project. Lets host resolution
  *  read the tab's own host instead of re-deriving it from the (possibly
  *  ambiguous) project path. */
-export function findTabForSession(state: ProjectState, tabId: string): Tab | undefined {
+export function findTabForSession(
+  state: ProjectState,
+  tabId: string,
+): Tab | undefined {
   for (const list of Object.values(state.tabsByProject)) {
     const found = list.find((t) => t.id === tabId);
     if (found) return found;
@@ -271,7 +321,10 @@ export function findTabForSession(state: ProjectState, tabId: string): Tab | und
   return undefined;
 }
 
-function projectReducer(state: ProjectState, action: ProjectAction): ProjectState {
+function projectReducer(
+  state: ProjectState,
+  action: ProjectAction,
+): ProjectState {
   const path = state.activeProject?.path || "";
   switch (action.type) {
     case "SET_PROJECTS":
@@ -288,13 +341,16 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       return {
         ...state,
         projects: state.projects.filter(
-          (p) => !(p.path === action.path && (p.host || "") === (action.host || "")),
+          (p) =>
+            !(p.path === action.path && (p.host || "") === (action.host || "")),
         ),
       };
     case "SET_CACHED_PROJECTS":
       return {
         ...state,
-        projects: Array.isArray(action.projects) ? action.projects : state.projects,
+        projects: Array.isArray(action.projects)
+          ? action.projects
+          : state.projects,
         loading: false,
         // Keep the metadata status non-ready so terminals/agent runs stay
         // paused; the sidebar still renders the cached project list.
@@ -321,7 +377,8 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
         // (e.g. 401 after the auth purge). While `offline` was set, the shown
         // projects came from the cache, so drop them rather than keep showing
         // them to a viewer the server no longer admits.
-        projects: action.offline === false && state.offline ? [] : state.projects,
+        projects:
+          action.offline === false && state.offline ? [] : state.projects,
         offline: action.offline ?? true,
       };
     case "SET_LOADING":
@@ -350,11 +407,18 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       };
     }
     case "SET_PROJECT_SESSIONS":
-      return { ...state, projectSessions: action.sessions, sessionsLoading: false };
+      return {
+        ...state,
+        projectSessions: action.sessions,
+        sessionsLoading: false,
+      };
     case "SET_PROJECT_SESSIONS_CACHE": {
       const sessionsByProject = {
         ...state.sessionsByProject,
-        [action.key]: { sessions: action.sessions, fetchedAt: action.fetchedAt },
+        [action.key]: {
+          sessions: action.sessions,
+          fetchedAt: action.fetchedAt,
+        },
       };
       const activeKey = state.activeProject
         ? projectSessionKey(state.activeProject.path, state.activeProject.host)
@@ -431,15 +495,16 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       // gone": keep the flags as they are rather than disabling every tab.
       if (!list || action.available.length === 0) return state;
       const available = new Set(action.available.map(checkoutPathKey));
-      const host = action.host ?? "";
       let changed = false;
       const next = list.map((tab) => {
-        // A local and a remote project can share a path; only mark this
-        // host's tabs from this host's listing.
-        if ((tab.host ?? "") !== host) return tab;
+        // Worktree discovery is local-only (api.gitWorktrees never takes a
+        // host), so this listing can only speak for the local machine: a
+        // remote project sharing this path keeps its own tabs untouched.
+        if (tab.host) return tab;
         // A legacy or main-checkout tab resolves through `projectPath`, which is
         // the saved root; only a named linked checkout can be missing.
-        if (!tab.worktreePath || tab.worktreePath === tab.projectPath) return tab;
+        if (!tab.worktreePath || tab.worktreePath === tab.projectPath)
+          return tab;
         const missing = !available.has(checkoutPathKey(tab.worktreePath));
         if (!!tab.worktreeMissing === missing) return tab;
         changed = true;
@@ -449,7 +514,13 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
         return recovered;
       });
       return changed
-        ? { ...state, tabsByProject: { ...state.tabsByProject, [action.projectPath]: next } }
+        ? {
+            ...state,
+            tabsByProject: {
+              ...state.tabsByProject,
+              [action.projectPath]: next,
+            },
+          }
         : state;
     }
     case "ADD_TAB": {
@@ -464,25 +535,36 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       if (owner && owner !== key) {
         return {
           ...state,
-          activeTabByProject: { ...state.activeTabByProject, [owner]: action.tab.id },
+          activeTabByProject: {
+            ...state.activeTabByProject,
+            [owner]: action.tab.id,
+          },
         };
       }
       const list = state.tabsByProject[key] || [];
       if (list.find((t) => t.id === action.tab.id)) {
         return {
           ...state,
-          activeTabByProject: { ...state.activeTabByProject, [key]: action.tab.id },
+          activeTabByProject: {
+            ...state.activeTabByProject,
+            [key]: action.tab.id,
+          },
         };
       }
       return {
         ...state,
         tabsByProject: { ...state.tabsByProject, [key]: [...list, action.tab] },
-        activeTabByProject: { ...state.activeTabByProject, [key]: action.tab.id },
+        activeTabByProject: {
+          ...state.activeTabByProject,
+          [key]: action.tab.id,
+        },
       };
     }
     case "REMOVE_TAB": {
       if (!path) return state;
-      const list = (state.tabsByProject[path] || []).filter((t) => t.id !== action.id);
+      const list = (state.tabsByProject[path] || []).filter(
+        (t) => t.id !== action.id,
+      );
       let newActive = state.activeTabByProject[path] || null;
       if (newActive === action.id) {
         newActive = list.length > 0 ? list[list.length - 1].id : null;
@@ -502,33 +584,58 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       };
     }
     case "SET_ACTIVE_TAB":
-      return path ? { ...state, activeTabByProject: { ...state.activeTabByProject, [path]: action.id } } : state;
+      return path
+        ? {
+            ...state,
+            activeTabByProject: {
+              ...state.activeTabByProject,
+              [path]: action.id,
+            },
+          }
+        : state;
     case "SET_TAB_SUB_TAB": {
       const ownerPath = findProjectPathForTab(state, action.id);
       if (!ownerPath) return state;
       const list = state.tabsByProject[ownerPath].map((t) =>
         t.id === action.id
-          ? { ...t, activeSubTab: action.subTab, ...(action.subTab === "preview" ? { previewOpen: true } : {}) }
-          : t
+          ? {
+              ...t,
+              activeSubTab: action.subTab,
+              ...(action.subTab === "preview" ? { previewOpen: true } : {}),
+            }
+          : t,
       );
-      return { ...state, tabsByProject: { ...state.tabsByProject, [ownerPath]: list } };
+      return {
+        ...state,
+        tabsByProject: { ...state.tabsByProject, [ownerPath]: list },
+      };
     }
     case "CLOSE_TAB_PREVIEW": {
       const ownerPath = findProjectPathForTab(state, action.id);
       if (!ownerPath) return state;
       const list = state.tabsByProject[ownerPath].map((t): Tab =>
         t.id === action.id
-          ? { ...t, previewOpen: false, activeSubTab: t.activeSubTab === "preview" ? "chat" : t.activeSubTab }
-          : t
+          ? {
+              ...t,
+              previewOpen: false,
+              activeSubTab:
+                t.activeSubTab === "preview" ? "chat" : t.activeSubTab,
+            }
+          : t,
       );
-      return { ...state, tabsByProject: { ...state.tabsByProject, [ownerPath]: list } };
+      return {
+        ...state,
+        tabsByProject: { ...state.tabsByProject, [ownerPath]: list },
+      };
     }
     case "SET_SESSION_PICKER":
       return { ...state, sessionPickerOpen: action.open };
     case "UPDATE_TAB_TITLE": {
       const ownerPath = findProjectPathForTab(state, action.id);
       if (!ownerPath) return state;
-      const target = state.tabsByProject[ownerPath].find((t) => t.id === action.id);
+      const target = state.tabsByProject[ownerPath].find(
+        (t) => t.id === action.id,
+      );
       if (!target) return state;
       const manual = !!action.manual;
       // An auto title (e.g. the generated-title status broadcast) must not
@@ -540,11 +647,17 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       // fresh tabsByProject object would re-render the tab bar and re-trigger
       // the debounced server persistence write for no change — return the same
       // state when the title and manual flag already match.
-      if (target.title === action.title && !!target.titleManual === manual) return state;
+      if (target.title === action.title && !!target.titleManual === manual)
+        return state;
       const list = state.tabsByProject[ownerPath].map((t) =>
-        t.id === action.id ? { ...t, title: action.title, titleManual: manual } : t
+        t.id === action.id
+          ? { ...t, title: action.title, titleManual: manual }
+          : t,
       );
-      return { ...state, tabsByProject: { ...state.tabsByProject, [ownerPath]: list } };
+      return {
+        ...state,
+        tabsByProject: { ...state.tabsByProject, [ownerPath]: list },
+      };
     }
     case "UPDATE_TAB_ID": {
       const ownerPath = findProjectPathForTab(state, action.oldId);
@@ -577,15 +690,20 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       // have already opened tabs. Restored tabs come first, locally-added
       // ones that the server doesn't know yet are kept after them.
       const tabsByProject: Record<string, Tab[]> = { ...action.tabsByProject };
-      const activeTabByProject: Record<string, string | null> = { ...action.activeTabByProject };
+      const activeTabByProject: Record<string, string | null> = {
+        ...action.activeTabByProject,
+      };
       for (const [path, local] of Object.entries(state.tabsByProject)) {
         const merged = carryPreviewOpen(tabsByProject[path] || [], local);
-        for (const t of local) if (!merged.some((m) => m.id === t.id)) merged.push(t);
+        for (const t of local)
+          if (!merged.some((m) => m.id === t.id)) merged.push(t);
         if (merged.length === 0) continue;
         tabsByProject[path] = merged;
         const localActive = state.activeTabByProject[path];
-        if (localActive && merged.some((m) => m.id === localActive)) activeTabByProject[path] = localActive;
-        else if (!activeTabByProject[path]) activeTabByProject[path] = merged[merged.length - 1].id;
+        if (localActive && merged.some((m) => m.id === localActive))
+          activeTabByProject[path] = localActive;
+        else if (!activeTabByProject[path])
+          activeTabByProject[path] = merged[merged.length - 1].id;
       }
       const deduped = dropCrossProjectDuplicateTabs(tabsByProject);
       return {
@@ -598,7 +716,10 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       };
     }
     case "SET_GROUPS":
-      return { ...state, groups: Array.isArray(action.groups) ? action.groups : [] };
+      return {
+        ...state,
+        groups: Array.isArray(action.groups) ? action.groups : [],
+      };
     case "FLUSH_TAB_DELETES": {
       // A write carrying these deletions reached the server; they no longer
       // need to shadow incoming refetches.
@@ -624,7 +745,10 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       // restore the orphaned old-path tabs before the delete lands.
       delete nextTabs[oldPath];
       const existing = nextTabs[newPath] || [];
-      nextTabs[newPath] = [...existing, ...tabs.filter((t) => !existing.some((e) => e.id === t.id))];
+      nextTabs[newPath] = [
+        ...existing,
+        ...tabs.filter((t) => !existing.some((e) => e.id === t.id)),
+      ];
       const nextActive = { ...state.activeTabByProject };
       if (nextActive[oldPath] != null) {
         nextActive[newPath] = nextActive[oldPath];
@@ -663,20 +787,35 @@ interface RestoredTabs {
   activeTabByProject: Record<string, string | null>;
 }
 
-const EMPTY_RESTORE: RestoredTabs = { tabsByProject: {}, activeTabByProject: {} };
+const EMPTY_RESTORE: RestoredTabs = {
+  tabsByProject: {},
+  activeTabByProject: {},
+};
 
 function toSubTab(v: unknown): SessionSubTabId {
   // A tab persisted while "db" was a session sub-tab falls back to chat; DB is
   // now a project-level tab.
-  return (v === "agents" || v === "changes" || v === "logs" || v === "status" || v === "preview" || v === "uml" ? v : "chat") as SessionSubTabId;
+  return (
+    v === "agents" ||
+    v === "changes" ||
+    v === "logs" ||
+    v === "status" ||
+    v === "preview" ||
+    v === "uml"
+      ? v
+      : "chat"
+  ) as SessionSubTabId;
 }
 
 /** Converts the server's `{root: {tabs, active}}` map into store shape,
  *  dropping malformed entries and never-persisted `new-*` tabs. */
-function fromServerTabs(projects: Record<string, ServerProjectTabs> | null | undefined): RestoredTabs {
+function fromServerTabs(
+  projects: Record<string, ServerProjectTabs> | null | undefined,
+): RestoredTabs {
   const tabsByProject: Record<string, Tab[]> = {};
   const activeTabByProject: Record<string, string | null> = {};
-  if (!projects || typeof projects !== "object") return { tabsByProject, activeTabByProject };
+  if (!projects || typeof projects !== "object")
+    return { tabsByProject, activeTabByProject };
   for (const [path, entry] of Object.entries(projects)) {
     if (!entry || !Array.isArray(entry.tabs)) continue;
     const tabs = entry.tabs
@@ -689,13 +828,19 @@ function fromServerTabs(projects: Record<string, ServerProjectTabs> | null | und
         ...(typeof t.worktree_path === "string" && t.worktree_path
           ? { worktreePath: t.worktree_path }
           : {}),
-        title: typeof t.title === "string" ? truncateTitle(t.title, MAX_TITLE_TOOLTIP_CHARS) : t.id,
+        title:
+          typeof t.title === "string"
+            ? truncateTitle(t.title, MAX_TITLE_TOOLTIP_CHARS)
+            : t.id,
         activeSubTab: toSubTab(t.sub_tab),
         ...(toSubTab(t.sub_tab) === "preview" ? { previewOpen: true } : {}),
       }));
     if (tabs.length === 0) continue;
     tabsByProject[path] = tabs;
-    activeTabByProject[path] = entry.active && tabs.some((t) => t.id === entry.active) ? entry.active : tabs[tabs.length - 1].id;
+    activeTabByProject[path] =
+      entry.active && tabs.some((t) => t.id === entry.active)
+        ? entry.active
+        : tabs[tabs.length - 1].id;
   }
   return { tabsByProject, activeTabByProject };
 }
@@ -716,7 +861,7 @@ function toServerTabs(state: ProjectState): Record<string, ServerProjectTabs> {
         sub_tab: t.activeSubTab,
         ...(t.worktreePath ? { worktree_path: t.worktreePath } : {}),
       })),
-      active: real.length > 0 ? state.activeTabByProject[path] ?? "" : "",
+      active: real.length > 0 ? (state.activeTabByProject[path] ?? "") : "",
     };
   }
   // Pending deletions are sent even when the path is no longer a known
@@ -735,14 +880,25 @@ function loadLegacyLocalTabs(): RestoredTabs {
     if (!raw) return EMPTY_RESTORE;
     const parsed = JSON.parse(raw) as {
       version: number;
-      projects: Record<string, { tabs: { id: string; title: string; subTab?: string }[]; active: string | null }>;
+      projects: Record<
+        string,
+        {
+          tabs: { id: string; title: string; subTab?: string }[];
+          active: string | null;
+        }
+      >;
     };
-    if (!parsed || parsed.version !== 1 || typeof parsed.projects !== "object") return EMPTY_RESTORE;
+    if (!parsed || parsed.version !== 1 || typeof parsed.projects !== "object")
+      return EMPTY_RESTORE;
     const projects: Record<string, ServerProjectTabs> = {};
     for (const [path, entry] of Object.entries(parsed.projects)) {
       if (!entry || !Array.isArray(entry.tabs)) continue;
       projects[path] = {
-        tabs: entry.tabs.map((t) => ({ id: t.id, title: t.title, sub_tab: t.subTab })),
+        tabs: entry.tabs.map((t) => ({
+          id: t.id,
+          title: t.title,
+          sub_tab: t.subTab,
+        })),
         active: entry.active ?? "",
       };
     }
@@ -765,16 +921,25 @@ function clearLegacyLocalTabs() {
  *  tabs with the same id. A server literal has no such flag, so without this a
  *  refetch would make an open preview pill vanish. Always returns a new array. */
 function carryPreviewOpen(next: Tab[], local: Tab[] | undefined): Tab[] {
-  const openLocal = new Set((local ?? []).filter((t) => t.previewOpen).map((t) => t.id));
-  return next.map((t) => (openLocal.has(t.id) && !t.previewOpen ? { ...t, previewOpen: true } : t));
+  const openLocal = new Set(
+    (local ?? []).filter((t) => t.previewOpen).map((t) => t.id),
+  );
+  return next.map((t) =>
+    openLocal.has(t.id) && !t.previewOpen ? { ...t, previewOpen: true } : t,
+  );
 }
 
 /** Merges tab state fetched from the server into the current state: real
  *  tabs come from the server, local `new-*` tabs stay. Returns null when the
  *  merge would not change anything. */
-function mergeExternalTabs(prev: ProjectState, external: RestoredTabs): RestoredTabs | null {
+function mergeExternalTabs(
+  prev: ProjectState,
+  external: RestoredTabs,
+): RestoredTabs | null {
   const mergedByProject: Record<string, Tab[]> = {};
-  const mergedActive: Record<string, string | null> = { ...prev.activeTabByProject };
+  const mergedActive: Record<string, string | null> = {
+    ...prev.activeTabByProject,
+  };
   // A deletion this window made but hasn't persisted yet is authoritative:
   // the server may still hold the old tabs for a moment, and re-adding them
   // here would undo the close (and make the next PUT re-create them).
@@ -797,14 +962,19 @@ function mergeExternalTabs(prev: ProjectState, external: RestoredTabs): Restored
     const extActive = external.activeTabByProject[path];
     const localActive = prev.activeTabByProject[path] || null;
     // Keep a local new-* active tab over the external active.
-    if (localActive && localActive.startsWith("new-") && localNew.some((t: Tab) => t.id === localActive)) {
+    if (
+      localActive &&
+      localActive.startsWith("new-") &&
+      localNew.some((t: Tab) => t.id === localActive)
+    ) {
       mergedActive[path] = localActive;
     } else if (extActive && merged.some((t) => t.id === extActive)) {
       mergedActive[path] = extActive;
     } else if (localActive && merged.some((t) => t.id === localActive)) {
       mergedActive[path] = localActive;
     } else {
-      mergedActive[path] = merged.length > 0 ? merged[merged.length - 1].id : null;
+      mergedActive[path] =
+        merged.length > 0 ? merged[merged.length - 1].id : null;
       if (merged.length === 0) delete mergedActive[path];
     }
   }
@@ -812,7 +982,10 @@ function mergeExternalTabs(prev: ProjectState, external: RestoredTabs): Restored
   // Remove projects that were deleted externally (no real nor new tabs), and
   // re-point an active id whose tab was dropped as a cross-project duplicate.
   const dedupedActive = reconcileActiveTabs(dedupedByProject, mergedActive);
-  const prevStr = JSON.stringify({ tbp: prev.tabsByProject, atb: prev.activeTabByProject });
+  const prevStr = JSON.stringify({
+    tbp: prev.tabsByProject,
+    atb: prev.activeTabByProject,
+  });
   const nextStr = JSON.stringify({ tbp: dedupedByProject, atb: dedupedActive });
   if (prevStr === nextStr) return null;
   return { tabsByProject: dedupedByProject, activeTabByProject: dedupedActive };
@@ -830,15 +1003,24 @@ interface ProjectContextType {
   selectProject: (project: Project) => Promise<void>;
   /** Warm a project's cached session list (hover preload). `force` revalidates
    *  even when the entry is still fresh. */
-  prefetchProjectSessions: (project: Project, opts?: { force?: boolean }) => void;
+  prefetchProjectSessions: (
+    project: Project,
+    opts?: { force?: boolean },
+  ) => void;
   /** Load one checkout's session list into `checkoutSessions`. The checkout is
    *  rooted at `checkoutPath` (a worktree) and keyed with the project's host.
    *  A newer request for the same checkout supersedes an older in-flight one. */
-  loadCheckoutSessions: (project: Project, checkoutPath: string, opts?: { force?: boolean }) => Promise<void>;
+  loadCheckoutSessions: (
+    project: Project,
+    checkoutPath: string,
+    opts?: { force?: boolean },
+  ) => Promise<void>;
   /** Mark tabs of `projectPath` whose named checkout is absent from `available`
    *  as disabled, and clear the flag once it reappears. `worktreePath` itself is
-   *  never changed, so a missing checkout is never retargeted. */
-  applyWorktreeAvailability: (projectPath: string, available: string[], host?: string) => void;
+   *  never changed, so a missing checkout is never retargeted. Worktree
+   *  discovery is local-only, so only local tabs are marked; a remote project
+   *  sharing the path keeps its tabs untouched. */
+  applyWorktreeAvailability: (projectPath: string, available: string[]) => void;
   /** Open (or focus) a session tab, bound to `projectPath` when given (for a
    *  session picked from a non-active project's list) or to the active project
    *  otherwise. `worktreePath` names the checkout the session is rooted at
@@ -856,7 +1038,11 @@ interface ProjectContextType {
    *  the active one. Unlike addProject it rejects on failure, so the caller can
    *  show why the checkout did not open. */
   openProjectPath: (path: string) => Promise<void>;
-  addRemoteProject: (host: string, path: string, port?: number) => Promise<void>;
+  addRemoteProject: (
+    host: string,
+    path: string,
+    port?: number,
+  ) => Promise<void>;
   /** Create a NEW remote (SSH/WSL) project reusing an existing project's path,
    *  name and group. Rejects with an ApiError on a (host, path) conflict. */
   duplicateProjectAsRemote: (input: {
@@ -878,9 +1064,19 @@ interface ProjectContextType {
   }) => Promise<void>;
   removeProject: (path: string, host?: string) => Promise<void>;
   renameProject: (path: string, name: string, host?: string) => Promise<void>;
-  reorderProjects: (refs: Array<{ path: string; host?: string }>) => Promise<void>;
-  setProjectGroup: (path: string, group: string, host?: string) => Promise<void>;
-  setProjectProfile: (path: string, profile: string, host?: string) => Promise<void>;
+  reorderProjects: (
+    refs: Array<{ path: string; host?: string }>,
+  ) => Promise<void>;
+  setProjectGroup: (
+    path: string,
+    group: string,
+    host?: string,
+  ) => Promise<void>;
+  setProjectProfile: (
+    path: string,
+    profile: string,
+    host?: string,
+  ) => Promise<void>;
   createGroup: (name: string) => Promise<void>;
   deleteGroup: (name: string) => Promise<void>;
   renameGroup: (oldName: string, newName: string) => Promise<void>;
@@ -892,7 +1088,11 @@ interface ProjectContextType {
    *  is an empty `new-*` tab (no draft, no session), in which case it just
    *  activates it. A new tab inherits the checkout of the tab it opens beside
    *  unless `worktreePath` names one. */
-  openNewSessionTab: (reuseIfEmpty?: boolean, projectPath?: string, worktreePath?: string) => string | null;
+  openNewSessionTab: (
+    reuseIfEmpty?: boolean,
+    projectPath?: string,
+    worktreePath?: string,
+  ) => string | null;
   /** Opens a session tab for the active project. If no project is active yet
    *  (boot race), remembers it and applies once a project is selected. */
   openDeepLinkSession: (sessionId: string, sessionTitle?: string) => void;
@@ -906,11 +1106,15 @@ const ProjectContext = createContext<ProjectContextType | null>(null);
  *  project state changes. That is what makes the per-tab chat surfaces safely
  *  `memo`-able: they re-render for their own chat slice, not for every tab or
  *  project switch. */
-export const ProjectDispatchContext = createContext<React.Dispatch<ProjectAction> | null>(null);
+export const ProjectDispatchContext =
+  createContext<React.Dispatch<ProjectAction> | null>(null);
 
 /** Every `ProjectContext` member except the state and the two derived values.
  *  Served through `ProjectActionsContext` as one memoised object. */
-export type ProjectActions = Omit<ProjectContextType, "state" | "tabs" | "activeTabId">;
+export type ProjectActions = Omit<
+  ProjectContextType,
+  "state" | "tabs" | "activeTabId"
+>;
 
 /** The store instance itself. Read by `useProjectSelector` / `useProjectStateRef`
  *  so a consumer can subscribe to one field instead of the whole state. */
@@ -921,7 +1125,6 @@ const ProjectStoreContext = createContext<Store<ProjectState> | null>(null);
  *  component that only fires actions subscribes here and does not re-render on
  *  project state changes. */
 const ProjectActionsContext = createContext<ProjectActions | null>(null);
-
 
 /** How often an offline project list is re-requested while `offline` is set. */
 const OFFLINE_RETRY_MS = 10_000;
@@ -935,7 +1138,14 @@ function isOfflineFailure(err: unknown): boolean {
   const status = (err as { status?: number }).status;
   if (typeof status === "number") {
     if (status === 0) return true;
-    if (status === 401 || status === 403 || status === 400 || status === 404 || status === 409) return false;
+    if (
+      status === 401 ||
+      status === 403 ||
+      status === 400 ||
+      status === 404 ||
+      status === 409
+    )
+      return false;
     return status >= 500;
   }
   // fetch throws TypeError on network failure; any other untyped error
@@ -952,7 +1162,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const store = storeRef.current;
   const state = useSelector(store);
   const dispatch = useCallback(
-    (action: ProjectAction) => store.setState((prev) => projectReducer(prev, action)),
+    (action: ProjectAction) =>
+      store.setState((prev) => projectReducer(prev, action)),
     [store],
   );
   const projectsRequestRef = useRef(0);
@@ -969,7 +1180,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   // `refetchQueued` = a tabs_changed event arrived mid-write; the refetch is
   // deferred until the write lands so the server reply can't clobber newer
   // local state with what it held a moment earlier.
-  const syncRef = useRef({ dirty: false, writing: false, refetchQueued: false });
+  const syncRef = useRef({
+    dirty: false,
+    writing: false,
+    refetchQueued: false,
+  });
 
   const applyServerTabs = useCallback(
     (projects: Record<string, ServerProjectTabs>) => {
@@ -1014,7 +1229,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       sync.writing = true;
       try {
         await api.setTabs(toServerTabs(store.state));
-        if (deletes.length > 0) dispatch({ type: "FLUSH_TAB_DELETES", paths: deletes });
+        if (deletes.length > 0)
+          dispatch({ type: "FLUSH_TAB_DELETES", paths: deletes });
       } catch (err) {
         console.error("Failed to persist tabs to server:", err);
       } finally {
@@ -1026,7 +1242,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [state.tabsByProject, state.activeTabByProject, state.pendingTabDeletes, state.tabsRestored, store, refetchTabs, dispatch]);
+  }, [
+    state.tabsByProject,
+    state.activeTabByProject,
+    state.pendingTabDeletes,
+    state.tabsRestored,
+    store,
+    refetchTabs,
+    dispatch,
+  ]);
 
   // Restore persisted tabs once on mount (before projects load; applied for
   // whatever projects the server reports). If the server holds nothing yet,
@@ -1044,7 +1268,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "RESTORE_TABS", ...restored });
       clearLegacyLocalTabs();
     } catch (err) {
-      console.error("Failed to restore tabs from server (will retry on reconnect):", err);
+      console.error(
+        "Failed to restore tabs from server (will retry on reconnect):",
+        err,
+      );
     }
   }, [dispatch]);
 
@@ -1074,45 +1301,54 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   // `signal` is only passed by the offline retry, to abort an attempt it has
   // given up on or that belongs to an unmounted/recovered chain.
-  const refreshProjects = useCallback(async (signal?: AbortSignal) => {
-    const requestId = ++projectsRequestRef.current;
-    dispatch({ type: "SET_LOADING", loading: true });
-    try {
-      const projects = await api.listProjects(signal);
-      if (requestId !== projectsRequestRef.current) return;
-      dispatch({ type: "SET_PROJECTS", projects });
-      // Only a successful answer may prune the offline cache: a failed request
-      // says nothing about which projects still exist.
-      if (Array.isArray(projects)) {
-        void pruneProjectCache(projects.map((p) => projectCacheKey(p)));
-      }
-    } catch (err) {
-      if (requestId !== projectsRequestRef.current) return;
-      // The caller aborted this attempt, so its failure is not news: no error
-      // state, no cache hydrate, no log line.
-      if (signal?.aborted) return;
-      console.error("Failed to load projects:", err);
-      const offline = isOfflineFailure(err);
-      // Only an unreachable server falls back to the cache. A 401/403 means the
-      // server answered, so an unauthenticated viewer must not see cached projects.
-      const canHydrate =
-        offline && (store.state.projects.length === 0 || store.state.projectsStatus !== "ready");
-      if (canHydrate) {
-        try {
-          const cached = await loadCachedProjects();
-          if (requestId !== projectsRequestRef.current) return;
-          if (cached.length > 0) {
-            dispatch({ type: "SET_CACHED_PROJECTS", projects: cached, offline });
-            return;
-          }
-        } catch {
-          // ignore cache read failures
+  const refreshProjects = useCallback(
+    async (signal?: AbortSignal) => {
+      const requestId = ++projectsRequestRef.current;
+      dispatch({ type: "SET_LOADING", loading: true });
+      try {
+        const projects = await api.listProjects(signal);
+        if (requestId !== projectsRequestRef.current) return;
+        dispatch({ type: "SET_PROJECTS", projects });
+        // Only a successful answer may prune the offline cache: a failed request
+        // says nothing about which projects still exist.
+        if (Array.isArray(projects)) {
+          void pruneProjectCache(projects.map((p) => projectCacheKey(p)));
         }
+      } catch (err) {
+        if (requestId !== projectsRequestRef.current) return;
+        // The caller aborted this attempt, so its failure is not news: no error
+        // state, no cache hydrate, no log line.
+        if (signal?.aborted) return;
+        console.error("Failed to load projects:", err);
+        const offline = isOfflineFailure(err);
+        // Only an unreachable server falls back to the cache. A 401/403 means the
+        // server answered, so an unauthenticated viewer must not see cached projects.
+        const canHydrate =
+          offline &&
+          (store.state.projects.length === 0 ||
+            store.state.projectsStatus !== "ready");
+        if (canHydrate) {
+          try {
+            const cached = await loadCachedProjects();
+            if (requestId !== projectsRequestRef.current) return;
+            if (cached.length > 0) {
+              dispatch({
+                type: "SET_CACHED_PROJECTS",
+                projects: cached,
+                offline,
+              });
+              return;
+            }
+          } catch {
+            // ignore cache read failures
+          }
+        }
+        if (requestId !== projectsRequestRef.current) return;
+        dispatch({ type: "SET_PROJECTS_ERROR", offline });
       }
-      if (requestId !== projectsRequestRef.current) return;
-      dispatch({ type: "SET_PROJECTS_ERROR", offline });
-    }
-  }, [dispatch, store]);
+    },
+    [dispatch, store],
+  );
 
   // A project's bound profile is server state shared by every window, so a
   // binding changed elsewhere must refresh this client's project list (the
@@ -1236,7 +1472,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       if (inflight) return inflight;
       const run = (async () => {
         try {
-          const sessions = await api.listProjectSessions(project.path, project.host);
+          const sessions = await api.listProjectSessions(
+            project.path,
+            project.host,
+          );
           dispatch({
             type: "SET_PROJECT_SESSIONS_CACHE",
             key,
@@ -1269,7 +1508,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       const key = projectSessionKey(project.path, project.host);
       if (!opts?.force) {
         const cached = store.state.sessionsByProject[key];
-        if (cached && Date.now() - cached.fetchedAt < SESSION_LIST_TTL_MS) return;
+        if (cached && Date.now() - cached.fetchedAt < SESSION_LIST_TTL_MS)
+          return;
       }
       // Intentionally not rethrown: a hover warm has no UI to fail. The reason is
       // already logged inside refreshProjectSessions, and selectProject runs its
@@ -1283,17 +1523,29 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
    *  deliberate: the entry carries its own loading/error state, so a failure is
    *  recorded for that checkout instead of rejecting an unawaited caller. */
   const loadCheckoutSessions = useCallback(
-    async (project: Project, checkoutPath: string, opts?: { force?: boolean }): Promise<void> => {
+    async (
+      project: Project,
+      checkoutPath: string,
+      opts?: { force?: boolean },
+    ): Promise<void> => {
       const key = projectSessionKey(checkoutPath, project.host);
       if (!opts?.force) {
         const cached = store.state.checkoutSessions[key];
-        if (cached && !cached.error && Date.now() - cached.fetchedAt < SESSION_LIST_TTL_MS) return;
+        if (
+          cached &&
+          !cached.error &&
+          Date.now() - cached.fetchedAt < SESSION_LIST_TTL_MS
+        )
+          return;
       }
       const request = (checkoutRequestRef.current.get(key) ?? 0) + 1;
       checkoutRequestRef.current.set(key, request);
       dispatch({ type: "START_CHECKOUT_SESSIONS", key, request });
       try {
-        const sessions = await api.listProjectSessions(checkoutPath, project.host);
+        const sessions = await api.listProjectSessions(
+          checkoutPath,
+          project.host,
+        );
         // A newer request for this checkout superseded this reply.
         if (checkoutRequestRef.current.get(key) !== request) return;
         dispatch({
@@ -1318,58 +1570,66 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   );
 
   const applyWorktreeAvailability = useCallback(
-    (projectPath: string, available: string[], host?: string) => {
-      dispatch({ type: "SET_WORKTREE_AVAILABILITY", projectPath, available, host });
+    (projectPath: string, available: string[]) => {
+      dispatch({ type: "SET_WORKTREE_AVAILABILITY", projectPath, available });
     },
     [dispatch],
   );
 
-  const selectProject = useCallback(async (project: Project) => {
-    dispatch({ type: "SET_ACTIVE_PROJECT", project });
-    // A cache hit (warm or stale) paints the last-known list immediately and
-    // revalidates silently, so the switch never blocks on a round-trip. Only a
-    // true miss shows the loading state.
-    const key = projectSessionKey(project.path, project.host);
-    if (store.state.sessionsByProject[key]) {
-      // Intentionally not rethrown, same as the hover warm: a silent
-      // revalidation of an already-painted list has no spinner to clear and no
-      // empty state to explain. The reason is logged in refreshProjectSessions,
-      // and a failed cold fetch below does report it.
-      void refreshProjectSessions(project).catch(() => {});
-      return;
-    }
-    // This is the only place the spinner is raised, so this is the only place
-    // that clears it — on success, on failure, and when the fetch was deduped
-    // into a run someone else started. `refreshProjectSessions` deliberately
-    // stays out of it: a run's error path cannot know whether the spinner on
-    // screen was raised by its initiator or by a later joiner, so clearing
-    // there stranded the "Sessions" dialog spinning forever on a failed remote
-    // listing.
-    dispatch({ type: "SET_SESSIONS_LOADING", loading: true });
-    // Only the project still on screen may report a result. A superseded
-    // selection must not stamp its failure — or its recovery — onto whatever the
-    // user switched to while the round-trip was in the air, and clearing the
-    // spinner here would cut short the successor's own.
-    const stillActive = () => {
-      const active = store.state.activeProject;
-      return !!active && projectSessionKey(active.path, active.host) === key;
-    };
-    try {
-      await refreshProjectSessions(project);
-      if (stillActive()) dispatch({ type: "SET_SESSIONS_ERROR", error: null });
-    } catch (err) {
-      // Fail loudly: the dialog shows this instead of a misleading
-      // "No sessions yet" for a project that was never actually listed.
-      if (stillActive()) {
-        dispatch({ type: "SET_SESSIONS_ERROR", error: sessionListErrorText(err) });
+  const selectProject = useCallback(
+    async (project: Project) => {
+      dispatch({ type: "SET_ACTIVE_PROJECT", project });
+      // A cache hit (warm or stale) paints the last-known list immediately and
+      // revalidates silently, so the switch never blocks on a round-trip. Only a
+      // true miss shows the loading state.
+      const key = projectSessionKey(project.path, project.host);
+      if (store.state.sessionsByProject[key]) {
+        // Intentionally not rethrown, same as the hover warm: a silent
+        // revalidation of an already-painted list has no spinner to clear and no
+        // empty state to explain. The reason is logged in refreshProjectSessions,
+        // and a failed cold fetch below does report it.
+        void refreshProjectSessions(project).catch(() => {});
+        return;
       }
-    } finally {
-      if (stillActive()) dispatch({ type: "SET_SESSIONS_LOADING", loading: false });
-    }
-    // No auto-ensured "New session" tab: the frontend must not force a tab
-    // into existence. A New tab is created only on explicit user action
-    // ("+" button, Cmd/Ctrl+N, /new) via openNewSessionTab.
-  }, [dispatch, refreshProjectSessions, store]);
+      // This is the only place the spinner is raised, so this is the only place
+      // that clears it — on success, on failure, and when the fetch was deduped
+      // into a run someone else started. `refreshProjectSessions` deliberately
+      // stays out of it: a run's error path cannot know whether the spinner on
+      // screen was raised by its initiator or by a later joiner, so clearing
+      // there stranded the "Sessions" dialog spinning forever on a failed remote
+      // listing.
+      dispatch({ type: "SET_SESSIONS_LOADING", loading: true });
+      // Only the project still on screen may report a result. A superseded
+      // selection must not stamp its failure — or its recovery — onto whatever the
+      // user switched to while the round-trip was in the air, and clearing the
+      // spinner here would cut short the successor's own.
+      const stillActive = () => {
+        const active = store.state.activeProject;
+        return !!active && projectSessionKey(active.path, active.host) === key;
+      };
+      try {
+        await refreshProjectSessions(project);
+        if (stillActive())
+          dispatch({ type: "SET_SESSIONS_ERROR", error: null });
+      } catch (err) {
+        // Fail loudly: the dialog shows this instead of a misleading
+        // "No sessions yet" for a project that was never actually listed.
+        if (stillActive()) {
+          dispatch({
+            type: "SET_SESSIONS_ERROR",
+            error: sessionListErrorText(err),
+          });
+        }
+      } finally {
+        if (stillActive())
+          dispatch({ type: "SET_SESSIONS_LOADING", loading: false });
+      }
+      // No auto-ensured "New session" tab: the frontend must not force a tab
+      // into existence. A New tab is created only on explicit user action
+      // ("+" button, Cmd/Ctrl+N, /new) via openNewSessionTab.
+    },
+    [dispatch, refreshProjectSessions, store],
+  );
 
   /** Open (or focus) a session tab. The tab is bound to `projectPath` when
    *  given, else to the current active project. That binding is what
@@ -1383,33 +1643,53 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
    *  stays the owning project, so a worktree session is filed under (and keeps
    *  active) the saved project rather than the checkout path. */
   const { tabsByProject, projects, activeProject } = state;
-  const openSessionTab = useCallback((sessionId: string, sessionTitle: string, projectPath?: string, host?: string, worktreePath?: string) => {
-    const path = projectPath || activeProject?.path || "";
-    // The session is already open under another project: show THAT tab (the
-    // reducer refuses a second copy) and bring its project forward, so a deep
-    // link for another project's session does not land on an empty bar.
-    const owner =
-      Object.entries(tabsByProject).find(([, list]) => list.some((t) => t.id === sessionId))?.[0] ?? null;
-    if (owner && owner !== path) {
-      const ownerProject = projects.find((p) => p.path === owner);
-      if (ownerProject && activeProject?.path !== owner) void selectProject(ownerProject);
-      dispatch({ type: "ADD_TAB", tab: { id: sessionId, projectPath: owner, title: sessionTitle || sessionId, activeSubTab: "chat" } });
-      return;
-    }
-    // Only stamp host when the caller supplied one. `undefined` keeps the
-    // legacy path-inference behaviour; passing "" records an explicit local
-    // binding (which survives a same-path remote duplicate ambiguity).
-    const tab: Tab = {
-      id: sessionId,
-      projectPath: path,
-      title: sessionTitle || sessionId,
-      activeSubTab: "chat",
-      ...(host !== undefined ? { host } : {}),
-      // Only a linked checkout is carried; the owner path stays `projectPath`.
-      ...(worktreePath && worktreePath !== path ? { worktreePath } : {}),
-    };
-    dispatch({ type: "ADD_TAB", tab });
-  }, [tabsByProject, projects, activeProject, selectProject]);
+  const openSessionTab = useCallback(
+    (
+      sessionId: string,
+      sessionTitle: string,
+      projectPath?: string,
+      host?: string,
+      worktreePath?: string,
+    ) => {
+      const path = projectPath || activeProject?.path || "";
+      // The session is already open under another project: show THAT tab (the
+      // reducer refuses a second copy) and bring its project forward, so a deep
+      // link for another project's session does not land on an empty bar.
+      const owner =
+        Object.entries(tabsByProject).find(([, list]) =>
+          list.some((t) => t.id === sessionId),
+        )?.[0] ?? null;
+      if (owner && owner !== path) {
+        const ownerProject = projects.find((p) => p.path === owner);
+        if (ownerProject && activeProject?.path !== owner)
+          void selectProject(ownerProject);
+        dispatch({
+          type: "ADD_TAB",
+          tab: {
+            id: sessionId,
+            projectPath: owner,
+            title: sessionTitle || sessionId,
+            activeSubTab: "chat",
+          },
+        });
+        return;
+      }
+      // Only stamp host when the caller supplied one. `undefined` keeps the
+      // legacy path-inference behaviour; passing "" records an explicit local
+      // binding (which survives a same-path remote duplicate ambiguity).
+      const tab: Tab = {
+        id: sessionId,
+        projectPath: path,
+        title: sessionTitle || sessionId,
+        activeSubTab: "chat",
+        ...(host !== undefined ? { host } : {}),
+        // Only a linked checkout is carried; the owner path stays `projectPath`.
+        ...(worktreePath && worktreePath !== path ? { worktreePath } : {}),
+      };
+      dispatch({ type: "ADD_TAB", tab });
+    },
+    [tabsByProject, projects, activeProject, selectProject],
+  );
 
   // Deep-link sessions (desktop -session, /session/:id) may arrive before the
   // active project is resolved. Defer via a pending marker applied when a
@@ -1421,8 +1701,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         return;
       }
       // No active project yet — stash and let selectProject apply it.
-      (window as unknown as { __ocodePendingSession?: string }).__ocodePendingSession =
-        sessionTitle || sessionId;
+      (
+        window as unknown as { __ocodePendingSession?: string }
+      ).__ocodePendingSession = sessionTitle || sessionId;
     },
     [state.activeProject, openSessionTab],
   );
@@ -1442,245 +1723,317 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     // projects.
   }, []);
 
-  const addProject = useCallback(async (path: string) => {
-    try {
-      await api.addProject(path);
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to add project:", err);
-    }
-  }, [refreshProjects]);
-
-  const openProjectPath = useCallback(async (path: string) => {
-    await api.addProject(path);
-    const fresh = await api.listProjects();
-    // The server stores the cleaned path; compare with separators and
-    // trailing slashes normalised so git's spelling still matches.
-    const norm = (v: string) => v.replace(/\\/g, "/").replace(/\/+$/, "");
-    const match = fresh.find((p) => norm(p.path) === norm(path) && !p.host);
-    if (!match) {
-      throw new Error(`project not found after registering ${path}`);
-    }
-    dispatch({ type: "SET_PROJECTS", projects: fresh });
-    await selectProject(match);
-  }, [dispatch, selectProject]);
-
-  const addRemoteProject = useCallback(async (host: string, path: string, port?: number) => {
-    try {
-      await api.addRemoteProject(host, path, port);
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to add remote project:", err);
-      throw err;
-    }
-  }, [refreshProjects]);
-
-  const duplicateProjectAsRemote = useCallback(async (input: {
-    host: string;
-    path: string;
-    port?: number;
-    name?: string;
-    group?: string;
-  }) => {
-    try {
-      await api.duplicateProjectAsRemote(input);
-      await refreshProjects();
-    } catch (err) {
-      // Re-thrown so the duplicate dialog can stay open and show the reason
-      // (a 409 "already in the list", invalid host, …). Same contract as
-      // removeProject/renameProject.
-      console.error("Failed to duplicate project as remote:", err);
-      throw err;
-    }
-  }, [refreshProjects]);
-
-  const updateRemoteProject = useCallback(async (input: Parameters<NonNullable<typeof api.updateRemoteProject>>[0]) => {
-    const updated = await api.updateRemoteProject(input);
-    dispatch({
-      type: "SET_PROJECTS",
-      projects: state.projects.map((project) =>
-        project.host === input.old_host && project.path === input.old_path ? updated : project,
-      ),
-    });
-    const active = state.activeProject;
-    if (active?.host === input.old_host && active.path === input.old_path) {
-      dispatch({ type: "SET_ACTIVE_PROJECT", project: updated });
-    }
-    // Rekey tabs when a remote project's path changes so they
-    // are not orphaned under the old path.
-    if (input.old_host && input.old_path !== updated.path) {
-      dispatch({ type: "REKEY_TABS", oldPath: input.old_path, newPath: updated.path });
-    }
-    // The server now lists the project under its new host and path, so the record
-    // cached under the old key is stale. Drop it now, not on the next list load.
-    const oldKey = projectCacheKey({ path: input.old_path, host: input.old_host });
-    if (oldKey !== projectCacheKey(updated)) {
-      await removeProjectFromCache({ path: input.old_path, host: input.old_host });
-    }
-    await refreshProjects();
-  }, [dispatch, refreshProjects, state.activeProject, state.projects]);
-
-  const removeProject = useCallback(async (path: string, host?: string) => {
-    try {
-      if (host) {
-        await api.removeRemoteProject(path, host);
-      } else {
-        await api.removeProject(path);
+  const addProject = useCallback(
+    async (path: string) => {
+      try {
+        await api.addProject(path);
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to add project:", err);
       }
-      // The server confirmed the removal, so drop the project from memory now. The
-      // follow-up list may fail while the store is ready, and a failed list keeps
-      // the old list, so without this the project would stay on screen.
-      dispatch({ type: "REMOVE_PROJECT", path, host });
-      // The server confirmed the removal, so drop the cache record now. Left for
-      // the next list load, it would come back from the cache if that load fails.
-      await removeProjectFromCache({ path, host });
+    },
+    [refreshProjects],
+  );
+
+  const openProjectPath = useCallback(
+    async (path: string) => {
+      await api.addProject(path);
+      const fresh = await api.listProjects();
+      // The server stores the cleaned path; compare with separators and
+      // trailing slashes normalised so git's spelling still matches.
+      const norm = (v: string) => v.replace(/\\/g, "/").replace(/\/+$/, "");
+      const match = fresh.find((p) => norm(p.path) === norm(path) && !p.host);
+      if (!match) {
+        throw new Error(`project not found after registering ${path}`);
+      }
+      dispatch({ type: "SET_PROJECTS", projects: fresh });
+      await selectProject(match);
+    },
+    [dispatch, selectProject],
+  );
+
+  const addRemoteProject = useCallback(
+    async (host: string, path: string, port?: number) => {
+      try {
+        await api.addRemoteProject(host, path, port);
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to add remote project:", err);
+        throw err;
+      }
+    },
+    [refreshProjects],
+  );
+
+  const duplicateProjectAsRemote = useCallback(
+    async (input: {
+      host: string;
+      path: string;
+      port?: number;
+      name?: string;
+      group?: string;
+    }) => {
+      try {
+        await api.duplicateProjectAsRemote(input);
+        await refreshProjects();
+      } catch (err) {
+        // Re-thrown so the duplicate dialog can stay open and show the reason
+        // (a 409 "already in the list", invalid host, …). Same contract as
+        // removeProject/renameProject.
+        console.error("Failed to duplicate project as remote:", err);
+        throw err;
+      }
+    },
+    [refreshProjects],
+  );
+
+  const updateRemoteProject = useCallback(
+    async (
+      input: Parameters<NonNullable<typeof api.updateRemoteProject>>[0],
+    ) => {
+      const updated = await api.updateRemoteProject(input);
+      dispatch({
+        type: "SET_PROJECTS",
+        projects: state.projects.map((project) =>
+          project.host === input.old_host && project.path === input.old_path
+            ? updated
+            : project,
+        ),
+      });
+      const active = state.activeProject;
+      if (active?.host === input.old_host && active.path === input.old_path) {
+        dispatch({ type: "SET_ACTIVE_PROJECT", project: updated });
+      }
+      // Rekey tabs when a remote project's path changes so they
+      // are not orphaned under the old path.
+      if (input.old_host && input.old_path !== updated.path) {
+        dispatch({
+          type: "REKEY_TABS",
+          oldPath: input.old_path,
+          newPath: updated.path,
+        });
+      }
+      // The server now lists the project under its new host and path, so the record
+      // cached under the old key is stale. Drop it now, not on the next list load.
+      const oldKey = projectCacheKey({
+        path: input.old_path,
+        host: input.old_host,
+      });
+      if (oldKey !== projectCacheKey(updated)) {
+        await removeProjectFromCache({
+          path: input.old_path,
+          host: input.old_host,
+        });
+      }
       await refreshProjects();
-    } catch (err) {
-      // Re-thrown so the sidebar's removal confirm can keep the dialog open
-      // with the reason attached; a swallowed failure closes the dialog as if
-      // the project were gone. Same contract as renameProject below.
-      console.error("Failed to remove project:", err);
-      throw err;
-    }
-  }, [dispatch, refreshProjects]);
+    },
+    [dispatch, refreshProjects, state.activeProject, state.projects],
+  );
 
-  const renameProject = useCallback(async (path: string, name: string, host?: string) => {
-    try {
-      await api.renameProject(path, name, host);
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to rename project:", err);
-      throw err;
-    }
-  }, [refreshProjects]);
+  const removeProject = useCallback(
+    async (path: string, host?: string) => {
+      try {
+        if (host) {
+          await api.removeRemoteProject(path, host);
+        } else {
+          await api.removeProject(path);
+        }
+        // The server confirmed the removal, so drop the project from memory now. The
+        // follow-up list may fail while the store is ready, and a failed list keeps
+        // the old list, so without this the project would stay on screen.
+        dispatch({ type: "REMOVE_PROJECT", path, host });
+        // The server confirmed the removal, so drop the cache record now. Left for
+        // the next list load, it would come back from the cache if that load fails.
+        await removeProjectFromCache({ path, host });
+        await refreshProjects();
+      } catch (err) {
+        // Re-thrown so the sidebar's removal confirm can keep the dialog open
+        // with the reason attached; a swallowed failure closes the dialog as if
+        // the project were gone. Same contract as renameProject below.
+        console.error("Failed to remove project:", err);
+        throw err;
+      }
+    },
+    [dispatch, refreshProjects],
+  );
 
-  const reorderProjects = useCallback(async (refs: Array<{ path: string; host?: string }>) => {
-    try {
-      await api.reorderProjects(refs);
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to reorder projects:", err);
-    }
-  }, [refreshProjects]);
+  const renameProject = useCallback(
+    async (path: string, name: string, host?: string) => {
+      try {
+        await api.renameProject(path, name, host);
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to rename project:", err);
+        throw err;
+      }
+    },
+    [refreshProjects],
+  );
 
-  const setProjectGroup = useCallback(async (path: string, group: string, host?: string) => {
-    try {
-      await api.setProjectGroup(path, group, host);
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to set project group:", err);
-    }
-  }, [refreshProjects]);
+  const reorderProjects = useCallback(
+    async (refs: Array<{ path: string; host?: string }>) => {
+      try {
+        await api.reorderProjects(refs);
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to reorder projects:", err);
+      }
+    },
+    [refreshProjects],
+  );
 
-  const setProjectProfile = useCallback(async (path: string, profile: string, host?: string) => {
-    try {
-      await api.setProjectProfile(path, profile, host);
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to set project profile:", err);
-      // Re-thrown for the same reason as renameProject: the menu must be able
-      // to report a rejected binding (unknown profile, remote failure) instead
-      // of closing as if it succeeded.
-      throw err;
-    }
-  }, [refreshProjects]);
+  const setProjectGroup = useCallback(
+    async (path: string, group: string, host?: string) => {
+      try {
+        await api.setProjectGroup(path, group, host);
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to set project group:", err);
+      }
+    },
+    [refreshProjects],
+  );
 
-  const createGroup = useCallback(async (name: string) => {
-    try {
-      await api.createGroup(name);
-      await refreshGroups();
-    } catch (err) {
-      console.error("Failed to create group:", err);
-    }
-  }, [refreshGroups]);
+  const setProjectProfile = useCallback(
+    async (path: string, profile: string, host?: string) => {
+      try {
+        await api.setProjectProfile(path, profile, host);
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to set project profile:", err);
+        // Re-thrown for the same reason as renameProject: the menu must be able
+        // to report a rejected binding (unknown profile, remote failure) instead
+        // of closing as if it succeeded.
+        throw err;
+      }
+    },
+    [refreshProjects],
+  );
 
-  const deleteGroup = useCallback(async (name: string) => {
-    try {
-      await api.deleteGroup(name);
-      await refreshGroups();
-      await refreshProjects();
-    } catch (err) {
-      // Re-thrown for the same reason as removeProject: the group-delete
-      // confirm must survive a failure instead of closing as if it worked.
-      console.error("Failed to delete group:", err);
-      throw err;
-    }
-  }, [refreshGroups, refreshProjects]);
+  const createGroup = useCallback(
+    async (name: string) => {
+      try {
+        await api.createGroup(name);
+        await refreshGroups();
+      } catch (err) {
+        console.error("Failed to create group:", err);
+      }
+    },
+    [refreshGroups],
+  );
 
-  const renameGroup = useCallback(async (oldName: string, newName: string) => {
-    try {
-      await api.renameGroup(oldName, newName);
-      await refreshGroups();
-      await refreshProjects();
-    } catch (err) {
-      console.error("Failed to rename group:", err);
-    }
-  }, [refreshGroups, refreshProjects]);
+  const deleteGroup = useCallback(
+    async (name: string) => {
+      try {
+        await api.deleteGroup(name);
+        await refreshGroups();
+        await refreshProjects();
+      } catch (err) {
+        // Re-thrown for the same reason as removeProject: the group-delete
+        // confirm must survive a failure instead of closing as if it worked.
+        console.error("Failed to delete group:", err);
+        throw err;
+      }
+    },
+    [refreshGroups, refreshProjects],
+  );
 
-  const reorderGroups = useCallback(async (names: string[]) => {
-    try {
-      await api.reorderGroups(names);
-      await refreshGroups();
-    } catch (err) {
-      console.error("Failed to reorder groups:", err);
-    }
-  }, [refreshGroups]);
+  const renameGroup = useCallback(
+    async (oldName: string, newName: string) => {
+      try {
+        await api.renameGroup(oldName, newName);
+        await refreshGroups();
+        await refreshProjects();
+      } catch (err) {
+        console.error("Failed to rename group:", err);
+      }
+    },
+    [refreshGroups, refreshProjects],
+  );
 
-  const setGroupCollapsed = useCallback(async (name: string, collapsed: boolean) => {
-    try {
-      await api.setGroupCollapsed(name, collapsed);
-      await refreshGroups();
-    } catch (err) {
-      console.error("Failed to set group collapsed:", err);
-    }
-  }, [refreshGroups]);
+  const reorderGroups = useCallback(
+    async (names: string[]) => {
+      try {
+        await api.reorderGroups(names);
+        await refreshGroups();
+      } catch (err) {
+        console.error("Failed to reorder groups:", err);
+      }
+    },
+    [refreshGroups],
+  );
+
+  const setGroupCollapsed = useCallback(
+    async (name: string, collapsed: boolean) => {
+      try {
+        await api.setGroupCollapsed(name, collapsed);
+        await refreshGroups();
+      } catch (err) {
+        console.error("Failed to set group collapsed:", err);
+      }
+    },
+    [refreshGroups],
+  );
 
   const toggleSessionPicker = useCallback(() => {
     dispatch({ type: "SET_SESSION_PICKER", open: !state.sessionPickerOpen });
   }, [state.sessionPickerOpen]);
 
-  const openNewSessionTab = useCallback((reuseIfEmpty = false, projectPath?: string, worktreePath?: string): string | null => {
-    const path = projectPath ?? state.activeProject?.path ?? "";
-    const activeId = state.activeTabByProject[path] || null;
-    const activeTab = activeId ? state.tabsByProject[path]?.find((t) => t.id === activeId) : undefined;
-    // A new tab inherits the checkout of the tab it opens beside unless the
-    // caller names one; a legacy/owner tab contributes no checkout.
-    const checkout = worktreePath ?? activeTab?.worktreePath;
-    const activeCheckout = activeTab?.worktreePath || path;
-    // Reuse the active tab when it is a completely empty new-session tab for the
-    // SAME checkout — a tab bound to another checkout must not be retargeted.
-    if (
-      reuseIfEmpty &&
-      activeId &&
-      activeId.startsWith("new-") &&
-      (worktreePath === undefined || activeCheckout === worktreePath)
-    ) {
-      dispatch({ type: "SET_ACTIVE_TAB", id: activeId });
-      return activeId;
-    }
-    // A per-millisecond suffix keeps two new tabs opened in the same tick from
-    // sharing an id; ADD_TAB would otherwise treat the second as a duplicate.
-    const tempId = `new-${Date.now()}-${crypto.randomUUID()}`;
-    const activeHost = state.activeProject && state.activeProject.path === path ? state.activeProject.host : undefined;
-    dispatch({
-      type: "ADD_TAB",
-      tab: {
-        id: tempId,
-        projectPath: path,
-        title: "New session",
-        activeSubTab: "chat",
-        ...(activeHost !== undefined ? { host: activeHost } : {}),
-        ...(checkout && checkout !== path ? { worktreePath: checkout } : {}),
-      },
-    });
-    return tempId;
-  }, [state.activeProject, state.activeTabByProject, state.tabsByProject]);
+  const openNewSessionTab = useCallback(
+    (
+      reuseIfEmpty = false,
+      projectPath?: string,
+      worktreePath?: string,
+    ): string | null => {
+      const path = projectPath ?? state.activeProject?.path ?? "";
+      const activeId = state.activeTabByProject[path] || null;
+      const activeTab = activeId
+        ? state.tabsByProject[path]?.find((t) => t.id === activeId)
+        : undefined;
+      // A new tab inherits the checkout of the tab it opens beside unless the
+      // caller names one; a legacy/owner tab contributes no checkout.
+      const checkout = worktreePath ?? activeTab?.worktreePath;
+      const activeCheckout = activeTab?.worktreePath || path;
+      // Reuse the active tab when it is a completely empty new-session tab for the
+      // SAME checkout — a tab bound to another checkout must not be retargeted.
+      if (
+        reuseIfEmpty &&
+        activeId &&
+        activeId.startsWith("new-") &&
+        (worktreePath === undefined || activeCheckout === worktreePath)
+      ) {
+        dispatch({ type: "SET_ACTIVE_TAB", id: activeId });
+        return activeId;
+      }
+      // A per-millisecond suffix keeps two new tabs opened in the same tick from
+      // sharing an id; ADD_TAB would otherwise treat the second as a duplicate.
+      const tempId = `new-${Date.now()}-${crypto.randomUUID()}`;
+      const activeHost =
+        state.activeProject && state.activeProject.path === path
+          ? state.activeProject.host
+          : undefined;
+      dispatch({
+        type: "ADD_TAB",
+        tab: {
+          id: tempId,
+          projectPath: path,
+          title: "New session",
+          activeSubTab: "chat",
+          ...(activeHost !== undefined ? { host: activeHost } : {}),
+          ...(checkout && checkout !== path ? { worktreePath: checkout } : {}),
+        },
+      });
+      return tempId;
+    },
+    [state.activeProject, state.activeTabByProject, state.tabsByProject],
+  );
 
   // Apply a stashed deep-link session once the first project is selected.
   const appliedPending = useRef(false);
   useEffect(() => {
     if (appliedPending.current || !state.activeProject) return;
-    const stashed = (window as unknown as { __ocodePendingSession?: string }).__ocodePendingSession;
+    const stashed = (window as unknown as { __ocodePendingSession?: string })
+      .__ocodePendingSession;
     if (stashed) {
       appliedPending.current = true;
       openSessionTab(stashed, stashed);
@@ -1724,13 +2077,19 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
           const persistedActive = store.state.activeTabByProject;
           let targetPath: string | null = null;
           for (const [path, tabId] of Object.entries(persistedActive)) {
-            if (tabId && persistedPaths.includes(path) && fresh.some((p) => p.path === path)) {
+            if (
+              tabId &&
+              persistedPaths.includes(path) &&
+              fresh.some((p) => p.path === path)
+            ) {
               targetPath = path;
               break;
             }
           }
           if (!targetPath) {
-            targetPath = persistedPaths.find((p) => fresh.some((fp) => fp.path === p)) ?? null;
+            targetPath =
+              persistedPaths.find((p) => fresh.some((fp) => fp.path === p)) ??
+              null;
           }
           if (targetPath) {
             const match = fresh.find((p) => p.path === targetPath);
@@ -1843,7 +2202,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
 export function useProjectState() {
   const ctx = useContext(ProjectContext);
-  if (!ctx) throw new Error("useProjectState must be used within ProjectProvider");
+  if (!ctx)
+    throw new Error("useProjectState must be used within ProjectProvider");
   return ctx;
 }
 
@@ -1857,13 +2217,15 @@ export function useOptionalProjectState() {
  *  re-renders the caller when project state changes. */
 export function useProjectDispatch(): React.Dispatch<ProjectAction> {
   const dispatch = useContext(ProjectDispatchContext);
-  if (!dispatch) throw new Error("useProjectDispatch must be used within ProjectProvider");
+  if (!dispatch)
+    throw new Error("useProjectDispatch must be used within ProjectProvider");
   return dispatch;
 }
 
 function useProjectStore(hookName: string): Store<ProjectState> {
   const store = useContext(ProjectStoreContext);
-  if (!store) throw new Error(`${hookName} must be used within ProjectProvider`);
+  if (!store)
+    throw new Error(`${hookName} must be used within ProjectProvider`);
   return store;
 }
 
@@ -1875,7 +2237,11 @@ export function useProjectSelector<T>(
   selector: (state: ProjectState) => T,
   isEqual?: (a: T, b: T) => boolean,
 ): T {
-  return useSelector(useProjectStore("useProjectSelector"), selector, isEqual ? { compare: isEqual } : undefined);
+  return useSelector(
+    useProjectStore("useProjectSelector"),
+    selector,
+    isEqual ? { compare: isEqual } : undefined,
+  );
 }
 
 /** Every project action (dispatch, selectProject, openSessionTab, ...) as one
@@ -1883,7 +2249,8 @@ export function useProjectSelector<T>(
  *  when an action's own dependencies change. */
 export function useProjectActions(): ProjectActions {
   const actions = useContext(ProjectActionsContext);
-  if (!actions) throw new Error("useProjectActions must be used within ProjectProvider");
+  if (!actions)
+    throw new Error("useProjectActions must be used within ProjectProvider");
   return actions;
 }
 

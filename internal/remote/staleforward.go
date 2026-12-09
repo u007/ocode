@@ -44,10 +44,13 @@ const (
 //   - the listener's logind session is attributable from `ss -ltnpe`;
 //   - that session runs NOTHING but sshd, so no shell is in use;
 //   - the session's client is the peer of an established :22 connection that is
-//     retransmitting unacked data, and that peer has no healthy connection.
+//     retransmitting unacked data, and the session's OWN connections from that
+//     peer hold none that are healthy.
 //
-// A healthy peer is refused even when its session is forward-only: a live
-// `ssh -N` forward is a legitimate mapping, not a stale one.
+// A healthy connection OF THE SESSION is refused even when its session is
+// forward-only: a live `ssh -N` forward is a legitimate mapping, not a stale
+// one. Connections from the same peer IP owned by OTHER sessions do not block
+// the reap — every forward from one Mac shares the IP (2026-12-04).
 func FindStaleReverseForward(ctx context.Context, tr BoundedTransport, port int) (*StaleForward, error) {
 	res, err := tr.ExecContext(ctx, "ss -ltnpe 2>/dev/null || true")
 	if err != nil {
@@ -62,7 +65,7 @@ func FindStaleReverseForward(ctx context.Context, tr BoundedTransport, port int)
 	if err != nil {
 		return nil, fmt.Errorf("list processes of remote session %s: %w", session, err)
 	}
-	pids, err := sessionSSHPIDs(res.Stdout)
+	killPIDs, sessionPIDs, err := sessionSSHPIDs(res.Stdout)
 	if err != nil {
 		return nil, fmt.Errorf("session %s: %w", session, err)
 	}
@@ -76,15 +79,17 @@ func FindStaleReverseForward(ctx context.Context, tr BoundedTransport, port int)
 		return nil, fmt.Errorf("session %s: %w", session, err)
 	}
 
-	res, err = tr.ExecContext(ctx, "ss -tnoe state established 2>/dev/null || true")
+	// -p so every connection carries its owner pid, which is how the peer's
+	// connections are attributed to this session (see checkPeerDead).
+	res, err = tr.ExecContext(ctx, "ss -tnoep state established 2>/dev/null || true")
 	if err != nil {
 		return nil, fmt.Errorf("list ssh connections on remote: %w", err)
 	}
-	if err := checkPeerDead(res.Stdout, peer); err != nil {
+	if err := checkPeerDead(res.Stdout, peer, sessionPIDs); err != nil {
 		return nil, fmt.Errorf("session %s peer %s: %w", session, peer, err)
 	}
 
-	return &StaleForward{Session: session, Peer: peer, PIDs: pids}, nil
+	return &StaleForward{Session: session, Peer: peer, PIDs: killPIDs}, nil
 }
 
 // ReapStaleReverseForward terminates the dead session holding port and waits
@@ -194,11 +199,14 @@ func allDigits(s string) bool {
 	return true
 }
 
-// sessionSSHPIDs returns the session's non-root sshd processes. It refuses when
-// anything other than sshd runs in the session: a shell there means the session
-// is in use, and killing it would end someone's work.
-func sessionSSHPIDs(out string) ([]int, error) {
-	var pids []int
+// sessionSSHPIDs splits the session's processes in two: the kill targets (the
+// session's non-root sshd processes) and the attribution set (EVERY pid in the
+// session's cgroup, which checkPeerDead matches connection owners against —
+// the owner of an established connection may be the root [priv] monitor). It
+// refuses when anything other than sshd runs in the session: a shell there
+// means the session is in use, and killing it would end someone's work.
+func sessionSSHPIDs(out string) (killPIDs, sessionPIDs []int, err error) {
+	var all []int
 	seen := false
 	for _, line := range strings.Split(out, "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -209,28 +217,29 @@ func sessionSSHPIDs(out string) ([]int, error) {
 			continue
 		}
 		uidStr, cmd, _ := strings.Cut(rest, "|")
-		pid, err := strconv.Atoi(strings.TrimSpace(pidStr))
-		if err != nil || pid <= 1 {
+		pid, convErr := strconv.Atoi(strings.TrimSpace(pidStr))
+		if convErr != nil || pid <= 1 {
 			continue
 		}
 		seen = true
+		all = append(all, pid)
 		cmd = strings.TrimSpace(cmd)
 		if !strings.HasPrefix(cmd, "sshd:") {
-			return nil, fmt.Errorf("%w: session runs %q, so it is in use", ErrNoStaleForward, cmd)
+			return nil, nil, fmt.Errorf("%w: session runs %q, so it is in use", ErrNoStaleForward, cmd)
 		}
 		uid, _ := strconv.Atoi(strings.TrimSpace(uidStr))
 		if uid == 0 || strings.Contains(cmd, "[priv]") {
 			continue
 		}
-		pids = append(pids, pid)
+		killPIDs = append(killPIDs, pid)
 	}
 	if !seen {
-		return nil, fmt.Errorf("%w: session has no processes", ErrNoStaleForward)
+		return nil, nil, fmt.Errorf("%w: session has no processes", ErrNoStaleForward)
 	}
-	if len(pids) == 0 {
-		return nil, fmt.Errorf("%w: session has no user sshd process", ErrNoStaleForward)
+	if len(killPIDs) == 0 {
+		return nil, nil, fmt.Errorf("%w: session has no user sshd process", ErrNoStaleForward)
 	}
-	return pids, nil
+	return killPIDs, all, nil
 }
 
 // parseSessionRemoteHost reads RemoteHost from `loginctl show-session … -p RemoteHost`.
@@ -247,12 +256,27 @@ func parseSessionRemoteHost(out string) (string, error) {
 	return "", fmt.Errorf("%w: session has no remote host", ErrNoStaleForward)
 }
 
-// checkPeerDead proves the peer is gone: at least one established :22
+// checkPeerDead proves the peer is gone: the session's OWN established :22
 // connection from it holds unacked data on a running retransmit timer, and no
-// :22 connection from it is healthy. A single healthy connection means the
-// client is alive (a reconnect after a stalled one), so nothing is reaped.
-func checkPeerDead(ssOut, peer string) error {
-	dead, healthy := 0, 0
+// connection of the session from it is healthy. A healthy connection of the
+// session means the client is alive (a reconnect after a stalled one), so
+// nothing is reaped.
+//
+// Connections from the same peer IP owned by OTHER logind sessions no longer
+// block the reap (2026-12-04): every forward from one Mac shares the IP, so
+// one healthy sibling connection used to hold the port until sshd timed the
+// dead session out. Ownership is attributed per connection by its owner pid
+// (`ss -p`), matched against the session's pid set: an owner inside the set is
+// this session's connection, an owner outside it belongs to another session
+// and is ignored. A connection whose owner ss cannot show — a non-root listing
+// hides other users' processes — cannot be attributed, so the check fails
+// closed and refuses rather than guess.
+func checkPeerDead(ssOut, peer string, sessionPIDs []int) error {
+	inSession := make(map[int]bool, len(sessionPIDs))
+	for _, pid := range sessionPIDs {
+		inSession[pid] = true
+	}
+	dead, healthy, unattributed := 0, 0, 0
 	for _, line := range strings.Split(ssOut, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 4 || !isNumeric(f[0]) {
@@ -264,21 +288,70 @@ func checkPeerDead(ssOut, peer string) error {
 		if addrHost(f[3]) != peer {
 			continue
 		}
+		extended := strings.Join(f[4:], " ")
+		owners := ssOwnerPIDs(extended)
+		if len(owners) == 0 {
+			unattributed++
+			continue
+		}
+		if !anyPIDInSession(owners, inSession) {
+			// Another session of the same client IP: not this session's
+			// connection, healthy or not.
+			continue
+		}
 		sendQ, _ := strconv.Atoi(f[1])
-		parts := strings.Join(f[4:], " ")
-		if sendQ > 0 && strings.Contains(parts, "timer:(on,") {
+		if sendQ > 0 && strings.Contains(extended, "timer:(on,") {
 			dead++
 			continue
 		}
 		healthy++
 	}
+	if unattributed > 0 {
+		return fmt.Errorf("%w: %d peer connection(s) carry no owner pid, so they cannot be attributed to the session", ErrNoStaleForward, unattributed)
+	}
 	if healthy > 0 {
-		return fmt.Errorf("%w: peer has a healthy connection", ErrNoStaleForward)
+		return fmt.Errorf("%w: the session has a healthy connection from the peer", ErrNoStaleForward)
 	}
 	if dead == 0 {
 		return fmt.Errorf("%w: peer has no retransmitting connection", ErrNoStaleForward)
 	}
 	return nil
+}
+
+// ssOwnerPIDs extracts every pid from the `users:(("sshd",pid=1234,fd=4))`
+// field of an `ss -p` line. An empty result means ss showed no owner for the
+// socket: the listing is non-root and the socket belongs to another user, or
+// the process could not be read. Either way the connection cannot be
+// attributed to a session.
+func ssOwnerPIDs(extended string) []int {
+	var pids []int
+	rest := extended
+	for {
+		i := strings.Index(rest, "pid=")
+		if i < 0 {
+			return pids
+		}
+		rest = rest[i+len("pid="):]
+		j := 0
+		for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+			j++
+		}
+		if j > 0 {
+			if pid, err := strconv.Atoi(rest[:j]); err == nil {
+				pids = append(pids, pid)
+			}
+			rest = rest[j:]
+		}
+	}
+}
+
+func anyPIDInSession(pids []int, inSession map[int]bool) bool {
+	for _, pid := range pids {
+		if inSession[pid] {
+			return true
+		}
+	}
+	return false
 }
 
 // remotePortFree reports whether nothing listens on port. An empty `ss` answer

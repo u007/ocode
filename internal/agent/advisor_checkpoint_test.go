@@ -312,14 +312,16 @@ func TestAdvisorDoneCheckpoint_SkipsTrivialTurn(t *testing.T) {
 		t.Fatal("advisor must not be called on trivial turns")
 	}
 
-	// Reaching the threshold with read-only calls does not review either: the
-	// session has no change, so there is nothing for the advisor to check.
+	// A zero-write turn is no longer short-circuited before the gate (the
+	// 2026-12-08 decision removed the advisorNoSessionChanges skip from the
+	// done checkpoint). With no judge configured the threshold rule decides:
+	// past the threshold the completion review runs even with no changed files.
 	st.countBatch(make([]ToolCall, doneCheckpointMinToolCalls))
-	if f := a.advisorDoneCheckpoint(st, resp); f != nil {
-		t.Fatal("a read-only session with no changed files must not be reviewed, even past the threshold")
+	if f := a.advisorDoneCheckpoint(st, resp); f == nil {
+		t.Fatal("the threshold fallback must review a zero-write turn past the threshold when no judge is configured")
 	}
-	if fake.calls != 0 {
-		t.Fatal("advisor must not be called for a session with no changes")
+	if fake.calls != 1 {
+		t.Fatal("advisor must be called for the threshold fallback on a zero-write turn")
 	}
 }
 

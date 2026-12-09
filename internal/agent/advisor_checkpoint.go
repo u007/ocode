@@ -37,6 +37,9 @@ const advisorLedgerMax = 20
 // tool call to be considered non-trivial. Trivial turns (e.g. a single read +
 // "here's the answer") skip the completion review to avoid noise.
 //
+// It applies only when the advisor gate gives no usable answer; a decided gate
+// answer (review_now or a skip) overrides it in both directions.
+//
 // This is a deliberate policy default chosen to balance thoroughness (catching
 // incomplete work) against annoyance (blocking on trivial queries). It is not
 // currently configurable; change it here to adjust the project-wide behavior.
@@ -315,12 +318,13 @@ Advise: is this the right approach? Wrong files, missing prior exploration, simp
 }
 
 // advisorDoneCheckpoint fires once per Step when the model produces a final
-// message (no tool calls) and the session has changes to review. The
-// advisor_gate judge decides whether a review is worth running. If the judge
-// gives no usable answer, the threshold rule applies: at least one write-class
-// call or doneCheckpointMinToolCalls total tool calls this turn. It returns a
-// user message carrying the advisor's completion review, or nil to let the
-// turn end.
+// message (no tool calls). The advisor_gate judge decides whether a review is
+// worth running — including on a turn that wrote no files: a substantive
+// review-only deliverable (e.g. a code-review report) may earn review_now
+// (2026-12-08 decision). If the judge gives no usable answer, the threshold
+// rule applies: at least one write-class call or doneCheckpointMinToolCalls
+// total tool calls this turn. It returns a user message carrying the advisor's
+// completion review, or nil to let the turn end.
 func (a *Agent) advisorDoneCheckpoint(st *advisorCheckpointState, resp *Message) *Message {
 	if st.doneChecked || !a.advisorCheckpointEnabled(checkpointDone) {
 		return nil
@@ -331,9 +335,8 @@ func (a *Agent) advisorDoneCheckpoint(st *advisorCheckpointState, resp *Message)
 	if st.skillSuppressed {
 		return nil
 	}
-	if a.advisorNoSessionChanges(st) {
-		return nil
-	}
+	// No zero-write short-circuit here (2026-12-08 decision): a substantive
+	// review-only output — e.g. a code-review report — may earn review_now.
 	v := a.advisorGateDecide(st, advisorMomentEndOfTurn, resp.Content)
 	if v.Decided {
 		if !v.Review {
@@ -378,8 +381,11 @@ Check: does the report satisfy the full goal? Any unvalidated claims (tests not 
 
 // advisorNoSessionChanges reports whether there is nothing for an advisor review
 // to look at: a snapshot store is attached, it tracks no changed file, and this
-// Step wrote nothing. Without a snapshot store the answer is always false, so
-// the gate is still consulted.
+// Step wrote nothing. Without a snapshot store the answer is always false.
+//
+// Only the commit hold consults it. The end-of-turn checkpoint deliberately
+// judges zero-write turns too (2026-12-08 decision), so it no longer
+// short-circuits there.
 func (a *Agent) advisorNoSessionChanges(st *advisorCheckpointState) bool {
 	return a.snapshotStore != nil && st.writeCalls == 0 && len(a.ChangedFiles()) == 0
 }

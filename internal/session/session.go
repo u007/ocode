@@ -1816,7 +1816,7 @@ func RekeyForDir(projectRoot, oldID string) (string, error) {
 		old.Metadata = make(map[string]any)
 	}
 	delete(old.Metadata, agent.ClaudeCodeSessionMetadataKey)
-	old.Metadata[agent.ClaudeCodeRewindMetadataKey] = true
+	agent.MarkClaudeCodeRewind(old.Metadata)
 	moved := Session{
 		ID:             newID,
 		Title:          old.Title,

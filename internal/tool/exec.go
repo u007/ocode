@@ -183,7 +183,7 @@ func (t BashTool) ExecuteStreamCtx(ctx context.Context, args json.RawMessage, em
 		// registry record exists, so a wrap failure leaves no phantom process
 		// and surfaces as an error.
 		state := t.sandboxState()
-		p, err := t.Procs.StartBackgroundSandbox(WrapWithParentMonitor(params.Command), params.Command, workDirFromContext(ctx), SessionIDFromContext(ctx), t.SandboxWrapper, state.Roots, state.Active)
+		p, err := t.Procs.StartBackgroundSandbox(WrapWithParentMonitor(params.Command), params.Command, workDirFromContext(ctx), ExplicitSessionIDFromContext(ctx), t.SandboxWrapper, state.Roots, state.Active)
 		if err != nil {
 			return "", err
 		}
@@ -249,9 +249,11 @@ func (t BashTool) ExecuteStreamCtx(ctx context.Context, args json.RawMessage, em
 	if buildErr != nil {
 		return fmt.Sprintf("Command failed: %v", buildErr), nil
 	}
-	// The calling session's id, read per call from the context so a /reset-id
-	// re-key reaches the next command. Set after the sandbox wrap so it is not dropped.
-	withSessionEnv(cmd, SessionIDFromContext(ctx))
+	// The calling session's explicitly-set id, read per call from the context
+	// so a /reset-id re-key reaches the next command. The generated fallback
+	// that OpenCodeSessionID may resolve never reaches the env (TODO.md: peer
+	// control follow-ups). Set after the sandbox wrap so it is not dropped.
+	withSessionEnv(cmd, ExplicitSessionIDFromContext(ctx))
 	if t.Procs != nil {
 		// exec's default Cancel SIGKILLs only the leader, the instant ctx is
 		// done. That orphans the group before the stop branch below can freeze

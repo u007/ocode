@@ -60,7 +60,10 @@ const clipboardNonce = new URLSearchParams(window.location.search).get("clip");
  * terminal program's OSC 52) still lands. Returns false in a plain browser,
  * and when the page was not opened with the clipboard nonce.
  */
-export function writeDesktopClipboard(text: string, target: Window = window): boolean {
+export function writeDesktopClipboard(
+  text: string,
+  target: Window = window,
+): boolean {
   if (!clipboardNonce) {
     return false;
   }
@@ -88,16 +91,38 @@ export const MAX_PRINT_DOCUMENT_BYTES = 8 * 1024 * 1024;
  * posted, not that the shell accepted or printed it. A refusal (bad nonce, sender
  * outside the ocode page) is only logged on the Go side.
  */
-export function printDesktopDocument(html: string, target: Window = window): boolean {
+export function printDesktopDocument(
+  html: string,
+  target: Window = window,
+): boolean {
   if (!clipboardNonce) {
     return false;
   }
   const message = `ocode:print-document:${clipboardNonce}:${html}`;
   const bytes = new TextEncoder().encode(message).length;
   if (bytes > MAX_PRINT_DOCUMENT_BYTES) {
-    throw new Error(`print: document is ${bytes} bytes, over the ${MAX_PRINT_DOCUMENT_BYTES}-byte print limit`);
+    throw new Error(
+      `print: document is ${bytes} bytes, over the ${MAX_PRINT_DOCUMENT_BYTES}-byte print limit`,
+    );
   }
   return invokeWails(message, target);
+}
+
+/**
+ * Ask the desktop shell to open an HTTP(S) URL in the system browser
+ * (cmd/ocode-desktop/main.go msgOpenExternal). The shell authenticates the
+ * sender with the same per-launch nonce as clipboard writes and print
+ * requests, so only the nonce-bound form is sent. Returns false in a plain
+ * browser, and when the page was not opened with the nonce.
+ */
+export function openDesktopExternalURL(
+  url: string,
+  target: Window = window,
+): boolean {
+  if (!clipboardNonce) {
+    return false;
+  }
+  return invokeWails(`ocode:open-external:${clipboardNonce}:${url}`, target);
 }
 
 /**
@@ -118,7 +143,9 @@ export const SAVE_CHUNK_BYTES = 8 * 1024 * 1024;
 /** Throws when a desktop save of `bytes` decoded bytes would exceed MAX_DESKTOP_SAVE_BYTES. */
 export function assertDesktopSaveSize(name: string, bytes: number): void {
   if (bytes > MAX_DESKTOP_SAVE_BYTES) {
-    throw new Error(`save: ${name} is ${bytes} bytes, over the ${MAX_DESKTOP_SAVE_BYTES}-byte desktop save limit`);
+    throw new Error(
+      `save: ${name} is ${bytes} bytes, over the ${MAX_DESKTOP_SAVE_BYTES}-byte desktop save limit`,
+    );
   }
 }
 
@@ -150,7 +177,12 @@ function saveAckId(key: SaveAckKey): string {
  * save would then fail); the ack per message keeps them in order and reports a
  * refusal or a failed write back to the page.
  */
-async function postSaveStep(message: string, key: SaveAckKey, name: string, target: Window): Promise<void> {
+async function postSaveStep(
+  message: string,
+  key: SaveAckKey,
+  name: string,
+  target: Window,
+): Promise<void> {
   if (!saveAckListened.has(target)) {
     saveAckListened.add(target);
     target.addEventListener("ocode:save-ack", (event) => {
@@ -171,7 +203,11 @@ async function postSaveStep(message: string, key: SaveAckKey, name: string, targ
     const id = saveAckId(key);
     const timer = setTimeout(() => {
       saveAckWaiters.delete(id);
-      reject(new Error(`save: ${name} got no ${key.step} ack from the desktop shell within ${SAVE_ACK_TIMEOUT_MS} ms`));
+      reject(
+        new Error(
+          `save: ${name} got no ${key.step} ack from the desktop shell within ${SAVE_ACK_TIMEOUT_MS} ms`,
+        ),
+      );
     }, SAVE_ACK_TIMEOUT_MS);
     saveAckWaiters.set(id, (acked) => {
       clearTimeout(timer);
@@ -179,7 +215,9 @@ async function postSaveStep(message: string, key: SaveAckKey, name: string, targ
     });
   });
   if (!ok) {
-    throw new Error(`save: ${name} refused by the desktop shell at ${key.step}`);
+    throw new Error(
+      `save: ${name} refused by the desktop shell at ${key.step}`,
+    );
   }
 }
 
@@ -201,22 +239,41 @@ async function postSaveStep(message: string, key: SaveAckKey, name: string, targ
  * in time, or when the file exceeds MAX_DESKTOP_SAVE_BYTES. Nothing is sent in
  * the last case.
  */
-export async function saveDesktopBlob(name: string, blob: Blob, target: Window = window): Promise<void> {
+export async function saveDesktopBlob(
+  name: string,
+  blob: Blob,
+  target: Window = window,
+): Promise<void> {
   if (!clipboardNonce) {
     throw new Error(`save: ${name} not sent, the page has no desktop nonce`);
   }
   assertDesktopSaveSize(name, blob.size);
   const id = uuidv4();
   const start = JSON.stringify({ id, name, size: blob.size });
-  await postSaveStep(`ocode:save-file-start:${clipboardNonce}:${start}`, { id, step: "start", seq: 0 }, name, target);
+  await postSaveStep(
+    `ocode:save-file-start:${clipboardNonce}:${start}`,
+    { id, step: "start", seq: 0 },
+    name,
+    target,
+  );
   for (let offset = 0; offset < blob.size; offset += SAVE_CHUNK_BYTES) {
     const end = Math.min(offset + SAVE_CHUNK_BYTES, blob.size);
     const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
     const seq = offset / SAVE_CHUNK_BYTES;
     const body = JSON.stringify({ id, seq, data: bytesToBase64(bytes) });
-    await postSaveStep(`ocode:save-file-chunk:${clipboardNonce}:${body}`, { id, step: "chunk", seq }, name, target);
+    await postSaveStep(
+      `ocode:save-file-chunk:${clipboardNonce}:${body}`,
+      { id, step: "chunk", seq },
+      name,
+      target,
+    );
   }
-  await postSaveStep(`ocode:save-file-end:${clipboardNonce}:${JSON.stringify({ id })}`, { id, step: "end", seq: 0 }, name, target);
+  await postSaveStep(
+    `ocode:save-file-end:${clipboardNonce}:${JSON.stringify({ id })}`,
+    { id, step: "end", seq: 0 },
+    name,
+    target,
+  );
 }
 
 /**
@@ -247,10 +304,20 @@ export async function saveDesktopStream(
   assertDesktopSaveSize(name, size);
   const id = uuidv4();
   const start = JSON.stringify({ id, name, size });
-  await postSaveStep(`ocode:save-file-start:${clipboardNonce}:${start}`, { id, step: "start", seq: 0 }, name, target);
+  await postSaveStep(
+    `ocode:save-file-start:${clipboardNonce}:${start}`,
+    { id, step: "start", seq: 0 },
+    name,
+    target,
+  );
   const sendChunk = (bytes: Uint8Array, seq: number): Promise<void> => {
     const body = JSON.stringify({ id, seq, data: bytesToBase64(bytes) });
-    return postSaveStep(`ocode:save-file-chunk:${clipboardNonce}:${body}`, { id, step: "chunk", seq }, name, target);
+    return postSaveStep(
+      `ocode:save-file-chunk:${clipboardNonce}:${body}`,
+      { id, step: "chunk", seq },
+      name,
+      target,
+    );
   };
 
   const reader = body.getReader();
@@ -282,7 +349,12 @@ export async function saveDesktopStream(
     if (received !== size) {
       throw new Error(`save: ${name} ended at ${received} of ${size} bytes`);
     }
-    await postSaveStep(`ocode:save-file-end:${clipboardNonce}:${JSON.stringify({ id })}`, { id, step: "end", seq: 0 }, name, target);
+    await postSaveStep(
+      `ocode:save-file-end:${clipboardNonce}:${JSON.stringify({ id })}`,
+      { id, step: "end", seq: 0 },
+      name,
+      target,
+    );
   } finally {
     // Every exit path releases the response, or a failed download holds a
     // WKWebView connection slot (~6 per origin) until GC.

@@ -10,7 +10,9 @@ import (
 
 // Fixtures copied verbatim from a live host where a vanished client
 // (161.142.139.239) left `ssh -R 3845` holding the port in a forward-only
-// session with 460 bytes unacked and a running retransmit timer.
+// session with 460 bytes unacked and a running retransmit timer. The
+// `users:(("sshd",pid=…))` owner fields are what `ss -tnoep` adds for the
+// per-connection session attribution (2026-12-04).
 const (
 	ssStaleListen = `State  Recv-Q Send-Q      Local Address:Port        Peer Address:Port Process
 LISTEN 0      128                   127.0.0.1:3845       0.0.0.0:*    uid:1001 ino:1396246 sk:1f cgroup:/user.slice/user-1001.slice/session-63.scope <->
@@ -22,8 +24,8 @@ LISTEN 0      128                       [::1]:3845          [::]:*    uid:1001 i
 	ssStaleRemoteHost = `RemoteHost=161.142.139.239
 `
 	ssStaleConns = `Recv-Q Send-Q            Local Address:Port          Peer Address:Port Process
-0      0                      217.216.72.49:22      175.139.199.245:58475  timer:(keepalive,58min,0) uid:1001 ino:4682869
-0      460                    217.216.72.49:22      161.142.139.239:3840  timer:(on,1min37sec,10) ino:1395109
+0      0                      217.216.72.49:22      175.139.199.245:58475  timer:(keepalive,58min,0) uid:1001 ino:4682869 users:(("sshd",pid=227500,fd=5))
+0      460                    217.216.72.49:22      161.142.139.239:3840  timer:(on,1min37sec,10) ino:1395109 users:(("sshd",pid=227283,fd=7))
 `
 	ssStaleFree = `State  Recv-Q Send-Q      Local Address:Port        Peer Address:Port Process
 `
@@ -36,7 +38,7 @@ func staleForwardTransport() *fakeTransport {
 	ft.execResults["ss -ltnpe 2>/dev/null || true"] = ExecResult{Stdout: ssStaleListen}
 	ft.execResults[sessionProcsCommand("63")] = ExecResult{Stdout: ssStaleProcs}
 	ft.execResults["loginctl show-session 63 -p RemoteHost 2>/dev/null || true"] = ExecResult{Stdout: ssStaleRemoteHost}
-	ft.execResults["ss -tnoe state established 2>/dev/null || true"] = ExecResult{Stdout: ssStaleConns}
+	ft.execResults["ss -tnoep state established 2>/dev/null || true"] = ExecResult{Stdout: ssStaleConns}
 	ft.execResults["ss -ltn 2>/dev/null || true"] = ExecResult{Stdout: ssStaleFree}
 	return ft
 }
@@ -56,10 +58,11 @@ func TestFindStaleReverseForwardReapsDeadSession(t *testing.T) {
 
 func TestFindStaleReverseForwardRefusesLivePeer(t *testing.T) {
 	ft := staleForwardTransport()
-	// The same peer reconnected: a healthy connection proves the client is alive.
-	ft.execResults["ss -tnoe state established 2>/dev/null || true"] = ExecResult{Stdout: `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-0      0      217.216.72.49:22   161.142.139.239:41111  timer:(keepalive,20sec,0) uid:1001 ino:1
-0      460    217.216.72.49:22   161.142.139.239:3840   timer:(on,1min37sec,10) ino:2
+	// The same peer reconnected: a healthy connection of the SESSION proves the
+	// client is alive.
+	ft.execResults["ss -tnoep state established 2>/dev/null || true"] = ExecResult{Stdout: `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      0      217.216.72.49:22   161.142.139.239:41111  timer:(keepalive,20sec,0) uid:1001 ino:1 users:(("sshd",pid=227283,fd=7))
+0      460    217.216.72.49:22   161.142.139.239:3840   timer:(on,1min37sec,10) ino:2 users:(("sshd",pid=227283,fd=7))
 `}
 	_, err := FindStaleReverseForward(context.Background(), ft, 3845)
 	if !errors.Is(err, ErrNoStaleForward) {
@@ -181,8 +184,8 @@ func TestStaleForwardKillCommandGuardsTheSession(t *testing.T) {
 
 func TestReapStaleReverseForwardSignalsNothingWhenNotStale(t *testing.T) {
 	ft := staleForwardTransport()
-	ft.execResults["ss -tnoe state established 2>/dev/null || true"] = ExecResult{Stdout: `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-0      0      217.216.72.49:22   161.142.139.239:41111  timer:(keepalive,20sec,0) uid:1001 ino:1
+	ft.execResults["ss -tnoep state established 2>/dev/null || true"] = ExecResult{Stdout: `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      0      217.216.72.49:22   161.142.139.239:41111  timer:(keepalive,20sec,0) uid:1001 ino:1 users:(("sshd",pid=227283,fd=7))
 `}
 	if _, err := ReapStaleReverseForward(context.Background(), ft, 3845); !errors.Is(err, ErrNoStaleForward) {
 		t.Fatalf("want ErrNoStaleForward, got %v", err)
@@ -259,7 +262,89 @@ func TestCheckPeerDeadIgnoresOtherPeers(t *testing.T) {
 	out := `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 0      900    217.216.72.49:22   203.0.113.9:2000  timer:(on,5sec,3) ino:1
 `
-	if err := checkPeerDead(out, "161.142.139.239"); !errors.Is(err, ErrNoStaleForward) {
+	if err := checkPeerDead(out, "161.142.139.239", []int{227283}); !errors.Is(err, ErrNoStaleForward) {
 		t.Fatalf("an unrelated dead peer must not match, got %v", err)
+	}
+}
+
+// The 2026-12-04 bug: every forward from one Mac shares the client IP, so a
+// healthy connection from ANOTHER session of the same IP used to block the
+// reap of the dead one until sshd timed the session out. Ownership is
+// attributed per connection: the healthy sibling (pid 999001) is another
+// session's and must not hold the port.
+func TestCheckPeerDeadIgnoresHealthySiblingSession(t *testing.T) {
+	out := `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      0      217.216.72.49:22   161.142.139.239:41111  timer:(keepalive,20sec,0) uid:1001 ino:1 users:(("sshd",pid=999001,fd=7))
+0      460    217.216.72.49:22   161.142.139.239:3840   timer:(on,1min37sec,10) ino:2 users:(("sshd",pid=227283,fd=7))
+`
+	if err := checkPeerDead(out, "161.142.139.239", []int{227138, 227283}); err != nil {
+		t.Fatalf("a healthy sibling session must not block the reap, got %v", err)
+	}
+}
+
+// A peer connection whose owner ss cannot show (a non-root listing hides other
+// users' processes) cannot be attributed to the session: fail closed.
+func TestCheckPeerDeadRefusesUnattributableOwner(t *testing.T) {
+	out := `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      460    217.216.72.49:22   161.142.139.239:3840  timer:(on,1min37sec,10) ino:2
+`
+	if err := checkPeerDead(out, "161.142.139.239", []int{227283}); !errors.Is(err, ErrNoStaleForward) {
+		t.Fatalf("an unattributable connection must refuse the reap, got %v", err)
+	}
+}
+
+func TestSSOwnerPIDs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []int
+	}{
+		{`timer:(on,1min37sec,10) uid:1001 ino:2 users:(("sshd",pid=227283,fd=7))`, []int{227283}},
+		{`users:(("sshd",pid=111,fd=3),("sshd",pid=222,fd=4))`, []int{111, 222}},
+		{`timer:(keepalive,20sec,0) uid:1001 ino:1`, nil},
+		{`users:(("sshd",pid=,fd=3))`, nil},
+	}
+	for _, c := range cases {
+		got := ssOwnerPIDs(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("ssOwnerPIDs(%q) = %v, want %v", c.in, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("ssOwnerPIDs(%q) = %v, want %v", c.in, got, c.want)
+			}
+		}
+	}
+}
+
+// End-to-end: the sibling-session case must reap through the full probe chain,
+// and the unattributable case must refuse before anything is signalled.
+func TestFindStaleReverseForwardIgnoresHealthySiblingSession(t *testing.T) {
+	ft := staleForwardTransport()
+	ft.execResults["ss -tnoep state established 2>/dev/null || true"] = ExecResult{Stdout: `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      0      217.216.72.49:22   161.142.139.239:41111  timer:(keepalive,20sec,0) uid:1001 ino:1 users:(("sshd",pid=999001,fd=7))
+0      460    217.216.72.49:22   161.142.139.239:3840   timer:(on,1min37sec,10) ino:2 users:(("sshd",pid=227283,fd=7))
+`}
+	st, err := FindStaleReverseForward(context.Background(), ft, 3845)
+	if err != nil {
+		t.Fatalf("a healthy sibling session must not block the reap, got %v", err)
+	}
+	if st.Session != "63" || st.Peer != "161.142.139.239" {
+		t.Fatalf("wrong session/peer: %+v", st)
+	}
+}
+
+func TestFindStaleReverseForwardRefusesUnattributablePeerConnection(t *testing.T) {
+	ft := staleForwardTransport()
+	ft.execResults["ss -tnoep state established 2>/dev/null || true"] = ExecResult{Stdout: `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      460    217.216.72.49:22   161.142.139.239:3840  timer:(on,1min37sec,10) ino:2
+`}
+	_, err := FindStaleReverseForward(context.Background(), ft, 3845)
+	if !errors.Is(err, ErrNoStaleForward) {
+		t.Fatalf("an unattributable connection must refuse the reap, got %v", err)
+	}
+	for _, c := range ft.execCalls {
+		if strings.Contains(c, "kill -TERM") {
+			t.Fatalf("must not signal anything when attribution fails: %q", c)
+		}
 	}
 }

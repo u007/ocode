@@ -2227,6 +2227,11 @@ func TestPermissions_TempDirAutoAllowed(t *testing.T) {
 	// The read cases use a file this test creates, so the result does not depend
 	// on what is already in the temp directory. The missing path is denied by the
 	// "target does not exist" rule.
+	//
+	// read_tmp_file expects PermissionAllow per the 2026-12-08 decision in
+	// .decisions/log.md: temp dirs are auto-allowed for EVERY path-scoped tool.
+	// The implementation is unchanged and correct — this is not a permission
+	// relaxation; the test states the policy permissions.go already has.
 	existing, err := os.CreateTemp("", "ocode-perm-read-*.txt")
 	if err != nil {
 		t.Fatal(err)

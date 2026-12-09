@@ -1374,8 +1374,9 @@ func (h *Handler) launchClaimedLocalModelStart(id string) (int, error) {
 	// Registering keeps the enabled setting as it is (false for a new model), so a
 	// failed start cannot leave the model enabled. runLocalModelStart writes
 	// enabled=true once the start succeeds.
-	// shortcut: no idle unload; models stay loaded until stopped. The loaded-model
-	// cap lives in the local API gateway (local_gateway.go), not here.
+	// Idle unload lives in the local API gateway (local_gateway.go), but only
+	// for models the gateway itself started — models started here stay loaded
+	// until stopped. The loaded-model cap also lives in the gateway, not here.
 	if err := config.SaveLocalModelConfig(id, lm.Enabled, maxParallel, contextSize); err != nil {
 		h.clearLocalStarting(id)
 		return http.StatusInternalServerError, fmt.Errorf("save local model config: %w", err)

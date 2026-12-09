@@ -68,9 +68,9 @@ How to decide:
 - The user declines a review only by asking for a commit and nothing else ("commit", "just commit", "commit and push"), or by saying not to review or validate. A request to fix, implement or change something AND commit it is not declining: that work still needs its review, before the commit.
 - "Already reviewed" is only possible when facts.review_count is at least 1 AND facts.unreviewed_file_count is 0. Files changed after the last review, such as fixes made in response to it, are unreviewed work.
 - Unreviewed changes that only touch comments, wording or formatting are not substantive.
-- A commit, push, tag or status check is housekeeping, not work to review. When user_request is a question and facts.files_written_this_turn is 0, the turn only investigated or answered: that is not substantive, even if older unreviewed changes exist.
+- A commit, push, tag or status check is housekeeping, not work to review. A turn that wrote no files (facts.files_written_this_turn is 0) is still reviewable: its final_report is the deliverable. When that report is a substantive review-only output — e.g. a code-review report or an analysis answering the request — it is substantive work and may earn review now. A brief factual answer, a status update, or an investigation that produced no deliverable is not substantive, even if older unreviewed changes exist.
 - Only at end_of_turn: when todo_plan still has open items, or the report says more steps follow, the work is unfinished and a completion review is premature.
-- Otherwise, when substantive unreviewed changes exist, review now.
+- Otherwise, review now when substantive unreviewed changes exist, or when the turn produced a substantive review-only deliverable (e.g. a code-review report) answering the user's request.
 
 Answer with one choice.`
 
@@ -90,10 +90,10 @@ type advisorGateVerdict struct {
 // is offered only at end_of_turn, so before_commit can never receive it.
 func advisorGateQuestions(moment string) map[string]TypesafeQuestion {
 	criteria := map[string]string{
-		advisorGateChoiceReview:       "substantive code changes exist that no review has covered (facts.unreviewed_file_count is above 0), the user did not decline, and the work is not mid-way",
+		advisorGateChoiceReview:       "substantive code changes exist that no review has covered (facts.unreviewed_file_count is above 0), or the turn produced a substantive review-only deliverable (e.g. a code-review report) answering the user's request; the user did not decline and the work is not mid-way",
 		advisorGateChoiceSkipReviewed: "facts.review_count is at least 1 and facts.unreviewed_file_count is 0: a review covered the changes and no file changed since",
 		advisorGateChoiceSkipDeclined: "the user's request is only to commit or push, with no fix or change requested, or the user said not to review or validate",
-		advisorGateChoiceSkipNotSubst: "this turn made no substantive change: only housekeeping, a status check, investigation, an answer to a question, or a comment, wording or formatting edit",
+		advisorGateChoiceSkipNotSubst: "this turn produced no substantive deliverable: only housekeeping, a status check, investigation, a brief answer to a question, or a comment, wording or formatting edit; a substantive review-only output (e.g. a code-review report) IS substantive even when facts.files_written_this_turn is 0",
 	}
 	if moment == advisorMomentEndOfTurn {
 		criteria[advisorGateChoiceSkipUnfinished] = "todo_plan still has open items or the final report says more steps follow, so a completion review is premature"

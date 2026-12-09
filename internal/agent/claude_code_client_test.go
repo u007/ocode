@@ -45,6 +45,26 @@ func fakeClaude(t *testing.T, body string) string {
 	return path
 }
 
+// parkedClaudeFake is the parked-run fake-CLI prologue: the fake reads the
+// first prompt, reports a running background task, answers "started", then
+// reads the second prompt and runs postPark — the body the parked run
+// continues with. It sets FAKE_CLAUDE_ARGS and FAKE_CLAUDE_STDIN and returns
+// the script path and the stdin file the queued message is written to.
+func parkedClaudeFake(t *testing.T, postPark string) (path string, stdinFile string) {
+	t.Helper()
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
+	stdinFile = filepath.Join(t.TempDir(), "stdin")
+	t.Setenv("FAKE_CLAUDE_STDIN", stdinFile)
+	body := `IFS= read -r first
+printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
+printf '%s\n' '{"type":"result","result":"started","is_error":false}'
+IFS= read -r second
+` + postPark
+	return fakeClaude(t, body), stdinFile
+}
+
 func runFakeClaude(t *testing.T, c *GenericClient, messages []Message) (*Message, error) {
 	t.Helper()
 	return c.chatClaudeCode(context.Background(), messages, nil)
@@ -840,16 +860,7 @@ cat > /dev/null
 // park cycle: a queued message returns the first call early, and the next call
 // delivers it to the same CLI process while the background task still runs.
 func TestChatClaudeCodeParksForQueuedMessageDuringBackgroundWait(t *testing.T) {
-	argsFile := filepath.Join(t.TempDir(), "args")
-	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
-	stdinFile := filepath.Join(t.TempDir(), "stdin")
-	t.Setenv("FAKE_CLAUDE_STDIN", stdinFile)
-	path := fakeClaude(t, `IFS= read -r first
-printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
-printf '%s\n' '{"type":"result","result":"started","is_error":false}'
-IFS= read -r second
-printf '%s\n' "$second" > "$FAKE_CLAUDE_STDIN"
+	path, stdinFile := parkedClaudeFake(t, `printf '%s\n' "$second" > "$FAKE_CLAUDE_STDIN"
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"42"}]}}'
 printf '%s\n' '{"type":"result","result":"42","is_error":false}'
 printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"b5l","status":"completed","summary":"done"}'
@@ -857,7 +868,7 @@ printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
 printf '%s\n' '{"type":"result","result":"done","is_error":false}'
 cat > /dev/null
-`)
+	`)
 	var pending atomic.Bool
 	pending.Store(true)
 	c := &GenericClient{
@@ -908,15 +919,7 @@ cat > /dev/null
 // TestChatClaudeCodeKillParkedRun checks that a parked run is killed promptly,
 // the way Step does when it ends while a background task is still running.
 func TestChatClaudeCodeKillParkedRun(t *testing.T) {
-	argsFile := filepath.Join(t.TempDir(), "args")
-	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
-	path := fakeClaude(t, `IFS= read -r first
-printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
-printf '%s\n' '{"type":"result","result":"started","is_error":false}'
-IFS= read -r second
-cat > /dev/null
-`)
+	path, _ := parkedClaudeFake(t, "cat > /dev/null\n")
 	var pending atomic.Bool
 	pending.Store(true)
 	c := &GenericClient{
@@ -958,16 +961,7 @@ cat > /dev/null
 // background task. The result handler sees no pending message; only the wake
 // signal can hand the call back to Step.
 func TestChatClaudeCodeParksOnWakeSignal(t *testing.T) {
-	argsFile := filepath.Join(t.TempDir(), "args")
-	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
-	stdinFile := filepath.Join(t.TempDir(), "stdin")
-	t.Setenv("FAKE_CLAUDE_STDIN", stdinFile)
-	path := fakeClaude(t, `IFS= read -r first
-printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b5l","description":"Sleep 25 seconds"}]}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
-printf '%s\n' '{"type":"result","result":"started","is_error":false}'
-IFS= read -r second
-printf '%s\n' "$second" > "$FAKE_CLAUDE_STDIN"
+	path, stdinFile := parkedClaudeFake(t, `printf '%s\n' "$second" > "$FAKE_CLAUDE_STDIN"
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"42"}]}}'
 printf '%s\n' '{"type":"result","result":"42","is_error":false}'
 printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"b5l","status":"completed","summary":"done"}'
@@ -975,7 +969,7 @@ printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
 printf '%s\n' '{"type":"result","result":"done","is_error":false}'
 cat > /dev/null
-`)
+	`)
 	var pending atomic.Bool
 	// First pending check is the result handler's; it must see false so the
 	// park can only happen through the wake select branch.
@@ -1081,5 +1075,109 @@ func TestInjectionQueueSignalChan(t *testing.T) {
 	}
 	if got := len(q.drain()); got != 3 {
 		t.Fatalf("drained %d messages, want 3", got)
+	}
+}
+
+// TestClaudeCodeStoreKeyResolution pins the extracted claudeStoreKey guard:
+// no store or no session key yields no key; a full setup yields the
+// conversation id the persist/hydrate paths use.
+func TestClaudeCodeStoreKeyResolution(t *testing.T) {
+	prev := currentClaudeCodeSessionStore()
+	t.Cleanup(func() { SetClaudeCodeSessionStore(prev) })
+
+	c := &GenericClient{WorkDir: t.TempDir()}
+	SetClaudeCodeSessionStore(nil)
+	if _, _, ok := c.claudeStoreKey(); ok {
+		t.Fatal("a nil store must not yield a key")
+	}
+
+	SetClaudeCodeSessionStore(&ClaudeCodeSessionStore{})
+	if _, _, ok := c.claudeStoreKey(); ok {
+		t.Fatal("a store without a conversation id must not yield a key")
+	}
+	c.setSessionID("ses_key")
+	if _, sid, ok := c.claudeStoreKey(); !ok || sid != "ses_key" {
+		t.Fatalf("claudeStoreKey = (%v, %q), want (true, %q)", ok, sid, "ses_key")
+	}
+
+	noWork := &GenericClient{}
+	noWork.setSessionID("ses_key")
+	if _, _, ok := noWork.claudeStoreKey(); ok {
+		t.Fatal("an empty WorkDir must not yield a key")
+	}
+}
+
+// TestClaudeCodeRCBridgedQuestionSkipsJudge pins CLAUDE.md's rule that
+// RC-bridged prompts are never auto-answered: with the flag set the question
+// judge is not dispatched even with auto-continue on, and the human dialog
+// answers. Without the flag the judge path is unchanged.
+func TestClaudeCodeRCBridgedQuestionSkipsJudge(t *testing.T) {
+	stub := &questionStubDecider{respond: claudeCodeQuestionJudgeSQLite}
+	a, asks := claudeCodeQuestionAgent(t, stub, true)
+	a.SetRCBridged(true)
+	ctx := withClaudeCodeTurn(context.Background(), newClaudeCodeTurn(claudeCodeQuestionTranscript()))
+
+	allowed, updated, msg := a.answerClaudeCodeQuestion(ctx, claudeCodeQuestionInput())
+	if !allowed {
+		t.Fatalf("denied: %s", msg)
+	}
+	if stub.calls != 0 {
+		t.Fatalf("judge consulted %d times for an RC-bridged prompt, want 0", stub.calls)
+	}
+	if *asks != 1 {
+		t.Fatalf("human asker called %d times, want 1", *asks)
+	}
+	if got := claudeCodeAnswerFor(t, updated); got != "PostgreSQL" {
+		t.Fatalf("answer = %q, want the human answer PostgreSQL", got)
+	}
+
+	// Not bridged (the default): unchanged — the judge gets the first look.
+	stub2 := &questionStubDecider{respond: claudeCodeQuestionJudgeSQLite}
+	a2, asks2 := claudeCodeQuestionAgent(t, stub2, true)
+	ctx2 := withClaudeCodeTurn(context.Background(), newClaudeCodeTurn(claudeCodeQuestionTranscript()))
+	allowed, updated, msg = a2.answerClaudeCodeQuestion(ctx2, claudeCodeQuestionInput())
+	if !allowed {
+		t.Fatalf("denied: %s", msg)
+	}
+	if stub2.calls != 1 {
+		t.Fatalf("judge consulted %d times without the bridge flag, want 1", stub2.calls)
+	}
+	if *asks2 != 0 {
+		t.Fatalf("human asker called %d times, want 0 (the judge answered)", *asks2)
+	}
+	if got := claudeCodeAnswerFor(t, updated); got != "SQLite" {
+		t.Fatalf("answer = %q, want the judge answer SQLite", got)
+	}
+}
+
+// TestClaudeCodeElevationRefusalExplainsAndStagesNothing pins the
+// 2026-12-08 decision: the decide-only path refuses sudo/su outright, the
+// refusal says why, and no elevation secret is staged or consumed on it.
+func TestClaudeCodeElevationRefusalExplainsAndStagesNothing(t *testing.T) {
+	a, target := claudeCodeTestAgent(t)
+	// An Allow rule would let a plain command through; elevation must still stop.
+	a.permissions.SetRule("bash", PermissionAllow)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionAllow}}
+	a.SetBridgePermAsker(rec.ask)
+
+	// Stage under the ask key this call would carry if the pipeline ran:
+	// decideClaudeCodeToolUse prefixes the tool-use id with the ask label.
+	askKey := claudeCodeAskLabel + ":toolu_11"
+	SetPendingElevationSecret(askKey, []byte("hunter2"))
+
+	allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "Bash", bashInput(t, "sudo ls "+target), "toolu_11")
+	if allowed {
+		t.Fatal("allowed = true for sudo")
+	}
+	for _, want := range []string{"without a TTY", "never be used", "terminal"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message = %q, want it to explain %q", msg, want)
+		}
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("asker called %d times for an elevation command, want 0", len(rec.calls))
+	}
+	if got := takePendingElevationSecret(askKey); string(got) != "hunter2" {
+		t.Fatalf("staged secret = %q, want it untouched: the decide-only path must not stage or consume a secret", got)
 	}
 }

@@ -77,7 +77,10 @@ func compileContentSearchPattern(query string, options filesContentSearchOptions
 //     highlighted in the list view.
 //
 // When includeIgnored is false, hidden files/dirs, common ignore dirs, and
-// paths matched by .gitignore / .ignore are skipped.
+// paths matched by .gitignore / .ignore are skipped. Directories matched by
+// the ignore patterns are pruned whole (like git and ripgrep: a negation
+// pattern cannot re-include a file inside an excluded directory), matching
+// the server walk in internal/server/handler_files.go:searchFiles.
 func startContentSearchCmd(workDir, query, exts string, includeIgnored bool) (tea.Cmd, chan struct{}) {
 	return startContentSearchCmdWithOptions(workDir, query, exts, includeIgnored, filesContentSearchOptions{})
 }
@@ -173,6 +176,14 @@ func startContentSearchCmdWithOptions(workDir, query, exts string, includeIgnore
 				if !includeIgnored {
 					if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" || name == ".history" {
 						return filepath.SkipDir
+					}
+					// Prune directories matched by .gitignore/.ignore, like git and
+					// ripgrep do; kept in sync with the server walk (searchFiles).
+					if ignoreMatcher != nil {
+						rel, _ := filepath.Rel(workDir, path)
+						if rel != "." && rel != "" && ignoreMatcher.Match(strings.Split(rel, string(filepath.Separator)), true) {
+							return filepath.SkipDir
+						}
 					}
 				}
 				return nil

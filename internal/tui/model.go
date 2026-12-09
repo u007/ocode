@@ -1372,8 +1372,13 @@ func (m *model) installAgent(next *agent.Agent) tea.Cmd {
 		m.changes = m.changes.withRegistry(nil)
 	}
 	// Keep the RC bridge pointed at the live agent so web-side runtime toggles
-	// (advisor on/off) follow agent switches.
+	// (advisor on/off) follow agent switches. A replacement agent installed
+	// while the bridge is live inherits the RC-bridged flag too, or a model
+	// switch would silently hand its Claude Code questions back to the judge.
 	if m.rcBridge != nil {
+		if next != nil {
+			next.SetRCBridged(true)
+		}
 		m.rcBridge.SetAgent(m.agent)
 		m.broadcastTUIStatus()
 	}
@@ -1484,12 +1489,26 @@ type model struct {
 	lastTurnWasAutoContinue bool
 	// pendingRCAutoContinue is true while an /rc (web) originated turn is
 	// mid-auto-continue-chain. While true, the /rc request listener
-	// (waitForRCRequest) is deliberately NOT re-armed — rcRequestMsg's
-	// handler unconditionally clobbers m.pendingRC and calls askAgent()
-	// with no re-entrancy guard, so a new web message arriving mid-chain
-	// would race the chain's own askAgent() call. Listening resumes only
-	// once the chain settles (auto-continue declines to fire again).
+	// (waitForRCRequest) is deliberately NOT re-armed: rcRequestMsg's
+	// handler now defers busy-window requests (deferredRCRequests), but
+	// they are only replayed at the generic / shell / compaction idle
+	// transitions — one deferred mid-chain would sit until the next
+	// non-RC turn. The listener stays closed instead, so the server
+	// answers a mid-chain message with "TUI is busy" instead of stranding
+	// it. Listening resumes only once the chain settles (auto-continue
+	// declines to fire again).
 	pendingRCAutoContinue bool
+	// deferredRCRequests holds /rc (web) requests that arrived while the
+	// session was busy — an LLM turn streaming, a `!` shell command running,
+	// or a dialog/peer pause holding the queue. The rcRequestMsg handler
+	// would otherwise call askAgent with no re-entrancy guard and start a
+	// second concurrent turn (the same race pendingRCAutoContinue's
+	// un-armed-listener rule defends against on the auto-continue chain).
+	// Each deferred request is replayed as its own turn at the next
+	// busy->idle transition (replayDeferredRCRequest), one per transition in
+	// arrival order, mirroring the queued-items path that holds mid-turn
+	// human input until the turn ends.
+	deferredRCRequests []server.RCRequest
 	// autoContinueModel, when set, names the provider/model (or "local/…")
 	// used to judge whether a reply that did NOT hit the /max-step cap still
 	// looks like a genuinely interrupted/incomplete response worth
@@ -4196,6 +4215,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// submitQuestionAnswers calling askAgent, which fires its own
 		// streamDoneMsg to drain the queue.
 		if !m.queueDrainBlocked() {
+			// A `!` command finishing is a busy->idle transition like
+			// streamDoneMsg: replay an /rc request deferred while the shell
+			// was running before draining the queued items.
+			if cmd := m.replayDeferredRCRequest(); cmd != nil {
+				return m, cmd
+			}
 			if cmd, drained := m.drainQueuedItems(); drained {
 				return m, cmd
 			}
@@ -5126,6 +5151,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rcBridge.SetMessages(m.persistedAgentMessages())
 			m.rcBridge.SetAgent(m.agent)
 		}
+		// The remote surface now owns this session's prompts: mark the agent
+		// so answerClaudeCodeQuestion's judge gating skips its Claude Code
+		// questions (CLAUDE.md: RC-bridged prompts are never auto-answered).
+		if m.agent != nil {
+			m.agent.SetRCBridged(true)
+		}
 		// Start listening for RC requests, remote permission/question
 		// resolutions (Telegram bot), and passive cron-delivery
 		// notifications. All three listeners are re-armed after each event,
@@ -5172,69 +5203,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case peerRequestMsg:
 		return m, m.handlePeerRequest(msg)
 	case rcRequestMsg:
-		committedUserSeq := 0
-		if msg.req.RewindToken != "" {
-			seq, err := m.commitRCRequestRewind(msg.req)
-			if err != nil {
-				if errors.Is(err, session.ErrPendingRewindAlreadyCommitted) {
-					// Response-loss recovery: the first request already committed
-					// and ran the turn. Acknowledge as accepted (the handler
-					// answers 202) but do not append or start another turn —
-					// mirrors the headless commitPendingRewindTurn path.
-					log.Printf("tui: pending rewind commit for %s already committed; acknowledging without a new turn", m.sessionID)
-					if msg.req.AckCh != nil {
-						select {
-						case msg.req.AckCh <- nil:
-						default:
-						}
-					}
-					if m.rcCh != nil {
-						return m, waitForRCRequest(m.rcCh)
-					}
-					return m, nil
-				}
-				log.Printf("tui: pending rewind commit for %s failed: %v", m.sessionID, err)
-				if msg.req.AckCh != nil {
-					select {
-					case msg.req.AckCh <- err:
-					default:
-					}
-				}
-				if m.rcCh != nil {
-					return m, waitForRCRequest(m.rcCh)
-				}
-				return m, nil
+		// A turn is already in flight (streaming, a `!` shell command
+		// running, or a dialog/peer pause holding the queue): calling
+		// askAgent now would start a second concurrent agent loop — the
+		// same race pendingRCAutoContinue's un-armed-listener rule guards
+		// against on the auto-continue chain. Defer the request instead;
+		// it is replayed as its own turn at the next busy->idle transition
+		// (see deferredRCRequests).
+		if m.streaming || m.shellInFlight() || m.queueDrainBlocked() {
+			log.Printf("tui: deferring /rc request for %s while session is busy", m.sessionID)
+			m.deferredRCRequests = append(m.deferredRCRequests, msg.req)
+			if m.rcCh != nil {
+				return m, waitForRCRequest(m.rcCh)
 			}
-			committedUserSeq = seq
-			if msg.req.AckCh != nil {
-				select {
-				case msg.req.AckCh <- nil:
-				default:
-				}
-			}
+			return m, nil
 		}
-		// Append the user message from the web UI to TUI messages. A committed
-		// rewind already persisted this row with a durable UserSeq; carry it on
-		// raw so the next live snapshot byte-matches disk instead of tripping the
-		// overlap conflict.
-		userMsg := message{role: roleUser, text: msg.req.Content}
-		if committedUserSeq > 0 {
-			raw := agent.Message{Role: "user", Content: msg.req.Content, UserSeq: committedUserSeq}
-			userMsg.raw = &raw
-		}
-		m.messages = append(m.messages, userMsg)
-		if m.activeTab != tabChat {
-			m.chatUnread = true
-		}
-		m.rerenderTranscriptAndMaybeScroll()
-		// Mirror the user message to all connected /rc web clients (including the
-		// browser that sent it, which renders purely from this stream).
-		m.broadcastRC("user_message", map[string]string{"content": msg.req.Content})
-		// Store the pending RC request so streamDoneMsg can deliver the result
-		m.pendingRC = &msg.req
-		// Run through the agent
-		m.markHumanTurn()
-		return m, m.askAgent()
+		return m, m.handleRCRequest(msg.req)
 	case cronDeliveryMsg:
 		// Passive notification from the host's scheduler drainer. We
 		// render it as a system message in the chat — no agent turn, no
@@ -5557,12 +5541,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// RC-owned turn: the question judge never runs here (see the
 			// RC-chain continuation branch above).
 			if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
-				// Do NOT also re-arm waitForRCRequest here: rcRequestMsg's
-				// handler unconditionally clobbers m.pendingRC and calls
-				// askAgent() with no re-entrancy guard against m.streaming,
-				// so a new web message landing mid-chain would race this
-				// chain's own askAgent() call. Listening resumes once the
-				// chain settles (the branch at the top of this case).
+				// Do NOT also re-arm waitForRCRequest here: a mid-chain
+				// request would be deferred into deferredRCRequests, which
+				// are only replayed at the generic / shell / compaction
+				// idle transitions — it would sit until the next non-RC
+				// turn. Listening resumes once the chain settles (the
+				// branch at the top of this case).
 				m.pendingRCAutoContinue = true
 				return m, m.fireStepLimitAutoContinue()
 			}
@@ -5694,6 +5678,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// preserved and processed on the streamDoneMsg that fires after
 			// the user answers (submitQuestionAnswers calls askAgent again).
 			if !m.queueDrainBlocked() {
+				// Replay an /rc request deferred while the session was busy (see
+				// deferredRCRequests) before anything else resumes the agent: a
+				// web message is an explicit user request and takes its own turn,
+				// one per transition, in arrival order.
+				if cmd := m.replayDeferredRCRequest(); cmd != nil {
+					return m, cmd
+				}
 				if len(m.pendingJobMsgs) > 0 && m.agent != nil {
 					m.messages = append(m.messages, message{
 						role:      roleAssistant,
@@ -5873,6 +5864,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// fires after the dialog is answered (same pattern as the primary
 		// streamDone path at model.go:4843).
 		if !m.queueDrainBlocked() {
+			// Replay an /rc request deferred while the session was busy (see
+			// deferredRCRequests): compaction finishing is a busy->idle
+			// transition like streamDoneMsg. Keep the compact listener armed.
+			if cmd := m.replayDeferredRCRequest(); cmd != nil {
+				return m, tea.Batch(cmd, waitCompactEvent(m.compactStartCh, m.compactCh))
+			}
 			if len(m.pendingJobMsgs) > 0 && m.agent != nil {
 				m.messages = append(m.messages, message{
 					role:      roleAssistant,
@@ -17190,7 +17187,7 @@ func (m *model) commitRCRequestRewind(req server.RCRequest) (int, error) {
 	// commitPendingRewindTurn does the same).
 	if err := session.UpdateMetadataForDir(m.workDir, m.sessionID, func(md map[string]any) {
 		delete(md, agent.ClaudeCodeSessionMetadataKey)
-		md[agent.ClaudeCodeRewindMetadataKey] = true
+		agent.MarkClaudeCodeRewind(md)
 	}); err != nil {
 		return 0, fmt.Errorf("tui: mark Claude Code rewind for %s: %w", m.sessionID, err)
 	}
@@ -17569,6 +17566,92 @@ func (m *model) broadcastRCSnapshot() {
 	// Refresh the consolidated status bar at every turn boundary so the web
 	// can show a fresh token count, modified-files list, etc.
 	m.broadcastTUIStatus()
+}
+
+// handleRCRequest runs one /rc (web) request through the agent: it commits a
+// tokenized rewind when the request carries one, appends the user row, mirrors
+// it to the connected web clients, and starts the turn. The caller MUST have
+// checked the busy guard in the rcRequestMsg handler (deferredRCRequests) —
+// this method has no re-entrancy protection of its own, and running it while
+// a turn is in flight would start a second concurrent agent loop.
+func (m *model) handleRCRequest(req server.RCRequest) tea.Cmd {
+	committedUserSeq := 0
+	if req.RewindToken != "" {
+		seq, err := m.commitRCRequestRewind(req)
+		if err != nil {
+			if errors.Is(err, session.ErrPendingRewindAlreadyCommitted) {
+				// Response-loss recovery: the first request already committed
+				// and ran the turn. Acknowledge as accepted (the handler
+				// answers 202) but do not append or start another turn —
+				// mirrors the headless commitPendingRewindTurn path.
+				log.Printf("tui: pending rewind commit for %s already committed; acknowledging without a new turn", m.sessionID)
+				if req.AckCh != nil {
+					select {
+					case req.AckCh <- nil:
+					default:
+					}
+				}
+				if m.rcCh != nil {
+					return waitForRCRequest(m.rcCh)
+				}
+				return nil
+			}
+			log.Printf("tui: pending rewind commit for %s failed: %v", m.sessionID, err)
+			if req.AckCh != nil {
+				select {
+				case req.AckCh <- err:
+				default:
+				}
+			}
+			if m.rcCh != nil {
+				return waitForRCRequest(m.rcCh)
+			}
+			return nil
+		}
+		committedUserSeq = seq
+		if req.AckCh != nil {
+			select {
+			case req.AckCh <- nil:
+			default:
+			}
+		}
+	}
+	// Append the user message from the web UI to TUI messages. A committed
+	// rewind already persisted this row with a durable UserSeq; carry it on
+	// raw so the next live snapshot byte-matches disk instead of tripping the
+	// overlap conflict.
+	userMsg := message{role: roleUser, text: req.Content}
+	if committedUserSeq > 0 {
+		raw := agent.Message{Role: "user", Content: req.Content, UserSeq: committedUserSeq}
+		userMsg.raw = &raw
+	}
+	m.messages = append(m.messages, userMsg)
+	if m.activeTab != tabChat {
+		m.chatUnread = true
+	}
+	m.rerenderTranscriptAndMaybeScroll()
+	// Mirror the user message to all connected /rc web clients (including the
+	// browser that sent it, which renders purely from this stream).
+	m.broadcastRC("user_message", map[string]string{"content": req.Content})
+	// Store the pending RC request so streamDoneMsg can deliver the result
+	m.pendingRC = &req
+	// Run through the agent
+	m.markHumanTurn()
+	return m.askAgent()
+}
+
+// replayDeferredRCRequest starts the turn for one /rc request deferred while
+// the session was busy (see deferredRCRequests). It runs at the same
+// busy->idle transitions that drain the queued items (streamDoneMsg,
+// shellFinishedMsg, the compactFinishedMsg drain tail): one request per
+// transition, in arrival order; the rest wait for the next transition.
+func (m *model) replayDeferredRCRequest() tea.Cmd {
+	if len(m.deferredRCRequests) == 0 {
+		return nil
+	}
+	req := m.deferredRCRequests[0]
+	m.deferredRCRequests = m.deferredRCRequests[1:]
+	return m.handleRCRequest(req)
 }
 
 // waitForRCRequest listens for requests from the /rc web UI.
@@ -22447,7 +22530,7 @@ func (m model) sessionSidebarMetadata() map[string]any {
 		if id := m.agent.ClaudeCodeSessionID(); id != "" {
 			meta[agent.ClaudeCodeSessionMetadataKey] = id
 		} else if m.agent.ClaudeCodeRewindPending() {
-			meta[agent.ClaudeCodeRewindMetadataKey] = true
+			agent.MarkClaudeCodeRewind(meta)
 		}
 	}
 	return meta
@@ -25503,6 +25586,11 @@ func (m *model) stopRCServer() {
 	m.rcSrv = nil
 	m.rcCh = nil
 	m.rcBridge = nil
+	// The remote surface no longer owns the session's prompts: restore the
+	// judge-eligible default so a stopped-RC session behaves like a non-RC one.
+	if m.agent != nil {
+		m.agent.SetRCBridged(false)
+	}
 	m.rcTailscaleURL = ""
 	// Close the cron delivery channel so the listener goroutine exits.
 	// Set the model field to nil so the re-arm branch becomes a no-op.

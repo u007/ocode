@@ -177,7 +177,7 @@ func TestDBEnvTemplateMapIsWrittenAlongsideTheSection(t *testing.T) {
 		t.Fatalf("AddDBConnection prod: %v", err)
 	}
 
-	readMap := func() map[string]string {
+	readMap := func() map[string]dbEnvTemplateEntry {
 		t.Helper()
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -191,7 +191,7 @@ func TestDBEnvTemplateMapIsWrittenAlongsideTheSection(t *testing.T) {
 		if !ok {
 			return nil
 		}
-		var out map[string]string
+		var out map[string]dbEnvTemplateEntry
 		if err := json.Unmarshal(blob, &out); err != nil {
 			t.Fatalf("parse %s: %v", DBEnvTemplatesKey, err)
 		}
@@ -199,8 +199,11 @@ func TestDBEnvTemplateMapIsWrittenAlongsideTheSection(t *testing.T) {
 	}
 
 	got := readMap()
-	if got["env"] != "${DATABASE_URL}" {
+	if got["env"].Template != "${DATABASE_URL}" {
 		t.Fatalf("%s = %v, want env -> ${DATABASE_URL}", DBEnvTemplatesKey, got)
+	}
+	if got["env"].Fingerprint == "" {
+		t.Fatalf("%s entry for env carries no fingerprint: %v", DBEnvTemplatesKey, got)
 	}
 	if _, ok := got["prod"]; ok {
 		t.Fatalf("%s has a literal connection: %v", DBEnvTemplatesKey, got)
@@ -218,13 +221,15 @@ func TestDBEnvTemplateMapIsWrittenAlongsideTheSection(t *testing.T) {
 // A template left in the map by a connection an older binary deleted must not
 // reach a literal connection that later took the same name.
 func TestReconcileSkipsStaleTemplateForLiteralConnection(t *testing.T) {
+	lit := DBConnection{Name: "lit", Driver: DBDriverPostgres, EncryptedURL: "sealed-envelope"}
+	env := DBConnection{Name: "env", Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}"}
 	conns := []DBConnection{
 		{Name: "lit", Driver: DBDriverPostgres, EncryptedURL: "sealed-envelope"},
 		{Name: "env", Driver: DBDriverPostgres},
 	}
-	reconcileDBEnvTemplates(conns, map[string]string{
-		"lit": "${STALE}",
-		"env": "${DATABASE_URL}",
+	reconcileDBEnvTemplates(conns, map[string]dbEnvTemplateEntry{
+		"lit": {Template: "${STALE}", Fingerprint: dbConnectionFingerprint(lit)},
+		"env": {Template: "${DATABASE_URL}", Fingerprint: dbConnectionFingerprint(env)},
 	})
 	if conns[0].EnvTemplate != "" {
 		t.Fatalf("literal connection took a stale template: %+v", conns[0])
@@ -272,5 +277,174 @@ func TestMalformedDBEnvTemplatesSurviveLoadAndSave(t *testing.T) {
 	}
 	if string(raw[DBEnvTemplatesKey]) != `"not-a-map"` {
 		t.Fatalf("save changed the unreadable %s: got %s", DBEnvTemplatesKey, string(raw[DBEnvTemplatesKey]))
+	}
+}
+
+// An entry whose fingerprint does not match the connecting connection's
+// driver/template is NOT applied.
+func TestReconcileDBEnvTemplatesFingerprintMismatchNotApplied(t *testing.T) {
+	// The entry was written for a postgres connection; the connection now at
+	// that name is mysql — a different database.
+	conns := []DBConnection{{Name: "prod", Driver: DBDriverMySQL}}
+	reconcileDBEnvTemplates(conns, map[string]dbEnvTemplateEntry{
+		"prod": {
+			Template:    "${DATABASE_URL}",
+			Fingerprint: dbConnectionFingerprint(DBConnection{Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}"}),
+		},
+	})
+	if conns[0].EnvTemplate != "" {
+		t.Fatalf("entry with a mismatched fingerprint applied: EnvTemplate = %q", conns[0].EnvTemplate)
+	}
+}
+
+// A matching entry is applied only when the connection's own EnvTemplate is
+// empty; a connection that carries its own template is never overridden.
+func TestReconcileDBEnvTemplatesAppliesOnlyWhenOwnTemplateEmpty(t *testing.T) {
+	orig := DBConnection{Name: "prod", Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}"}
+	fp := dbConnectionFingerprint(orig)
+
+	// The connection lost its template (the repair case): the entry applies.
+	stripped := []DBConnection{{Name: "prod", Driver: DBDriverPostgres}}
+	reconcileDBEnvTemplates(stripped, map[string]dbEnvTemplateEntry{
+		"prod": {Template: "${DATABASE_URL}", Fingerprint: fp},
+	})
+	if stripped[0].EnvTemplate != "${DATABASE_URL}" {
+		t.Fatalf("EnvTemplate = %q, want ${DATABASE_URL}", stripped[0].EnvTemplate)
+	}
+
+	// The connection carries its own template: the entry must not override it.
+	own := []DBConnection{{Name: "prod", Driver: DBDriverPostgres, EnvTemplate: "${REPORTS_DATABASE_URL}"}}
+	reconcileDBEnvTemplates(own, map[string]dbEnvTemplateEntry{
+		"prod": {Template: "${DATABASE_URL}", Fingerprint: fp},
+	})
+	if own[0].EnvTemplate != "${REPORTS_DATABASE_URL}" {
+		t.Fatalf("EnvTemplate = %q, want the connection's own ${REPORTS_DATABASE_URL}", own[0].EnvTemplate)
+	}
+}
+
+// A name-only collision — the same name re-created with a different
+// driver/template — does not cross-apply the stored entry, while the same
+// entry IS applied to the connection identity it was written for.
+func TestGlobalDBEnvTemplateNotReusedByRecreatedConnection(t *testing.T) {
+	home := t.TempDir()
+	setHomeTree(t, home)
+	dir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ocodeconfig.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cur, err := LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AddDBConnection(DBConnection{
+		Name: "staging", Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}",
+	}, cur.DB.Connections); err != nil {
+		t.Fatal(err)
+	}
+
+	// The stored entry is fingerprinted for the connection it was chosen for.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var entries map[string]dbEnvTemplateEntry
+	if err := json.Unmarshal(raw[DBEnvTemplatesKey], &entries); err != nil {
+		t.Fatalf("parse %s: %v", DBEnvTemplatesKey, err)
+	}
+	if entries["staging"].Template != "${DATABASE_URL}" || entries["staging"].Fingerprint == "" {
+		t.Fatalf("%s = %v, want staging -> ${DATABASE_URL} with a fingerprint", DBEnvTemplatesKey, entries)
+	}
+
+	// The connection is deleted and re-created under the same name as MySQL —
+	// a different database — with the template stripped the way an older
+	// binary leaves it. The stale entry must NOT be inherited.
+	writeGlobalDBSection(t, path, []DBConnection{{Name: "staging", Driver: DBDriverMySQL}})
+	cfg, err := LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.DB.Connections) != 1 {
+		t.Fatalf("connections = %+v, want one", cfg.DB.Connections)
+	}
+	if cfg.DB.Connections[0].EnvTemplate != "" {
+		t.Fatalf("re-created connection inherited EnvTemplate %q, want none", cfg.DB.Connections[0].EnvTemplate)
+	}
+
+	// Positive control: the same name with the ORIGINAL identity (postgres,
+	// template stripped) IS repaired from the same stored entry.
+	writeGlobalDBSection(t, path, []DBConnection{{Name: "staging", Driver: DBDriverPostgres}})
+	cfg, err = LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.DB.Connections) != 1 {
+		t.Fatalf("connections = %+v, want one", cfg.DB.Connections)
+	}
+	if cfg.DB.Connections[0].EnvTemplate != "${DATABASE_URL}" {
+		t.Fatalf("EnvTemplate = %q, want ${DATABASE_URL} (the repair the map exists for)", cfg.DB.Connections[0].EnvTemplate)
+	}
+}
+
+// writeGlobalDBSection replaces ONLY the "db" section of ocodeconfig.json,
+// leaving every other top-level key (including the template map) untouched —
+// the divergence a section-only rewrite leaves behind.
+func writeGlobalDBSection(t *testing.T, path string, conns []DBConnection) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	db, err := json.Marshal(DBConfig{Connections: conns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw["db"] = db
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A map written before fingerprints existed holds bare template strings. Such
+// a value parses but carries no fingerprint, so it can never be matched
+// against a connection and is never applied. New-shape values parse in full.
+func TestDBEnvTemplatesReaderSkipsLegacyStringValues(t *testing.T) {
+	extra := map[string]json.RawMessage{
+		DBEnvTemplatesKey: json.RawMessage(`{"legacy": "${DATABASE_URL}", "fresh": {"template": "${REPORTS_DATABASE_URL}", "fingerprint": "abc123"}}`),
+	}
+	got, err := dbEnvTemplates(extra)
+	if err != nil {
+		t.Fatalf("dbEnvTemplates: %v", err)
+	}
+	if _, ok := got["legacy"]; ok {
+		t.Fatalf("legacy string value became an entry: %+v", got["legacy"])
+	}
+	if got["fresh"].Template != "${REPORTS_DATABASE_URL}" || got["fresh"].Fingerprint != "abc123" {
+		t.Fatalf("fresh entry = %+v", got["fresh"])
+	}
+
+	// A value that is neither an object nor a string makes the map malformed,
+	// so the save path keeps the raw value instead of deleting it.
+	bad := map[string]json.RawMessage{
+		DBEnvTemplatesKey: json.RawMessage(`{"prod": 42}`),
+	}
+	if _, err := dbEnvTemplates(bad); err == nil {
+		t.Fatal("want an error for a value that is neither an object nor a string")
 	}
 }

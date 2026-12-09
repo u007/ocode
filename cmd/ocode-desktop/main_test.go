@@ -117,6 +117,52 @@ func TestPageClipboardText(t *testing.T) {
 	}
 }
 
+func TestPageOpenExternalURL(t *testing.T) {
+	const host = "127.0.0.1:52100"
+	const nonce = "9f2c4e1a7b3d5f60a1b2c3d4e5f60718"
+	page := &application.OriginInfo{Origin: "https://127.0.0.1:52100/session/abc?token=t"}
+	cases := []struct {
+		name    string
+		message string
+		origin  *application.OriginInfo
+		want    string
+		wantOK  bool
+	}{
+		{"ocode page", msgOpenExternal + nonce + ":https://example.com/a?b=c#d", page, "https://example.com/a?b=c#d", true},
+		// IsMainFrame is only filled in on darwin; Windows/Linux leave it false.
+		{"page without IsMainFrame", msgOpenExternal + nonce + ":https://example.com/", &application.OriginInfo{Origin: "https://127.0.0.1:52100/"}, "https://example.com/", true},
+		{"pre-https migration page", msgOpenExternal + nonce + ":https://example.com", &application.OriginInfo{Origin: "http://127.0.0.1:52100/?migrateTo=x"}, "https://example.com", true},
+		// The URL itself contains colons; only the first one separates nonce.
+		{"url with colons", msgOpenExternal + nonce + ":http://127.0.0.1:8080/x", page, "http://127.0.0.1:8080/x", true},
+		{"external iframe refused", msgOpenExternal + nonce + ":https://example.com", &application.OriginInfo{Origin: "https://evil.example/"}, "", false},
+		{"other local port refused", msgOpenExternal + nonce + ":https://example.com", &application.OriginInfo{Origin: "http://127.0.0.1:5173/"}, "", false},
+		{"empty origin refused", msgOpenExternal + nonce + ":https://example.com", &application.OriginInfo{}, "", false},
+		{"no origin refused", msgOpenExternal + nonce + ":https://example.com", nil, "", false},
+		// A nonce from a previous launch must not work: the shell regenerates it
+		// on every start, so a page holding the old value is stale.
+		{"stale nonce refused", msgOpenExternal + "0123456789abcdef0123456789abcdef" + ":https://example.com", page, "", false},
+		{"nonce prefix refused", msgOpenExternal + nonce[:16] + ":https://example.com", page, "", false},
+		{"empty nonce refused", msgOpenExternal + ":https://example.com", page, "", false},
+		{"missing nonce separator refused", msgOpenExternal + "https://example.com", page, "", false},
+		{"empty url", msgOpenExternal + nonce + ":", page, "", false},
+		{"other message", msgFocusWindow, page, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := pageOpenExternalURL(tc.message, tc.origin, host, nonce)
+			if got != tc.want || ok != tc.wantOK {
+				t.Fatalf("pageOpenExternalURL(%q) = %q, %v; want %q, %v", tc.message, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+	if _, ok := pageOpenExternalURL(msgOpenExternal+nonce+":https://example.com", page, "", nonce); ok {
+		t.Fatal("pageOpenExternalURL accepted an open before the window host was known")
+	}
+	if _, ok := pageOpenExternalURL(msgOpenExternal+":https://example.com", page, host, ""); ok {
+		t.Fatal("pageOpenExternalURL accepted an open from a window that has no nonce")
+	}
+}
+
 func TestMsgClipboardWritePrefixIsNotWailsReserved(t *testing.T) {
 	if strings.HasPrefix(msgClipboardWrite, "wails:") {
 		t.Fatalf("msgClipboardWrite %q must not start with the reserved %q prefix", msgClipboardWrite, "wails:")

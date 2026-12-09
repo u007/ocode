@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  OPEN_EXTERNAL_MESSAGE_PREFIX,
   OPEN_URL_EVENT,
   openExternalURL,
   requestURLOpen,
@@ -21,7 +20,21 @@ afterEach(() => {
 });
 
 describe("openExternalURL", () => {
-  it("sends the URL to the desktop bridge instead of navigating the webview", () => {
+  afterEach(() => {
+    window.history.replaceState({}, "", "/");
+    vi.resetModules();
+  });
+
+  // wails.ts reads ?clip= once at module load, so each desktop case loads a
+  // fresh copy after setting the location it should see.
+  async function loadDesktopModule(path: string) {
+    window.history.replaceState({}, "", path);
+    vi.resetModules();
+    return import("./externalLinks");
+  }
+
+  it("sends the nonce-bound URL to the desktop bridge instead of navigating the webview", async () => {
+    const { openExternalURL } = await loadDesktopModule("/?clip=abc123");
     const invoke = vi.fn();
     setBridge(invoke);
     const open = vi.fn();
@@ -30,13 +43,16 @@ describe("openExternalURL", () => {
     openExternalURL("https://example.com/a?b=c#d");
 
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith(OPEN_EXTERNAL_MESSAGE_PREFIX + "https://example.com/a?b=c#d");
+    expect(invoke).toHaveBeenCalledWith(
+      "ocode:open-external:abc123:https://example.com/a?b=c#d",
+    );
     // The browser popup path must not be used when the desktop bridge exists.
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("retries once when the bridge has not been injected yet", () => {
+  it("retries once when the bridge has not been injected yet", async () => {
     vi.useFakeTimers();
+    const { openExternalURL } = await loadDesktopModule("/?clip=abc123");
     const invoke = vi.fn();
     setBridge(undefined); // window._wails present, but no invoke yet
 
@@ -45,7 +61,22 @@ describe("openExternalURL", () => {
 
     (window as WailsWindow)._wails = { invoke };
     vi.advanceTimersByTime(50);
-    expect(invoke).toHaveBeenCalledWith(OPEN_EXTERNAL_MESSAGE_PREFIX + "https://example.com");
+    expect(invoke).toHaveBeenCalledWith(
+      "ocode:open-external:abc123:https://example.com",
+    );
+  });
+
+  it("sends nothing when the desktop page has no launch nonce", async () => {
+    vi.useFakeTimers();
+    const { openExternalURL } = await loadDesktopModule("/session/abc");
+    const invoke = vi.fn();
+    setBridge(invoke);
+
+    openExternalURL("https://example.com");
+    vi.advanceTimersByTime(50);
+
+    // The shell refuses nonce-less messages; the SPA must not send them.
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("ignores values that are not http(s)", () => {
@@ -66,7 +97,11 @@ describe("openExternalURL", () => {
 
     openExternalURL("https://example.com");
 
-    expect(open).toHaveBeenCalledWith("https://example.com", "_blank", "noopener,noreferrer");
+    expect(open).toHaveBeenCalledWith(
+      "https://example.com",
+      "_blank",
+      "noopener,noreferrer",
+    );
   });
 });
 
@@ -98,11 +133,13 @@ describe("requestURLOpen", () => {
         projectPath: "/remote",
         host: "dev@example.com",
       });
-      expect(seen).toEqual([{
-        url: "http://localhost:3000",
-        projectPath: "/remote",
-        host: "dev@example.com",
-      }]);
+      expect(seen).toEqual([
+        {
+          url: "http://localhost:3000",
+          projectPath: "/remote",
+          host: "dev@example.com",
+        },
+      ]);
     } finally {
       window.removeEventListener(OPEN_URL_EVENT, listener);
     }
@@ -115,7 +152,9 @@ describe("requestURLOpen", () => {
     };
     window.addEventListener(OPEN_URL_EVENT, listener);
     try {
-      expect(() => requestURLOpen("https://example.com/second")).toThrow(/already open/i);
+      expect(() => requestURLOpen("https://example.com/second")).toThrow(
+        /already open/i,
+      );
     } finally {
       window.removeEventListener(OPEN_URL_EVENT, listener);
     }
@@ -134,6 +173,8 @@ describe("requestURLOpen", () => {
   });
 
   it("fails loudly when no chooser is mounted", () => {
-    expect(() => requestURLOpen("https://example.com")).toThrow(/no .*listener/i);
+    expect(() => requestURLOpen("https://example.com")).toThrow(
+      /no .*listener/i,
+    );
   });
 });

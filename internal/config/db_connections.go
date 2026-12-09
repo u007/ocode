@@ -79,6 +79,15 @@ type dbEnvFileEntry struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// dbEnvTemplateEntry is one stored environment template. Fingerprint binds the
+// template to the database identity it was chosen for, so a connection that
+// was deleted and re-created under the same name does not inherit it (and
+// therefore not the old database).
+type dbEnvTemplateEntry struct {
+	Template    string `json:"template"`
+	Fingerprint string `json:"fingerprint"`
+}
+
 // dbConnectionFingerprint identifies the database a connection points at: its
 // driver plus its identity field, the env template or the sealed URL envelope
 // (the plaintext URL never reaches this struct).
@@ -136,8 +145,13 @@ type DBConfig struct {
 // dbEnvTemplates returns the templates stored under DBEnvTemplatesKey, or an
 // empty map when the key is absent. A malformed value is an error: the caller
 // decides how to surface it, and the raw value stays in Extra untouched.
-func dbEnvTemplates(extra map[string]json.RawMessage) (map[string]string, error) {
-	out := map[string]string{}
+//
+// Values written before fingerprints existed are bare template strings. They
+// parse but carry no fingerprint, so they are dropped here: an entry that
+// cannot be matched against a connection is never applied (see
+// reconcileDBEnvTemplates).
+func dbEnvTemplates(extra map[string]json.RawMessage) (map[string]dbEnvTemplateEntry, error) {
+	out := map[string]dbEnvTemplateEntry{}
 	if extra == nil {
 		return out, nil
 	}
@@ -145,8 +159,21 @@ func dbEnvTemplates(extra map[string]json.RawMessage) (map[string]string, error)
 	if !ok || len(raw) == 0 {
 		return out, nil
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return map[string]string{}, fmt.Errorf("parse %s: %w", DBEnvTemplatesKey, err)
+	var raws map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &raws); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", DBEnvTemplatesKey, err)
+	}
+	for name, v := range raws {
+		var entry dbEnvTemplateEntry
+		if err := json.Unmarshal(v, &entry); err == nil {
+			out[name] = entry
+			continue
+		}
+		var legacy string
+		if err := json.Unmarshal(v, &legacy); err == nil {
+			continue // pre-fingerprint shape: no fingerprint, never applied
+		}
+		return nil, fmt.Errorf("parse %s: value for %q is neither an object nor a string", DBEnvTemplatesKey, name)
 	}
 	return out, nil
 }
@@ -207,26 +234,44 @@ func dbConnectionEnvFiles(conns []DBConnection) map[string]dbEnvFileEntry {
 	return out
 }
 
-// reconcileDBEnvTemplates copies the authoritative templates from the
-// DBEnvTemplatesKey map onto the env-backed connections.
+// reconcileDBEnvTemplates fills env_template values that an older binary
+// stripped from a connection, from the stored name -> entry map.
 //
-// The map wins over the in-section field: the map is the copy that survives
-// a save from an older binary, so it is the one that can be trusted. A
-// connection that HAS a template in the map but lost the field (an old
-// binary re-saved the "db" section) is repaired here.
+// The connection's own EnvTemplate is authoritative and is never overwritten.
+// A stored entry applies only when its fingerprint matches the connection as
+// it is now, so a connection re-created under the same name (different driver,
+// template or URL) does not inherit the old template and therefore the old
+// database.
 //
 // Only a connection with no EncryptedURL takes a template. A map entry whose
-// connection was deleted by an older binary is stale: applying it to a literal
-// connection that later reused the name would give that connection both a URL
-// and a template.
-func reconcileDBEnvTemplates(conns []DBConnection, templates map[string]string) {
+// connection was deleted is stale: applying it to a literal connection that
+// later reused the name would give that connection both a URL and a template.
+//
+// The fingerprint covers driver + template + URL, but the connection being
+// repaired has lost its template — that is what this restores. The comparison
+// therefore re-derives the fingerprint from the connection's driver and the
+// entry's own template; a match means the connection is the database the
+// entry was written for. EncryptedURL is empty here (guarded above), which is
+// what a template entry's fingerprint was written with.
+func reconcileDBEnvTemplates(conns []DBConnection, templates map[string]dbEnvTemplateEntry) {
 	for i := range conns {
 		if conns[i].EncryptedURL != "" {
 			continue
 		}
-		if tmpl, ok := templates[conns[i].Name]; ok && tmpl != "" {
-			conns[i].EnvTemplate = tmpl
+		if conns[i].EnvTemplate != "" {
+			continue
 		}
+		entry, ok := templates[conns[i].Name]
+		if !ok || entry.Template == "" {
+			continue
+		}
+		if entry.Fingerprint != dbConnectionFingerprint(DBConnection{
+			Driver:      conns[i].Driver,
+			EnvTemplate: entry.Template,
+		}) {
+			continue
+		}
+		conns[i].EnvTemplate = entry.Template
 	}
 }
 
@@ -366,12 +411,17 @@ func RemoveDBConnection(name string) error {
 }
 
 // dbConnectionTemplates collects the environment templates of the given
-// connections, as a name -> template map.
-func dbConnectionTemplates(conns []DBConnection) map[string]string {
-	out := map[string]string{}
+// connections, as a name -> entry map. Each entry carries the fingerprint of
+// the connection it was collected for, keeping the map bound to the database
+// identities it was written for (see reconcileDBEnvTemplates).
+func dbConnectionTemplates(conns []DBConnection) map[string]dbEnvTemplateEntry {
+	out := map[string]dbEnvTemplateEntry{}
 	for _, c := range conns {
 		if c.EnvTemplate != "" {
-			out[c.Name] = c.EnvTemplate
+			out[c.Name] = dbEnvTemplateEntry{
+				Template:    c.EnvTemplate,
+				Fingerprint: dbConnectionFingerprint(c),
+			}
 		}
 	}
 	return out

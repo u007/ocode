@@ -471,6 +471,82 @@ func TestBuildIndexTSImportEdge(t *testing.T) {
 	}
 }
 
+// TS 4.9 auto-accessors (`accessor x: number = 0`) and generator methods
+// carrying a visibility modifier (`private async *gen()`) each lost part of
+// the member: `accessor` was missing from the modifier list, so the member
+// name resolved wrong, and the punct reset dropped the visibility
+// accumulator at the generator star.
+func TestAnalyzeTSAutoAccessorAndGeneratorStar(t *testing.T) {
+	// Auto-accessors: the member name is the declared property, not the
+	// `accessor` keyword; a field genuinely named `accessor` still counts.
+	syms, _, err := analyzeTSFile("x.ts", []byte("export class Store {\n"+
+		"  accessor x: number = 0;\n"+
+		"  private accessor label: string = \"\";\n"+
+		"  accessor: string;\n"+
+		"  plain: number;\n"+
+		"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := symbolsByName(t, &Index{Symbols: syms})
+	sv, ok := byName["Store"]
+	if !ok {
+		t.Fatalf("Store missing: %v", keys(byName))
+	}
+	members := map[string]Member{}
+	for _, m := range sv.Members {
+		members[m.Name] = m
+	}
+	if m, ok := members["x"]; !ok || m.Kind != "field" || m.Vis != "public" {
+		t.Errorf("member x = %+v ok=%v, want public field (accessor is a modifier, not the name)", m, ok)
+	}
+	if m, ok := members["label"]; !ok || m.Kind != "field" || m.Vis != "private" {
+		t.Errorf("member label = %+v ok=%v, want private field", m, ok)
+	}
+	if m, ok := members["accessor"]; !ok || m.Kind != "field" {
+		t.Errorf("member accessor = %+v ok=%v, want the field named accessor", m, ok)
+	}
+	if _, ok := members["plain"]; !ok {
+		t.Errorf("member plain missing: %v", keys2(sv.Members))
+	}
+	if _, ok := members["number"]; ok {
+		t.Errorf("phantom member from the type name leaked: %v", keys2(sv.Members))
+	}
+
+	// Generator star keeps the visibility accumulator, in every modifier
+	// ordering; a star alone adds no visibility.
+	syms, _, err = analyzeTSFile("x.ts", []byte("export class Gen {\n"+
+		"  private async *gen(): Generator<number> {\n    yield 1;\n  }\n"+
+		"  private *other(): Generator<number> {\n    yield 2;\n  }\n"+
+		"  async *plainGen(): Generator<number> {\n    yield 3;\n  }\n"+
+		"  private async normal(): Generator<number> {\n    yield 4;\n  }\n"+
+		"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName = symbolsByName(t, &Index{Symbols: syms})
+	gv, ok := byName["Gen"]
+	if !ok {
+		t.Fatalf("Gen missing: %v", keys(byName))
+	}
+	members = map[string]Member{}
+	for _, m := range gv.Members {
+		members[m.Name] = m
+	}
+	if m, ok := members["gen"]; !ok || m.Kind != "method" || m.Vis != "private" {
+		t.Errorf("member gen = %+v ok=%v, want private method (visibility survives the star)", m, ok)
+	}
+	if m, ok := members["other"]; !ok || m.Kind != "method" || m.Vis != "private" {
+		t.Errorf("member other = %+v ok=%v, want private method", m, ok)
+	}
+	if m, ok := members["plainGen"]; !ok || m.Kind != "method" || m.Vis != "public" {
+		t.Errorf("member plainGen = %+v ok=%v, want public method (star alone adds no visibility)", m, ok)
+	}
+	if m, ok := members["normal"]; !ok || m.Kind != "method" || m.Vis != "private" {
+		t.Errorf("member normal = %+v ok=%v, want private method", m, ok)
+	}
+}
+
 func keys(m map[string]Symbol) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

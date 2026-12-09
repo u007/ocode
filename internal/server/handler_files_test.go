@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 
 	"github.com/u007/ocode/internal/projects"
@@ -555,5 +556,102 @@ func TestSearchFilesSkipsOverLongLineAndContinues(t *testing.T) {
 	}
 	if total != 1 || len(got) != 1 || got[0].Path != "b.txt" {
 		t.Fatalf("walk did not continue past the over-long line: total=%d results=%+v", total, got)
+	}
+}
+
+// gitignoreSearchFixture builds a tree with root .gitignore/.ignore patterns
+// and one matching file per rule; every file contains "needle". The ignore
+// files themselves and the .ignore file do not.
+func gitignoreSearchFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "# comment\nsecret.txt\nbuild/\n*.log\n!keep.log\n")
+	write(".ignore", "generated/\n")
+	write("secret.txt", "needle here\n")
+	write("sub/secret.txt", "needle here\n") // basename pattern applies at any depth
+	write("build/out.txt", "needle here\n")  // dirOnly pattern prunes the directory
+	write("build/keep.txt", "needle here\n") // negation cannot re-include inside excluded dir
+	write("other.log", "needle here\n")      // glob basename match
+	write("keep.log", "needle here\n")       // re-included by !keep.log
+	write("generated/gen.txt", "needle here\n")
+	write("main.go", "needle here\n")
+	return root
+}
+
+func searchFilePaths(t *testing.T, root string, includeIgnored bool) []string {
+	t.Helper()
+	var got []string
+	total, capped, err := searchFiles(context.Background(), fileSearchParams{
+		query:          "needle",
+		anchor:         root,
+		keywords:       []string{"needle"},
+		includeIgnored: includeIgnored,
+	}, 100, func(res FileSearchResult) error {
+		got = append(got, res.Path)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("searchFiles: %v", err)
+	}
+	if capped {
+		t.Fatal("unexpected cap")
+	}
+	if total != len(got) {
+		t.Fatalf("total %d != results %d", total, len(got))
+	}
+	sort.Strings(got)
+	return got
+}
+
+// The local walk must honour root .gitignore/.ignore the way the remote
+// ripgrep path does: ignored files excluded, ignored directories pruned
+// whole (git/ripgrep semantics: a negation cannot re-include a file inside
+// an excluded directory), negations re-including at file level.
+func TestSearchFilesHonoursGitignore(t *testing.T) {
+	root := gitignoreSearchFixture(t)
+	got := searchFilePaths(t, root, false)
+	want := []string{"keep.log", "main.go"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+// includeIgnored is the remote path's --no-ignore equivalent: it forces
+// ignored files back in.
+func TestSearchFilesIncludeIgnoredBypassesGitignore(t *testing.T) {
+	root := gitignoreSearchFixture(t)
+	got := searchFilePaths(t, root, true)
+	want := []string{
+		"build/keep.txt",
+		"build/out.txt",
+		"generated/gen.txt",
+		"keep.log",
+		"main.go",
+		"other.log",
+		"secret.txt",
+		"sub/secret.txt",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
 	}
 }

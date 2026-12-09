@@ -210,6 +210,7 @@ func (a *Agent) RekeyOpenCodeSession(oldID, newID string) {
 	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.opencodeSessionID = newID
+	a.opencodeSessionIDExplicit = true
 	a.opencodeSessionMu.Unlock()
 	if gc, ok := a.client.(*GenericClient); ok {
 		gc.setOpencodeSessionID(newID)
@@ -317,6 +318,7 @@ func (a *Agent) SetOpenCodeSessionID(sessionID string) {
 	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.opencodeSessionID = sessionID
+	a.opencodeSessionIDExplicit = true
 	client := a.clientSnapshot()
 	a.opencodeSessionMu.Unlock()
 	if gc, ok := client.(*GenericClient); ok {
@@ -347,6 +349,29 @@ func (a *Agent) OpenCodeSessionID() string {
 		a.opencodeSessionID = newOpencodeFallbackID()
 	}
 	return a.opencodeSessionID
+}
+
+// explicitSessionID returns the conversation id ONLY when the agent had one
+// set explicitly (SetSessionID, SetOpenCodeSessionID, or a rekey). Unlike
+// OpenCodeSessionID it never resolves the generated fallback, so "" means no
+// real session id exists. The bash tool's OCODE_SESSION_ID reads this through
+// the tool context: a command must never see an id that was never real
+// (TODO.md: peer control follow-ups, 2026-11-30). Note OpenCodeSessionID
+// memoizes its fallback INTO opencodeSessionID, so the field alone cannot
+// tell an explicit id from a memoized one — opencodeSessionIDExplicit can.
+func (a *Agent) explicitSessionID() string {
+	if a == nil {
+		return ""
+	}
+	a.opencodeSessionMu.Lock()
+	defer a.opencodeSessionMu.Unlock()
+	if a.sessionID != "" {
+		return a.sessionID
+	}
+	if a.opencodeSessionIDExplicit {
+		return a.opencodeSessionID
+	}
+	return ""
 }
 
 // clientSnapshot returns the current main client pointer under clientSnapshotMu.
@@ -621,8 +646,13 @@ type Agent struct {
 	// opencodeSessionID is the logical conversation identity used for OpenCode
 	// request affinity. It is separate from sessionID so the TUI can keep its
 	// process-global debug log while still sending a stable request identity.
-	opencodeSessionID string
-	opencodeSessionMu sync.Mutex
+	// OpenCodeSessionID memoizes its generated fallback INTO this field, so
+	// opencodeSessionIDExplicit records that the current value came from a
+	// setter (SetOpenCodeSessionID / RekeyOpenCodeSession) rather than the
+	// fallback; see explicitSessionID.
+	opencodeSessionID         string
+	opencodeSessionIDExplicit bool
+	opencodeSessionMu         sync.Mutex
 	// clientSnapshotMu guards the main client pointer (a.client). applySpecModel
 	// swaps it under the write lock; the OpenCode identity accessors and
 	// snapshotToolDigestState read it under the read lock. It is a LEAF lock:
@@ -707,6 +737,12 @@ type Agent struct {
 	// flipped at runtime per session (e.g. from the web sidebar) WITHOUT
 	// persisting to global config.
 	autoContinueEnabled atomic.Bool
+	// rcBridged marks a session whose Claude Code prompts are bridged from a
+	// remote control (RC) surface. CLAUDE.md: RC-bridged prompts are never
+	// auto-answered, so answerClaudeCodeQuestion skips the question judge for
+	// them entirely. The host states it via SetRCBridged; the default false
+	// (not bridged) is today's behavior.
+	rcBridged atomic.Bool
 	// pendingAskSignal is the host-declared "an unanswered permission or
 	// question dialog is on screen" flag. The TUI strips the ask sentinel
 	// before handing the transcript to Step, so the agent's own scan cannot
@@ -1043,6 +1079,14 @@ type Agent struct {
 	// Read once at construction (like the other prompt gates) so the cached
 	// system prefix stays byte-stable within a session.
 	suggestedResponsesEnabled bool
+	// preferenceMemoryEnabled gates the preference-memory fragment (opt-in,
+	// default off). Read once at construction, like the other prompt gates.
+	preferenceMemoryEnabled bool
+	// preferenceMemoryOnce guards the one-time read of the global preference
+	// file; preferenceMemorySection holds that read for the session.
+	preferenceMemoryOnce    sync.Once
+	preferenceMemorySection string
+
 	// communicationStyleEnabled gates the communication-style prompt fragment.
 	// Read once at construction, like the other prompt gates, so the cached
 	// system prefix stays byte-stable within a session.
@@ -1482,6 +1526,20 @@ func (a *Agent) CommunicationStyleEnabled() bool {
 	return a.communicationStyleEnabled
 }
 
+// SetPreferenceMemoryEnabled toggles injection of the preference-memory prompt
+// fragment (how to record the user's standing preferences, and the global
+// preference file's content). Opt-in: default off (see NewAgent). Helper agents
+// and the Pulse assistant turn it off.
+func (a *Agent) SetPreferenceMemoryEnabled(enabled bool) {
+	a.preferenceMemoryEnabled = enabled
+}
+
+// PreferenceMemoryEnabled reports whether the preference-memory fragment is
+// active.
+func (a *Agent) PreferenceMemoryEnabled() bool {
+	return a.preferenceMemoryEnabled
+}
+
 // SetRecapPromptEnabled toggles injection of the recap system-prompt fragment.
 // Default is true for a primary agent (see NewAgent); the helper agents that
 // NewAgent also constructs — dispatched sub-agents (subagent.go), ask
@@ -1522,6 +1580,7 @@ func (a *Agent) MarkHelperAgent() {
 	a.SetPlanPromptEnabled(false)
 	a.SetSuggestedResponsesEnabled(false)
 	a.SetCommunicationStyleEnabled(false)
+	a.SetPreferenceMemoryEnabled(false)
 }
 
 // getPreloadedContext returns the cached context under read lock.
@@ -1701,6 +1760,8 @@ func NewAgent(client LLMClient, tools []tool.Tool, cfg *config.Config, lspMgr *l
 	// The communication-style fragment defaults ON for the same reason: a nil
 	// config means "no explicit preference", not "off".
 	a.communicationStyleEnabled = cfg == nil || cfg.Ocode.CommunicationStyleEnabled
+	// The preference-memory fragment is OPT-IN: a nil config means off.
+	a.preferenceMemoryEnabled = cfg != nil && cfg.Ocode.PreferenceMemoryEnabled
 	// The recap fragment is on by default and is NOT config-derived: it is a
 	// static const, so it is fixed at construction time and never varies per
 	// turn (prompt-cache stability, see append_stable.go). Helper agents
@@ -6510,6 +6571,10 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	// server, so without this todowrite/todoread/todo_update refuse to run
 	// there and the Pulse/todo_updated readers never see a plan.
 	toolCtx = tool.WithTodoScope(toolCtx, a.todoScope())
+	// OCODE_SESSION_ID for bash reads ONLY this explicitly-set id — never the
+	// todo scope's, which OpenCodeSessionID may have resolved to a generated
+	// fallback that was never a real session (TODO.md: peer control follow-ups).
+	toolCtx = tool.WithExplicitSessionID(toolCtx, a.explicitSessionID())
 	// Let tools that call an opencode backend stamp X-Opencode-Session with this
 	// agent's conversation id, through the same helper the chat client uses.
 	toolCtx = tool.WithOpencodeSessionStamp(toolCtx, a.stampOpencodeSessionHeader)

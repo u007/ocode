@@ -1,4 +1,12 @@
-import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as XLSX from "xlsx";
 import { api } from "../../api/client";
@@ -14,7 +22,9 @@ import {
   setViewerDoc,
 } from "../../lib/viewerContext";
 
-vi.mock("../../api/client", () => ({ api: { fetchFileRaw: vi.fn(), saveFileRaw: vi.fn() } }));
+vi.mock("../../api/client", () => ({
+  api: { fetchFileRaw: vi.fn(), saveFileRaw: vi.fn() },
+}));
 // Univer draws to canvas, which jsdom does not have. The converter is covered
 // by univerData.test.ts; here the mount is replaced by a spy. The handle's
 // onCommandExecuted callback is captured so tests can simulate a mutation.
@@ -63,12 +73,14 @@ beforeEach(() => {
     viewport: vi.fn(() => ({ metrics: () => null, subscribe: () => () => {} })),
   };
   vi.mocked(mountUniverSheet).mockReset();
-  vi.mocked(mountUniverSheet).mockImplementation(async (_c, _d, _dark, opts) => {
-    dirtyCb = opts?.onDirty ?? null;
-    // snapshot returns the mounted data so the save path serializes real content.
-    handle.snapshot.mockImplementation(() => _d);
-    return handle;
-  });
+  vi.mocked(mountUniverSheet).mockImplementation(
+    async (_c, _d, _dark, opts) => {
+      dirtyCb = opts?.onDirty ?? null;
+      // snapshot returns the mounted data so the save path serializes real content.
+      handle.snapshot.mockImplementation(() => _d);
+      return handle;
+    },
+  );
   theme.appearance = "light";
 });
 
@@ -82,9 +94,42 @@ function xlsxBytes(build: (wb: XLSX.WorkBook) => void): ArrayBuffer {
 
 function workbookBytes(): ArrayBuffer {
   return xlsxBytes((wb) => {
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["name", "qty"], ["apples", 3]]), "Stock");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["city"], ["Oslo"]]), "Cities");
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ["name", "qty"],
+        ["apples", 3],
+      ]),
+      "Stock",
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([["city"], ["Oslo"]]),
+      "Cities",
+    );
   });
+}
+
+/**
+ * An .xlsx whose A1 is a date-only cell (numFmt "m/d/yy"), which the loader
+ * tags on its Univer `custom` data so an edited value can round-trip as a
+ * serial. `date1904` selects the workbook date system.
+ */
+async function dateWorkbookBytes(date1904 = false): Promise<ArrayBuffer> {
+  const { Workbook } = await import("exceljs");
+  const wb = new Workbook();
+  wb.properties.date1904 = date1904;
+  const ws = wb.addWorksheet("Sheet1");
+  ws.getCell("A1").value = new Date(Date.UTC(2023, 2, 15)); // 2023-03-15
+  ws.getCell("A1").numFmt = "m/d/yy";
+  const buf = await wb.xlsx.writeBuffer();
+  // ExcelJS types writeBuffer() as its own `Buffer extends ArrayBuffer`
+  // (index.d.ts), shadowing Node's Buffer. The runtime value is a Node Buffer
+  // that every loader downstream reads as an ArrayBufferView, so the upcast is
+  // sound — the same pattern the image fixture above uses. Do NOT slice it into
+  // a separate ArrayBuffer: a sliced Node-realm buffer fails JSZip's realm
+  // check, while the Buffer itself passes.
+  return buf as ArrayBuffer;
 }
 
 function textBytes(text: string): ArrayBuffer {
@@ -120,9 +165,17 @@ describe("ExcelViewer", () => {
 
   it("renders a macro-enabled .xlsm through the ExcelJS path", async () => {
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["name", "qty"], ["apples", 3]]), "Stock");
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ["name", "qty"],
+        ["apples", 3],
+      ]),
+      "Stock",
+    );
     const out = XLSX.write(wb, { type: "array", bookType: "xlsm" });
-    const bytes = new Uint8Array(out as unknown as number[]).buffer as ArrayBuffer;
+    const bytes = new Uint8Array(out as unknown as number[])
+      .buffer as ArrayBuffer;
     // STORE packing leaves the content type readable, so this fixture really is
     // macro-typed rather than an xlsx renamed to .xlsm.
     expect(new TextDecoder().decode(bytes)).toContain("macroEnabled");
@@ -131,14 +184,18 @@ describe("ExcelViewer", () => {
 
     expect(await screen.findByRole("tab", { name: "Stock" })).toBeDefined();
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
-    expect(mountedData().sheets["sheet-1"]?.cellData?.[1]?.[0]?.v).toBe("apples");
+    expect(mountedData().sheets["sheet-1"]?.cellData?.[1]?.[0]?.v).toBe(
+      "apples",
+    );
   });
 
   it("switches the active Univer sheet when a tab is clicked", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     render(<ExcelViewer path="budget.xlsx" />);
 
-    await waitFor(() => expect(handle.activateSheet).toHaveBeenCalledWith("sheet-1"));
+    await waitFor(() =>
+      expect(handle.activateSheet).toHaveBeenCalledWith("sheet-1"),
+    );
     fireEvent.click(await screen.findByRole("tab", { name: "Cities" }));
     expect(handle.activateSheet).toHaveBeenLastCalledWith("sheet-2");
   });
@@ -163,37 +220,56 @@ describe("ExcelViewer", () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     vi.mocked(mountUniverSheet).mockRejectedValue(new Error("no canvas"));
     render(<ExcelViewer path="budget.xlsx" />);
-    expect(await screen.findByText(/Spreadsheet failed: no canvas/)).toBeDefined();
+    expect(
+      await screen.findByText(/Spreadsheet failed: no canvas/),
+    ).toBeDefined();
   });
 
   it("refuses a file above 15 MiB before any parser runs", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(api.fetchFileRaw).mockResolvedValue(new ArrayBuffer(MAX_FILE_BYTES + 1));
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(
+      new ArrayBuffer(MAX_FILE_BYTES + 1),
+    );
     render(<ExcelViewer path="huge.xlsx" />);
     expect(await screen.findByText(/refuses files above 15 MiB/)).toBeDefined();
     expect(mountUniverSheet).not.toHaveBeenCalled();
   });
 
   it("says a capped tall sheet was truncated", async () => {
-    const lines = Array.from({ length: MAX_ROWS + 1 }, (_, i) => `row-${i}`).join("\n");
+    const lines = Array.from(
+      { length: MAX_ROWS + 1 },
+      (_, i) => `row-${i}`,
+    ).join("\n");
     vi.mocked(api.fetchFileRaw).mockResolvedValue(textBytes(lines));
     render(<ExcelViewer path="long.csv" />);
 
-    expect(await screen.findByText(/Showing first 50000 rows — large sheet truncated/)).toBeDefined();
+    expect(
+      await screen.findByText(
+        /Showing first 50000 rows — large sheet truncated/,
+      ),
+    ).toBeDefined();
     const data = mountedData();
     expect(data.sheets?.["sheet-1"]?.rowCount).toBe(MAX_ROWS);
   });
 
   it("says a capped wide sheet was truncated", async () => {
-    const wide = Array.from({ length: MAX_COLS + 1 }, (_, i) => `c${i}`).join(",");
+    const wide = Array.from({ length: MAX_COLS + 1 }, (_, i) => `c${i}`).join(
+      ",",
+    );
     vi.mocked(api.fetchFileRaw).mockResolvedValue(textBytes(wide));
     render(<ExcelViewer path="wide.csv" />);
-    expect(await screen.findByText(/Showing first 200 columns — large sheet truncated/)).toBeDefined();
+    expect(
+      await screen.findByText(
+        /Showing first 200 columns — large sheet truncated/,
+      ),
+    ).toBeDefined();
   });
 
   it("renders empty sheets without crashing", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(
-      xlsxBytes((wb) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([]), "Empty")),
+      xlsxBytes((wb) =>
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([]), "Empty"),
+      ),
     );
     render(<ExcelViewer path="empty.xlsx" />);
     expect(await screen.findByText("(empty sheet)")).toBeDefined();
@@ -217,7 +293,9 @@ describe("ExcelViewer", () => {
  */
 describe("ExcelViewer tab-separated files", () => {
   it("decodes a .tsv as UTF-8 instead of mojibaking non-ASCII cells", async () => {
-    vi.mocked(api.fetchFileRaw).mockResolvedValue(textBytes("name\tcity\ncafé\tnaïve\n"));
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(
+      textBytes("name\tcity\ncafé\tnaïve\n"),
+    );
     render(<ExcelViewer path="cities.tsv" />);
 
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
@@ -228,7 +306,9 @@ describe("ExcelViewer tab-separated files", () => {
   });
 
   it("still splits a .tsv into columns", async () => {
-    vi.mocked(api.fetchFileRaw).mockResolvedValue(textBytes("name\tqty\tprice\nwidget\t3\t1.5\n"));
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(
+      textBytes("name\tqty\tprice\nwidget\t3\t1.5\n"),
+    );
     render(<ExcelViewer path="stock.tsv" />);
 
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
@@ -238,7 +318,9 @@ describe("ExcelViewer tab-separated files", () => {
   });
 
   it("parses a .tsv from the live editor string too (controlled mode)", async () => {
-    render(<ExcelViewer path="cities.tsv" content={"name\tcity\ncafé\tnaïve\n"} />);
+    render(
+      <ExcelViewer path="cities.tsv" content={"name\tcity\ncafé\tnaïve\n"} />,
+    );
 
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     expect(api.fetchFileRaw).not.toHaveBeenCalled();
@@ -246,7 +328,9 @@ describe("ExcelViewer tab-separated files", () => {
   });
 
   it("re-mounts on each live edit and disposes the previous grid", async () => {
-    const { rerender } = render(<ExcelViewer path="cities.tsv" content={"a\tb\n"} />);
+    const { rerender } = render(
+      <ExcelViewer path="cities.tsv" content={"a\tb\n"} />,
+    );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
 
     rerender(<ExcelViewer path="cities.tsv" content={"a\tb\nc\td\n"} />);
@@ -259,7 +343,11 @@ describe("ExcelViewer tab-separated files", () => {
       p === "first.xlsx"
         ? workbookBytes()
         : xlsxBytes((wb) => {
-            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["id"], [7]]), "Orders");
+            XLSX.utils.book_append_sheet(
+              wb,
+              XLSX.utils.aoa_to_sheet([["id"], [7]]),
+              "Orders",
+            );
           }),
     );
     // A real Univer handle throws once disposed, so a stale activateSheet on
@@ -297,21 +385,27 @@ describe("ExcelViewer tab-separated files", () => {
 describe("ExcelViewer editable mode", () => {
   /** Clicks the toolbar Save, then confirms the first-save dialog. */
   async function clickSaveAndConfirm() {
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Save" }));
   }
 
   it("mounts .xlsx editable and shows Save once dirty; save PUTs bytes with the base hash", async () => {
     const onDisk = workbookBytes();
     vi.mocked(api.fetchFileRaw).mockResolvedValue(onDisk);
-    render(<ExcelViewer path="budget.xlsx" projectRoot="/root" projectHost="h1" />);
+    render(
+      <ExcelViewer path="budget.xlsx" projectRoot="/root" projectHost="h1" />,
+    );
 
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     const opts = vi.mocked(mountUniverSheet).mock.calls[0][3];
     expect(opts?.editable).toBe(true);
 
     // No Save button until dirty.
-    expect(screen.queryByRole("button", { name: "Save spreadsheet" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Save spreadsheet" }),
+    ).toBeNull();
 
     // Simulate a mutation through the captured onDirty callback.
     dirtyCb?.();
@@ -328,7 +422,11 @@ describe("ExcelViewer editable mode", () => {
     expect(saveOpts?.expectedHash).toBe(rawContentHash(onDisk));
 
     // After a successful save the dirty flag clears: Save disappears.
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Save spreadsheet" })).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Save spreadsheet" }),
+      ).toBeNull(),
+    );
   });
 
   it("stays read-only for .xlsm and CSV", async () => {
@@ -342,11 +440,16 @@ describe("ExcelViewer editable mode", () => {
     render(<ExcelViewer path="data.csv" />);
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(2));
     expect(vi.mocked(mountUniverSheet).mock.calls[1][3]?.editable).toBe(false);
-    expect(screen.queryByRole("button", { name: "Save spreadsheet" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Save spreadsheet" }),
+    ).toBeNull();
   });
 
   it("stays read-only when the sheet was truncated", async () => {
-    const lines = Array.from({ length: MAX_ROWS + 1 }, (_, i) => `row-${i}`).join("\n");
+    const lines = Array.from(
+      { length: MAX_ROWS + 1 },
+      (_, i) => `row-${i}`,
+    ).join("\n");
     vi.mocked(api.fetchFileRaw).mockResolvedValue(textBytes(lines));
     render(<ExcelViewer path="long.csv" />);
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
@@ -355,16 +458,22 @@ describe("ExcelViewer editable mode", () => {
 
   it("shows a save error and stays dirty on 409", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
-    vi.mocked(api.saveFileRaw).mockRejectedValue(Object.assign(new Error("file has changed on disk"), { status: 409 }));
+    vi.mocked(api.saveFileRaw).mockRejectedValue(
+      Object.assign(new Error("file has changed on disk"), { status: 409 }),
+    );
     render(<ExcelViewer path="ledger.xlsx" />);
 
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     dirtyCb?.();
     await clickSaveAndConfirm();
 
-    expect(await screen.findByText(/file has changed on disk.*Reload/)).toBeDefined();
+    expect(
+      await screen.findByText(/file has changed on disk.*Reload/),
+    ).toBeDefined();
     // Still dirty: Save remains.
-    expect(screen.getByRole("button", { name: "Save spreadsheet" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Save spreadsheet" }),
+    ).toBeDefined();
   });
 
   it("asks before the first Save and writes nothing when the user cancels", async () => {
@@ -373,15 +482,23 @@ describe("ExcelViewer editable mode", () => {
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     dirtyCb?.();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     expect(await screen.findByText("Save spreadsheet?")).toBeDefined();
-    expect(screen.getByText(/drawings and images from the original file/i)).toBeDefined();
+    expect(
+      screen.getByText(/drawings and images from the original file/i),
+    ).toBeDefined();
     expect(screen.getByText(/cancel\.xlsx\.bak/)).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByText("Save spreadsheet?")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText("Save spreadsheet?")).toBeNull(),
+    );
     expect(api.saveFileRaw).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Save spreadsheet" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Save spreadsheet" }),
+    ).toBeDefined();
   });
 
   it("skips the confirmation on later Saves of the same file in the session", async () => {
@@ -390,22 +507,32 @@ describe("ExcelViewer editable mode", () => {
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     dirtyCb?.();
     await clickSaveAndConfirm();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Save spreadsheet" })).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Save spreadsheet" }),
+      ).toBeNull(),
+    );
 
     dirtyCb?.();
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     expect(screen.queryByText("Save spreadsheet?")).toBeNull();
     await waitFor(() => expect(api.saveFileRaw).toHaveBeenCalledTimes(2));
     // The second save's expected_hash is the SHA-256 of what the first save wrote.
     const [, firstBytes] = vi.mocked(api.saveFileRaw).mock.calls[0];
     const [, , secondOpts] = vi.mocked(api.saveFileRaw).mock.calls[1];
-    expect(secondOpts?.expectedHash).toBe(rawContentHash(firstBytes as ArrayBuffer));
+    expect(secondOpts?.expectedHash).toBe(
+      rawContentHash(firstBytes as ArrayBuffer),
+    );
   });
 
   it("says edits are saved when Save is clicked, not automatically", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     render(<ExcelViewer path="label.xlsx" />);
-    expect(await screen.findByText("Editable — edits are saved when you click Save")).toBeDefined();
+    expect(
+      await screen.findByText("Editable — edits are saved when you click Save"),
+    ).toBeDefined();
   });
 
   it("clears the dirty flag after an onSave override resolves", async () => {
@@ -416,7 +543,11 @@ describe("ExcelViewer editable mode", () => {
     dirtyCb?.();
     await clickSaveAndConfirm();
 
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Save spreadsheet" })).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Save spreadsheet" }),
+      ).toBeNull(),
+    );
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 
@@ -429,7 +560,9 @@ describe("ExcelViewer editable mode", () => {
     await clickSaveAndConfirm();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
-    expect(screen.getByRole("button", { name: "Save spreadsheet" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Save spreadsheet" }),
+    ).toBeDefined();
   });
 
   it("reports dirty changes via onDirtyChange", async () => {
@@ -451,7 +584,9 @@ describe("ExcelViewer editable mode", () => {
     const first = onSaveRef.current?.();
     // First save opens the confirm dialog rather than writing, and the handler
     // waits for the user's answer.
-    await waitFor(() => expect(screen.getByText(/Save spreadsheet\?/)).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByText(/Save spreadsheet\?/)).toBeDefined(),
+    );
     expect(api.saveFileRaw).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await first).toBe(true);
@@ -476,7 +611,9 @@ describe("ExcelViewer editable mode", () => {
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     const first = onSaveRef.current?.();
     const second = onSaveRef.current?.();
-    await waitFor(() => expect(screen.getAllByText("Save spreadsheet?")).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getAllByText("Save spreadsheet?")).toHaveLength(1),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Save" }));
     expect(await first).toBe(true);
     expect(await second).toBe(true);
@@ -494,9 +631,10 @@ describe("ExcelViewer editable mode", () => {
 
     let release: () => void = () => {};
     vi.mocked(api.saveFileRaw).mockImplementation(
-      () => new Promise((resolve) => {
-        release = () => resolve({ path: "in-flight.xlsx", saved: true });
-      }),
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ path: "in-flight.xlsx", saved: true });
+        }),
     );
     // Two requests in the same tick, before React re-renders: both see the same
     // closure, so only an in-flight check (not the `saving` state) can join them.
@@ -512,7 +650,9 @@ describe("ExcelViewer editable mode", () => {
   it("resolves a pending first-save request false when the viewer unmounts", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     const onSaveRef = { current: null as (() => Promise<boolean>) | null };
-    const { unmount } = render(<ExcelViewer path="unmount-ask.xlsx" onSaveRef={onSaveRef} />);
+    const { unmount } = render(
+      <ExcelViewer path="unmount-ask.xlsx" onSaveRef={onSaveRef} />,
+    );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     const pending = onSaveRef.current?.();
     unmount();
@@ -522,7 +662,9 @@ describe("ExcelViewer editable mode", () => {
   it("clears onSaveRef on unmount", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     const onSaveRef = { current: null as (() => Promise<boolean>) | null };
-    const { unmount } = render(<ExcelViewer path="budget.xlsx" onSaveRef={onSaveRef} />);
+    const { unmount } = render(
+      <ExcelViewer path="budget.xlsx" onSaveRef={onSaveRef} />,
+    );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     expect(onSaveRef.current).not.toBeNull();
     unmount();
@@ -533,7 +675,9 @@ describe("ExcelViewer editable mode", () => {
     render(<ExcelViewer path="cities.tsv" content={"a\tb\n"} />);
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     expect(vi.mocked(mountUniverSheet).mock.calls[0][3]?.editable).toBe(false);
-    expect(screen.queryByRole("button", { name: "Save spreadsheet" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Save spreadsheet" }),
+    ).toBeNull();
   });
 });
 
@@ -554,7 +698,9 @@ describe("ExcelViewer report to the chat session", () => {
       </ViewerReportContext.Provider>,
     );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(readViewerState("s1")?.location.sheet).toBe("Stock"));
+    await waitFor(() =>
+      expect(readViewerState("s1")?.location.sheet).toBe("Stock"),
+    );
 
     handle.selection.mockReturnValue({
       sheet: "Stock",
@@ -586,12 +732,18 @@ describe("ExcelViewer report to the chat session", () => {
       </ViewerReportContext.Provider>,
     );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(readViewerState("s1")?.location.sheet).toBe("Stock"));
+    await waitFor(() =>
+      expect(readViewerState("s1")?.location.sheet).toBe("Stock"),
+    );
 
     // After a switch, Univer activates the sheet, fires its change event and
     // reports the sheet's default selection: A1, no cell content.
     handle.activeSheetName.mockReturnValue("Cities");
-    handle.selection.mockReturnValue({ sheet: "Cities", range: "A1", values: [[""]] });
+    handle.selection.mockReturnValue({
+      sheet: "Cities",
+      range: "A1",
+      values: [[""]],
+    });
     fireEvent.click(await screen.findByRole("tab", { name: "Cities" }));
     listener.cb?.();
 
@@ -614,9 +766,15 @@ describe("ExcelViewer report to the chat session", () => {
       </ViewerReportContext.Provider>,
     );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(readViewerState("s1")?.location.sheet).toBe("Stock"));
+    await waitFor(() =>
+      expect(readViewerState("s1")?.location.sheet).toBe("Stock"),
+    );
 
-    handle.selection.mockReturnValue({ sheet: "Stock", range: "B2", values: [["3"]] });
+    handle.selection.mockReturnValue({
+      sheet: "Stock",
+      range: "B2",
+      values: [["3"]],
+    });
     listener.cb?.();
 
     const state = readViewerState("s1");
@@ -651,7 +809,9 @@ describe("ExcelViewer lifecycle and appearance", () => {
 
     theme.appearance = "dark";
     rerender(<ExcelViewer path="budget.xlsx" />);
-    await waitFor(() => expect(handle.setDarkMode).toHaveBeenLastCalledWith(true));
+    await waitFor(() =>
+      expect(handle.setDarkMode).toHaveBeenLastCalledWith(true),
+    );
     expect(mountUniverSheet).toHaveBeenCalledTimes(1);
   });
 });
@@ -669,7 +829,9 @@ describe("ExcelViewer agent control", () => {
       </ViewerReportContext.Provider>,
     );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(readViewerState("s1")?.location.sheet).toBe("Stock"));
+    await waitFor(() =>
+      expect(readViewerState("s1")?.location.sheet).toBe("Stock"),
+    );
     const controller = readViewerController("s1");
     if (controller === null) throw new Error("no controller registered");
     return controller;
@@ -679,19 +841,29 @@ describe("ExcelViewer agent control", () => {
     const controller = await mountControlled();
     expect(controller.select?.({ range: "Cities!A1:B2" })).toBe(true);
     expect(handle.activateRange).toHaveBeenCalledWith("Cities", "A1:B2");
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Cities" }).getAttribute("aria-selected")).toBe("true"));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("tab", { name: "Cities" })
+          .getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
   });
 
   it("activates a bare A1 range on the active sheet and keeps the tab", async () => {
     const controller = await mountControlled();
     expect(controller.select?.({ range: "B2" })).toBe(true);
     expect(handle.activateRange).toHaveBeenCalledWith(null, "B2");
-    expect(screen.getByRole("tab", { name: "Stock" }).getAttribute("aria-selected")).toBe("true");
+    expect(
+      screen.getByRole("tab", { name: "Stock" }).getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("throws sheet not found for an unknown sheet and changes nothing", async () => {
     const controller = await mountControlled();
-    expect(() => controller.select?.({ range: "Nope!A1" })).toThrow("sheet not found");
+    expect(() => controller.select?.({ range: "Nope!A1" })).toThrow(
+      "sheet not found",
+    );
     expect(handle.activateRange).not.toHaveBeenCalled();
   });
 
@@ -705,7 +877,8 @@ describe("ExcelViewer agent control", () => {
     const { Workbook } = await import("exceljs");
     const wb = new Workbook();
     const ws = wb.addWorksheet("Stock");
-    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const buf = Buffer.from(pngBase64, "base64");
     const id = wb.addImage({ buffer: buf as any, extension: "png" });
     ws.addImage(id, { tl: { col: 0, row: 0 }, ext: { width: 10, height: 10 } });
@@ -724,10 +897,14 @@ describe("ExcelViewer agent control", () => {
     const wb = new Workbook();
     wb.addWorksheet("Stock");
     const ws2 = wb.addWorksheet("Cities");
-    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const buf = Buffer.from(pngBase64, "base64");
     const id = wb.addImage({ buffer: buf as any, extension: "png" });
-    ws2.addImage(id, { tl: { col: 0, row: 0 }, ext: { width: 10, height: 10 } });
+    ws2.addImage(id, {
+      tl: { col: 0, row: 0 },
+      ext: { width: 10, height: 10 },
+    });
     const bytes = await wb.xlsx.writeBuffer();
     vi.mocked(api.fetchFileRaw).mockResolvedValue(bytes as ArrayBuffer);
     render(
@@ -735,15 +912,17 @@ describe("ExcelViewer agent control", () => {
         <ExcelViewer path="img.xlsx" projectRoot="/tmp" />
       </ViewerReportContext.Provider>,
     );
-    await waitFor(() => expect(screen.getByText(/No images on this sheet/i)).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByText(/No images on this sheet/i)).toBeDefined(),
+    );
   });
-
 
   it("shows an image thumbnail when the workbook has a drawing on the active sheet", async () => {
     const { Workbook } = await import("exceljs");
     const wb = new Workbook();
     const ws = wb.addWorksheet("Stock");
-    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const buf = Buffer.from(pngBase64, "base64");
     const id = wb.addImage({ buffer: buf as any, extension: "png" });
     ws.addImage(id, { tl: { col: 0, row: 0 }, ext: { width: 10, height: 10 } });
@@ -762,10 +941,14 @@ describe("ExcelViewer agent control", () => {
     const wb = new Workbook();
     wb.addWorksheet("Stock");
     const ws2 = wb.addWorksheet("Cities");
-    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const buf = Buffer.from(pngBase64, "base64");
     const id = wb.addImage({ buffer: buf as any, extension: "png" });
-    ws2.addImage(id, { tl: { col: 0, row: 0 }, ext: { width: 10, height: 10 } });
+    ws2.addImage(id, {
+      tl: { col: 0, row: 0 },
+      ext: { width: 10, height: 10 },
+    });
     const bytes = await wb.xlsx.writeBuffer();
     vi.mocked(api.fetchFileRaw).mockResolvedValue(bytes as ArrayBuffer);
     render(
@@ -773,9 +956,10 @@ describe("ExcelViewer agent control", () => {
         <ExcelViewer path="img.xlsx" projectRoot="/tmp" />
       </ViewerReportContext.Provider>,
     );
-    await waitFor(() => expect(screen.getByText(/No images on this sheet/i)).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByText(/No images on this sheet/i)).toBeDefined(),
+    );
   });
-
 
   it("offers an explicit values-only save when the patcher reports a structural change", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
@@ -783,25 +967,30 @@ describe("ExcelViewer agent control", () => {
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     const [, mountedData] = vi.mocked(mountUniverSheet).mock.calls[0];
     const structurallyChanged = JSON.parse(JSON.stringify(mountedData));
-    structurallyChanged.sheets[structurallyChanged.sheetOrder[0]].rowCount = 999;
+    structurallyChanged.sheets[structurallyChanged.sheetOrder[0]].rowCount =
+      999;
     handle.snapshot.mockImplementation(() => structurallyChanged);
     dirtyCb?.();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Save" }));
-    const fallback = await screen.findByRole("button", { name: "Save without drawings" });
+    const fallback = await screen.findByRole("button", {
+      name: "Save without drawings",
+    });
     expect(api.saveFileRaw).not.toHaveBeenCalled();
 
     fireEvent.click(fallback);
     await waitFor(() => expect(api.saveFileRaw).toHaveBeenCalledTimes(1));
   });
 
-
   it("Save button writes bytes that keep the workbook images", async () => {
     const { Workbook } = await import("exceljs");
     const wb = new Workbook();
     const ws = wb.addWorksheet("Stock");
-    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const buf = Buffer.from(pngBase64, "base64");
     const id = wb.addImage({ buffer: buf as any, extension: "png" });
     ws.addImage(id, { tl: { col: 0, row: 0 }, ext: { width: 10, height: 10 } });
@@ -824,7 +1013,6 @@ describe("ExcelViewer agent control", () => {
     expect(zip.file("xl/media/image1.png")).not.toBeNull();
   });
 
-
   it("requires an explicit checkbox before saving a date-like edit", async () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     render(<ExcelViewer path="dates.xlsx" projectRoot="/tmp" />);
@@ -833,10 +1021,16 @@ describe("ExcelViewer agent control", () => {
     live.sheets["sheet-1"].cellData[1][1] = { v: "3/15/23", t: 1 };
     handle.snapshot.mockImplementation(() => live);
     dirtyCb?.();
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     const save = await screen.findByRole("button", { name: "Save" });
     expect((save as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("checkbox", { name: /I understand edited dates become text/i }));
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I understand some edited dates become text/i,
+      }),
+    );
     expect((save as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(save);
     await waitFor(() => expect(api.saveFileRaw).toHaveBeenCalledTimes(1));
@@ -852,14 +1046,21 @@ describe("ExcelViewer agent control", () => {
     vi.mocked(api.fetchFileRaw).mockResolvedValue(workbookBytes());
     // A distinct path per case: confirmedSaveKeys is module-level, so a shared
     // path would make later cases skip the dialog entirely.
-    render(<ExcelViewer path={`dates-${expected.replace(/\W+/g, "-")}.xlsx`} projectRoot="/tmp" />);
+    render(
+      <ExcelViewer
+        path={`dates-${expected.replace(/\W+/g, "-")}.xlsx`}
+        projectRoot="/tmp"
+      />,
+    );
     await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
     const live = JSON.parse(JSON.stringify(mountedData()));
     live.sheets["sheet-1"].cellData[1][1] = { v: value, t: 1 };
     handle.snapshot.mockImplementation(() => live);
     dirtyCb?.();
     const wantGate = expected.startsWith("flagged");
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     if (wantGate) {
       // The gate holds: the dialog's Save is disabled until the checkbox.
       const save = await screen.findByRole("button", { name: "Save" });
@@ -878,7 +1079,9 @@ describe("ExcelViewer agent control", () => {
     // First edit is date-free: the dialog opens with the checkbox hidden and
     // Save enabled.
     dirtyCb?.();
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     const save = await screen.findByRole("button", { name: "Save" });
     expect((save as HTMLButtonElement).disabled).toBe(false);
     // A date-like cell is edited WHILE the dialog is open (Univer keeps
@@ -891,14 +1094,88 @@ describe("ExcelViewer agent control", () => {
     // Save click.
     fireEvent.click(save);
     await waitFor(() => expect(api.saveFileRaw).not.toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "Save spreadsheet" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
     const save2 = await screen.findByRole("button", { name: "Save" });
     expect((save2 as HTMLButtonElement).disabled).toBe(true);
     expect(api.saveFileRaw).not.toHaveBeenCalled();
     // Ticking the acknowledgement now releases the save.
-    fireEvent.click(screen.getByRole("checkbox", { name: /I understand edited dates become text/i }));
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I understand some edited dates become text/i,
+      }),
+    );
     fireEvent.click(save2);
     await waitFor(() => expect(api.saveFileRaw).toHaveBeenCalledTimes(1));
   });
 
+  it("saves an edited date-only cell as a serial without the checkbox", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await dateWorkbookBytes());
+    render(
+      <ExcelViewer path="date-serial-roundtrip.xlsx" projectRoot="/tmp" />,
+    );
+    await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
+    // A1 is a tagged date-only cell; edit it to a parseable ISO date.
+    const live = JSON.parse(JSON.stringify(mountedData()));
+    live.sheets["sheet-1"].cellData[0][0] = { v: "2026-03-15", t: 1 };
+    handle.snapshot.mockImplementation(() => live);
+    dirtyCb?.();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
+    const save = await screen.findByRole("button", { name: "Save" });
+    // The edit parses back to a date, so there is no acknowledgement checkbox
+    // and Save is enabled straight away.
+    expect(
+      screen.queryByRole("checkbox", {
+        name: /I understand some edited dates become text/i,
+      }),
+    ).toBeNull();
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(api.saveFileRaw).toHaveBeenCalledTimes(1));
+    // The saved package holds the date serial (2026-03-15 = 46096), not text.
+    const saved = vi.mocked(api.saveFileRaw).mock.calls[0][1] as ArrayBuffer;
+    const JSZip = (await import("jszip")).default;
+    const zip = await JSZip.loadAsync(saved);
+    const sheetXml = await zip
+      .file("xl/worksheets/sheet1.xml")!
+      .async("string");
+    expect(sheetXml).toContain("<v>46096</v>");
+    expect(sheetXml).not.toContain("<is><t>2026-03-15</t></is>");
+  });
+
+  it("shows the checkbox for a date-like edit that cannot be parsed back", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await dateWorkbookBytes());
+    render(<ExcelViewer path="date-serial-lossy.xlsx" projectRoot="/tmp" />);
+    await waitFor(() => expect(mountUniverSheet).toHaveBeenCalledTimes(1));
+    // Edit the tagged date cell to a date-shaped value that is not a real date
+    // (30 Feb), so the writer cannot keep it a date and the warning appears.
+    const live = JSON.parse(JSON.stringify(mountedData()));
+    live.sheets["sheet-1"].cellData[0][0] = { v: "2/30/2026", t: 1 };
+    handle.snapshot.mockImplementation(() => live);
+    dirtyCb?.();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save spreadsheet" }),
+    );
+    const save = await screen.findByRole("button", { name: "Save" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I understand some edited dates become text/i,
+      }),
+    );
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(api.saveFileRaw).toHaveBeenCalledTimes(1));
+    // The unparseable edit is written as text, not a serial.
+    const saved = vi.mocked(api.saveFileRaw).mock.calls[0][1] as ArrayBuffer;
+    const JSZip = (await import("jszip")).default;
+    const zip = await JSZip.loadAsync(saved);
+    const sheetXml = await zip
+      .file("xl/worksheets/sheet1.xml")!
+      .async("string");
+    expect(sheetXml).toContain("<is><t>2/30/2026</t></is>");
+  });
 });

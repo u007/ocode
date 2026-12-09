@@ -481,10 +481,11 @@ Concept: `docs/concepts/advisor-gate-judge.md`.
   write-class batch, the advisor reviews the approach while it is cheap to correct. The batch
   is already applied — the review is injected as a user message and the loop fixes in place.
   It stands down for a pending ask, a skill `skip_advisor`, or a read-only batch.
-- **End of turn** (`advisorDoneCheckpoint`): with no changes in the session the judge is not
-  asked and nothing is reviewed. Otherwise the judge decides. Only when it gives no usable
-  answer (no backend, error, rejected answer, an answer below `advisorGateChoiceFloor`) does the
-  old threshold rule apply.
+- **End of turn** (`advisorDoneCheckpoint`): the judge is asked on every turn, including a turn
+  that wrote no files — a substantive review-only output (e.g. a code-review report) may earn
+  `review_now` (2026-12-08 decision; the zero-write short-circuit is gone). Only when it gives
+  no usable answer (no backend, error, rejected answer, an answer below `advisorGateChoiceFloor`)
+  does the old threshold rule apply.
 - **Before a commit** (`advisorCommitHold`): a `git commit` in a tool batch only triggers the
   QUESTION. The commit is withheld for a review solely on a decided `review_now`; every other
   outcome, an unavailable judge included, runs the commit untouched. Never add a fallback rule

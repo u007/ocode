@@ -3,6 +3,8 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -393,5 +395,82 @@ func TestContentSearchCancelledCommandReturnsWithoutPanic(t *testing.T) {
 	msg := cmd()
 	if _, ok := msg.(filesContentSearchDoneMsg); !ok {
 		t.Fatalf("expected cancelled search to finish, got %T", msg)
+	}
+}
+
+// The TUI content search must honour root .gitignore/.ignore — and prune
+// ignored directories whole, like git and ripgrep — matching the server walk
+// in internal/server/handler_files.go:searchFiles. includeIgnored forces
+// ignored files back in (the remote path's --no-ignore equivalent).
+func TestContentSearchHonoursGitignore(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "# comment\nsecret.txt\nbuild/\n*.log\n!keep.log\n")
+	write(".ignore", "generated/\n")
+	write("secret.txt", "needle here\n")
+	write("sub/secret.txt", "needle here\n") // basename pattern applies at any depth
+	write("build/out.txt", "needle here\n")  // dirOnly pattern prunes the directory
+	write("build/keep.txt", "needle here\n") // negation cannot re-include inside excluded dir
+	write("other.log", "needle here\n")      // glob basename match
+	write("keep.log", "needle here\n")       // re-included by !keep.log
+	write("generated/gen.txt", "needle here\n")
+	write("main.go", "needle here\n")
+
+	run := func(includeIgnored bool) []string {
+		t.Helper()
+		cmd, cancel := startContentSearchCmd(dir, "needle", "", includeIgnored)
+		defer func() {
+			select {
+			case <-cancel:
+			default:
+				close(cancel)
+			}
+		}()
+		var got []string
+		for {
+			msg := cmd()
+			switch msg := msg.(type) {
+			case filesContentSearchBatchMsg:
+				for _, r := range msg.batch {
+					got = append(got, r.relPath)
+				}
+				cmd = waitSearchEvent(msg.ch, msg.cancel)
+			case filesContentSearchDoneMsg:
+				if msg.err != nil {
+					t.Fatal(msg.err)
+				}
+				sort.Strings(got)
+				return got
+			default:
+				t.Fatalf("unexpected message %T", msg)
+			}
+		}
+	}
+
+	wantDefault := []string{"keep.log", "main.go"}
+	if got := run(false); !reflect.DeepEqual(got, wantDefault) {
+		t.Fatalf("includeIgnored=false: got %v, want %v", got, wantDefault)
+	}
+	wantAll := []string{
+		"build/keep.txt",
+		"build/out.txt",
+		"generated/gen.txt",
+		"keep.log",
+		"main.go",
+		"other.log",
+		"secret.txt",
+		"sub/secret.txt",
+	}
+	if got := run(true); !reflect.DeepEqual(got, wantAll) {
+		t.Fatalf("includeIgnored=true: got %v, want %v", got, wantAll)
 	}
 }

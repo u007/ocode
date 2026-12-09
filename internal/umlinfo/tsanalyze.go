@@ -332,7 +332,11 @@ func scanTSMembers(toks []tsTok, open int, pm []int) ([]Member, int) {
 	for i < close && len(members) < MaxMembersPerSymbol {
 		t := toks[i]
 		if t.kind == tokPunct {
-			pendingVis = ""
+			// The generator star (`private async *gen()`) is punct but part
+			// of the modifier chain, so it must not reset the accumulator.
+			if t.text != "*" {
+				pendingVis = ""
+			}
 			if t.text == "{" {
 				i = afterBrace(toks, i)
 				continue
@@ -347,16 +351,18 @@ func scanTSMembers(toks []tsTok, open int, pm []int) ([]Member, int) {
 		}
 		// A modifier word counts as a modifier only when a member name
 		// follows it; before `(`, `:`, `?`, `=`, `;` or `<` it IS the name
-		// (Map-style `get(key)`, a field named `readonly`, ...).
+		// (Map-style `get(key)`, a field named `readonly`, ...). A
+		// generator star also continues the chain (`private async *gen()`).
 		nextIsName := i+1 < close && startsMemberName(toks[i+1])
+		nextIsStar := i+1 < close && toks[i+1].kind == tokPunct && toks[i+1].text == "*"
 		switch t.text {
-		case "public", "protected", "static", "readonly", "abstract", "declare", "override", "async", "get", "set":
-			if nextIsName {
+		case "public", "protected", "static", "readonly", "abstract", "declare", "override", "async", "get", "set", "accessor":
+			if nextIsName || nextIsStar {
 				i++
 				continue
 			}
 		case "private":
-			if nextIsName {
+			if nextIsName || nextIsStar {
 				pendingVis = "private"
 				i++
 				continue

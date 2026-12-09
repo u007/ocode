@@ -961,6 +961,9 @@ func (m *model) rebuildAgentClient() {
 	// Keep the RC bridge pointed at the live agent, mirroring installAgent.
 	if m.rcBridge != nil {
 		m.rcBridge.SetAgent(m.agent)
+		// The rebuilt agent inherits the RC-bridged signal so its Claude Code
+		// questions keep bypassing the auto-continue judge (mirrors installAgent).
+		m.agent.SetRCBridged(true)
 		m.broadcastTUIStatus()
 	}
 }

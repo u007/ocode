@@ -233,31 +233,55 @@ func TestAdvisorGate_UndecidedAnswersFallBackToThreshold(t *testing.T) {
 	}
 }
 
-// TestAdvisorGate_NoSessionChangesDoesNotAskTheJudge checks the short-circuit
-// before the gate: a snapshot store with no changed file and no write this Step
-// means no review and no judge call, even when the tool-call threshold is met.
-func TestAdvisorGate_NoSessionChangesDoesNotAskTheJudge(t *testing.T) {
-	t.Setenv("OPENCODE_ADVISOR_MODEL", "")
-	stub := &gateStub{answer: gateByMoment(gateChoice(advisorGateChoiceReview, 0.9), nil)}
-	a, fake := gateTestAgent(t, stub)
-	a.snapshotStore = snapshot.NewStore("gate-test", t.TempDir())
+// TestAdvisorGate_ZeroWriteTurnIsStillJudged pins the 2026-12-08 policy change
+// (advisor gate: review-only turns get the completion review): the old
+// short-circuit that skipped the judge for a session with no changed files is
+// gone. A zero-write turn is consulted at the done checkpoint, a decided
+// review_now runs the review even below the tool-call threshold, and a decided
+// skip still skips.
+func TestAdvisorGate_ZeroWriteTurnIsStillJudged(t *testing.T) {
+	t.Run("review_now runs the review below the threshold", func(t *testing.T) {
+		t.Setenv("OPENCODE_ADVISOR_MODEL", "")
+		stub := &gateStub{answer: gateByMoment(gateChoice(advisorGateChoiceReview, 0.9), nil)}
+		a, fake := gateTestAgent(t, stub)
+		a.snapshotStore = snapshot.NewStore("gate-test", t.TempDir())
 
-	st := &advisorCheckpointState{userGoal: "explain the code"}
-	reads := make([]ToolCall, doneCheckpointMinToolCalls+1)
-	for i := range reads {
-		reads[i] = namedToolCall(fmt.Sprintf("r%d", i), "read", `{}`)
-	}
-	st.countBatch(reads)
+		st := &advisorCheckpointState{userGoal: "review the code and report what you find"}
+		st.countBatch([]ToolCall{
+			namedToolCall("r1", "read", `{}`),
+			namedToolCall("r2", "grep", `{}`),
+		})
 
-	if f := a.advisorDoneCheckpoint(st, &Message{Role: "assistant", Content: "The code does X."}); f != nil {
-		t.Fatal("a read-only session with no changed files must not be reviewed")
-	}
-	if n := stub.calls[advisorMomentEndOfTurn]; n != 0 {
-		t.Fatalf("judge consulted %d time(s) with no session changes, want 0", n)
-	}
-	if fake.calls != 0 {
-		t.Fatalf("advisor ran %d time(s) with no session changes", fake.calls)
-	}
+		f := a.advisorDoneCheckpoint(st, &Message{Role: "assistant", Content: "Review report: two correctness bugs remain; see the findings."})
+		if f == nil {
+			t.Fatal("a zero-write turn with a decided review_now must be reviewed, even below the threshold")
+		}
+		if n := stub.calls[advisorMomentEndOfTurn]; n != 1 {
+			t.Fatalf("judge consulted %d time(s), want 1", n)
+		}
+		if fake.calls != 1 || len(a.advisorReviews) != 1 {
+			t.Fatalf("advisor ran %d time(s), ledger %+v, want one review recorded", fake.calls, a.advisorReviews)
+		}
+	})
+	t.Run("a decided skip still skips", func(t *testing.T) {
+		t.Setenv("OPENCODE_ADVISOR_MODEL", "")
+		stub := &gateStub{answer: gateByMoment(gateChoice(advisorGateChoiceSkipNotSubst, 0.9), nil)}
+		a, fake := gateTestAgent(t, stub)
+		a.snapshotStore = snapshot.NewStore("gate-test", t.TempDir())
+
+		st := &advisorCheckpointState{userGoal: "what does this function do?"}
+		st.countBatch([]ToolCall{namedToolCall("r1", "read", `{}`)})
+
+		if f := a.advisorDoneCheckpoint(st, &Message{Role: "assistant", Content: "It returns the merged tab list."}); f != nil {
+			t.Fatal("a decided skip must skip even on a zero-write turn")
+		}
+		if fake.calls != 0 {
+			t.Fatalf("advisor ran %d time(s) after a decided skip", fake.calls)
+		}
+		if !st.doneChecked {
+			t.Fatal("a decided skip must mark the done checkpoint checked")
+		}
+	})
 }
 
 // TestAdvisorGate_PanicInJudgeIsNotDecided checks that a panicking judge stays

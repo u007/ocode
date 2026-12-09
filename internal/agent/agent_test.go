@@ -3419,6 +3419,40 @@ func TestOpenCodeSessionIDCanBePropagatedToReplacementAgent(t *testing.T) {
 	}
 }
 
+// explicitSessionID reports ONLY an explicitly-set id: the generated fallback
+// OpenCodeSessionID resolves (and memoizes into opencodeSessionID) must never
+// surface as a real session id — the bash env reads it through the tool
+// context (TODO.md: peer control follow-ups).
+func TestExplicitSessionIDIgnoresGeneratedFallback(t *testing.T) {
+	a := NewAgent(&GenericClient{Provider: "opencode-go"}, nil, nil, nil)
+	// No explicit id: OpenCodeSessionID resolves a fallback, but
+	// explicitSessionID stays empty — even after the fallback is memoized.
+	if got := a.OpenCodeSessionID(); got == "" {
+		t.Fatal("want a generated fallback id from OpenCodeSessionID")
+	}
+	if got := a.explicitSessionID(); got != "" {
+		t.Fatalf("a generated fallback leaked as explicit: %q", got)
+	}
+
+	a.SetOpenCodeSessionID("ses_tui")
+	if got := a.explicitSessionID(); got != "ses_tui" {
+		t.Fatalf("SetOpenCodeSessionID: got %q, want ses_tui", got)
+	}
+
+	b := NewAgent(nil, nil, nil, nil)
+	b.SetSessionID("ses_server")
+	if got := b.explicitSessionID(); got != "ses_server" {
+		t.Fatalf("SetSessionID: got %q, want ses_server", got)
+	}
+
+	c := NewAgent(nil, nil, nil, nil)
+	c.SetOpenCodeSessionID("ses_old")
+	c.RekeyOpenCodeSession("ses_old", "ses_new")
+	if got := c.explicitSessionID(); got != "ses_new" {
+		t.Fatalf("RekeyOpenCodeSession: got %q, want ses_new", got)
+	}
+}
+
 // TestAutoPermissionAddendumAdvisory covers the gatekeeper addendum
 // composition across all four installed-file statuses: missing → embedded
 // bundled body with no advisory; stale (outdated sidecar) → current bundled

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,15 +119,7 @@ func TestClaudeCodePlainTurnStillResumes(t *testing.T) {
 }
 
 func TestAgentResetClaudeCodeConversationKillsParkedRun(t *testing.T) {
-	argsFile := filepath.Join(t.TempDir(), "args")
-	t.Setenv("FAKE_CLAUDE_ARGS", argsFile)
-	path := fakeClaude(t, `IFS= read -r first
-printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","description":"working"}]}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"started"}]}}'
-printf '%s\n' '{"type":"result","result":"started","is_error":false}'
-IFS= read -r second
-cat > /dev/null
-`)
+	path, _ := parkedClaudeFake(t, "cat > /dev/null\n")
 	claudeRewindStore(t, "stored-id", false)
 	c := &GenericClient{
 		Provider:                   "claude-code",
@@ -226,5 +219,57 @@ func TestClaudeCodePersistedRewindOverridesAStaleStoredID(t *testing.T) {
 	}
 	if got := argValue(readFakeArgs(t), "--resume"); got != "" {
 		t.Fatalf("a persisted rewind must not resume the stored id, got --resume %q", got)
+	}
+}
+
+// TestClaudeCodeRewindContextIsCapped pins the replay cap: an over-long kept
+// prefix is truncated keeping the most recent turns with a notice, while a
+// short replay is untouched.
+func TestClaudeCodeRewindContextIsCapped(t *testing.T) {
+	// Each turn is ~918 chars, so 250 of them exceed the 200k cap.
+	var messages []Message
+	for i := 0; i < 250; i++ {
+		messages = append(messages, Message{
+			Role:    "user",
+			Content: strings.Repeat("x", 900) + fmt.Sprintf("turn-%06d", i),
+		})
+	}
+	got := claudeCodeRewindContext(messages)
+	if !strings.Contains(got, "[... earlier turns truncated ...]") {
+		t.Fatal("an over-long replay must carry the truncation notice")
+	}
+	if !strings.Contains(got, "turn-000249") {
+		t.Fatal("the most recent turn must survive the cap")
+	}
+	if strings.Contains(got, "turn-000000") {
+		t.Fatal("the oldest turn must be dropped first")
+	}
+	// The cap bounds the replayed turns; the fixed header, notice and footer
+	// are the only overhead.
+	if len(got) > claudeRewindContextCharCap+512 {
+		t.Fatalf("replay length %d exceeds the cap %d plus overhead", len(got), claudeRewindContextCharCap)
+	}
+
+	// A short replay keeps every turn and carries no notice.
+	small := claudeCodeRewindContext([]Message{
+		{Role: "user", Content: "earlier question"},
+		{Role: "assistant", Content: "earlier answer"},
+	})
+	if strings.Contains(small, "truncated") {
+		t.Fatalf("a short replay must not carry the notice: %q", small)
+	}
+	if !strings.Contains(small, "User: earlier question") || !strings.Contains(small, "Assistant: earlier answer") {
+		t.Fatalf("a short replay lost a turn: %q", small)
+	}
+
+	// The newest turn always survives, even when it alone exceeds the cap, and
+	// the notice appears only when turns were actually dropped.
+	huge := strings.Repeat("y", claudeRewindContextCharCap+10)
+	one := claudeCodeRewindContext([]Message{{Role: "user", Content: huge}})
+	if !strings.Contains(one, huge[:64]) {
+		t.Fatal("a single over-cap turn must survive the cap")
+	}
+	if strings.Contains(one, "truncated") {
+		t.Fatal("no turn was dropped, so the notice must not appear")
 	}
 }

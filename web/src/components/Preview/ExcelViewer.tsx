@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { IWorkbookData } from "@univerjs/core";
+import type { ICellData, IWorkbookData } from "@univerjs/core";
 import { api as apiClient } from "../../api/client";
 import { useResolvedEditorTheme } from "../../hooks/useResolvedEditorTheme";
 import ConfirmDialog from "../common/ConfirmDialog";
@@ -12,7 +12,7 @@ import {
   type ConvertedWorkbook,
 } from "./univerData";
 import { rawContentHash, serializeWorkbookBytes } from "./univerSerialize";
-import { patchWorkbookBytes } from "./xlsxPackagePatch";
+import { patchWorkbookBytes, dateSerialForEdit } from "./xlsxPackagePatch";
 import SheetImageOverlay from "./SheetImageOverlay";
 import type { UniverSheetHandle } from "./univerMount";
 import { useViewerController, useViewerReport } from "../../lib/viewerContext";
@@ -37,8 +37,10 @@ function formatCells(values: string[][]): string {
  * edits, a Save button appears once dirty, and save patches the ORIGINAL
  * package with the edited cells (`xlsxPackagePatch.ts`), keeping drawings,
  * media and styles byte-identical. Structural changes force an explicit
- * values-only "Save without drawings" fallback (`univerSerialize.ts`);
- * edited dates become text because the loader keeps only display text. The
+ * values-only "Save without drawings" fallback (`univerSerialize.ts`). Edited
+ * date-only cells are written back as date serials when the edited text parses
+ * (the loader tags them at load time); a date-like edit that cannot be parsed
+ * stays text and is gated by an acknowledgement checkbox. The
  * result is PUT to `/api/files/raw` with the pre-edit disk hash as the
  * optimistic-concurrency guard. `.xlsm`, CSV/TSV and legacy `.xls` stay
  * read-only.
@@ -50,8 +52,16 @@ function formatCells(values: string[][]): string {
  * When `content` is provided (controlled mode from FileTabContent split view),
  * CSV/TSV is parsed from the live editor string instead of fetching from disk.
  */
-/** True when at least one cell changed to a date-looking display value. */
-function hasDateLikeEdit(
+/**
+ * True when at least one edited cell will lose its Excel date type: its new
+ * display text looks like a date, but the save writer cannot parse it back to
+ * a serial (an unrecognised format, or a cell that was never a date). A
+ * date-only cell whose edit parses IS written back as a serial and does not
+ * trigger this, so the acknowledgement checkbox only appears for genuinely
+ * lossy edits. Uses the same `dateSerialForEdit` as the writer, so the dialog
+ * and the save cannot disagree.
+ */
+function hasLossyDateEdit(
   baseline: IWorkbookData | null,
   live: IWorkbookData | null,
 ): boolean {
@@ -67,14 +77,16 @@ function hasDateLikeEdit(
     for (const [rowKey, row] of Object.entries(after)) {
       for (const [colKey, cell] of Object.entries(row ?? {})) {
         if (cell === null || cell === undefined) continue;
-        const prior = (
-          before as Record<string, Record<string, { v?: unknown }>>
-        )[rowKey]?.[colKey];
+        const prior = (before as Record<string, Record<string, ICellData>>)[
+          rowKey
+        ]?.[colKey];
         const priorValue = prior?.v;
-        const nextValue = (cell as { v?: unknown }).v;
+        const nextValue = (cell as ICellData).v;
         if (String(priorValue) === String(nextValue)) continue;
-        if (typeof nextValue === "string" && dateLike.test(nextValue))
-          return true;
+        if (typeof nextValue !== "string" || !dateLike.test(nextValue))
+          continue;
+        // Date-like edit: lossy only when the writer cannot keep it a date.
+        if (dateSerialForEdit(prior, nextValue) === null) return true;
       }
     }
   }
@@ -219,15 +231,15 @@ export default function ExcelViewer({
               "Cannot save: spreadsheet is not editable or not loaded yet.",
             );
           const snapshot = host.snapshot();
-          // A date-like edit can be typed while the first-save dialog is already
-          // open, after the open-time gate ran; re-check at write time and honour
-          // only a checkbox state recorded for this save.
+          // A lossy date-like edit can be typed while the first-save dialog is
+          // already open, after the open-time gate ran; re-check at write time
+          // and honour only a checkbox state recorded for this save.
           if (
-            hasDateLikeEdit(baselineRef.current, snapshot) &&
+            hasLossyDateEdit(baselineRef.current, snapshot) &&
             !dateAcknowledgedRef.current
           )
             throw new Error(
-              "A date-like edit needs the \"I understand edited dates become text\" acknowledgement. Tick the checkbox and save again.",
+              'A date-like edit needs the "I understand some edited dates become text" acknowledgement. Tick the checkbox and save again.',
             );
           let bytes: ArrayBuffer;
           if (valuesOnly) {
@@ -297,7 +309,7 @@ export default function ExcelViewer({
   // after Save, false after Cancel. Callers that await it therefore see the
   // real outcome, not a "dialog opened" false.
   const requestSave = useCallback((): Promise<boolean> => {
-    const dateEdit = hasDateLikeEdit(
+    const dateEdit = hasLossyDateEdit(
       baselineRef.current,
       host === null ? null : host.snapshot(),
     );
@@ -692,11 +704,11 @@ export default function ExcelViewer({
                     setDateAcknowledged(e.target.checked);
                     dateAcknowledgedRef.current = e.target.checked;
                   }}
-                  aria-label="I understand edited dates become text"
+                  aria-label="I understand some edited dates become text"
                 />
                 <span>
-                  An edited date will be saved as text and lose its Excel date
-                  type. I understand.
+                  Some edited dates will be saved as text because their date
+                  format is not recognized. I understand.
                 </span>
               </label>
             )}

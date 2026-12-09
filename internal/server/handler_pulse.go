@@ -193,17 +193,32 @@ func (h *Handler) gatherLivePulseInputs() []PulseInput {
 					in.ActiveTool = tools[0].Name
 				}
 			}
+			// Parked Claude Code questions (as.childQuestions) never reach
+			// as.messages: the bridge parks them on their own registry, which
+			// has its own mutex and is readable while the turn holds as.mu —
+			// the same source livePendingAsks reads before its TryLock. Read
+			// them unconditionally: a session parked on one is mid-turn BY
+			// CONSTRUCTION, exactly when the transcript TryLock below fails.
+			childQuestions := as.childQuestions.list()
 			// as.messages, by contrast, is mutated under as.mu by the running
 			// turn. TryLock (not Lock): runTurn holds as.mu for the WHOLE turn,
 			// so a blocking Lock here would stall the dashboard behind every
 			// running turn — the same reason livePendingAsks and the
-			// speech-summary handler read non-blockingly. While a turn holds the
-			// lock the session is mid-turn, not parked on an ask, so reporting
-			// no pending ask (and no last line) is correct.
+			// speech-summary handler read non-blockingly. While a turn holds
+			// the lock the transcript tail cannot be read; the registry above
+			// still reports a parked ask, so the row is never silent about one.
 			if as.mu.TryLock() {
 				in.PendingAsk = pulseTailAsk(as.messages)
 				in.LastAssistantLine = pulseLastAssistantLine(as.messages)
 				as.mu.Unlock()
+			}
+			// A transcript ask wins when present — livePendingAsks merges
+			// main-agent first, and the newest ask is what the client shows.
+			// The parked question is the fallback for the rows whose transcript
+			// tail has no ask to read (the locked-out case above, or a question
+			// that only ever lived on the registry).
+			if in.PendingAsk == nil && len(childQuestions) > 0 {
+				in.PendingAsk = pulseParkedQuestionAsk(childQuestions)
 			}
 		}
 
@@ -365,6 +380,27 @@ func pulseTailAsk(messages []agent.Message) *PulseAsk {
 		}
 	}
 	return nil
+}
+
+// pulseParkedQuestionAsk reduces a parked Claude Code question (the Claude Code
+// bridge's as.childQuestions registry) to the one line a card can show. It
+// mirrors pulseTailAsk's question branch — the first prompt's question text —
+// and takes the first parked question in registration order, matching
+// pulseTailAsk's first-ask-in-the-trailing-round choice. A parked event carries
+// whatever the bridge was handed, so fall back to the prompt header rather than
+// render an empty card.
+func pulseParkedQuestionAsk(asks []QuestionEvent) *PulseAsk {
+	if len(asks) == 0 {
+		return nil
+	}
+	summary := ""
+	if prompts := asks[0].Questions; len(prompts) > 0 {
+		summary = prompts[0].Question
+		if summary == "" {
+			summary = prompts[0].Header
+		}
+	}
+	return &PulseAsk{Kind: PulseAskKindQuestion, Summary: summary}
 }
 
 // pulsePermissionSummary reduces a permission request to the one line a card can
