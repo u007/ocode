@@ -8,7 +8,7 @@ tags:
   - sqlite
   - env
   - dotenv
-timestamp: 2026-12-08T16:24:34Z
+timestamp: 2026-12-09T02:23:42Z
 resource: internal/envfile/envfile.go; internal/dbconnect/expand.go; internal/config/db_connections.go; internal/server/dbconnect_env.go; internal/server/handler_dbconnect.go; internal/server/handler_db.go; web/src/components/Layout/DBPanel.tsx
 ---
 # DB Environment Templates
@@ -331,7 +331,7 @@ containment + write-guard pipeline.
 
 ## Env file listing (`GET /api/dbconnect/env-files`)
 
-The env file picker reads `GET /api/dbconnect/env-files?project_path=<root>`. The route is in `server.go:552`, and the handler is `HandleDBConnectEnvFiles` (`handler_dbconnect.go:522`). It returns `{"files": [...]}`: the sorted basenames of the non-directory entries in the project root whose names `envfile.NormalizeName` accepts exactly, that is `.env` and `.env.<suffix>` with a suffix of letters, digits, `-` and `_` in dot-separated segments (`.env.production.local`) (`envfile.List`, `internal/envfile/envfile.go:300`). A directory named `.env.d`, and names such as `.envrc`, `env` and `.env.`, are left out. `List` also omits a symlink whose target resolves outside the root (and one that is not a regular file), so the picker never offers an entry the loader would refuse. Only names are returned, never contents. The list is not paginated: a project root holds a handful of env files.
+The env file picker reads `GET /api/dbconnect/env-files?project_path=<root>`. The route is in `server.go:553`, and the handler is `HandleDBConnectEnvFiles` (`handler_dbconnect.go:522`). It returns `{"files": [...]}`: the sorted basenames of the non-directory entries in the project root whose names `envfile.NormalizeName` accepts exactly, that is `.env` and `.env.<suffix>` with a suffix of letters, digits, `-` and `_` in dot-separated segments (`.env.production.local`) (`envfile.List`, `internal/envfile/envfile.go:300`). A directory named `.env.d`, and names such as `.envrc`, `env` and `.env.`, are left out. `List` also omits a symlink whose target resolves outside the root (and one that is not a regular file), so the picker never offers an entry the loader would refuse. Only names are returned, never contents. The list is not paginated: a project root holds a handful of env files.
 
 `project_path` is validated with `dbProjectRootFor`, as on every project-scoped route. A missing value, or a path that is not an allowed root, is a 400. A directory that cannot be listed is a 500 (`could not list the project's env files`). `.env` appears as its own choice: selecting it reads `.env` alone, file-authoritative, not the default `.env` + `.env.local` pair.
 
