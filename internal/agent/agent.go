@@ -1079,14 +1079,6 @@ type Agent struct {
 	// Read once at construction (like the other prompt gates) so the cached
 	// system prefix stays byte-stable within a session.
 	suggestedResponsesEnabled bool
-	// preferenceMemoryEnabled gates the preference-memory fragment (opt-in,
-	// default off). Read once at construction, like the other prompt gates.
-	preferenceMemoryEnabled bool
-	// preferenceMemoryOnce guards the one-time read of the global preference
-	// file; preferenceMemorySection holds that read for the session.
-	preferenceMemoryOnce    sync.Once
-	preferenceMemorySection string
-
 	// communicationStyleEnabled gates the communication-style prompt fragment.
 	// Read once at construction, like the other prompt gates, so the cached
 	// system prefix stays byte-stable within a session.
@@ -1526,20 +1518,6 @@ func (a *Agent) CommunicationStyleEnabled() bool {
 	return a.communicationStyleEnabled
 }
 
-// SetPreferenceMemoryEnabled toggles injection of the preference-memory prompt
-// fragment (how to record the user's standing preferences, and the global
-// preference file's content). Opt-in: default off (see NewAgent). Helper agents
-// and the Pulse assistant turn it off.
-func (a *Agent) SetPreferenceMemoryEnabled(enabled bool) {
-	a.preferenceMemoryEnabled = enabled
-}
-
-// PreferenceMemoryEnabled reports whether the preference-memory fragment is
-// active.
-func (a *Agent) PreferenceMemoryEnabled() bool {
-	return a.preferenceMemoryEnabled
-}
-
 // SetRecapPromptEnabled toggles injection of the recap system-prompt fragment.
 // Default is true for a primary agent (see NewAgent); the helper agents that
 // NewAgent also constructs — dispatched sub-agents (subagent.go), ask
@@ -1580,7 +1558,6 @@ func (a *Agent) MarkHelperAgent() {
 	a.SetPlanPromptEnabled(false)
 	a.SetSuggestedResponsesEnabled(false)
 	a.SetCommunicationStyleEnabled(false)
-	a.SetPreferenceMemoryEnabled(false)
 }
 
 // getPreloadedContext returns the cached context under read lock.
@@ -1760,8 +1737,6 @@ func NewAgent(client LLMClient, tools []tool.Tool, cfg *config.Config, lspMgr *l
 	// The communication-style fragment defaults ON for the same reason: a nil
 	// config means "no explicit preference", not "off".
 	a.communicationStyleEnabled = cfg == nil || cfg.Ocode.CommunicationStyleEnabled
-	// The preference-memory fragment is OPT-IN: a nil config means off.
-	a.preferenceMemoryEnabled = cfg != nil && cfg.Ocode.PreferenceMemoryEnabled
 	// The recap fragment is on by default and is NOT config-derived: it is a
 	// static const, so it is fixed at construction time and never varies per
 	// turn (prompt-cache stability, see append_stable.go). Helper agents
