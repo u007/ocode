@@ -2420,18 +2420,21 @@ export const api = {
       doc_prompt_enabled: boolean;
       suggested_responses_enabled: boolean;
       communication_style_enabled: boolean;
+      preference_memory_enabled: boolean;
     }>("/api/config/ocode/features"),
   setFeaturesConfig: (
     memory_enabled: boolean,
     doc_prompt_enabled: boolean,
     suggested_responses_enabled?: boolean,
     communication_style_enabled?: boolean,
+    preference_memory_enabled?: boolean,
   ) =>
     fetchJSON<{
       memory_enabled: boolean;
       doc_prompt_enabled: boolean;
       suggested_responses_enabled: boolean;
       communication_style_enabled: boolean;
+      preference_memory_enabled: boolean;
     }>("/api/config/ocode/features", {
       method: "PUT",
       body: JSON.stringify({
@@ -2446,6 +2449,9 @@ export const api = {
         ...(communication_style_enabled === undefined
           ? {}
           : { communication_style_enabled }),
+        ...(preference_memory_enabled === undefined
+          ? {}
+          : { preference_memory_enabled }),
       }),
     }),
   getChatVerbosityConfig: () =>
@@ -2556,6 +2562,9 @@ export const api = {
   /** Stops the model, forgets it, and deletes its installed files. */
   removeLocalModel: (id: string) =>
     fetchEmpty("/api/local/models/remove", { method: "POST", body: JSON.stringify({ id }) }),
+  /** Selects an installed model's file in the OS file manager (server-side; no path is sent). */
+  revealLocalModel: (id: string) =>
+    fetchEmpty("/api/local/models/reveal", { method: "POST", body: JSON.stringify({ id }) }),
 
   // The OpenAI/Anthropic-compatible API server for local models (the Models
   // view's Server tab). The body is exactly enabled/port/max_loaded.
@@ -3418,6 +3427,10 @@ export const api = {
           questions: import("../api/types").QuestionPrompt[];
         }[];
       };
+      // Whether pending_asks was read from every source (the turn lock was
+      // available, so the main-agent transcript was scanned). Absent/false
+      // means the list is partial: an absent question id proves nothing.
+      pending_asks_complete?: boolean;
       // The session has SETTLED on an unfinished turn (idle, unattended, and
       // the transcript tail is not a reply) — see the server's
       // Handler.sessionInterrupted. Drives the chat's interrupted-turn notice.
@@ -4490,18 +4503,21 @@ export const api = {
       host,
     ),
   /** The persisted default permission mode new TUI/web/RC sessions start in. */
-  getPermissionModeConfig: () =>
+  getPermissionModeConfig: (host?: string) =>
     fetchJSON<PermissionModeConfigResponse>(
       "/api/config/ocode/permissions-mode",
+      undefined,
+      host,
     ),
   /** Persist the default permission mode: normal|yolo|locked|sandbox. */
-  setPermissionModeConfig: (mode: string) =>
+  setPermissionModeConfig: (mode: string, host?: string) =>
     fetchJSON<PermissionModeConfigResponse>(
       "/api/config/ocode/permissions-mode",
       {
         method: "PUT",
         body: JSON.stringify({ mode }),
       },
+      host,
     ),
 
 

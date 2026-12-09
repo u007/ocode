@@ -814,6 +814,53 @@ func GetModelInstance(modelID string) (InstanceInfo, bool) {
 	return inst.info, true
 }
 
+// modelUse is the chat-side use of each local model in this process: how many
+// LLM requests are in flight against it, and when one last started or ended.
+// It is process-wide like instances, so every Handler's gateway sees a chat
+// session's use of a model no matter which gateway started it.
+var modelUse = struct {
+	mu     sync.Mutex
+	active map[string]int
+	last   map[string]time.Time
+}{active: map[string]int{}, last: map[string]time.Time{}}
+
+// BeginModelUse records one LLM request in flight against modelID (a full
+// "local/<name>" id) and refreshes its idle clock. The returned func ends the
+// request and refreshes the clock again, so a stream that runs for minutes
+// keeps the model marked in use for its whole length.
+func BeginModelUse(modelID string) func() {
+	modelUse.mu.Lock()
+	modelUse.active[modelID]++
+	modelUse.last[modelID] = time.Now()
+	modelUse.mu.Unlock()
+	return func() {
+		modelUse.mu.Lock()
+		defer modelUse.mu.Unlock()
+		if n := modelUse.active[modelID]; n > 1 {
+			modelUse.active[modelID] = n - 1
+		} else {
+			delete(modelUse.active, modelID)
+		}
+		modelUse.last[modelID] = time.Now()
+	}
+}
+
+// ModelUseInFlight reports whether an LLM request is in flight against modelID.
+func ModelUseInFlight(modelID string) bool {
+	modelUse.mu.Lock()
+	defer modelUse.mu.Unlock()
+	return modelUse.active[modelID] > 0
+}
+
+// LastModelUse returns when a request last started or ended against modelID,
+// or false if none has been seen this process.
+func LastModelUse(modelID string) (time.Time, bool) {
+	modelUse.mu.Lock()
+	defer modelUse.mu.Unlock()
+	t, ok := modelUse.last[modelID]
+	return t, ok
+}
+
 // SetModelInstanceStateForTest forces modelID's in-process instance record
 // into state, creating it if absent. Test-only: production state transitions
 // happen exclusively inside StartModelInstance/StopModelInstance — this exists

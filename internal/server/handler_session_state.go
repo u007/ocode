@@ -61,7 +61,7 @@ func (h *Handler) HandleSessionState(w http.ResponseWriter, r *http.Request, id 
 	// livePendingAsks takes h.mu only to read the session pointer, releases
 	// it, then takes as.mu — preserving the as.mu → h.mu lock order (see
 	// agent_session.go).
-	resp.PendingAsks = h.livePendingAsks(id)
+	resp.PendingAsks, resp.PendingAsksComplete = h.pendingAsksSnapshot(id)
 	// Settled-on-an-unfinished-turn flag: the session is idle and unattended,
 	// and its stored/live transcript tail is not a reply. Drives the chat's
 	// "The previous reply was interrupted" notice. Fail-open (see
@@ -87,6 +87,11 @@ func (h *Handler) HandleSessionState(w http.ResponseWriter, r *http.Request, id 
 type sessionStateResponse struct {
 	SessionState
 	PendingAsks *PendingAsks `json:"pending_asks,omitempty"`
+	// PendingAsksComplete reports whether pending_asks was read from every
+	// source. False when only the sub-agent registries could be read (the turn
+	// lock was busy) or no live agent exists, so a client must not close a
+	// dialog just because its id is absent. Omitted when false.
+	PendingAsksComplete bool `json:"pending_asks_complete,omitempty"`
 	// PeerPausedBy names the external agent that paused this session over the
 	// peer control socket (peer_host.go); absent when not paused. The
 	// `peer_pause` bus event carries changes live.
@@ -146,9 +151,20 @@ type PendingAsks struct {
 //     ask (the pause and the unlock happen together when the step returns), so
 //     reporting nothing is correct for THIS source; its ask arrives over SSE.
 func (h *Handler) livePendingAsks(id string) *PendingAsks {
+	asks, _ := h.pendingAsksSnapshot(id)
+	return asks
+}
+
+// pendingAsksSnapshot returns the asks plus whether the list is complete.
+// Complete is false when only the child registries could be read (the turn
+// lock was busy) or when no live agent session exists: the main-agent
+// transcript could not be scanned, so a missing question is not proof that
+// none is pending. Callers that close a client dialog on an absent id must
+// check it.
+func (h *Handler) pendingAsksSnapshot(id string) (*PendingAsks, bool) {
 	as := h.lookupAgentSession(id)
 	if as == nil {
-		return nil
+		return nil, false
 	}
 	// Registry first, and without as.mu — this is the only source that is
 	// readable while the turn lock is held.
@@ -158,21 +174,21 @@ func (h *Handler) livePendingAsks(id string) *PendingAsks {
 	childQuestions := as.childQuestions.list()
 	if !as.mu.TryLock() {
 		if len(childEvents) == 0 && len(childQuestions) == 0 {
-			return nil
+			return nil, false
 		}
-		return &PendingAsks{Permissions: childEvents, Questions: childQuestions}
+		return &PendingAsks{Permissions: childEvents, Questions: childQuestions}, false
 	}
 	defer as.mu.Unlock()
 
 	msgs := pendingAsksFromMessages(as.messages)
 	if msgs == nil && len(childEvents) == 0 && len(childQuestions) == 0 {
-		return nil
+		return nil, true
 	}
 	if msgs == nil {
-		return &PendingAsks{Permissions: childEvents, Questions: childQuestions}
+		return &PendingAsks{Permissions: childEvents, Questions: childQuestions}, true
 	}
 	if len(childEvents) == 0 && len(childQuestions) == 0 {
-		return msgs
+		return msgs, true
 	}
 	// Merge, main agent first: that is the order the transcript scan already
 	// established and the newest ask is what the client shows. Dedup is
@@ -180,7 +196,7 @@ func (h *Handler) livePendingAsks(id string) *PendingAsks {
 	// only in a registry, never both.
 	msgs.Permissions = append(msgs.Permissions, childEvents...)
 	msgs.Questions = append(msgs.Questions, childQuestions...)
-	return msgs
+	return msgs, true
 }
 
 // pendingAsksFromMessages extracts unresolved asks from the trailing tool

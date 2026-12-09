@@ -1,7 +1,7 @@
 ---
 type: Gotcha
 title: Per-session LLM spend accumulator
-description: Per-session LLM spend and token totals — persistence keys, seeding, carry-on-replace, and the daily-total fallback
+description: Per-session LLM spend and token totals — persistence keys, seeding, carry-on-replace, the daily-total fallback, and side-path usage cache accounting
 tags:
   - spend
   - tokens
@@ -9,14 +9,15 @@ tags:
   - tui
   - web
   - session
-timestamp: 2026-09-24T06:00:41Z
+  - cache
+timestamp: 2026-12-09T02:46:19Z
 resource: web/src/components/Layout/CoworkSidebar.tsx
 ---
 # Per-session LLM spend accumulator
 
 **Type:** Gotcha  
-**Description:** Per-session LLM spend and token totals — persistence keys, seeding, carry-on-replace, and the daily-total fallback  
-**Tags:** spend, tokens, telemetry, tui, web, session  
+**Description:** Per-session LLM spend and token totals — persistence keys, seeding, carry-on-replace, the daily-total fallback, and side-path usage cache accounting  
+**Tags:** spend, tokens, telemetry, tui, web, session, cache  
 
 ---
 
@@ -65,7 +66,8 @@ Source: `internal/server/agent_session.go`.
 - `addUsageFromMessages` / `addRawUsage` — fold a Step's tokens and side-path
   (advisor/compact) usage into the session totals; `runTurn` calls
   `addUsageFromMessages`, and `OnSideUsage` now captures tokens (it previously
-  discarded the token arguments, keeping only spend).
+  discarded the token arguments, keeping only spend). Side-path prompt tokens
+  arrive with cache reads already excluded (see the next section).
 - `buildAgentSession` seeds from persisted metadata on creation.
 - `replaceAgentSession` carries the outgoing agent's live totals forward
   to the new agent instance.
@@ -115,6 +117,38 @@ usage ledger is not a token source — so pre-existing headless history cannot
 be backfilled. A restored session with no token metadata therefore shows no
 token breakdown (the same "n/a" the TUI shows); spend alone can still recover
 from the ledger.
+
+## Side-path usage must keep the cache flag
+
+Side-path calls (sub-agent tasks, advisor, compaction, title, ask, memory/doc
+maintenance, the permission model loop) report usage through
+`Agent.RecordSideUsageFromMessage` → `OnSideUsage`. Both that path and
+`recordToolDigestUsage` price the message through `sideUsageFromMessage`
+(`internal/agent/agent.go`), which returns `NormalizedPromptTokens` (cache reads
+excluded) and prices from `msg.Usage.Spend(msg.Model)`. The main Step path was
+never affected.
+
+Never rebuild a `TokenUsage` from raw ints to price a message. A rebuilt usage
+drops `PromptIncludesCacheRead`. For OpenAI-shape providers (openrouter,
+opencode-go, deepseek) the prompt count already includes cache reads, so
+`SpendWithPricing` bills them twice: the whole prompt at the input rate and the
+cache reads again at the cache rate. On a cache-heavy session this ran roughly
+20× too high. `RecordSideUsage(raw ints)` stays only for decision-judge calls
+(Jev), which have no cache counts.
+
+Diagnostic: persisted `input_tokens` close to `cached_tokens`, and the usage
+ledger (`~/.local/share/opencode/usage/records.jsonl`, which records only
+main-path headless messages) far below the sidebar spend.
+
+Contract: when the caller had a `Message`, `OnSideUsage`'s `promptTokens`
+excludes cache reads. The token sinks (`agentSession.addRawUsage`, TUI
+`sidebarTelemetry.addRawUsage`) receive that count.
+
+Limit: totals already persisted are not corrected. `seedSpend`/`seedUsage` only
+raise, so an affected session keeps its inflated figure.
+
+Test: `internal/agent/side_usage_test.go`,
+`TestRecordSideUsageFromMessage_BillsCachedPromptOnce`.
 
 ## Tests
 

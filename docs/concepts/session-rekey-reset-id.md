@@ -9,7 +9,7 @@ tags:
   - provider
   - conversation
   - transcript
-timestamp: 2026-09-20T09:59:36Z
+timestamp: 2026-12-09T05:17:09Z
 ---
 ## Why
 
@@ -49,6 +49,15 @@ timestamp: 2026-09-20T09:59:36Z
 
 - The bridged `/rc` TUI session is refused (`RCBridge.SessionID` is read unlocked in ~20 sites); run `/reset-id` in the terminal instead.
 - The TUI handler also refuses while `/rc` is active.
+
+## Sub-agent identity: `X-Opencode-Session` vs `OCODE_SESSION_ID`
+
+A dispatched child inherits its parent's conversation id. `subAgent.setOpenCodeSessionIDState` (`internal/agent/subagent.go:494`) passes `explicit = parent.explicitSessionID() != ""` to the single writer `setOpenCodeSessionIDState` (`internal/agent/agent.go:323`). The two uses of the id then split:
+
+- The provider header (`X-Opencode-Session`, and OpenRouter's `x-session-id`) carries the id whether it was set explicitly or is a generated fallback. The child shares the parent's conversation identity.
+- The child's bash exports `OCODE_SESSION_ID` only for an explicit id. `explicitSessionID` (`agent.go:371`) feeds the tool context at `agent.go:6594`. A generated fallback is never exported, because it was never a real session id.
+
+Tests: `internal/agent/subagent_session_id_test.go` (`TestSubAgentInheritsFallbackSessionIDWithoutExportingIt`, `TestSubAgentExportsExplicitParentSessionID`).
 
 ## Rule / gotcha
 

@@ -241,6 +241,13 @@ export function useChat(sessionId: string | null, options?: UseChatOptions) {
         })
         .catch(async (err) => {
           if (rewindToken) {
+            // A busy TUI (503) committed nothing: the restore token is still
+            // armed, so this is retryable, never a terminal state.
+            if (err instanceof ApiError && err.status === 503) {
+              reportActionErrorMessage("TUI is busy; your restore is still armed — try again in a moment.");
+              dispatch({ type: "SET_STREAMING", sessionId, isStreaming: false });
+              return false;
+            }
             const terminalRewindStatus =
               err instanceof ApiError &&
               (err.status === 404 || err.status === 409 || err.status === 410);

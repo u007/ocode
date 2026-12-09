@@ -110,6 +110,8 @@ func pendingRewindHTTPError(err error) (int, string) {
 		return http.StatusGone, "pending rewind has expired"
 	case errors.Is(err, session.ErrPendingRewindAlreadyCommitted):
 		return http.StatusGone, "pending rewind has already been committed"
+	case errors.Is(err, session.ErrPendingRewindBusy):
+		return http.StatusServiceUnavailable, "TUI is busy, try again"
 	default:
 		return http.StatusInternalServerError, "failed to access pending rewind"
 	}

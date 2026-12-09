@@ -736,6 +736,10 @@ type agentSession struct {
 	// was BUILT WITH, with the same pointer semantics as suggestedResponses: nil
 	// means "not recorded" and reconcileProfileAgent treats it as "no change".
 	communicationStyle *bool
+	// preferenceMemory snapshots the preference-memory setting this agent was
+	// BUILT WITH, with the same pointer semantics as communicationStyle: nil
+	// means "not recorded" and reconcileProfileAgent treats it as "no change".
+	preferenceMemory *bool
 	// liveAppend mirrors a mid-turn transcript row into the in-flight
 	// live-persist view (set by wireLivePersist for headless turns). Without it,
 	// rows appended directly to messages — the auto-continue notice and resume

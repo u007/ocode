@@ -254,13 +254,13 @@ func (h *Handler) effectiveSessionPermissionMode(sessionID string) agent.Permiss
 			}
 		}
 	}
+	// Read the persisted default from disk so a change made via Settings (or
+	// an external edit) is reflected without a server restart.
 	var fallback *agent.PermissionManager
-	h.mu.Lock()
-	if h.cfg != nil {
+	if ocfg, err := config.LoadOcodeConfigCopy(); err == nil && ocfg != nil {
 		fallback = agent.NewPermissionManager()
-		fallback.LoadFromOcode(h.cfg.Ocode.Permissions)
+		fallback.LoadFromOcode(ocfg.Permissions)
 	}
-	h.mu.Unlock()
 	return h.effectivePermissionMode(sessionID, fallback)
 }
 
@@ -335,13 +335,13 @@ func (h *Handler) HandleGetYolo(w http.ResponseWriter, r *http.Request) {
 	// Session-scoped like HandleGetPermissions: report the mode for the given
 	// chat, not whichever agent happened to be first in the map.
 	sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
-	h.mu.Lock()
+	// Read the persisted default from disk so a change made via Settings (or
+	// an external edit) is reflected without a server restart.
 	var fallback *agent.PermissionManager
-	if h.cfg != nil {
+	if ocfg, err := config.LoadOcodeConfigCopy(); err == nil && ocfg != nil {
 		fallback = agent.NewPermissionManager()
-		fallback.LoadFromOcode(h.cfg.Ocode.Permissions)
+		fallback.LoadFromOcode(ocfg.Permissions)
 	}
-	h.mu.Unlock()
 
 	mode := h.effectivePermissionMode(sessionID, fallback)
 	writeJSON(w, http.StatusOK, map[string]bool{"yolo": mode == agent.PermissionModeYOLO})

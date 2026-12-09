@@ -8,7 +8,7 @@ tags:
   - concurrency
   - web
   - desktop
-timestamp: 2026-11-09T09:47:30Z
+timestamp: 2026-12-09T05:17:09Z
 ---
 # Web/Desktop Server Locking and Liveness Rules
 
@@ -126,3 +126,9 @@ Rules for anything in `internal/server`:
   lock before running the removers. A hook registered in `New` would pin the
   dead handler in the global hook lists for every constructed-but-never-served
   `Server` (the shape of most handler tests).
+
+## Shutdown: a bounded HTTP drain
+
+`Server.Shutdown` (`internal/server/server.go:2642`) stops accepting connections and drains in-flight HTTP requests under its own bound, `httpShutdownDrain` (`server.go:2811`, 2 s). The drain context is the caller's context with that timeout applied (`server.go:2692`). If the drain does not finish, Shutdown logs it and calls `hs.Close()` on the connections still open (`server.go:2694`).
+
+The separate bound exists because an open `/api/events` stream never ends on its own: the EventBus has no close path. Without the 2 s bound, that stream held the drain for the whole shutdown budget, and Ctrl-C took about 10 s. `Close` ends those streams by cancelling each request context, and the SSE handler returns on that.

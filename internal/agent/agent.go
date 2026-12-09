@@ -312,13 +312,22 @@ func (a *Agent) sessionIDValue() string {
 // OpenCode requests without changing the session id used to scope debug logs.
 // The TUI uses this because it deliberately keeps debug entries process-global.
 func (a *Agent) SetOpenCodeSessionID(sessionID string) {
+	a.setOpenCodeSessionIDState(sessionID, true)
+}
+
+// setOpenCodeSessionIDState is the single writer behind SetOpenCodeSessionID.
+// explicit=false stores a generated fallback handed down from a parent (see
+// subagent.go): the child keeps the same X-Opencode-Session identity, but
+// explicitSessionID still reports "" so its bash never exports it as
+// OCODE_SESSION_ID.
+func (a *Agent) setOpenCodeSessionIDState(sessionID string, explicit bool) {
 	if a == nil || sessionID == "" {
 		return
 	}
 	prevAntigravityKey := a.antigravityConversationKey()
 	a.opencodeSessionMu.Lock()
 	a.opencodeSessionID = sessionID
-	a.opencodeSessionIDExplicit = true
+	a.opencodeSessionIDExplicit = explicit
 	client := a.clientSnapshot()
 	a.opencodeSessionMu.Unlock()
 	if gc, ok := client.(*GenericClient); ok {
@@ -1079,6 +1088,14 @@ type Agent struct {
 	// Read once at construction (like the other prompt gates) so the cached
 	// system prefix stays byte-stable within a session.
 	suggestedResponsesEnabled bool
+	// preferenceMemoryEnabled gates the preference-memory fragment (opt-in,
+	// default off). Read once at construction, like the other prompt gates.
+	preferenceMemoryEnabled bool
+	// preferenceMemoryOnce guards the one-time read of the global preference
+	// file; preferenceMemorySection holds that read for the session.
+	preferenceMemoryOnce    sync.Once
+	preferenceMemorySection string
+
 	// communicationStyleEnabled gates the communication-style prompt fragment.
 	// Read once at construction, like the other prompt gates, so the cached
 	// system prefix stays byte-stable within a session.
@@ -1345,17 +1362,22 @@ func (a *Agent) RecordSideUsage(promptTokens, completionTokens, cacheReadTokens,
 	a.OnSideUsage(promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, spend)
 }
 
-// RecordSideUsageFromMessage extracts usage from a single Message and calls
-// RecordSideUsage. The model is taken from msg.Model; if empty, spend is not
-// computed.
+// RecordSideUsageFromMessage reports a single Message's usage through
+// OnSideUsage. If msg.Model is empty, spend is not computed.
 func (a *Agent) RecordSideUsageFromMessage(msg *Message) {
 	if a.OnSideUsage == nil || msg == nil || msg.Usage == nil {
 		return
 	}
-	pt, ct, crt, cwt := int64(0), int64(0), int64(0), int64(0)
-	if msg.Usage.PromptTokens != nil {
-		pt = *msg.Usage.PromptTokens
-	}
+	a.OnSideUsage(sideUsageFromMessage(msg))
+}
+
+// sideUsageFromMessage returns msg's token counts and spend for an OnSideUsage
+// sink. Prompt tokens exclude cache reads and spend is priced from msg.Usage
+// itself: rebuilding a TokenUsage from the raw counts drops
+// PromptIncludesCacheRead, which billed an OpenAI-shape provider's cache reads
+// a second time at the full input rate.
+func sideUsageFromMessage(msg *Message) (pt, ct, crt, cwt int64, spend *float64) {
+	pt = msg.Usage.NormalizedPromptTokens()
 	if msg.Usage.CompletionTokens != nil {
 		ct = *msg.Usage.CompletionTokens
 	}
@@ -1365,7 +1387,10 @@ func (a *Agent) RecordSideUsageFromMessage(msg *Message) {
 	if msg.Usage.CacheWriteTokens != nil {
 		cwt = *msg.Usage.CacheWriteTokens
 	}
-	a.RecordSideUsage(pt, ct, crt, cwt, msg.Model)
+	if msg.Model != "" {
+		spend = msg.Usage.Spend(msg.Model)
+	}
+	return pt, ct, crt, cwt, spend
 }
 
 // RecordSideUsageFromMessages extracts usage from all assistant messages in
@@ -1518,6 +1543,20 @@ func (a *Agent) CommunicationStyleEnabled() bool {
 	return a.communicationStyleEnabled
 }
 
+// SetPreferenceMemoryEnabled toggles injection of the preference-memory prompt
+// fragment (how to record the user's standing preferences, and the global
+// preference file's content). Opt-in: default off (see NewAgent). Helper agents
+// and the Pulse assistant turn it off.
+func (a *Agent) SetPreferenceMemoryEnabled(enabled bool) {
+	a.preferenceMemoryEnabled = enabled
+}
+
+// PreferenceMemoryEnabled reports whether the preference-memory fragment is
+// active.
+func (a *Agent) PreferenceMemoryEnabled() bool {
+	return a.preferenceMemoryEnabled
+}
+
 // SetRecapPromptEnabled toggles injection of the recap system-prompt fragment.
 // Default is true for a primary agent (see NewAgent); the helper agents that
 // NewAgent also constructs — dispatched sub-agents (subagent.go), ask
@@ -1558,6 +1597,7 @@ func (a *Agent) MarkHelperAgent() {
 	a.SetPlanPromptEnabled(false)
 	a.SetSuggestedResponsesEnabled(false)
 	a.SetCommunicationStyleEnabled(false)
+	a.SetPreferenceMemoryEnabled(false)
 }
 
 // getPreloadedContext returns the cached context under read lock.
@@ -1737,6 +1777,8 @@ func NewAgent(client LLMClient, tools []tool.Tool, cfg *config.Config, lspMgr *l
 	// The communication-style fragment defaults ON for the same reason: a nil
 	// config means "no explicit preference", not "off".
 	a.communicationStyleEnabled = cfg == nil || cfg.Ocode.CommunicationStyleEnabled
+	// The preference-memory fragment is OPT-IN: a nil config means off.
+	a.preferenceMemoryEnabled = cfg != nil && cfg.Ocode.PreferenceMemoryEnabled
 	// The recap fragment is on by default and is NOT config-derived: it is a
 	// static const, so it is fixed at construction time and never varies per
 	// turn (prompt-cache stability, see append_stable.go). Helper agents

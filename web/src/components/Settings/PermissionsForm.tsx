@@ -171,6 +171,7 @@ export default function PermissionsForm() {
     try {
       if (defaultMode !== loadedDefaultMode) {
         await api.setPermissionModeConfig(defaultMode);
+        window.dispatchEvent(new CustomEvent("ocode:permission-mode-config-changed"));
       }
       // Model is persisted separately via SavePermissionModel; preserve separation
       // so setAutoPermissionConfig doesn't clobber the model (it preserves it).

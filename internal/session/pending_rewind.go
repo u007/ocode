@@ -57,6 +57,10 @@ var (
 	// ErrPendingRewindInvalidTarget means the supplied raw index and optional
 	// durable user sequence do not identify the exact requested user message.
 	ErrPendingRewindInvalidTarget = errors.New("session: invalid pending rewind target")
+	// ErrPendingRewindBusy means the TUI owns the session but is mid-turn, so
+	// the rewind was not committed. The resource is untouched and a retry can
+	// succeed. It is never a server fault.
+	ErrPendingRewindBusy = errors.New("session: pending rewind deferred, TUI is busy")
 )
 
 // PendingRewind is the durable, single-use rewind capability for one session.

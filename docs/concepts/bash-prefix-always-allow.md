@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Bash Prefix Always-Allow Rules
-description: Bash command-word prefixes derived from a permission ask, how they are offered in the web dialog and TUI, the synthetic-prefix closure, where persistence lives, and why static development-tool allows and their argument gate are separate from persisted prefix rules.
+description: Bash always-allow rules - prefix candidates, the synthetic-prefix closure, the harmful-always guard and its out-of-workspace path-root exemption, persistence, and static dev-tool allows.
 resource: internal/agent/bash_prefix_candidates.go
 tags:
   - permissions
@@ -9,7 +9,7 @@ tags:
   - auto-permission
   - always-allow
   - prefix
-timestamp: 2026-11-25T04:01:20Z
+timestamp: 2026-12-09T09:00:00Z
 ---
 
 # Bash Prefix Always-Allow Rules
@@ -45,6 +45,26 @@ Examples: `npm run build` → `["npm run build", "npm run", "npm"]`; `go test ./
 - Resolution + persistence: `agent.ResolveBashPrefixChoice` (`internal/agent/permissions.go`) validates the requested prefix against the ask's candidates; `config.SaveSingleBashPrefixRule` writes `permissions.bash.prefixes` (`internal/config/ocodeconfig.go`).
 - Always-rule gate: `AlwaysRuleChoiceAvailable` (`internal/agent/permissions.go`); confirmation UI: web `PermissionDialog.tsx`, TUI `model.go`.
 - Matching persisted rules: `matchBashPrefixRuleWords` honors broader rules (`permissions.bash.prefixes`) in addition to the exact key lookup, so a broader persisted prefix stops re-asking; `ValidateBashPrefixRule` is unchanged (`"git"` denied; `"rm"` / `"curl"` still persistable because destructive-rm and exfiltration gates run before prefix matching).
+
+## The harmful-always guard and out-of-workspace path asks
+
+`IsHarmfulAlwaysRule` (`internal/agent/permissions.go`) decides whether an "always" answer may persist at all. For `always_rule` on bash it judges the whole line and refuses on any of: an unsplittable line, an opaque constituent head (`"$G" --headless`, an `eval` body), a `sh -c` body that does not parse, a harmful constituent, or a prefix too broad to persist (`bashPrefixTooBroad`). Those checks exist because `always_rule` normally persists a bash prefix rule that governs future invocations.
+
+An out-of-workspace path ask is different. `IsOutOfScopePathRequest` plus a non-empty `OutOfScopePathRoot` means "always" persists a **directory root** to `extra_allowed_paths` (`persistAlwaysAllow` → `tool.AddExtraAllowedPath` and `config.SaveExtraAllowedPath`), never a bash rule. For that case `IsHarmfulAlwaysRule` returns only `IsHarmfulRequest(req)`: a statically harmful constituent (`git reset --hard`) still refuses, and the opaque-head and broad-prefix checks are skipped. `IsHarmfulAlwaysDecision` is the single entry point the web resolve endpoint (both call sites in `handler_permissions_resolve.go`) and the TUI dialog (`internal/tui/model.go`) share, so the exemption applies on every surface.
+
+Invariants for this guard:
+
+- Do not re-apply the opaque-head or broad-prefix checks to a path-root grant. They cannot protect it, and applying them makes the grant fail with HTTP 409 while the dialog still offers the choice.
+- Do not relax those checks for a prefix-rule grant. The exemption is keyed on the path-root condition, not on the bash tool name.
+- A path-root grant is a directory grant, so keep its root computed by `OutOfScopePathRoot`; never persist the raw command.
+
+Tests: `internal/agent/harmful_always_rule_test.go` (`TestIsHarmfulAlwaysRuleAllowsOutOfScopePathWithOpaqueHead`, `TestIsHarmfulAlwaysRuleOutOfScopePathStillRefusesHarmfulSibling`, `TestIsHarmfulAlwaysRuleRefusesOpaqueHeadWithoutOutOfScopePath`).
+
+Observed, not changed by this fix:
+
+- `pathRootFromTarget` (`internal/agent/permission_paths.go`) persists the **parent** directory when the target is a file, while the dialog text says "this directory".
+- `tool.AddExtraAllowedPath` (`internal/tool/file.go`) returns true whenever `normalizeRootPath` succeeds, including for a root already registered. The `// already registered` early return in `persistAlwaysAllow` (`internal/server/handler_permissions_resolve.go`) is therefore reached only when normalization fails, and its comment is wrong. A repeat grant still reaches `SaveExtraAllowedPath`, which deduplicates.
+- On the server, `config.SaveExtraAllowedPath` (`internal/config/ocodeconfig.go`) writes to `.ocode/settings.json` of the project found from the process-wide `config.SetWorkDir` (set by `Handler.SetWorkDir`), which is the server's default project, not the session's project.
 
 ## Static development-tool allows are not prefix rules
 

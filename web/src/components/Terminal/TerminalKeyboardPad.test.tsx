@@ -52,31 +52,58 @@ describe("TerminalKeyboardPad", () => {
 
   const toggle = () => document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-toggle"]')!;
 
-  it("keeps the keys on one sideways-scrolling row", () => {
+  const keysRegion = () => document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-keys"]')!;
+
+  it("collapses to one sideways-scrolling row", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
     renderPad(true, makeTerm().term);
-    const keys = document.querySelector('[data-testid="terminal-keyboard-keys"]')!;
-    expect(keys.className).toContain("overflow-x-auto");
-    expect(keys.className).not.toContain("flex-wrap");
-    expect(keys.contains(key("esc"))).toBe(true);
+    expect(keysRegion().className).toContain("overflow-x-auto");
+    expect(keysRegion().className).not.toContain("flex-wrap");
+    expect(keysRegion().contains(key("esc"))).toBe(true);
   });
 
-  it("collapses to a handle and remembers it", () => {
+  it("starts collapsed and expands to a wrapped grid on demand", () => {
     const first = renderPad(true, makeTerm().term);
-    fireEvent.click(toggle());
-    expect(key("esc")).toBeNull();
+    expect(keysRegion().className).not.toContain("flex-wrap");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle());
+    expect(keysRegion().className).toContain("flex-wrap");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
     first.render.unmount();
 
     renderPad(true, makeTerm().term);
-    expect(key("esc")).toBeNull();
+    expect(keysRegion().className).toContain("flex-wrap");
+  });
+
+  it("collapses back to one row and remembers it", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "0");
+    const first = renderPad(true, makeTerm().term);
+    expect(keysRegion().className).toContain("flex-wrap");
+
     fireEvent.click(toggle());
+    expect(keysRegion().className).not.toContain("flex-wrap");
     expect(key("esc")).not.toBeNull();
+    first.render.unmount();
+
+    renderPad(true, makeTerm().term);
+    expect(keysRegion().className).not.toContain("flex-wrap");
+  });
+
+  it("keeps the four arrow keys together as one unit when expanded", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "0");
+    renderPad(true, makeTerm().term);
+    const arrows = document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-arrows"]')!;
+    expect(arrows.className).toContain("flex");
+    expect(arrows.className).not.toContain("flex-wrap");
+    for (const id of ["left", "up", "down", "right"]) expect(arrows.contains(key(id))).toBe(true);
   });
 
   it("stays expanded while pinned open, even when collapsed", () => {
     localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
     renderPad(true, makeTerm().term, { pinOpen: true });
     expect(key("esc")).not.toBeNull();
+    expect(keysRegion().className).toContain("flex-wrap");
     expect(toggle().hasAttribute("disabled")).toBe(true);
   });
 
@@ -195,17 +222,19 @@ describe("TerminalKeyboardPad", () => {
     expect(inputGuard.noteInput).not.toHaveBeenCalled();
   });
 
-  it("disarms an armed Ctrl when the bar collapses", () => {
+  it("keeps an armed Ctrl when the bar collapses, since the keys stay visible", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "0");
     const { term } = makeTerm();
     const { onToggleCtrl } = renderPad(true, term, { ctrlArmed: true });
 
     fireEvent.click(toggle());
 
-    expect(key("esc")).toBeNull();
-    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+    expect(keysRegion().className).not.toContain("flex-wrap");
+    expect(onToggleCtrl).not.toHaveBeenCalled();
   });
 
   it("leaves an unarmed Ctrl alone when the bar collapses", () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "0");
     const { term } = makeTerm();
     const { onToggleCtrl } = renderPad(true, term);
 
@@ -225,13 +254,13 @@ describe("TerminalKeyboardPad", () => {
     expect(onToggleCtrl).not.toHaveBeenCalled();
   });
 
-  it("disarms an armed Ctrl when the bar is already hidden on mount", () => {
+  it("keeps an armed Ctrl on mount while collapsed", () => {
     localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
     const { term } = makeTerm();
     const { onToggleCtrl } = renderPad(true, term, { ctrlArmed: true });
 
-    expect(key("ctrl")).toBeNull();
-    expect(onToggleCtrl).toHaveBeenCalledTimes(1);
+    expect(key("ctrl")).not.toBeNull();
+    expect(onToggleCtrl).not.toHaveBeenCalled();
   });
 
   it("keeps the voice mic rendered while collapsed", () => {
@@ -251,8 +280,8 @@ describe("TerminalKeyboardPad", () => {
       </TerminalKeyboardPad>,
     );
 
-    expect(key("esc")).toBeNull();
-    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+    expect(key("esc")).not.toBeNull();
+    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')!.className).not.toContain("flex-wrap");
     const mic = document.querySelector('[data-testid="voice-mic"]');
     expect(mic).not.toBeNull();
     expect(document.querySelector('[data-testid="terminal-keyboard-pad"]')!.contains(mic)).toBe(true);

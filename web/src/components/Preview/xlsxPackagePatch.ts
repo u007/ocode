@@ -340,7 +340,11 @@ function dateFieldOrder(
   numFmt: string | undefined,
 ): ("y" | "m" | "d")[] | null {
   if (numFmt === undefined) return null;
-  const stripped = numFmt.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "");
+  const stripped = numFmt
+    .replace(/"[^"]*"/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    // Weekday names (ddd, dddd) are not the day-of-month field; only d / dd are.
+    .replace(/d{3,}/gi, "");
   const order: ("y" | "m" | "d")[] = [];
   for (const char of stripped.toLowerCase()) {
     if (char === "y" || char === "m" || char === "d") {

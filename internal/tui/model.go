@@ -331,10 +331,10 @@ func (m *model) goalJudgeNext(forRC bool) tea.Cmd {
 	}
 	m.pendingRCAutoContinue = false
 	m.broadcastRCSnapshot()
-	if m.rcCh == nil {
-		return judge
-	}
-	return tea.Batch(waitForRCRequest(m.rcCh), judge)
+	// Settle like any other RC turn tail: replay a deferred request, or arm
+	// exactly one listener. Arming directly here would leave a deferred
+	// request queued and could double-arm behind a prior settle.
+	return tea.Batch(m.rcSettleListen(), judge)
 }
 
 // agentAutoContinueDeclineDetail explains, in one user-facing line, why the
@@ -1489,14 +1489,12 @@ type model struct {
 	lastTurnWasAutoContinue bool
 	// pendingRCAutoContinue is true while an /rc (web) originated turn is
 	// mid-auto-continue-chain. While true, the /rc request listener
-	// (waitForRCRequest) is deliberately NOT re-armed: rcRequestMsg's
-	// handler now defers busy-window requests (deferredRCRequests), but
-	// they are only replayed at the generic / shell / compaction idle
-	// transitions — one deferred mid-chain would sit until the next
-	// non-RC turn. The listener stays closed instead, so the server
-	// answers a mid-chain message with "TUI is busy" instead of stranding
-	// it. Listening resumes only once the chain settles (auto-continue
-	// declines to fire again).
+	// (waitForRCRequest) is deliberately NOT re-armed: a re-armed listener
+	// would consume a mid-chain request and defer it, and a second listener
+	// would be armed at the chain's settle. Mid-chain requests wait in rcCh
+	// (cap 4), and the chain's settle (rcSettleListen) re-arms the listener
+	// and receives them. Listening resumes only once the chain settles
+	// (auto-continue declines to fire again).
 	pendingRCAutoContinue bool
 	// deferredRCRequests holds /rc (web) requests that arrived while the
 	// session was busy — an LLM turn streaming, a `!` shell command running,
@@ -1507,7 +1505,10 @@ type model struct {
 	// Each deferred request is replayed as its own turn at the next
 	// busy->idle transition (replayDeferredRCRequest), one per transition in
 	// arrival order, mirroring the queued-items path that holds mid-turn
-	// human input until the turn ends.
+	// human input until the turn ends. Deferring consumes the /rc listener
+	// without re-arming it, so while a request is deferred no listener is
+	// armed; the replayed turn's settle (rcSettleListen) re-arms it. Rewind
+	// requests are never deferred (they are refused on AckCh).
 	deferredRCRequests []server.RCRequest
 	// autoContinueModel, when set, names the provider/model (or "local/…")
 	// used to judge whether a reply that did NOT hit the /max-step cap still
@@ -4214,13 +4215,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the guard on the streamDoneMsg drain: those are answered by
 		// submitQuestionAnswers calling askAgent, which fires its own
 		// streamDoneMsg to drain the queue.
+		// A `!` command finishing is a busy->idle transition like
+		// streamDoneMsg: replay an /rc request deferred while the shell was
+		// running. Outside the queue guard so a peer pause cannot strand it.
+		if cmd := m.replayDeferredRCRequest(); cmd != nil {
+			return m, cmd
+		}
 		if !m.queueDrainBlocked() {
-			// A `!` command finishing is a busy->idle transition like
-			// streamDoneMsg: replay an /rc request deferred while the shell
-			// was running before draining the queued items.
-			if cmd := m.replayDeferredRCRequest(); cmd != nil {
-				return m, cmd
-			}
 			if cmd, drained := m.drainQueuedItems(); drained {
 				return m, cmd
 			}
@@ -5209,13 +5210,33 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// same race pendingRCAutoContinue's un-armed-listener rule guards
 		// against on the auto-continue chain. Defer the request instead;
 		// it is replayed as its own turn at the next busy->idle transition
-		// (see deferredRCRequests).
-		if m.streaming || m.shellInFlight() || m.queueDrainBlocked() {
+		// (see deferredRCRequests). Only a turn in flight, a shell command or
+		// an open ask defers; a peer pause on an idle session is cleared by
+		// the human turn, as before.
+		//
+		// The listener is NOT re-armed on deferral: receiving this message
+		// consumed it, and the settle of the turn that replays the deferred
+		// request re-arms it. Messages that arrive while busy wait in rcCh
+		// until then.
+		if m.rcRequestBusy() {
+			if msg.req.RewindToken != "" {
+				// A rewind commit is never deferred: the server handler waits
+				// only 10 s on AckCh, so a later replay would commit a rewind
+				// the client already got a timeout for. Refuse it now.
+				log.Printf("tui: rejecting rewind /rc request for %s while session is busy", m.sessionID)
+				if msg.req.AckCh != nil {
+					select {
+					case msg.req.AckCh <- session.ErrPendingRewindBusy:
+					default:
+					}
+				}
+				if m.rcCh != nil {
+					return m, waitForRCRequest(m.rcCh)
+				}
+				return m, nil
+			}
 			log.Printf("tui: deferring /rc request for %s while session is busy", m.sessionID)
 			m.deferredRCRequests = append(m.deferredRCRequests, msg.req)
-			if m.rcCh != nil {
-				return m, waitForRCRequest(m.rcCh)
-			}
 			return m, nil
 		}
 		return m, m.handleRCRequest(msg.req)
@@ -5504,10 +5525,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncTurnStatusFile()
 			m.broadcastTUIStatus()
 			m.broadcastRCSnapshot()
-			if m.rcCh != nil {
-				return m, waitForRCRequest(m.rcCh)
-			}
-			return m, nil
+			return m, m.rcSettleListen()
 		}
 		// If we have a pending RC request, send the final result and clear it
 		if m.pendingRC != nil {
@@ -5541,12 +5559,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// RC-owned turn: the question judge never runs here (see the
 			// RC-chain continuation branch above).
 			if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
-				// Do NOT also re-arm waitForRCRequest here: a mid-chain
-				// request would be deferred into deferredRCRequests, which
-				// are only replayed at the generic / shell / compaction
-				// idle transitions — it would sit until the next non-RC
-				// turn. Listening resumes once the chain settles (the
-				// branch at the top of this case).
+				// Do NOT re-arm waitForRCRequest here: the chain is still
+				// running, and a re-armed listener would defer a mid-chain
+				// request and leave two listeners armed. Listening resumes
+				// once the chain settles (the branch at the top of this case).
 				m.pendingRCAutoContinue = true
 				return m, m.fireStepLimitAutoContinue()
 			}
@@ -5573,11 +5589,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cancelStream = nil
 			m.syncTurnStatusFile()
 			m.broadcastTUIStatus()
-			// Resume listening for next RC request
-			if m.rcCh != nil {
-				return m, waitForRCRequest(m.rcCh)
-			}
-			return m, nil
+			// Replay the next deferred /rc request, or resume listening.
+			return m, m.rcSettleListen()
 		}
 		if !m.streaming {
 			return m, nil
@@ -5651,6 +5664,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			if errors.Is(msg.err, context.Canceled) {
 				m.lastRetryableLLMErr = ""
+				// A cancelled turn is still a busy->idle transition: replay an
+				// /rc request deferred during it, or it would wait for an
+				// unrelated later transition.
+				if cmd := m.replayDeferredRCRequest(); cmd != nil {
+					return m, cmd
+				}
 				return m, nil
 			}
 			// User-facing mapping first: a kakiit 402 (insufficient credits)
@@ -5669,6 +5688,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// as if it were a prior assistant turn corrupts the conversation.
 			m.messages = append(m.messages, message{role: roleAssistant, text: errorText, skipLLM: true})
 			m.rerenderTranscriptAndMaybeScroll()
+			// A failed turn is a busy->idle transition too (see the cancel arm).
+			// Under a compaction barrier the compactFinishedMsg drain replays it.
+			if !compactionBarrier {
+				if cmd := m.replayDeferredRCRequest(); cmd != nil {
+					return m, cmd
+				}
+			}
 		} else if !compactionBarrier {
 			m.lastRetryableLLMErr = ""
 			// While a question dialog is active the agent has paused waiting
@@ -5677,14 +5703,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// into the LLM before the question is answered. The queue is
 			// preserved and processed on the streamDoneMsg that fires after
 			// the user answers (submitQuestionAnswers calls askAgent again).
+			// Replay an /rc request deferred while the session was busy (see
+			// deferredRCRequests) before anything else resumes the agent: a
+			// web message is an explicit user request and takes its own turn,
+			// one per transition, in arrival order. Outside the queue guard so
+			// a peer pause cannot strand it.
+			if cmd := m.replayDeferredRCRequest(); cmd != nil {
+				return m, cmd
+			}
 			if !m.queueDrainBlocked() {
-				// Replay an /rc request deferred while the session was busy (see
-				// deferredRCRequests) before anything else resumes the agent: a
-				// web message is an explicit user request and takes its own turn,
-				// one per transition, in arrival order.
-				if cmd := m.replayDeferredRCRequest(); cmd != nil {
-					return m, cmd
-				}
 				if len(m.pendingJobMsgs) > 0 && m.agent != nil {
 					m.messages = append(m.messages, message{
 						role:      roleAssistant,
@@ -5863,13 +5890,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// reaching the LLM. The drain is deferred to the streamDoneMsg that
 		// fires after the dialog is answered (same pattern as the primary
 		// streamDone path at model.go:4843).
+		// Replay an /rc request deferred while the session was busy (see
+		// deferredRCRequests): compaction finishing is a busy->idle
+		// transition like streamDoneMsg. Kept outside the guard below so a
+		// peer pause cannot strand it. Keep the compact listener armed.
+		if cmd := m.replayDeferredRCRequest(); cmd != nil {
+			return m, tea.Batch(cmd, waitCompactEvent(m.compactStartCh, m.compactCh))
+		}
 		if !m.queueDrainBlocked() {
-			// Replay an /rc request deferred while the session was busy (see
-			// deferredRCRequests): compaction finishing is a busy->idle
-			// transition like streamDoneMsg. Keep the compact listener armed.
-			if cmd := m.replayDeferredRCRequest(); cmd != nil {
-				return m, tea.Batch(cmd, waitCompactEvent(m.compactStartCh, m.compactCh))
-			}
 			if len(m.pendingJobMsgs) > 0 && m.agent != nil {
 				m.messages = append(m.messages, message{
 					role:      roleAssistant,
@@ -5962,9 +5990,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// — re-arm it now regardless of which way the verdict went.
 			m.pendingRCAutoContinue = false
 			m.broadcastRCSnapshot()
-			if m.rcCh != nil {
-				return m, tea.Batch(waitForRCRequest(m.rcCh), waitAutoContinueJudgeEvent(m.autoContinueJudgeCh))
-			}
+			// Same settle rule as the turn tail: replay a deferred request, or
+			// arm exactly one listener (never a second beside a prior settle).
+			return m, tea.Batch(m.rcSettleListen(), waitAutoContinueJudgeEvent(m.autoContinueJudgeCh))
 		}
 		return m, waitAutoContinueJudgeEvent(m.autoContinueJudgeCh)
 	case autoContinueQuestionJudgeFinishedMsg:
@@ -17640,13 +17668,36 @@ func (m *model) handleRCRequest(req server.RCRequest) tea.Cmd {
 	return m.askAgent()
 }
 
+// rcRequestBusy reports whether a /rc request must be deferred (or refused,
+// for a rewind) instead of starting a turn: a streaming turn, a running `!`
+// command, or an open permission/question ask. A peer pause is not busy.
+func (m *model) rcRequestBusy() bool {
+	return m.streaming || m.shellInFlight() || m.anyAskPending()
+}
+
+// rcSettleListen is the tail of an RC-turn settle. It replays the next
+// deferred /rc request, or else re-arms the /rc listener. A replayed turn
+// does not re-arm: its own settle does, so exactly one listener is armed at a
+// time. While a deferred request still waits on an open ask the listener
+// stays un-armed; the transition that clears the ask replays it.
+func (m *model) rcSettleListen() tea.Cmd {
+	if cmd := m.replayDeferredRCRequest(); cmd != nil {
+		return cmd
+	}
+	if m.rcCh != nil && len(m.deferredRCRequests) == 0 {
+		return waitForRCRequest(m.rcCh)
+	}
+	return nil
+}
+
 // replayDeferredRCRequest starts the turn for one /rc request deferred while
-// the session was busy (see deferredRCRequests). It runs at the same
-// busy->idle transitions that drain the queued items (streamDoneMsg,
-// shellFinishedMsg, the compactFinishedMsg drain tail): one request per
-// transition, in arrival order; the rest wait for the next transition.
+// the session was busy (see deferredRCRequests). It runs at the busy->idle
+// transitions (streamDoneMsg including its cancel and error arms,
+// shellFinishedMsg, the compactFinishedMsg drain tail) and at the RC-turn
+// settle branches: one request per transition, in arrival order. It returns
+// nil while still busy, leaving the request for the transition that clears it.
 func (m *model) replayDeferredRCRequest() tea.Cmd {
-	if len(m.deferredRCRequests) == 0 {
+	if len(m.deferredRCRequests) == 0 || m.rcRequestBusy() {
 		return nil
 	}
 	req := m.deferredRCRequests[0]

@@ -488,7 +488,10 @@ func (t TaskTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string,
 		// TUI parents carry only the conversation id. The child needs it too so
 		// its todoread (the one todo tool a sub-agent keeps) is scoped to the
 		// parent's plan instead of a freshly minted id with no file behind it.
-		subAgent.SetOpenCodeSessionID(sessionID)
+		// The parent's explicitness travels with the id: a generated fallback
+		// stays a fallback here, so the child's bash never exports an id that
+		// was never real as OCODE_SESSION_ID (explicitSessionID).
+		subAgent.setOpenCodeSessionIDState(sessionID, t.mainAgent.explicitSessionID() != "")
 	}
 
 	// Propagate the parent's project root so the sub-agent's file writes are

@@ -7,7 +7,7 @@ tags:
   - permissions
   - auto-permission
   - gotcha
-timestamp: 2026-09-22T12:00:00Z
+timestamp: 2026-12-09T09:00:00Z
 resource: internal/agent/permissions.go
 ---
 
@@ -60,7 +60,45 @@ protected by the hard deny.
   (`handleChildPermResolve` and `HandleResolvePermission`) and the TUI
   (`permAlwaysRefusal`) all call one helper, `IsHarmfulAlwaysDecision(decision, req)`,
   which refuses any unknown always-style decision. A sibling harmful segment
-  therefore blocks the rule for the segment the user asked about.
+  therefore blocks the rule for the segment the user asked about. The one
+  exception is an out-of-workspace path ask with a root, which persists a
+  directory root and not a bash rule; see the 2026-12-09 section below.
+
+## Follow-up 2026-12-09: "always allow" on a path ask silently refused
+
+### Symptom
+
+In the web/desktop permission dialog, "always allow" on an out-of-workspace
+path ask (`Persist out-of-workspace path access for ... Adds this directory
+to extra_allowed_paths`) never stuck: the same ask returned each time. The
+desktop log showed `serve: always-allow refused (harmful): ... tool=bash`
+followed by HTTP 409 "cannot always allow this operation — it is considered
+harmful and always requires human approval". The ask was rule
+`bash.env.out_of_scope` for a line that assigned a binary path to a variable
+and ran it through the variable (`G=/Applications/Godot.app/Contents/MacOS/Godot;
+"$G" --headless ...`).
+
+### Cause
+
+`IsHarmfulAlwaysRule` applied its whole-line, fail-closed checks (opaque head
+such as `"$G"`, unparseable line, too-broad prefix) to every bash always-rule.
+Those checks protect a persisted prefix rule. A path ask persists only a
+directory root, so the refusal blocked a grant that could not do the harm the
+checks guard against. The dialog still offered the choice, so the failure was
+silent to the user.
+
+### Fix
+
+`IsHarmfulAlwaysRule` returns `IsHarmfulRequest(req)` alone for a bash request
+where `IsOutOfScopePathRequest(req) && OutOfScopePathRoot(req) != ""`. A
+statically harmful constituent still refuses (`git reset --hard` on the same
+line is still refused). Invariants and the other observations from this change
+are in [Bash Prefix Always-Allow Rules](../concepts/bash-prefix-always-allow.md).
+
+Tests: `TestIsHarmfulAlwaysRuleAllowsOutOfScopePathWithOpaqueHead`,
+`TestIsHarmfulAlwaysRuleOutOfScopePathStillRefusesHarmfulSibling`,
+`TestIsHarmfulAlwaysRuleRefusesOpaqueHeadWithoutOutOfScopePath`
+(`internal/agent/harmful_always_rule_test.go`).
 
 ## Tests
 

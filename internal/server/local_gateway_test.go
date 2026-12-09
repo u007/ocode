@@ -1201,3 +1201,68 @@ func TestLocalGatewayIdleUnloadSweep(t *testing.T) {
 		t.Error("a refused (in-flight) model lost its mark")
 	}
 }
+
+// TestLocalGatewayIdleUnloadChatUse pins that a chat session's LLM requests keep
+// a gateway-started model claimed. A chat talks to the model port directly, so
+// the gateway never sees it; the request is read from the process-wide
+// discovery registry instead. A request in flight, or one that just ended, is
+// not idle; once a full window passes with no use the model is claimable.
+func TestLocalGatewayIdleUnloadChatUse(t *testing.T) {
+	const id = "local/chat-use-probe"
+	now := time.Now()
+	g := &localGateway{}
+	g.nowFn = func() time.Time { return now.Add(-16 * time.Minute) }
+	g.markLocalGatewayStart(id) // the gateway's own clock is 16 minutes old
+	g.nowFn = func() time.Time { return now }
+
+	end := discovery.BeginModelUse(id) // a chat request starts
+	if g.claimIdleUnload(id) {
+		t.Error("a model with a chat request in flight was claimed")
+	}
+	end() // the chat request ends and refreshes the clock
+	if g.claimIdleUnload(id) {
+		t.Error("a model a chat request just used was claimed")
+	}
+	g.nowFn = func() time.Time { return now.Add(16 * time.Minute) }
+	if !g.claimIdleUnload(id) {
+		t.Error("a model idle for a full window after its chat use was not claimed")
+	}
+}
+
+// TestLocalGatewayIdleUnloadRestoresFailedStop pins that an idle unload whose
+// stop fails gives the mark back, so a later sweep retries the stop instead of
+// forgetting a model that is still running.
+func TestLocalGatewayIdleUnloadRestoresFailedStop(t *testing.T) {
+	h := newGatewayHandler(t)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	const id = "local/stuck"
+	registerGatewayModel(t, id, 1)
+	h.localHub.probeFn = func(string, int) (discovery.InstanceInfo, bool) { return discovery.InstanceInfo{}, true }
+	h.localHub.ownsFn = func(string) bool { return true }
+	attempts := 0
+	h.localHub.stopFn = func(string) error {
+		attempts++
+		return fmt.Errorf("process did not exit")
+	}
+
+	h.localGW.nowFn = func() time.Time { return base }
+	h.localGW.markLocalGatewayStart(id)
+	h.localGW.nowFn = func() time.Time { return base.Add(16 * time.Minute) }
+	h.sweepIdleLocalModels()
+	if attempts != 1 {
+		t.Fatalf("first sweep: stop attempts = %d, want 1", attempts)
+	}
+	h.localGW.idleMu.Lock()
+	_, marked := h.localGW.gatewayStarted[id]
+	h.localGW.idleMu.Unlock()
+	if !marked {
+		t.Fatal("a failed stop dropped the mark; the model would never be retried")
+	}
+
+	// The restored clock makes the model due again one idle window later.
+	h.localGW.nowFn = func() time.Time { return base.Add(32 * time.Minute) }
+	h.sweepIdleLocalModels()
+	if attempts != 2 {
+		t.Errorf("second sweep: stop attempts = %d, want 2 (the failed stop was not retried)", attempts)
+	}
+}

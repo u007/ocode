@@ -502,6 +502,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/local/models/start", s.authMiddleware(s.handler.handleLocalModelStart))
 	s.mux.HandleFunc("POST /api/local/models/stop", s.authMiddleware(s.handler.handleLocalModelStop))
 	s.mux.HandleFunc("POST /api/local/models/remove", s.authMiddleware(s.handler.handleLocalModelRemove))
+	s.mux.HandleFunc("POST /api/local/models/reveal", s.authMiddleware(s.handler.handleLocalModelReveal))
 
 	// Local compatible-API gateway settings (local_gateway.go). The gateway
 	// itself is a separate loopback listener and is not on this mux.
@@ -2684,10 +2685,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	ln := s.ln
 	s.shutdownMu.Unlock()
 	if hs != nil {
-		// Stop accepting new connections and wait for in-flight requests to
-		// finish (or ctx to expire). Long-lived SSE connections are released on
-		// ctx expiry, after which we close the listener to force any stragglers.
-		_ = hs.Shutdown(ctx)
+		// Stop accepting new connections and drain in-flight requests. An open
+		// /api/events stream never ends on its own (the EventBus has no close
+		// path), so the drain gets its own short bound; Close then ends what is
+		// still connected, since it cancels each request context and the SSE
+		// handler returns on that.
+		drainCtx, cancelDrain := context.WithTimeout(ctx, httpShutdownDrain)
+		if err := hs.Shutdown(drainCtx); err != nil {
+			log.Printf("server: HTTP drain did not finish within %s (%v); closing open connections", httpShutdownDrain, err)
+			if cerr := hs.Close(); cerr != nil {
+				log.Printf("server: close HTTP connections: %v", cerr)
+			}
+		}
+		cancelDrain()
 	}
 	if ln != nil {
 		_ = ln.Close()
@@ -2795,6 +2805,11 @@ func (s *Server) RegisterExternalSession(sessionID, model, projectRoot string, r
 	s.handler.rc = bridge
 	return bridge
 }
+
+// httpShutdownDrain bounds how long Shutdown waits for in-flight HTTP requests
+// before it closes their connections. SSE streams are the requests that would
+// otherwise hold the drain for the whole shutdown budget.
+const httpShutdownDrain = 2 * time.Second
 
 // serveShutdownGrace bounds the graceful shutdown a SIGTERM/SIGINT triggers in
 // Run: Shutdown tears down agent sessions and terminals, so live work can take

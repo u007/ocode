@@ -1171,7 +1171,15 @@ function PromptDialog({ state, onCancel }: { state: PromptState | null; onCancel
 // roots. A real root is always an absolute path, so this value cannot collide.
 const OPEN_FOLDER_ITEM = "__open_folder__";
 
-export default function FileTree({
+// Remounts the whole tree when the project or its host changes. The folder
+// (activeRoot) starts from projectPath and is reset only in an effect, so the
+// first render after a switch can list the old project's folder on the new
+// host. A fresh mount starts clean; expansion is restored from storage.
+export default function FileTree(props: FileTreeProps) {
+  return <FileTreeView key={`${props.projectHost ?? ""}\u0000${props.projectPath ?? ""}`} {...props} />;
+}
+
+function FileTreeView({
   onOpenFile,
   onRequestOpenOutsideProject,
   projectPath,

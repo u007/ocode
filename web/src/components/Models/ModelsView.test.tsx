@@ -43,6 +43,7 @@ vi.mock("@/api/client", async (importOriginal) => {
       startLocalModel: vi.fn(),
       stopLocalModel: vi.fn(),
       removeLocalModel: vi.fn(),
+      revealLocalModel: vi.fn(),
       listLocalDownloads: vi.fn(),
       cancelLocalDownload: vi.fn(),
       startLocalDownload: vi.fn(),
@@ -99,6 +100,7 @@ beforeEach(() => {
   mocked.startLocalModel.mockResolvedValue(undefined);
   mocked.stopLocalModel.mockResolvedValue(undefined);
   mocked.removeLocalModel.mockResolvedValue(undefined);
+  mocked.revealLocalModel.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -290,6 +292,15 @@ describe("LibraryTab", () => {
     await screen.findByText("phi-mini");
     fireEvent.click(screen.getByRole("button", { name: "Stop phi-mini" }));
     await waitFor(() => expect(mocked.stopLocalModel).toHaveBeenCalledWith("local/phi-mini"));
+  });
+
+  it("Show in folder calls the reveal API with the installed model id, and only for installed models", async () => {
+    render(<ModelsView />);
+    await screen.findByText("qwen-7b");
+    expect(screen.queryByRole("button", { name: "Show phi-mini in file manager" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show qwen-7b in file manager" }));
+    await waitFor(() => expect(mocked.revealLocalModel).toHaveBeenCalledWith("local/qwen-7b"));
   });
 
   it("Remove on a built-in model says it only unregisters it and deletes no files", async () => {

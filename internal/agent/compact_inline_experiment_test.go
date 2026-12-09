@@ -64,8 +64,7 @@ func (u *experimentUsage) cost(t *testing.T, modelID string) float64 {
 	if !ok {
 		t.Fatalf("model %s not in registry", modelID)
 	}
-	uncached := float64(u.prompt - u.read)
-	return (uncached*m.Cost.Input + float64(u.read)*m.Cost.CacheRead + float64(u.completion)*m.Cost.Output) / 1e6
+	return (float64(u.prompt)*m.Cost.Input + float64(u.read)*m.Cost.CacheRead + float64(u.completion)*m.Cost.Output) / 1e6
 }
 
 func TestCompactInlineExperiment(t *testing.T) {
@@ -135,8 +134,7 @@ func TestCompactInlineExperiment(t *testing.T) {
 				priceModel = sc.GetProvider() + "/" + sc.GetModel()
 			}
 			a.OnSideUsage = func(pt, ct, crt, cwt int64, spend *float64) {
-				// RecordSideUsage passes provider-shaped counts; opencode-go is
-				// OpenAI-style (prompt includes cache reads).
+				// pt excludes cache reads (sideUsageFromMessage).
 				usage.mu.Lock()
 				defer usage.mu.Unlock()
 				usage.calls++

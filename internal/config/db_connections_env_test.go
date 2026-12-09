@@ -422,9 +422,10 @@ func writeGlobalDBSection(t *testing.T, path string, conns []DBConnection) {
 }
 
 // A map written before fingerprints existed holds bare template strings. Such
-// a value parses but carries no fingerprint, so it can never be matched
-// against a connection and is never applied. New-shape values parse in full.
-func TestDBEnvTemplatesReaderSkipsLegacyStringValues(t *testing.T) {
+// a value is read with the legacy marker, which no connection fingerprint can
+// equal, so reconcileDBEnvTemplates applies it only to an unrepaired
+// connection. New-shape values parse in full.
+func TestDBEnvTemplatesReaderReadsLegacyStringValues(t *testing.T) {
 	extra := map[string]json.RawMessage{
 		DBEnvTemplatesKey: json.RawMessage(`{"legacy": "${DATABASE_URL}", "fresh": {"template": "${REPORTS_DATABASE_URL}", "fingerprint": "abc123"}}`),
 	}
@@ -432,8 +433,8 @@ func TestDBEnvTemplatesReaderSkipsLegacyStringValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dbEnvTemplates: %v", err)
 	}
-	if _, ok := got["legacy"]; ok {
-		t.Fatalf("legacy string value became an entry: %+v", got["legacy"])
+	if got["legacy"].Template != "${DATABASE_URL}" || got["legacy"].Fingerprint != dbEnvTemplateLegacy {
+		t.Fatalf("legacy entry = %+v, want the template with the legacy marker", got["legacy"])
 	}
 	if got["fresh"].Template != "${REPORTS_DATABASE_URL}" || got["fresh"].Fingerprint != "abc123" {
 		t.Fatalf("fresh entry = %+v", got["fresh"])
@@ -446,5 +447,119 @@ func TestDBEnvTemplatesReaderSkipsLegacyStringValues(t *testing.T) {
 	}
 	if _, err := dbEnvTemplates(bad); err == nil {
 		t.Fatal("want an error for a value that is neither an object nor a string")
+	}
+}
+
+// A pre-fingerprint db_env_templates string repairs a connection that has
+// neither a URL nor a template, and the next save rewrites it fingerprinted, so
+// the template survives a second load.
+func TestLegacyDBEnvTemplateRepairsAndIsRewrittenOnSave(t *testing.T) {
+	home := t.TempDir()
+	setHomeTree(t, home)
+	dir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ocodeconfig.json")
+	if err := os.WriteFile(path, []byte(`{
+  "db": {"connections": [{"name": "prod", "driver": "postgres"}]},
+  "db_env_templates": {"prod": "${DATABASE_URL}"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.DB.Connections) != 1 || cfg.DB.Connections[0].EnvTemplate != "${DATABASE_URL}" {
+		t.Fatalf("legacy template not applied on load: %+v", cfg.DB.Connections)
+	}
+
+	// Any save rewrites the map from the repaired connection.
+	if err := SaveOcodeSTTConfig(STTConfig{Model: "some-model"}); err != nil {
+		t.Fatalf("SaveOcodeSTTConfig: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var entries map[string]dbEnvTemplateEntry
+	if err := json.Unmarshal(raw[DBEnvTemplatesKey], &entries); err != nil {
+		t.Fatalf("after save %s = %s, want the object shape: %v", DBEnvTemplatesKey, raw[DBEnvTemplatesKey], err)
+	}
+	want := dbConnectionFingerprint(DBConnection{Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}"})
+	if entries["prod"].Template != "${DATABASE_URL}" || entries["prod"].Fingerprint != want {
+		t.Fatalf("after save %s = %v, want prod -> ${DATABASE_URL} fingerprinted %s", DBEnvTemplatesKey, entries, want)
+	}
+
+	cfg, err = LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatalf("second load: %v", err)
+	}
+	if len(cfg.DB.Connections) != 1 || cfg.DB.Connections[0].EnvTemplate != "${DATABASE_URL}" {
+		t.Fatalf("template lost on second load: %+v", cfg.DB.Connections)
+	}
+}
+
+// A legacy db_env_templates string must not override a connection that already
+// has a sealed URL. The URL is the newer data, so the template is ignored.
+func TestLegacyDBEnvTemplateIgnoredForConnectionWithURL(t *testing.T) {
+	home := t.TempDir()
+	setHomeTree(t, home)
+	dir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ocodeconfig.json")
+	if err := os.WriteFile(path, []byte(`{
+  "db": {"connections": [{"name": "prod", "driver": "postgres", "url": "ENCv1:argon2:a:b:c"}]},
+  "db_env_templates": {"prod": "${DATABASE_URL}"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadOcodeConfigCopy()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.DB.Connections) != 1 {
+		t.Fatalf("connections = %+v, want one", cfg.DB.Connections)
+	}
+	c := cfg.DB.Connections[0]
+	if c.EnvTemplate != "" {
+		t.Fatalf("legacy template applied to a connection with a URL: EnvTemplate = %q", c.EnvTemplate)
+	}
+	if c.EncryptedURL != "ENCv1:argon2:a:b:c" {
+		t.Fatalf("EncryptedURL = %q, want the stored envelope untouched", c.EncryptedURL)
+	}
+}
+
+// A legacy entry carries no driver, so it repairs a connection with neither a
+// URL nor a template whatever its driver — the pre-fingerprint behaviour. A
+// fingerprinted entry still needs an exact match, so a postgres fingerprint
+// never repairs a mysql connection.
+func TestLegacyDBEnvTemplateAppliesRegardlessOfDriver(t *testing.T) {
+	legacy := []DBConnection{{Name: "prod", Driver: DBDriverMySQL}}
+	reconcileDBEnvTemplates(legacy, map[string]dbEnvTemplateEntry{
+		"prod": {Template: "${DATABASE_URL}", Fingerprint: dbEnvTemplateLegacy},
+	})
+	if legacy[0].EnvTemplate != "${DATABASE_URL}" {
+		t.Fatalf("legacy template not applied to a mysql connection: %+v", legacy[0])
+	}
+
+	fresh := []DBConnection{{Name: "prod", Driver: DBDriverMySQL}}
+	reconcileDBEnvTemplates(fresh, map[string]dbEnvTemplateEntry{
+		"prod": {
+			Template:    "${DATABASE_URL}",
+			Fingerprint: dbConnectionFingerprint(DBConnection{Driver: DBDriverPostgres, EnvTemplate: "${DATABASE_URL}"}),
+		},
+	})
+	if fresh[0].EnvTemplate != "" {
+		t.Fatalf("a postgres fingerprint must not repair a mysql connection: %+v", fresh[0])
 	}
 }

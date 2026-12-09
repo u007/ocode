@@ -7,6 +7,7 @@ import { useChat } from "./useChat";
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   getSessionState: vi.fn(),
+  getRewind: vi.fn(),
   loadPendingRewind: vi.fn(),
   clearPendingRewind: vi.fn(),
 }));
@@ -18,6 +19,7 @@ vi.mock("../api/client", async () => {
     api: {
       sendMessage: (...a: unknown[]) => mocks.sendMessage(...a),
       getSessionState: (...a: unknown[]) => mocks.getSessionState(...a),
+      getRewind: (...a: unknown[]) => mocks.getRewind(...a),
       listProjects: vi.fn().mockResolvedValue([]),
       getCurrentProject: vi.fn().mockResolvedValue(null),
       listProjectSessions: vi.fn().mockResolvedValue([]),
@@ -86,6 +88,7 @@ describe("useChat durable rewind send", () => {
   beforeEach(() => {
     mocks.sendMessage.mockReset().mockResolvedValue({ sessionId: "sess-remote" });
     mocks.getSessionState.mockReset().mockResolvedValue({});
+    mocks.getRewind.mockReset();
     mocks.loadPendingRewind.mockReset();
     mocks.clearPendingRewind.mockReset().mockReturnValue(true);
   });
@@ -128,6 +131,24 @@ describe("useChat durable rewind send", () => {
 
     expect(accepted).toBe(false);
     expect(mocks.clearPendingRewind).toHaveBeenCalledWith("devbox", "sess-remote");
+  });
+
+  it("keeps the restore armed when the TUI is busy (503)", async () => {
+    const { ApiError } = await import("../api/client");
+    mocks.loadPendingRewind.mockReturnValue(armedRecord);
+    mocks.sendMessage.mockRejectedValue(new ApiError("TUI is busy, try again", 503));
+    const { result } = setup();
+
+    let accepted = true;
+    await act(async () => {
+      accepted = await result.current.chat.sendMessage("edited");
+    });
+
+    expect(accepted).toBe(false);
+    // A busy TUI committed nothing: the token must stay for a retry, and the
+    // committed-state probe must not run (it is for a lost response only).
+    expect(mocks.clearPendingRewind).not.toHaveBeenCalled();
+    expect(mocks.getRewind).not.toHaveBeenCalled();
   });
 
   it("keeps the token retryable on a transport error and probes committed state", async () => {

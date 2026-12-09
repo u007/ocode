@@ -216,13 +216,16 @@ type LLMClient interface {
 }
 
 type GenericClient struct {
-	APIKey      string
-	Model       string
-	BaseURL     string
-	Provider    string
-	MaxImageDim int
-	UseOAuth    bool   // when true, treat APIKey as a bearer OAuth token
-	AccountID   string // cached chatgpt_account_id from OAuth credential
+	APIKey   string
+	Model    string
+	BaseURL  string
+	Provider string
+	// LocalModelID is the full "local/<name>" id of a provider=local client.
+	// Model holds the serve id by then, which is not the registry key.
+	LocalModelID string
+	MaxImageDim  int
+	UseOAuth     bool   // when true, treat APIKey as a bearer OAuth token
+	AccountID    string // cached chatgpt_account_id from OAuth credential
 	// CookieAuthToken and CookieCt0 carry the x.com session cookies for the
 	// Grok subscription flow (sent alongside the grok.com SSO bearer token).
 	CookieAuthToken string
@@ -895,6 +898,13 @@ func (c *GenericClient) Chat(messages []Message, tools []map[string]interface{})
 // HTTP requests are interrupted when the caller's context is cancelled (e.g.
 // when the user presses Escape).
 func (c *GenericClient) ChatWithContext(ctx context.Context, messages []Message, tools []map[string]interface{}) (*Message, error) {
+	// A local model is in use for as long as this request runs. The gateway's
+	// idle sweeper reads that (discovery.BeginModelUse), so a model a chat is
+	// talking to directly is never unloaded under it.
+	if c.LocalModelID != "" {
+		defer discovery.BeginModelUse(c.LocalModelID)()
+	}
+
 	// A user who submits the same input twice in a row, or a retried submit that
 	// re-appends the tail, leaves identical user messages side by side at the end
 	// of the transcript. Trim them here — the one place every transport (Anthropic,
@@ -5029,8 +5039,10 @@ func NewClientWithProfile(cfg *config.Config, model string, profile string) LLMC
 	// stays "" and the existing "no baseURL" check below refuses to build the
 	// client — the caller gets a clear nil instead of a deferred
 	// connection-refused on the first request.
+	localModelID := ""
 	if provider == "local" {
 		fullModelID := "local/" + model
+		localModelID = fullModelID
 		// GetModelInstance is an in-memory record that is never invalidated
 		// if the spawned server crashes on its own (OOM, model runtime
 		// error, etc.) — trusting its BaseURL blindly reports "ready" for a
@@ -5173,6 +5185,7 @@ func NewClientWithProfile(cfg *config.Config, model string, profile string) LLMC
 		Model:           model,
 		BaseURL:         baseURL,
 		Provider:        provider,
+		LocalModelID:    localModelID,
 		MaxImageDim:     ResolveImageMaxDim(maxImageDim),
 		UseOAuth:        useOAuth,
 		AccountID:       accountID,

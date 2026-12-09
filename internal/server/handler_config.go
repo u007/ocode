@@ -1820,12 +1820,12 @@ type permissionModeConfigDTO struct {
 // (what new TUI/web/RC sessions start in), not the current live mode — see
 // GET /api/permissions for that.
 func (h *Handler) HandleGetPermissionModeConfig(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
+	// Read the persisted default from disk so a change made via Settings (or
+	// an external edit) is reflected without a server restart.
 	mode := string(agent.PermissionModeNormal)
-	if h.cfg != nil && h.cfg.Ocode.Permissions.Mode != "" {
-		mode = h.cfg.Ocode.Permissions.Mode
+	if ocfg, err := config.LoadOcodeConfigCopy(); err == nil && ocfg != nil && ocfg.Permissions.Mode != "" {
+		mode = ocfg.Permissions.Mode
 	}
-	h.mu.Unlock()
 	note := ""
 	if mode == string(agent.PermissionModeSandbox) {
 		note = "sandbox = integrity-only write confinement; reads, network egress, and execution remain open — NOT secret/confidentiality protection"
@@ -2655,12 +2655,13 @@ func (h *Handler) HandleListHTRTabs(w http.ResponseWriter, r *http.Request) {
 // communication-style feature toggles.
 func (h *Handler) HandleGetFeaturesConfig(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	mem, doc, sugg, style := false, false, false, false
+	mem, doc, sugg, style, pref := false, false, false, false, false
 	if h.cfg != nil {
 		mem = h.cfg.Ocode.MemoryEnabled
 		doc = h.cfg.Ocode.DocPromptEnabled
 		sugg = h.cfg.Ocode.SuggestedResponsesEnabled
 		style = h.cfg.Ocode.CommunicationStyleEnabled
+		pref = h.cfg.Ocode.PreferenceMemoryEnabled
 	}
 	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -2668,6 +2669,7 @@ func (h *Handler) HandleGetFeaturesConfig(w http.ResponseWriter, r *http.Request
 		"doc_prompt_enabled":          doc,
 		"suggested_responses_enabled": sugg,
 		"communication_style_enabled": style,
+		"preference_memory_enabled":   pref,
 	})
 }
 
@@ -2684,6 +2686,8 @@ func (h *Handler) HandleSetFeaturesConfig(w http.ResponseWriter, r *http.Request
 		// and silently turn the feature off.
 		SuggestedResponsesEnabled *bool `json:"suggested_responses_enabled"`
 		CommunicationStyleEnabled *bool `json:"communication_style_enabled"`
+		// The preference-memory toggle is optional for the same reason.
+		PreferenceMemoryEnabled *bool `json:"preference_memory_enabled"`
 	}
 	if err := readBodyJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -2697,6 +2701,7 @@ func (h *Handler) HandleSetFeaturesConfig(w http.ResponseWriter, r *http.Request
 		DocPromptEnabled:          &req.DocPromptEnabled,
 		SuggestedResponsesEnabled: req.SuggestedResponsesEnabled,
 		CommunicationStyleEnabled: req.CommunicationStyleEnabled,
+		PreferenceMemoryEnabled:   req.PreferenceMemoryEnabled,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
@@ -2708,6 +2713,7 @@ func (h *Handler) HandleSetFeaturesConfig(w http.ResponseWriter, r *http.Request
 		h.cfg.Ocode.DocPromptEnabled = saved.DocPrompt
 		h.cfg.Ocode.SuggestedResponsesEnabled = saved.SuggestedResponses
 		h.cfg.Ocode.CommunicationStyleEnabled = saved.CommunicationStyle
+		h.cfg.Ocode.PreferenceMemoryEnabled = saved.PreferenceMemory
 	}
 	h.mu.Unlock()
 	// The suggested-responses and communication-style toggles are baked into the
@@ -2720,6 +2726,7 @@ func (h *Handler) HandleSetFeaturesConfig(w http.ResponseWriter, r *http.Request
 		"doc_prompt_enabled":          saved.DocPrompt,
 		"suggested_responses_enabled": saved.SuggestedResponses,
 		"communication_style_enabled": saved.CommunicationStyle,
+		"preference_memory_enabled":   saved.PreferenceMemory,
 	})
 }
 

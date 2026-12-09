@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Trash2 } from "lucide-react";
+import { FolderOpen, Trash2 } from "lucide-react";
 import { api } from "@/api/client";
 import type { LocalModel, LocalModelState } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
@@ -56,6 +56,17 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
   const [actionError, setActionError] = useState("");
   const [pendingRemove, setPendingRemove] = useState<LocalModel | null>(null);
   const [removeError, setRemoveError] = useState("");
+  const [revealError, setRevealError] = useState("");
+
+  const reveal = async (model: LocalModel) => {
+    setRevealError("");
+    try {
+      await api.revealLocalModel(model.id);
+    } catch (err) {
+      console.error(`Models: failed to show local model ${model.id} in the file manager`, err);
+      setRevealError(`Could not open ${displayModelName(model.id)}: ${errorMessage(err)}`);
+    }
+  };
 
   const startOrStop = async (model: LocalModel, action: "start" | "stop") => {
     setBusy({ id: model.id, action });
@@ -114,6 +125,11 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
       {actionError && (
         <p role="alert" className="text-sm text-destructive">
           {actionError}
+        </p>
+      )}
+      {revealError && (
+        <p role="alert" className="text-sm text-destructive">
+          {revealError}
         </p>
       )}
 
@@ -194,6 +210,17 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
                             onClick={() => void startOrStop(m, "stop")}
                           >
                             Stop
+                          </Button>
+                        )}
+                        {m.source !== "builtin" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`Show ${name} in file manager`}
+                            onClick={() => void reveal(m)}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                            Show in folder
                           </Button>
                         )}
                         {canRemove(m) && (

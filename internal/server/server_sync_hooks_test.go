@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -96,5 +99,40 @@ func TestSyncHooksNotReinstalledAfterShutdown(t *testing.T) {
 	}
 	if got := auth.OnCredentialsSaved.Len(); got != beforeAuth {
 		t.Fatalf("registerSyncHooks after Shutdown left auth hook: %d, want %d", got, beforeAuth)
+	}
+}
+
+// Shutdown must not sit out its whole budget while a browser tab holds an open
+// /api/events stream: that stream never ends on its own, so the HTTP drain is
+// bounded and then closes it. Before the fix Shutdown returned only when ctx
+// expired, which is the ~10 s Ctrl-C hang.
+func TestShutdownDoesNotWaitForOpenEventStream(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	srv := New("127.0.0.1:0", "", "", nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+
+	resp, err := http.Get("http://" + ln.Addr().String() + "/api/events")
+	if err != nil {
+		t.Fatalf("open event stream: %v", err)
+	}
+	defer resp.Body.Close()
+	// The handler writes ": connected" once it is subscribed; reading that line
+	// proves the stream is live on the server before Shutdown starts.
+	if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
+		t.Fatalf("read connect line: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Errorf("shutdown: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Fatalf("Shutdown took %s with an event stream open; the HTTP drain should end it after %s", elapsed, httpShutdownDrain)
 	}
 }

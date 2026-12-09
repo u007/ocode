@@ -267,24 +267,7 @@ func toolDigestRunEndError(ctx context.Context) error {
 // recordToolDigestUsage reports one response's usage, pricing it the way
 // Agent.RecordSideUsageFromMessage does.
 func recordToolDigestUsage(usage func(int64, int64, int64, int64, *float64), msg *Message) {
-	var pt, ct, crt, cwt int64
-	if msg.Usage.PromptTokens != nil {
-		pt = *msg.Usage.PromptTokens
-	}
-	if msg.Usage.CompletionTokens != nil {
-		ct = *msg.Usage.CompletionTokens
-	}
-	if msg.Usage.CacheReadTokens != nil {
-		crt = *msg.Usage.CacheReadTokens
-	}
-	if msg.Usage.CacheWriteTokens != nil {
-		cwt = *msg.Usage.CacheWriteTokens
-	}
-	var spend *float64
-	if msg.Model != "" {
-		spend = msg.Usage.Spend(msg.Model)
-	}
-	usage(pt, ct, crt, cwt, spend)
+	usage(sideUsageFromMessage(msg))
 }
 
 // newToolDigestRunnerToolbox returns the runner's toolbox: call_parameters, then

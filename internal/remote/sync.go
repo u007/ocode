@@ -3,9 +3,11 @@ package remote
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -540,14 +542,37 @@ func SetCachedHash(host, hash string) error {
 	return saveSyncCache(m)
 }
 
-// PayloadHash returns the sha256 hex digest of p's canonical (marshaled)
-// form, used both as the sync-frame checksum and the skip-if-unchanged
-// cache key.
+// PayloadHash returns the sha256 hex digest that identifies p's content, used as
+// the skip-if-unchanged cache key. It streams the fields straight into the hasher
+// (no JSON marshaling, no copy of file contents), so hashing a large payload
+// costs one pass over its bytes. The encoding is unambiguous: the file count
+// leads, every variable-length field is prefixed with its uint64 big-endian
+// length, and each file's mode is a fixed uint32, so no two distinct payloads
+// produce the same stream. It is NOT the sync-frame checksum; EncodeFrame
+// computes its own over the marshaled payload.
 func PayloadHash(p SyncPayload) (string, error) {
-	b, err := json.Marshal(p)
-	if err != nil {
-		return "", err
+	h := sha256.New()
+	var n8 [8]byte
+	writeLen := func(n int) {
+		binary.BigEndian.PutUint64(n8[:], uint64(n))
+		h.Write(n8[:])
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	writeStr := func(s string) {
+		writeLen(len(s))
+		io.WriteString(h, s)
+	}
+	writeLen(len(p.Files))
+	for _, f := range p.Files {
+		writeStr(string(f.Dir))
+		writeStr(f.Name)
+		binary.BigEndian.PutUint32(n8[:4], f.Mode)
+		h.Write(n8[:4])
+		writeLen(len(f.Content))
+		h.Write(f.Content)
+	}
+	writeLen(len(p.KeepHome))
+	for _, k := range p.KeepHome {
+		writeStr(k)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

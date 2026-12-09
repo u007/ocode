@@ -12,7 +12,7 @@ tags:
   - gateway
   - model-card
   - fit-estimate
-timestamp: 2026-12-08T08:52:22Z
+timestamp: 2026-12-09T05:17:09Z
 status: active
 ---
 # Local Model Hub (Models view)
@@ -260,13 +260,25 @@ The cap applies only to gateway starts. The Models view's start (`handleLocalMod
 - An installed model is launched with `--alias`, and `ExpectedServeID` returns the alias (see Installed models). Its clients see the model id (verified live).
 - A built-in llama.cpp model has no alias. Its `ExpectedServeID` is the GGUF artifact's `Dest`, and its responses carry the GGUF path that llama-server reports. The gateway does not rewrite responses. Giving built-in rows an alias changes the id other running ocode versions use to adopt a server, so it is a coordinated change (TODO.md, "Local model hub — known limits").
 
+### Idle unload
+
+A model the gateway started is stopped after `localGatewayIdleUnload` (15 minutes) with no request. The sweeper (`startIdleSweeper`, `internal/server/local_gateway.go:900`) wakes every `localGatewaySweepInterval` (1 minute) and calls `sweepIdleLocalModels`. A model starts a clock only when the gateway starts it (`markLocalGatewayStart`, `local_gateway.go:778`). A model started elsewhere is never a candidate. A gateway request resets the clock when it ends (`endLocalGatewayRequest`, `local_gateway.go:809`).
+
+A chat session never goes through the gateway, so `ChatWithContext` (`internal/agent/client.go:900`) holds `discovery.BeginModelUse(c.LocalModelID)` for the whole request, keyed by the full `local/<name>` id (`client.go:905`). `claimIdleUnload` (`local_gateway.go:856`) refuses while a gateway request or a chat request is in flight (`discovery.ModelUseInFlight`). Otherwise it uses the newer of the gateway clock and the chat clock (`discovery.LastModelUse`, `internal/discovery/instances.go:857`). It takes the mark under `idleMu` and then stops the model through the hub's stop path.
+
+Outcomes of a stop attempt:
+
+- A failed config read, or a stop that fails with any status other than 409, restores the mark with the current time (`restoreIdleUnload`, `local_gateway.go:882`). The retry therefore lands one idle window later, not on the old clock.
+- A 409 means another ocode process owns the server. The gateway leaves it alone and the mark stays dropped.
+- A model that is no longer loaded when the sweep reaches it has already lost its mark, so nothing is stopped.
+
 ## Known limits
 
-Tracked in `TODO.md` under "Local model hub — known limits": in-memory jobs, no split GGUF downloads, MLX repos browse-only, no free-disk-space check, no idle unload, and the built-in alias gap above. The Models view's start has no loaded-model cap. The gateway's `max_loaded` applies only to the models it starts.
+Tracked in `TODO.md` under "Local model hub — known limits": in-memory jobs, no split GGUF downloads, MLX repos browse-only, no free-disk-space check, and the built-in alias gap above. The Models view's start has no loaded-model cap. The gateway's `max_loaded` applies only to the models it starts.
 
 The fit estimate's shortcuts (the flat overhead in `NeedsFor`, and the 78% unified budget measured on one machine) are tracked in `TODO.md` under "Models fit estimate shortcuts". The hand-copied MoE allowlist (see [Mixture-of-experts label](#mixture-of-experts-label)) is tracked under the same heading.
 
-Tracked in `TODO.md` under "Open: local compatible-API gateway follow-ups": no idle unload for models the gateway started, no embeddings or rerank routes, no LM Studio native `/api/v1/*`, MLX limited to chat completions, and the gateway port is not narrowed away from the per-model range.
+Tracked in `TODO.md` under "Open: local compatible-API gateway follow-ups": no embeddings or rerank routes, no LM Studio native `/api/v1/*`, MLX limited to chat completions, and the gateway port is not narrowed away from the per-model range.
 
 ### Open issues
 

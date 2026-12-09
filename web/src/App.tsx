@@ -910,12 +910,16 @@ function HomeApp() {
   // FileTree open handler. On a phone the tree is an overlay drawer over the
   // editor, so picking a file must dismiss the drawer to reveal what was
   // opened; the desktop split keeps the tree in place.
+  // The tree always shows the active project (FileTree gets its path and host
+  // from activeProject), so its host is the active project's host. Passing
+  // "" for a local tree stops openFileAndShow's path-only lookup from picking
+  // a remote project that shares the path.
   const openTreeFile = useCallback(
     (path: string, projectRoot?: string, line?: number, query?: string) => {
       if (isMobile) setMobileTreeOpen(false);
-      void openFileAndShow(path, projectRoot, line, query);
+      void openFileAndShow(path, projectRoot, line, query, false, projectState.activeProject?.host ?? "");
     },
-    [isMobile, openFileAndShow],
+    [isMobile, openFileAndShow, projectState.activeProject?.host],
   );
 
   // ── Open a file OUTSIDE the active project ─────────────────────────────
@@ -1139,6 +1143,7 @@ function HomeApp() {
     activeBrowserId,
     onTogglePulse: togglePulse,
     onToggleAssistant: toggleAssistantWindow,
+    onToggleCoworkSidebar: () => setCoworkOpen((open) => !open),
     onCloseBrowserTab: (id) => {
       // Mirrors the browser pill's X: strip identity + page state + session.
       // The active browser tab belongs to the active project.
@@ -1460,7 +1465,7 @@ function HomeApp() {
         // model; only a draft/no-tab pick moves the default new chats start with.
         setSessionModel: (sessionId, model, host?) => api.setSessionModel(sessionId, model, host),
         getFeaturesConfig: () => api.getFeaturesConfig(),
-        setFeaturesConfig: (memoryEnabled, docPromptEnabled, suggestedResponsesEnabled, communicationStyleEnabled) => api.setFeaturesConfig(memoryEnabled, docPromptEnabled, suggestedResponsesEnabled, communicationStyleEnabled),
+        setFeaturesConfig: (memoryEnabled, docPromptEnabled, suggestedResponsesEnabled, communicationStyleEnabled, preferenceMemoryEnabled) => api.setFeaturesConfig(memoryEnabled, docPromptEnabled, suggestedResponsesEnabled, communicationStyleEnabled, preferenceMemoryEnabled),
         getPathsInfo: () => api.getPathsInfo(),
         getPathsConfig: () => api.getPathsConfig(),
         setPathsConfig: (paths, uploadDir) => api.setPathsConfig(paths, uploadDir),

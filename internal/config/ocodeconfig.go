@@ -1140,6 +1140,14 @@ type OcodeConfig struct {
 	// SuggestedResponsesEnabled: it is a machine-level presentation preference,
 	// so switching profiles must never silently turn it on or off.
 	CommunicationStyleEnabled bool
+	// PreferenceMemoryEnabled toggles the preference-memory prompt fragment: how
+	// to record the user's standing preferences into CLAUDE.md files, and the
+	// global preference file's content. Default OFF (opt-in).
+	//
+	// Deliberately NOT part of ProfileDelta, like CommunicationStyleEnabled: it
+	// is a machine-level preference, so switching profiles must never silently
+	// turn it on or off.
+	PreferenceMemoryEnabled bool
 	// AutoShareOnStart starts the tailscale share exposure automatically when
 	// the desktop app boots, instead of waiting for the user to open the Share
 	// dialog. Default OFF: it publishes this instance to the tailnet, so it
@@ -1700,6 +1708,7 @@ type ocodeConfigFile struct {
 	DocPromptEnabled           *bool                       `json:"doc_prompt_enabled,omitempty"`
 	SuggestedResponsesEnabled  *bool                       `json:"suggested_responses_enabled,omitempty"`
 	CommunicationStyleEnabled  *bool                       `json:"communication_style_enabled,omitempty"`
+	PreferenceMemoryEnabled    *bool                       `json:"preference_memory_enabled,omitempty"`
 	AutoShareOnStart           *bool                       `json:"auto_share_on_start,omitempty"`
 	ProfileDebug               *bool                       `json:"profile_debug,omitempty"`
 	TerminalScrollbackLines    *int                        `json:"terminal_scrollback_lines,omitempty"`
@@ -1810,6 +1819,7 @@ func defaultOcodeConfig() OcodeConfig {
 		MemoryEnabled:             true,
 		SuggestedResponsesEnabled: true,
 		CommunicationStyleEnabled: true,
+		PreferenceMemoryEnabled:   false,
 		SmallModelEnabled:         true,
 		RecapModelEnabled:         false,
 		ExplorerModelEnabled:      false,
@@ -2544,6 +2554,13 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 		delete(raw, "communication_style_enabled")
 	}
 
+	if _, ok := raw["preference_memory_enabled"]; ok {
+		if file.PreferenceMemoryEnabled != nil {
+			cfg.PreferenceMemoryEnabled = *file.PreferenceMemoryEnabled
+		}
+		delete(raw, "preference_memory_enabled")
+	}
+
 	if _, ok := raw["auto_share_on_start"]; ok {
 		if file.AutoShareOnStart != nil {
 			cfg.AutoShareOnStart = *file.AutoShareOnStart
@@ -2736,8 +2753,9 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	// the copy that survives: it is kept verbatim by an ocode binary that
 	// predates the env_template field, while the in-section field is not.
 	// A connection whose template was stripped by such a binary is restored
-	// from the map here, but only when it carries no template of its own and
-	// the entry's fingerprint still matches it.
+	// from the map here, but only when it carries no URL and no template of its
+	// own, and the entry's fingerprint matches it (a pre-fingerprint bare-string
+	// entry applies on those guards alone; the next save fingerprints it).
 	templates, err := dbEnvTemplates(cfg.Extra)
 	if err != nil {
 		log.Printf("config: ignoring malformed db connection templates on disk, keeping the raw value: %v", err)
@@ -3450,6 +3468,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	payload["doc_prompt_enabled"] = cfg.DocPromptEnabled
 	payload["suggested_responses_enabled"] = cfg.SuggestedResponsesEnabled
 	payload["communication_style_enabled"] = cfg.CommunicationStyleEnabled
+	payload["preference_memory_enabled"] = cfg.PreferenceMemoryEnabled
 	payload["auto_share_on_start"] = cfg.AutoShareOnStart
 	payload["profile_debug"] = cfg.ProfileDebug
 	payload["terminal_scrollback_lines"] = NormalizeTerminalScrollbackLines(cfg.TerminalScrollbackLines)
@@ -5534,6 +5553,7 @@ type OcodeFeaturesUpdate struct {
 	DocPromptEnabled          *bool
 	SuggestedResponsesEnabled *bool
 	CommunicationStyleEnabled *bool
+	PreferenceMemoryEnabled   *bool
 }
 
 // OcodeFeatures is the set of feature toggles as persisted by SaveOcodeFeatures.
@@ -5542,6 +5562,7 @@ type OcodeFeatures struct {
 	DocPrompt          bool
 	SuggestedResponses bool
 	CommunicationStyle bool
+	PreferenceMemory   bool
 }
 
 // SaveOcodeFeatures persists the memory/doc-prompt/suggested-responses/
@@ -5569,11 +5590,15 @@ func SaveOcodeFeatures(u OcodeFeaturesUpdate) (OcodeFeatures, error) {
 		if u.CommunicationStyleEnabled != nil {
 			c.CommunicationStyleEnabled = *u.CommunicationStyleEnabled
 		}
+		if u.PreferenceMemoryEnabled != nil {
+			c.PreferenceMemoryEnabled = *u.PreferenceMemoryEnabled
+		}
 		out = OcodeFeatures{
 			Memory:             c.MemoryEnabled,
 			DocPrompt:          c.DocPromptEnabled,
 			SuggestedResponses: c.SuggestedResponsesEnabled,
 			CommunicationStyle: c.CommunicationStyleEnabled,
+			PreferenceMemory:   c.PreferenceMemoryEnabled,
 		}
 		return nil
 	})

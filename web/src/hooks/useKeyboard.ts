@@ -21,6 +21,8 @@ interface ShortcutHandlers {
   onTogglePulse?: () => void;
   /** Toggle the Pulse assistant window. Wired to Cmd/Ctrl+Shift+A. */
   onToggleAssistant?: () => void;
+  /** Toggle the chat session's right (cowork) sidebar. Wired to Cmd/Ctrl+B. */
+  onToggleCoworkSidebar?: () => void;
 }
 
 /**
@@ -99,6 +101,27 @@ export function useKeyboard(handlers: ShortcutHandlers) {
         if (!(e.ctrlKey && !e.metaKey && inEditor)) {
           e.preventDefault();
           ref.current.onToggleAssistant?.();
+        }
+      }
+      // Cmd/Ctrl+B toggles the cowork sidebar. Ctrl+B is readline "cursor back"
+      // and the tmux prefix, and on macOS the native "cursor back one character"
+      // key in every text field, so on the Ctrl path an event from the terminal,
+      // Monaco or a text-entry control is left alone. Cmd+B is never guarded.
+      if (
+        !e.defaultPrevented &&
+        e.key.toLowerCase() === "b" &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const target = e.target as Element | null;
+        const inEditor = target instanceof Element && target.closest(".terminal-host, .monaco-editor") !== null;
+        const inTextEntry =
+          target instanceof Element &&
+          target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !== null;
+        if (!(e.ctrlKey && !e.metaKey && (inEditor || inTextEntry))) {
+          e.preventDefault();
+          ref.current.onToggleCoworkSidebar?.();
         }
       }
       if (e.key === "Escape") {

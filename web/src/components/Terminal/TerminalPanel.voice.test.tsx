@@ -305,32 +305,42 @@ describe("TerminalPanel voice input", () => {
 });
 
 describe("voice pin and sticky Ctrl", () => {
-  it("disarms Ctrl when the voice pin releases hides the keys, so the next key is literal", async () => {
+  it("keeps Ctrl armed when the voice pin releases and the bar collapses, since the keys stay visible", async () => {
     window.localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
     transcribeSpeech.mockResolvedValue({ text: "", model: "m" });
     const sock = await mountAttached();
-    expect(document.querySelector('[data-testid="terminal-keyboard-ctrl"]')).toBeNull();
+    const keysRegion = () => document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-keys"]')!;
+    // Collapsed still shows one line of keys, so Ctrl is reachable.
+    expect(keysRegion()).not.toBeNull();
+    expect(keysRegion().className).not.toContain("flex-wrap");
 
-    // Recording pins the bar open, which reveals the keys even though collapsed.
+    // Recording pins the bar open, which wraps every key into a grid.
     await act(async () => {
       fireEvent.click(micButton("Start voice input"));
     });
     await waitFor(() => expect(FakeMediaRecorder.instances).toHaveLength(1));
+    expect(keysRegion().className).toContain("flex-wrap");
     const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
     fireEvent.click(ctrl);
     expect(ctrl).toHaveAttribute("aria-pressed", "true");
 
-    // Releasing the pin hides the keys again; the armed Ctrl must go with them.
+    // Releasing the pin collapses the bar again; the keys stay visible, so the
+    // armed Ctrl stays reachable and armed.
     await act(async () => {
       fireEvent.click(micButton("Stop recording"));
     });
-    await waitFor(() => expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull());
+    await waitFor(() => expect(keysRegion().className).not.toContain("flex-wrap"));
+    await waitFor(() =>
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
 
     sock.send.mockClear();
     act(() => {
       FakeTerminal.instances[0].input("c", true);
     });
-    expect(sock.send).toHaveBeenCalledWith("c");
-    expect(sock.send).not.toHaveBeenCalledWith("\x03");
+    expect(sock.send).toHaveBeenCalledWith("\x03");
   });
 });

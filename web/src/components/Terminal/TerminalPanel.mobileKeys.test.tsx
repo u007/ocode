@@ -385,27 +385,35 @@ describe("key bar and sticky Ctrl", () => {
     expect(socket.send).toHaveBeenCalledWith("a");
   });
 
-  it("disarms Ctrl when the key bar collapses, so the next key is literal", async () => {
+  it("keeps Ctrl armed when the key bar collapses, since the keys stay visible", async () => {
+    localStorage.setItem("ocode.terminal.keybar.collapsed", "0");
     const { term, socket } = await mountPanel();
     const ctrl = document.querySelector<HTMLButtonElement>('[data-testid="terminal-keyboard-ctrl"]')!;
     fireEvent.click(ctrl);
     expect(ctrl).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-toggle"]')!);
-    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+    const keys = document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-keys"]')!;
+    expect(keys).not.toBeNull();
+    expect(keys.className).not.toContain("flex-wrap");
+    expect(ctrl).toHaveAttribute("aria-pressed", "true");
 
+    // The armed modifier is consumed as a control byte, exactly as a hardware
+    // Ctrl would send it.
     socket.send.mockClear();
     act(() => {
       term.input("c", true);
     });
-    expect(socket.send).toHaveBeenCalledWith("c");
-    expect(socket.send).not.toHaveBeenCalledWith("\x03");
+    expect(socket.send).toHaveBeenCalledWith("\x03");
+    expect(ctrl).toHaveAttribute("aria-pressed", "false");
   });
 
   it("keeps the voice mic reachable while the key bar is collapsed", async () => {
     localStorage.setItem("ocode.terminal.keybar.collapsed", "1");
     await mountPanel();
-    expect(document.querySelector('[data-testid="terminal-keyboard-keys"]')).toBeNull();
+    const keys = document.querySelector<HTMLElement>('[data-testid="terminal-keyboard-keys"]')!;
+    expect(keys).not.toBeNull();
+    expect(keys.className).not.toContain("flex-wrap");
     expect(document.querySelector('[aria-label="Start voice input"]')).not.toBeNull();
   });
 

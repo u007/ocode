@@ -8,6 +8,7 @@ export default function FeaturesForm() {
   const [docPromptEnabled, setDocPromptEnabled] = useState(false);
   const [suggestedResponsesEnabled, setSuggestedResponsesEnabled] = useState(false);
   const [communicationStyleEnabled, setCommunicationStyleEnabled] = useState(true);
+  const [preferenceMemoryEnabled, setPreferenceMemoryEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,6 +25,8 @@ export default function FeaturesForm() {
       setSuggestedResponsesEnabled(cfg.suggested_responses_enabled ?? true);
       // Same default-ON rule for the communication-style standard.
       setCommunicationStyleEnabled(cfg.communication_style_enabled ?? true);
+      // Opt-in: absent on an older server, it stays off.
+      setPreferenceMemoryEnabled(cfg.preference_memory_enabled ?? false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -44,6 +47,7 @@ export default function FeaturesForm() {
         docPromptEnabled,
         suggestedResponsesEnabled,
         communicationStyleEnabled,
+        preferenceMemoryEnabled,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -98,6 +102,17 @@ export default function FeaturesForm() {
         sentences (ASD-STE100), conditions before actions, one action per
         numbered step, consistent names, and code or commands before
         explanations. You can append your own rules under Prompts.
+      </p>
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <input
+          type="checkbox"
+          checked={preferenceMemoryEnabled}
+          onChange={(e) => setPreferenceMemoryEnabled(e.target.checked)}
+        />
+        Preference memory
+      </label>
+      <p className="text-xs text-muted-foreground/80">
+        Lets ocode record your standing preferences into CLAUDE.md files (global, project, or folder), and remember them next session.
       </p>
       <Button size="sm" onClick={save} disabled={saving} className="h-8 text-xs">
         {saving && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}

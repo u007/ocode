@@ -655,3 +655,49 @@ func TestSearchFilesIncludeIgnoredBypassesGitignore(t *testing.T) {
 		}
 	}
 }
+
+// A search whose anchor is a granted subfolder must still honour the PROJECT
+// root .gitignore. The granted folder has no ignore file of its own, so before
+// the fix dist/ from the root .gitignore did not exclude web/dist/** here, while
+// the same search at the root already did.
+func TestHandleFileSearchGrantedSubfolderHonoursRootGitignore(t *testing.T) {
+	h, rawRoot := newFilesHandler(t)
+	root, err := filepath.EvalSymlinks(rawRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetWorkDir(root)
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "dist/\n")
+	write("web/dist/bundle.js", "needle\n")
+	write("web/src/app.js", "needle\n")
+	h.fileGrants().add(filepath.Join(root, "web"), filepath.Join(root, "web"))
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/api/files/search?q=needle&path=web", nil)
+	h.HandleFileSearch(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var resp FileSearchResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, res := range resp.Results {
+		got = append(got, res.Path)
+	}
+	sort.Strings(got)
+	if len(got) != 1 || got[0] != "src/app.js" {
+		t.Fatalf("results = %v, want [src/app.js]: web/dist/** must be excluded by the root .gitignore", got)
+	}
+}

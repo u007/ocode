@@ -293,6 +293,7 @@ const (
 type fileSearchParams struct {
 	query          string
 	anchor         string // absolute root to walk
+	ignoreRoot     string // root the ignore files load from and paths match against; "" means anchor
 	keywords       []string
 	exts           []string
 	ignorePatterns []string
@@ -444,6 +445,7 @@ func (h *Handler) parseSearchParams(r *http.Request) (fileSearchParams, error) {
 		root = filepath.Join(h.workDir, root)
 	}
 	matchedRoot := h.workDir
+	projectRoot := ""
 	if r.URL.Query().Get("path") != "" {
 		if h.workDir == "" {
 			return fileSearchParams{}, errors.New("server has no working directory configured; explicit path not allowed")
@@ -453,6 +455,11 @@ func (h *Handler) parseSearchParams(r *http.Request) (fileSearchParams, error) {
 			return fileSearchParams{}, errors.New("path outside working directory")
 		}
 		matchedRoot = dir
+		// The project root that contains the request, before a granted
+		// subfolder narrows the anchor below. Its .gitignore still applies.
+		if project, ok := h.fileTreeRootFor(root); ok {
+			projectRoot = project
+		}
 	}
 	base, err := filepath.Abs(root)
 	if err != nil {
@@ -462,6 +469,12 @@ func (h *Handler) parseSearchParams(r *http.Request) (fileSearchParams, error) {
 	if matchedRoot != "" {
 		if abs, err := filepath.Abs(matchedRoot); err == nil {
 			anchor = abs
+		}
+	}
+	ignoreRoot := anchor
+	if projectRoot != "" {
+		if abs, err := filepath.Abs(projectRoot); err == nil && containedIn(anchor, abs) {
+			ignoreRoot = abs
 		}
 	}
 	// New filter flags (all default false to preserve existing case-insensitive literal behavior)
@@ -506,7 +519,7 @@ func (h *Handler) parseSearchParams(r *http.Request) (fileSearchParams, error) {
 	if len(ignorePatterns) == 0 {
 		ignorePatterns = parseIgnorePatterns(r.URL.Query().Get("exclude"))
 	}
-	return fileSearchParams{query: query, anchor: anchor, keywords: keywords, exts: exts, ignorePatterns: ignorePatterns, regex: isRegex, caseSensitive: caseSensitive, wholeWord: wholeWord, includeIgnored: includeIgnored}, nil
+	return fileSearchParams{query: query, anchor: anchor, ignoreRoot: ignoreRoot, keywords: keywords, exts: exts, ignorePatterns: ignorePatterns, regex: isRegex, caseSensitive: caseSensitive, wholeWord: wholeWord, includeIgnored: includeIgnored}, nil
 }
 
 // searchFiles walks the tree rooted at anchor in filesystem order, invoking
@@ -585,9 +598,16 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 	var abortErr error
 	// Honour root .gitignore/.ignore unless the caller asked for ignored files
 	// (the remote path's --no-ignore equivalent). Built once, before the walk.
+	// The ignore files are the project root's, and paths are matched relative to
+	// that root, so a search scoped to a subfolder still honours dist/ in the
+	// root .gitignore (ripgrep and git behave the same way).
+	ignoreRoot := params.ignoreRoot
+	if ignoreRoot == "" {
+		ignoreRoot = anchor
+	}
 	var ign *tool.IgnoreMatcher
 	if !includeIgnored {
-		ign = tool.NewIgnoreMatcher(anchor, nil)
+		ign = tool.NewIgnoreMatcher(ignoreRoot, nil)
 	}
 	_ = filepath.WalkDir(anchor, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -627,8 +647,8 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 			// Prune directories matched by root .gitignore/.ignore, the way git and
 			// ripgrep skip ignored directories whole.
 			if ign != nil {
-				relDir, _ := filepath.Rel(anchor, path)
-				if relDir != "." && ign.IsIgnored(relDir, true) {
+				relDir, _ := filepath.Rel(ignoreRoot, path)
+				if path != anchor && ign.IsIgnored(relDir, true) {
 					return filepath.SkipDir
 				}
 			}
@@ -659,8 +679,11 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 		if len(ignorePatterns) > 0 && matchesIgnore(d.Name(), ignorePatterns) {
 			return nil
 		}
-		if ign != nil && ign.IsIgnored(rel, false) {
-			return nil
+		if ign != nil {
+			relRoot, _ := filepath.Rel(ignoreRoot, path)
+			if ign.IsIgnored(relRoot, false) {
+				return nil
+			}
 		}
 		info, err := d.Info()
 		if err != nil || info.Size() > maxSearchFileSize {

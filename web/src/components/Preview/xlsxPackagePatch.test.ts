@@ -591,6 +591,27 @@ describe("dateSerialForEdit", () => {
     expect(dateSerialForEdit(tagged(undefined, false), "3/15/26")).toBeNull();
   });
 
+  it("ignores a leading weekday name when reading numeric field order", () => {
+    // 2025-04-06 is serial 45753. The weekday token dddd must not be read as
+    // the day field, or "4/6/2025" would parse as 4 June (45812).
+    expect(
+      dateSerialForEdit(tagged("[$-409]dddd, mmmm dd, yyyy", false), "4/6/2025"),
+    ).toBe(45753);
+  });
+
+  it("ignores a weekday name that precedes the day field", () => {
+    // Here the day comes second, so "4/6/2025" is 4 June 2025 (45812).
+    expect(
+      dateSerialForEdit(tagged("dddd, d mmmm yyyy", false), "4/6/2025"),
+    ).toBe(45812);
+  });
+
+  it("ignores an abbreviated weekday name (ddd) as well", () => {
+    expect(
+      dateSerialForEdit(tagged("ddd, mmm d, yyyy", false), "4/6/2025"),
+    ).toBe(45753);
+  });
+
   it("rejects the phantom 29 Feb 1900 and non-existent dates", () => {
     expect(
       dateSerialForEdit(tagged("yyyy-mm-dd", false), "1900-02-29"),

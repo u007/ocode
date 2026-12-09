@@ -345,7 +345,7 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
                 variant="ghost"
                 size="icon"
                 onClick={onCoworkToggle}
-                title="Toggle cowork panel"
+                title="Toggle cowork panel (⌘/Ctrl+B)"
                 aria-label="Toggle cowork panel"
               >
                 <PanelRight className="h-4 w-4" />
@@ -424,7 +424,7 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
               variant="ghost"
               size="icon"
               onClick={onCoworkToggle}
-              title="Toggle cowork panel"
+              title="Toggle cowork panel (⌘/Ctrl+B)"
             >
               <PanelRight className="h-4 w-4" />
             </Button>

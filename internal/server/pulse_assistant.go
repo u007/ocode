@@ -673,6 +673,9 @@ func (h *Handler) configurePulseAgent(ag *agent.Agent, effCfg *config.Config) {
 		custom = effCfg.Ocode.PulseSystemPrompt
 	}
 	ag.SetSystemPromptOverride(pulseSystemPrompt(custom, tools))
+	// The Pulse assistant keeps its own stable prompt. The preference-memory
+	// fragment is user-facing standing-preference state, not Pulse's.
+	ag.SetPreferenceMemoryEnabled(false)
 	ag.SetPulseSnapshot(h.pulseBoardSnapshot)
 	// Read tools take no paths and change nothing, and memory_write only touches
 	// the assistant's own notes, so a default "ask" would only make the assistant

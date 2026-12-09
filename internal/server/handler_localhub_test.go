@@ -339,6 +339,7 @@ func localHubMux(h *Handler) *http.ServeMux {
 	mux.HandleFunc("POST /api/local/models/start", h.handleLocalModelStart)
 	mux.HandleFunc("POST /api/local/models/stop", h.handleLocalModelStop)
 	mux.HandleFunc("POST /api/local/models/remove", h.handleLocalModelRemove)
+	mux.HandleFunc("POST /api/local/models/reveal", h.handleLocalModelReveal)
 	return mux
 }
 
@@ -1357,6 +1358,50 @@ func TestLocalHubRemoveInstalledDeletesFilesAndConfig(t *testing.T) {
 	}
 	if w := doLocalHub(t, mux, http.MethodPost, "/api/local/models/remove", map[string]string{"id": id}); w.Code != http.StatusNotFound {
 		t.Fatalf("second remove = %d, want 404", w.Code)
+	}
+}
+
+func TestLocalHubRevealInstalledModelUsesIndexedPath(t *testing.T) {
+	hub := newLocalHubFake(t)
+	h := newLocalHubTestHandler(t, hub)
+	mux := localHubMux(h)
+
+	id := discovery.InstalledModelID("acme/shown", "shown-Q4.gguf")
+	path := filepath.Join(discovery.InstalledModelsDir(), "acme", "shown", "shown-Q4.gguf")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("GGUF shown"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := discovery.AddInstalledModel(discovery.InstalledModel{ID: id, Repo: "acme/shown", File: "shown-Q4.gguf", Path: path}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPath string
+	var gotIsDir bool
+	orig := revealPathFn
+	revealPathFn = func(absPath string, isDir bool) error {
+		gotPath, gotIsDir = absPath, isDir
+		return nil
+	}
+	t.Cleanup(func() { revealPathFn = orig })
+
+	if w := doLocalHub(t, mux, http.MethodPost, "/api/local/models/reveal", map[string]string{"id": id}); w.Code != http.StatusNoContent {
+		t.Fatalf("reveal = %d: %s", w.Code, w.Body.String())
+	}
+	if gotPath != path || gotIsDir {
+		t.Fatalf("revealPathFn got (%q, dir=%v), want (%q, dir=false)", gotPath, gotIsDir, path)
+	}
+
+	// An id the installed index does not hold (a built-in, or a typo) must
+	// never reach the file manager.
+	gotPath = ""
+	if w := doLocalHub(t, mux, http.MethodPost, "/api/local/models/reveal", map[string]string{"id": "local/phi-mini"}); w.Code != http.StatusNotFound {
+		t.Fatalf("reveal of unknown id = %d, want 404: %s", w.Code, w.Body.String())
+	}
+	if gotPath != "" {
+		t.Fatalf("unknown id reached revealPathFn with %q", gotPath)
 	}
 }
 

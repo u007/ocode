@@ -185,6 +185,13 @@ func PromptCatalog() []PromptCatalogEntry {
 			Builtin:     planExecutePromptContent,
 		},
 		{
+			Key:         "preference_memory",
+			Label:       "Preference memory",
+			Description: "Rules for recording the user's standing preferences into CLAUDE.md files (global, project or folder), and the global preference file. Only when the Preference memory feature is on.",
+			Kind:        PromptKindMainAgent,
+			Builtin:     preferenceMemoryPromptContent,
+		},
+		{
 			Key:         "provider_claude",
 			Label:       "Provider prompt: Claude",
 			Description: "Output-discipline fragment added to the main agent's context for Claude models and the anthropic provider.",

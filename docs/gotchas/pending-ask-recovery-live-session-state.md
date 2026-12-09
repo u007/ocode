@@ -14,7 +14,7 @@ tags:
   - pending-ask
   - async
   - turn_error
-timestamp: 2026-11-28T06:50:05Z
+timestamp: 2026-12-09T05:17:09Z
 status: active
 ---
 
@@ -67,7 +67,7 @@ response. The field is populated by `livePendingAsks`, which merges **TWO
 sources** that are readable under OPPOSITE lock conditions:
 
 - **Sentinel (main-agent) asks** — the live agent's trailing tool round, read via
-  `pendingAsksFromMessages` → `trailingToolRunStart` (`run_states.go:160`), under a
+  `pendingAsksFromMessages` → `trailingToolRunStart` (`run_states.go:166`), under a
   non-blocking `as.mu.TryLock()`.
 - **Sub-agent permission asks** — `as.childAsks`, the per-session registry in
   `internal/server/child_perm_asks.go`. It has its OWN mutex and NEVER takes
@@ -181,6 +181,17 @@ any new consumer consistent.
 **Ordering in reconcile:** live-pending-ask hydration must happen AFTER
 `MERGE_SNAPSHOT`, not before, because the merge overwrites pending fields from
 the (possibly stale) transcript.
+
+### 4. A question dialog closes only on a complete live list
+
+`/api/sessions/{id}/state` returns `pending_asks_complete` (`internal/server/handler_session_state.go:94`, set from `pendingAsksSnapshot` at `:64`). It is true only when `pending_asks` was read from every source. It is false in two cases:
+
+- the turn lock was busy (`as.mu.TryLock()` fails in `pendingAsksSnapshot`, `handler_session_state.go:175`), so the transcript was not read;
+- no live agent exists for the session (`handler_session_state.go:166`).
+
+A busy lock with sub-agent asks still returns those asks, but with the flag false. An empty or absent list is therefore not proof that a question was answered.
+
+The client uses the flag to decide whether the live list can close a question. `web/src/lib/sessionEvents.ts` (reconcile, `:1014`, and the second live-state path, `:1302`) passes the live question ids only when the flag is set. Otherwise it passes `undefined`. `serverListsQuestion` (`web/src/stores/chatStore.tsx:977`) then keeps the question. A question the complete list lacks is closed. A reopened prompt (`reopened: true`) is always kept, because the server never holds it. `MERGE_SNAPSHOT` applies the same check through `livePendingQuestionIds` (`chatStore.tsx:1866`).
 
 ## Regression
 

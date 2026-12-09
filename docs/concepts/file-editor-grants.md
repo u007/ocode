@@ -10,7 +10,7 @@ tags:
   - editor
   - agent-scope
   - grants
-timestamp: 2026-12-04T12:37:17Z
+timestamp: 2026-12-09T05:17:09Z
 ---
 # File Editor Grants — Out-of-Project Access
 
@@ -27,7 +27,7 @@ different thing from every other allowlist this server keeps.
 | `cfg.Ocode.ExtraAllowedPaths` | the file surfaces **and the agent's tool scope** | global config, persistent |
 | **editor grants** (`fileGrantStore`) | the file editor/preview surfaces, plus the include-in-context `@path` reference for a checked granted text file (see the 2026-12-04 decision) | in-memory, per server process |
 
-`handler.go:379` carries the field; `handler_file_grants.go:44` defines the
+`handler.go:385` carries the field; `handler_file_grants.go:44` defines the
 store; `handler_file_grants.go:151` lazily creates it.
 
 ### Why grants are NOT `extra_allowed_paths`
@@ -71,9 +71,9 @@ form's whole-list PUT (see [the gotcha](../gotchas/sidebar-extra-dirs-whole-list
   (`sameExtraRoot`, `handler_config.go:2184`, built on `tool.NormalizeRootPath`),
   inside the locked write, so a root another writer saved under another spelling is
   not stored twice. The write is `config.AddExtraAllowedPathGlobal`
-  (`ocodeconfig.go:5220`).
+  (`ocodeconfig.go:5428`).
 - `DELETE /api/config/ocode/paths/extra?path=…` is `HandleRemoveExtraDir`
-  (`handler_config.go:2156`). `config.RemoveExtraAllowedPath` (`ocodeconfig.go:5235`)
+  (`handler_config.go:2156`). `config.RemoveExtraAllowedPath` (`ocodeconfig.go:5443`)
   removes every entry for the same root (normalized, as above) from the **project**
   `.ocode/settings.json` first, then from the **global** config. Both are needed:
   `LoadOcodeConfig` merges the project file into the runtime list, so a root removed
@@ -85,7 +85,7 @@ Both handlers call `applyExtraAllowedPathsToRuntime` with the full effective lis
 (`tool.SetPersistentExtraAllowedPaths`, a full replace), so the permission scope and
 the file tools see the change without a restart. Both return
 `{"extra_allowed_paths": …}`. The web client is `addExtraAllowedPath` and
-`removeExtraAllowedPath` (`web/src/api/client.ts:2337`, `:2343`). Both take the
+`removeExtraAllowedPath` (`web/src/api/client.ts:2343`). Both take the
 session host, so a remote (SSH/WSL) project writes the remote host's config. A
 remote host still running an older binary has no such routes and returns 404, so
 add and remove fail loudly until the host is restarted onto the new binary. See
@@ -140,7 +140,7 @@ What the rule means:
 
 ## Endpoints
 
-Registered in `Server.registerRoutes()` (`server.go:529-531`), all behind `authMiddleware`:
+Registered in `Server.registerRoutes()` (`server.go:530-532`), all behind `authMiddleware`:
 
 - `POST /api/files/grant` — body `{"path": "..."}` → `{"root","path","granted","roots"}`.
   `path` is the requested file spelled under the canonical `root` (symlinks resolved;
@@ -157,11 +157,11 @@ response returns), `HandleRevokeFilePath` (`:215`), `HandleListFileGrants` (`:23
 
 ### Access probe (`GET /api/files/access`)
 
-`GET /api/files/access?path=…&project_root=…&host=…` (route at `server.go:521`;
-`Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1368`)
+`GET /api/files/access?path=…&project_root=…&host=…` (route at `server.go:522`;
+`Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1418`)
 answers one question: would the editor serve this path? It is **containment
 only**. A local path runs the same resolver as the raw endpoint
-(`resolveEditorFilePath`, `handler_files.go:1027`), so it honors the same grants. A
+(`resolveEditorFilePath`, `handler_files.go:1077`), so it honors the same grants. A
 remote path (`host=`) runs `remoteRawContainment` (`handler_remote_files.go:741`),
 the helper `remoteFileRaw` also uses. The response is `200 {"ok":true}`, or `400`
 with the resolver's message. The probe never stats, reads or type-checks the file.
@@ -175,23 +175,23 @@ returns true only for an outside-root refusal.
 
 ## One resolver, two scopes
 
-`resolveProjectFilePath` (`handler_files.go:1016`) delegates to
-`resolveProjectFilePathScoped` (`:1031`) with a `filePathScope`
-(`handler_files.go:978`):
+`resolveProjectFilePath` (`handler_files.go:1066`) delegates to
+`resolveProjectFilePathScoped` (`:1081`) with a `filePathScope`
+(`handler_files.go:1028`):
 
 - **`scopeProjectRoots`** — the SQLite browser. `resolveDBPath`
   (`handler_db.go:91`) keeps its OWN unconditional `pathWithinAllowedRoots`
   (`handler_db.go:50`) check and must **not** accept grants: the DB surface gains
   write capability later, so its blast radius is different.
-- **`scopeEditorRoots`** — `resolveEditorFilePath` (`handler_files.go:1027`), used
-  by `HandleFileContent` (`:1185`), `HandleFileRaw` (`:1301`),
-  `HandleSaveFileContent` (via `writeScopeRoot`, `:1130`) and
-  `HandleMediaToken` (`:1535`). `resolveOpenPath` shares the rules
+- **`scopeEditorRoots`** — `resolveEditorFilePath` (`handler_files.go:1077`), used
+  by `HandleFileContent` (`:1235`), `HandleFileRaw` (`:1351`),
+  `HandleSaveFileContent` (via `writeScopeRoot`, `:1180`) and
+  `HandleMediaToken` (`:1585`). `resolveOpenPath` shares the rules
   (`handler_open.go:96`, `:121`).
 
-`grantedRootFor` (`:1085`) is the only way a request may name a directory outside
-every project root. `fileAccessRoots` (`:1104`) = project roots + extra allowed
-paths + grants; `pathWithinAnyFileRoot` (`:1173`) checks resolved **or** lexical
+`grantedRootFor` (`:1135`) is the only way a request may name a directory outside
+every project root. `fileAccessRoots` (`:1154`) = project roots + extra allowed
+paths + grants; `pathWithinAnyFileRoot` (`:1223`) checks resolved **or** lexical
 containment (the Files tab browses symlinked folders).
 
 `HandleFileRaw` used to carry an **inline duplicate** of the containment logic;
@@ -204,7 +204,7 @@ verbatim with **no containment check at all** on `GET /api/files/content` and
 `GET /api/files/raw` — a file outside every root read back 200. The web always
 sent a `project_root`, so the UI never hit it, but the endpoint was reachable.
 `scopeEditorRoots` now confines that case
-(`handler_files.go:1076` → `pathWithinAnyFileRoot`). Do not restore the old
+(`handler_files.go:1126` → `pathWithinAnyFileRoot`). Do not restore the old
 early return.
 
 ## Read vs write asymmetry
@@ -220,10 +220,10 @@ every scope (`containsDotDot`, checked before `Join`/`Clean`, because
 
 ## Tree and search, but not the secret surface
 
-`fileTreeRootForEditor` (`handler_files.go:808`) is the anchor for the tree and
+`fileTreeRootForEditor` (`handler_files.go:858`) is the anchor for the tree and
 search. It starts from `fileTreeRootFor` (the project and extra roots), adds the
 grants, and can return a grant in place of the project root (rule below). It is
-used by `HandleFileTree` and `parseSearchParams` (`handler_files.go:450`).
+used by `HandleFileTree` and `parseSearchParams` (`handler_files.go:429`).
 `resolveSecretPath` deliberately keeps plain `fileTreeRootFor`: encrypting or
 decrypting a directory is a far stronger action than browsing it.
 
@@ -249,7 +249,7 @@ then failed with `path is outside the project root`. The desktop log showed
 The rule: `fileTreeRootForEditor` returns the most specific containing grant when
 there is no project or extra-root match, or when the grant lexically contains
 the requested root and sits inside the matched root
-(`containedLexical(root, best) && containedIn(best, dir)`, `handler_files.go:828`).
+(`containedLexical(root, best) && containedIn(best, dir)`, `handler_files.go:878`).
 The lexical condition keeps a request spelled through the project's own symlink
 form (`/tmp/sub`) anchored to the project. The rule is about anchor identity,
 not symlinks: a broader anchor gives wrong relative paths even without one. File
@@ -258,6 +258,10 @@ search uses the same function.
 Known limit: a grant that resolves to exactly the same directory as a saved root
 spelled through a symlink is still anchored by whichever form the request used.
 No report of this yet.
+
+**Ignore files come from the containing project root.** For a `?path=` search, `parseSearchParams` (`internal/server/handler_files.go:429`) records the project root that contains the request as `ignoreRoot`. It takes that root before a granted subfolder narrows the anchor (`handler_files.go:474-478`). `searchFiles` (`handler_files.go:586`) loads the ignore files from that root and matches each path relative to it. A search whose anchor a grant narrowed to a subfolder therefore still honours the root `.gitignore`.
+
+Known open issue, not fixed: `?path=web` does not scope the walk to the `web` subfolder. The walk starts at the anchor (`_ = filepath.WalkDir(anchor, ...)`, `handler_files.go:612`), and for a `?path=` request that anchor is the root `fileTreeRootForEditor` returns, not the requested subfolder.
 
 Pinned by `TestFileGrant_TreeAnchorsToGrantNestedInSymlinkedProject`
 (`internal/server/handler_file_grants_test.go:394`), which failed with

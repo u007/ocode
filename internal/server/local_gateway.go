@@ -849,6 +849,10 @@ func (g *localGateway) idleUnloadCandidates(now time.Time) []string {
 // is a no-op once the mark is gone. A request that arrives while the stop runs
 // gets a 502 at worst, and the next request restarts the model (admitLaunch
 // marks it again).
+//
+// A chat session never goes through the gateway, so its requests are read from
+// discovery.BeginModelUse instead: a request in flight, or one that started or
+// ended within the window, keeps the model claimed.
 func (g *localGateway) claimIdleUnload(id string) bool {
 	g.idleMu.Lock()
 	defer g.idleMu.Unlock()
@@ -856,14 +860,35 @@ func (g *localGateway) claimIdleUnload(id string) bool {
 	if !ok {
 		return false
 	}
-	if g.active[id] > 0 {
+	if g.active[id] > 0 || discovery.ModelUseInFlight(id) {
 		return false
+	}
+	if used, ok := discovery.LastModelUse(id); ok && used.After(last) {
+		last = used
 	}
 	if g.now().Sub(last) < localGatewayIdleUnload {
 		return false
 	}
 	delete(g.gatewayStarted, id)
 	return true
+}
+
+// restoreIdleUnload gives id's mark back after an unload that did not stop the
+// model (a failed config read or stop), so the next sweeps retry it. The clock
+// restarts from now rather than the old value: a request that ended during the
+// failed stop could not reset the clock (its mark was gone), so retrying on the
+// old clock could stop a model in use moments ago. The retry lands one idle
+// window later. A mark a start wrote meanwhile is newer and is kept.
+func (g *localGateway) restoreIdleUnload(id string) {
+	g.idleMu.Lock()
+	defer g.idleMu.Unlock()
+	if _, ok := g.gatewayStarted[id]; ok {
+		return
+	}
+	if g.gatewayStarted == nil {
+		g.gatewayStarted = map[string]time.Time{}
+	}
+	g.gatewayStarted[id] = g.now()
 }
 
 // startIdleSweeper starts the idle sweeper unless it is already running.
@@ -946,6 +971,7 @@ func (h *Handler) unloadIdleLocalModel(id string) {
 	lm, registered, err := config.LocalModelConfigFor(id)
 	if err != nil {
 		log.Printf("local API gateway: idle unload of %s: read config: %v", localGatewayPublicID(id), err)
+		h.localGW.restoreIdleUnload(id)
 		return
 	}
 	if !registered {
@@ -962,10 +988,11 @@ func (h *Handler) unloadIdleLocalModel(id string) {
 	if err != nil {
 		if status == http.StatusConflict {
 			// Another ocode process owns the server now; the gateway must
-			// never unload it. The mark is already taken (gone).
+			// never unload it. The mark stays taken (gone) on purpose.
 			log.Printf("local API gateway: idle unload of %s deferred: %v", localGatewayPublicID(id), err)
 		} else {
 			log.Printf("local API gateway: idle unload of %s failed: %v", localGatewayPublicID(id), err)
+			h.localGW.restoreIdleUnload(id)
 		}
 		return
 	}

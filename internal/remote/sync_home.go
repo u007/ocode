@@ -3,7 +3,6 @@ package remote
 import (
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path"
@@ -149,66 +148,63 @@ func resolveSyncTarget(homeReal, full string) (string, bool) {
 	return real, true
 }
 
-// collectHomeSyncFiles gathers the allowlisted files under home in a
-// deterministic (sorted) order so PayloadHash is stable across builds. Symlinked
-// files and directories are followed (see resolveSyncTarget); Name stays the
-// link's path so the remote layout mirrors the local one.
-func collectHomeSyncFiles(home string) ([]SyncFile, error) {
+// homeSyncEntry is one candidate of the home sync. Rel is its home-relative name
+// (the link's own path, so the remote layout mirrors the local one). Real is the
+// resolved target whose bytes and stat are used, or "" when the candidate does
+// not resolve (absent, dangling, outside $HOME, or in a denied directory).
+type homeSyncEntry struct {
+	Rel  string
+	Real string
+}
+
+// homeSyncWalk is the shared result of listing the home sync sources. Both
+// collectHomeSyncFiles (the payload) and syncFingerprint (the change gate) are
+// built on it, so the two cannot drift. Entries holds every candidate considered,
+// in collection order: the fixed homeSyncFiles, then each tree's root and its
+// allowlisted entries in sorted order. Visited lists every real directory the
+// tree walk descended into.
+type homeSyncWalk struct {
+	Entries []homeSyncEntry
+	Visited []string
+}
+
+// walkHomeSync lists the home sync sources under home without reading any file
+// contents. Symlinked files and directories are followed (see resolveSyncTarget).
+// Unresolvable candidates are kept with Real == "" so that a source which later
+// appears still changes the listing.
+func walkHomeSync(home string) (homeSyncWalk, error) {
+	var w homeSyncWalk
 	homeReal, err := filepath.EvalSymlinks(home)
 	if err != nil {
-		return nil, fmt.Errorf("resolve home %s: %w", home, err)
+		return w, fmt.Errorf("resolve home %s: %w", home, err)
 	}
-	var out []SyncFile
-	total := 0
-	add := func(rel string, content []byte, mode fs.FileMode) error {
-		total += len(content)
-		if total > maxHomeSyncTotalBytes {
-			return fmt.Errorf("home sync exceeds %d bytes; trim ~/.claude or ~/.config/opencode skills/agents", maxHomeSyncTotalBytes)
-		}
-		out = append(out, SyncFile{Dir: SyncDirHome, Name: rel, Content: content, Mode: uint32(mode.Perm())})
-		return nil
-	}
-	// addFile reads rel (a link path under home) through its resolved target.
-	addFile := func(rel string) error {
-		real, ok := resolveSyncTarget(homeReal, filepath.Join(home, filepath.FromSlash(rel)))
-		if !ok {
-			return nil
-		}
-		info, err := os.Stat(real)
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", real, err)
-		}
-		if !info.Mode().IsRegular() || info.Size() > maxHomeSyncFileBytes {
-			return nil
-		}
-		content, err := os.ReadFile(real)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", real, err)
-		}
-		if rel == ".claude/settings.json" {
-			if content, err = filterClaudeSettings(content); err != nil {
-				return err
+	candidate := func(rel string) (homeSyncEntry, error) {
+		full := filepath.Join(home, filepath.FromSlash(rel))
+		if _, err := os.Lstat(full); err != nil {
+			if os.IsNotExist(err) {
+				return homeSyncEntry{Rel: rel}, nil
 			}
+			return homeSyncEntry{}, err
 		}
-		return add(rel, content, info.Mode())
+		real, ok := resolveSyncTarget(homeReal, full)
+		if !ok {
+			return homeSyncEntry{Rel: rel}, nil
+		}
+		return homeSyncEntry{Rel: rel, Real: real}, nil
 	}
 
 	for _, rel := range homeSyncFiles {
-		if _, err := os.Lstat(filepath.Join(home, filepath.FromSlash(rel))); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
+		e, err := candidate(rel)
+		if err != nil {
+			return homeSyncWalk{}, err
 		}
-		if err := addFile(rel); err != nil {
-			return nil, err
-		}
+		w.Entries = append(w.Entries, e)
 	}
 
-	// walk lists regular files under the directory at rel, descending into
+	// walk lists the candidates under the directory at rel, descending into
 	// symlinked directories once per real path (cycle guard) up to a depth cap.
-	var walk func(rel string, visited map[string]bool, depth int) ([]string, error)
-	walk = func(rel string, visited map[string]bool, depth int) ([]string, error) {
+	var walk func(rel string, visited map[string]bool, depth int) ([]homeSyncEntry, error)
+	walk = func(rel string, visited map[string]bool, depth int) ([]homeSyncEntry, error) {
 		if depth > maxHomeSyncDepth {
 			return nil, nil
 		}
@@ -217,16 +213,18 @@ func collectHomeSyncFiles(home string) ([]SyncFile, error) {
 			return nil, nil
 		}
 		visited[realDir] = true
+		w.Visited = append(w.Visited, realDir)
 		defer delete(visited, realDir) // a sibling may legitimately link the same dir
 		entries, err := os.ReadDir(realDir)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", realDir, err)
 		}
-		var files []string
+		var out []homeSyncEntry
 		for _, e := range entries {
 			childRel := rel + "/" + e.Name()
 			real, ok := resolveSyncTarget(homeReal, filepath.Join(realDir, e.Name()))
 			if !ok {
+				out = append(out, homeSyncEntry{Rel: childRel})
 				continue
 			}
 			info, err := os.Stat(real)
@@ -242,34 +240,72 @@ func collectHomeSyncFiles(home string) ([]SyncFile, error) {
 				if err != nil {
 					return nil, err
 				}
-				files = append(files, sub...)
+				out = append(out, sub...)
 			case info.Mode().IsRegular():
-				files = append(files, childRel)
+				out = append(out, homeSyncEntry{Rel: childRel, Real: real})
 			}
 		}
-		return files, nil
+		return out, nil
 	}
 
 	for _, tree := range homeSyncTrees {
-		if _, err := os.Lstat(filepath.Join(home, filepath.FromSlash(tree))); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
-		}
-		rels, err := walk(tree, map[string]bool{}, 0)
+		root, err := candidate(tree)
 		if err != nil {
-			return nil, err
+			return homeSyncWalk{}, err
 		}
-		sort.Strings(rels)
-		for _, rel := range rels {
-			if !allowedHomeSyncPath(rel) {
-				continue
+		w.Entries = append(w.Entries, root)
+		if root.Real == "" {
+			continue
+		}
+		entries, err := walk(tree, map[string]bool{}, 0)
+		if err != nil {
+			return homeSyncWalk{}, err
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Rel < entries[j].Rel })
+		for _, e := range entries {
+			if allowedHomeSyncPath(e.Rel) {
+				w.Entries = append(w.Entries, e)
 			}
-			if err := addFile(rel); err != nil {
+		}
+	}
+	return w, nil
+}
+
+// collectHomeSyncFiles gathers the allowlisted files under home in the walk's
+// deterministic order so PayloadHash is stable across builds. Name stays the
+// link's path so the remote layout mirrors the local one.
+func collectHomeSyncFiles(home string) ([]SyncFile, error) {
+	w, err := walkHomeSync(home)
+	if err != nil {
+		return nil, err
+	}
+	var out []SyncFile
+	total := 0
+	for _, e := range w.Entries {
+		if e.Real == "" {
+			continue // absent or unresolvable: nothing to carry
+		}
+		info, err := os.Stat(e.Real)
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", e.Real, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() > maxHomeSyncFileBytes {
+			continue
+		}
+		content, err := os.ReadFile(e.Real)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", e.Real, err)
+		}
+		if e.Rel == ".claude/settings.json" {
+			if content, err = filterClaudeSettings(content); err != nil {
 				return nil, err
 			}
 		}
+		total += len(content)
+		if total > maxHomeSyncTotalBytes {
+			return nil, fmt.Errorf("home sync exceeds %d bytes; trim ~/.claude or ~/.config/opencode skills/agents", maxHomeSyncTotalBytes)
+		}
+		out = append(out, SyncFile{Dir: SyncDirHome, Name: e.Rel, Content: content, Mode: uint32(info.Mode().Perm())})
 	}
 	return out, nil
 }

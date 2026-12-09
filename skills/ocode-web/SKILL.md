@@ -451,6 +451,7 @@ Wired in `useKeyboard.ts`, registered in `App.tsx` top-level `useEffect`:
 | `⌘W` / `Ctrl+W` | Close the frontmost tab (browser/terminal/editor/chat) — **desktop shell only**; `Ctrl+W` is passed through inside `.xterm` (readline word-delete) |
 | `⌘J` / `Ctrl+J` | Toggle the **Pulse** dashboard (`activeView === "pulse"`) in and out, returning to the previous view. Same `.xterm` pass-through as `⌘W`, for the same reason: `Ctrl+J` is readline "kill line" |
 | `⌘⇧A` / `Ctrl+Shift+A` | Toggle the **Pulse assistant** window (closed opens, a minimised window restores, otherwise closes). Works on every view. Ignored inside `.xterm` and `.monaco-editor` on the Ctrl path, where Ctrl+Shift+A is readline/block-comment; `⌘⇧A` always works. Shift is required so `⌘A`/`Ctrl+A` select-all keeps working |
+| `⌘B` / `Ctrl+B` | Toggle the chat session's right **cowork sidebar** (`coworkOpen`, same state as the status-bar button). Ignored inside `.terminal-host` and `.monaco-editor` on the Ctrl path (Ctrl+B is readline cursor-back and the tmux prefix) |
 | `Escape` | Close the command palette / file picker (other dialogs handle their own Esc) |
 
 `⌘J` is also available from the desktop native menu as **Dashboard…** on

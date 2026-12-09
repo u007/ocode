@@ -32,6 +32,8 @@ const (
 	promptSuggestionsMarker = "[ocode:suggested_responses]"
 	// promptCommunicationStyleMarker labels the communication-style prompt fragment.
 	promptCommunicationStyleMarker = "[ocode:communication_style]"
+	// promptPreferenceMemoryMarker labels the preference-memory prompt fragment.
+	promptPreferenceMemoryMarker = "[ocode:preference_memory]"
 	// promptBrowserRoutingMarker labels the browser-routing prompt fragment.
 	promptBrowserRoutingMarker = "[ocode:browser_routing]"
 	// promptHTREnabledMarker labels the HTR (htrcli) shell-availability prompt fragment.
@@ -301,6 +303,13 @@ func (a *Agent) BasePromptMessages() []Message {
 	if a.CommunicationStyleEnabled() {
 		if text, ok := config.ResolvePrompt("communication_style", communicationStylePromptContent); ok {
 			msgs = append(msgs, Message{Role: "system", Content: promptCommunicationStyleMarker + "\n" + text})
+		}
+	}
+	// Preference memory follows the communication style. Opt-in and static for
+	// the session: the global file is read once per agent (preferenceMemoryText).
+	if a.PreferenceMemoryEnabled() {
+		if text, ok := a.preferenceMemoryText(); ok {
+			msgs = append(msgs, Message{Role: "system", Content: promptPreferenceMemoryMarker + "\n" + text})
 		}
 	}
 	// Browser routing follows the communication style. The browser tool is bound

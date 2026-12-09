@@ -738,6 +738,15 @@ func (h *Handler) buildAgentSession(sessionID, model string, messages []agent.Me
 		if pm := ag.Permissions(); pm != nil {
 			pm.SetMode(mode)
 		}
+	} else {
+		// No persisted per-session override: pick up the persisted default from
+		// disk so a change made via Settings (or an external edit) is reflected
+		// without a server restart.
+		if ocfg, err := config.LoadOcodeConfigCopy(); err == nil && ocfg != nil && ocfg.Permissions.Mode != "" {
+			if pm := ag.Permissions(); pm != nil {
+				pm.SetMode(agent.PermissionMode(ocfg.Permissions.Mode))
+			}
+		}
 	}
 	// Tag the environment prompt when this project is a remote (SSH/WSL)
 	// project, so the model knows the project root (and the paths around it)
@@ -813,7 +822,7 @@ func (h *Handler) buildAgentSession(sessionID, model string, messages []agent.Me
 	if h.RCBridge() == nil {
 		h.wireJobEventCallbacks(sessionID, ag)
 	}
-	as := &agentSession{agent: ag, messages: messages, model: model, thinkingBudget: thinkingBudget, profile: prof, credVersion: auth.CredentialVersion(), childAsks: newChildPermAsks(), childQuestions: newChildQuestionAsks(), disabledSkills: skill.DisabledForRoot(projectRoot), mcpCache: mcpCache, suggestedResponses: boolPtr(ag.SuggestedResponsesEnabled()), communicationStyle: boolPtr(ag.CommunicationStyleEnabled())}
+	as := &agentSession{agent: ag, messages: messages, model: model, thinkingBudget: thinkingBudget, profile: prof, credVersion: auth.CredentialVersion(), childAsks: newChildPermAsks(), childQuestions: newChildQuestionAsks(), disabledSkills: skill.DisabledForRoot(projectRoot), mcpCache: mcpCache, suggestedResponses: boolPtr(ag.SuggestedResponsesEnabled()), communicationStyle: boolPtr(ag.CommunicationStyleEnabled()), preferenceMemory: boolPtr(ag.PreferenceMemoryEnabled())}
 	// Give this session's sub-agents a working permission-ask callback. Without
 	// one a child's ask took the PERMISSION_ASK sentinel path, and since the
 	// server never wires OnSubAgentMessage and a child's messages never reach
@@ -984,12 +993,16 @@ func (h *Handler) reconcileProfileAgent(id string, as *agentSession, model strin
 	h.mu.Lock()
 	suggestedNow := h.cfg == nil || h.cfg.Ocode.SuggestedResponsesEnabled
 	styleNow := h.cfg == nil || h.cfg.Ocode.CommunicationStyleEnabled
+	// Preference memory is opt-in: a nil config means OFF, not ON.
+	prefNow := h.cfg != nil && h.cfg.Ocode.PreferenceMemoryEnabled
 	h.mu.Unlock()
 	suggestedChanged := as.suggestedResponses != nil && *as.suggestedResponses != suggestedNow
 	// The communication-style fragment is baked in the same way, so it follows
 	// the same built-with-versus-current comparison.
 	styleChanged := as.communicationStyle != nil && *as.communicationStyle != styleNow
-	if !modelChanged && !budgetChanged && cur == as.profile && curCredVersion == as.credVersion && !skillsChanged && !suggestedChanged && !styleChanged && !mcpCacheChanged {
+	// Preference memory is baked into the cached prefix too: same comparison.
+	prefChanged := as.preferenceMemory != nil && *as.preferenceMemory != prefNow
+	if !modelChanged && !budgetChanged && cur == as.profile && curCredVersion == as.credVersion && !skillsChanged && !suggestedChanged && !styleChanged && !prefChanged && !mcpCacheChanged {
 		return as, nil
 	}
 	newAs, stage, err := h.buildAgentSession(id, model, as.messages, entry.ProjectRoot)

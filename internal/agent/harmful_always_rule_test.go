@@ -2,6 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -130,6 +133,56 @@ func TestIsHarmfulAlwaysRuleNonBashUsesRequestGate(t *testing.T) {
 	req := PermissionRequest{ToolName: "webfetch", Rule: "webfetch.domain.example.com"}
 	if IsHarmfulAlwaysRule(req) {
 		t.Fatal("non-bash always-rule with no harmful request must be allowed")
+	}
+}
+
+// An out-of-workspace path ask persists a directory root, not a bash rule, so
+// an opaque command head (the Godot launch shape) must not block the "always"
+// answer. The target is a real file under t.TempDir() so OutOfScopePathRoot
+// resolves to an absolute root on any machine.
+func TestIsHarmfulAlwaysRuleAllowsOutOfScopePathWithOpaqueHead(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "Godot")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := fmt.Sprintf(`G=%s; "$G" --headless --path godot_world`, target)
+	req := alwaysRuleBashReq(command, command, "")
+	req.Rule = "bash.env.out_of_scope"
+	req.OutOfScopePath = target
+	if OutOfScopePathRoot(req) == "" {
+		t.Fatal("precondition: out-of-scope path ask must yield a path root")
+	}
+	if IsHarmfulAlwaysRule(req) {
+		t.Fatal("always-rule for an out-of-scope path with an opaque head must be allowed")
+	}
+	if IsHarmfulAlwaysDecision(AlwaysDecisionRule, req) {
+		t.Fatal("always_rule decision for an out-of-scope path must be allowed")
+	}
+}
+
+// The out-of-scope relaxation keeps the harmful-constituent refusal.
+func TestIsHarmfulAlwaysRuleOutOfScopePathStillRefusesHarmfulSibling(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "Godot")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := fmt.Sprintf(`G=%s; "$G" --headless --path godot_world && git reset --hard`, target)
+	req := alwaysRuleBashReq(command, command, "")
+	req.Rule = "bash.env.out_of_scope"
+	req.OutOfScopePath = target
+	if !IsHarmfulAlwaysRule(req) {
+		t.Fatal("out-of-scope path always-rule must be refused when a sibling segment is harmful")
+	}
+}
+
+// Without an out-of-scope path, the same opaque line keeps its whole-line
+// refusal, even when the request carries an ordinary bash prefix rule.
+func TestIsHarmfulAlwaysRuleRefusesOpaqueHeadWithoutOutOfScopePath(t *testing.T) {
+	command := `G=/Applications/Godot.app/Contents/MacOS/Godot; "$G" --headless --path godot_world`
+	req := alwaysRuleBashReq(command, command, "")
+	req.Rule = "bash.prefix"
+	if !IsHarmfulAlwaysRule(req) {
+		t.Fatal("opaque command head must still refuse an always-rule without an out-of-scope path")
 	}
 }
 

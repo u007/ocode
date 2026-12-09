@@ -44,7 +44,7 @@ describe("FeaturesForm suggested-responses toggle", () => {
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => {
-      expect(setFeaturesConfig).toHaveBeenCalledWith(true, false, false, true);
+      expect(setFeaturesConfig).toHaveBeenCalledWith(true, false, false, true, false);
     });
   });
 
@@ -113,7 +113,7 @@ describe("FeaturesForm suggested-responses toggle", () => {
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => {
-      expect(setFeaturesConfig).toHaveBeenCalledWith(true, false, true, true);
+      expect(setFeaturesConfig).toHaveBeenCalledWith(true, false, true, true, false);
     });
   });
 });

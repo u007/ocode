@@ -2393,6 +2393,94 @@ describe("chatStore parked Claude Code questions", () => {
     });
     expect(getSessionSlice(state, "a").pendingQuestion).toBeNull();
   });
+
+  // A live question whose question_resolved was missed (laptop sleep, SSE
+  // drop) is closed by the /state reconcile when the server no longer lists
+  // it as pending. The list is passed only from a successful /state read.
+  describe("server pending list on snapshot merge", () => {
+    const merge = (
+      livePendingQuestionIds: readonly string[] | undefined,
+    ): ChatState => {
+      let state = initial();
+      state = chatReducer(state, {
+        type: "QUESTION_REQUEST",
+        sessionId: "a",
+        question: parked,
+      });
+      return chatReducer(state, {
+        type: "MERGE_SNAPSHOT",
+        sessionId: "a",
+        messages: [{ role: "user", content: "hi" }],
+        total: 1,
+        livePendingQuestionIds,
+      });
+    };
+
+    it("closes a live question when the server list is known and lacks its id", () => {
+      expect(getSessionSlice(merge([]), "a").pendingQuestion).toBeNull();
+    });
+
+    it("keeps a live question when the server list still contains its id", () => {
+      expect(
+        getSessionSlice(merge([parked.request_id]), "a").pendingQuestion
+          ?.request_id,
+      ).toBe("childquestion-abc123");
+    });
+
+    it("keeps a live question when the server list is unknown", () => {
+      expect(
+        getSessionSlice(merge(undefined), "a").pendingQuestion?.request_id,
+      ).toBe("childquestion-abc123");
+    });
+
+    it("keeps a reopened prompt even when the server list is known and empty", () => {
+      let state = initial();
+      state = chatReducer(state, {
+        type: "QUESTION_REQUEST",
+        sessionId: "a",
+        question: { ...parked, reopened: true },
+      });
+      state = chatReducer(state, {
+        type: "MERGE_SNAPSHOT",
+        sessionId: "a",
+        messages: [{ role: "user", content: "hi" }],
+        total: 1,
+        livePendingQuestionIds: [],
+      });
+      expect(getSessionSlice(state, "a").pendingQuestion?.request_id).toBe(
+        "childquestion-abc123",
+      );
+    });
+
+    it("closes a live question mid-turn when the server list is known and lacks its id", () => {
+      // reconcileOpenSessions arms turnActive before the merge, so the merge
+      // takes the mid-turn branch; the gate must apply there too.
+      let state = initial();
+      state = chatReducer(state, {
+        type: "SET_MESSAGES",
+        sessionId: "a",
+        messages: [{ role: "user", content: "hi" }],
+      });
+      state = chatReducer(state, {
+        type: "SET_TURN_STATE",
+        sessionId: "a",
+        turnActive: true,
+      });
+      state = chatReducer(state, {
+        type: "QUESTION_REQUEST",
+        sessionId: "a",
+        question: parked,
+      });
+      state = chatReducer(state, {
+        type: "MERGE_SNAPSHOT",
+        sessionId: "a",
+        messages: [{ role: "user", content: "hi" }],
+        total: 1,
+        livePendingQuestionIds: [],
+      });
+      expect(getSessionSlice(state, "a").pendingQuestion).toBeNull();
+    });
+  });
 });
 
 describe("questionsFromToolCallArgs", () => {

@@ -481,14 +481,34 @@ func superviseTunnel(sup *tool.ProcessSupervisor, tunnelCmd *exec.Cmd, fm *Forwa
 	}
 }
 
-// runSyncStage builds and pushes the credential/config payload, honoring
-// the per-host skip-if-unchanged cache. The caller decides what to do with
+// buildSyncPayloadFn is BuildSyncPayload, overridable in tests so the source
+// fingerprint gate can be shown to skip the build itself.
+var buildSyncPayloadFn = BuildSyncPayload
+
+// runSyncStage builds and pushes the credential/config payload, honoring two
+// skip-if-unchanged gates (both bypassed by force). The first is the in-memory
+// source fingerprint (syncFingerprint), checked before the payload is built, so
+// an unchanged tree costs only stat calls. The second is the persisted per-host
+// payload hash, checked after the build. The caller decides what to do with
 // errors: the CLI call site warns-and-continues, while
 // RemoteWorkspace.Connect treats it as fatal per the no-fallback rule.
 func runSyncStage(progress *Progress, transport Transport, hostKey, ver string, force bool) error {
 	progress.Start("sync", "syncing credentials")
 
-	payload, err := BuildSyncPayload()
+	// The fingerprint is taken BEFORE the build: a source edited while the payload
+	// is built must not be masked by a fingerprint taken after the edit.
+	fp, fpErr := syncFingerprint()
+	if fpErr != nil {
+		log.Printf("sync: source fingerprint for %s failed, running the full sync: %v", hostKey, fpErr)
+	}
+	if !force && fpErr == nil {
+		if stored, ok := storedSyncFingerprint(hostKey); ok && stored == fp {
+			progress.Done("unchanged, skipped")
+			return nil
+		}
+	}
+
+	payload, err := buildSyncPayloadFn()
 	if err != nil {
 		progress.Warn("build payload failed: " + err.Error())
 		return err
@@ -500,6 +520,9 @@ func runSyncStage(progress *Progress, transport Transport, hostKey, ver string, 
 	}
 	if !force {
 		if cached, ok := CachedHash(hostKey); ok && cached == hash {
+			if fpErr == nil {
+				setSyncFingerprint(hostKey, fp)
+			}
 			progress.Done("unchanged, skipped")
 			return nil
 		}
@@ -526,10 +549,19 @@ func runSyncStage(progress *Progress, transport Transport, hostKey, ver string, 
 		if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
 			err = fmt.Errorf("%w: %s", err, stderr)
 		}
+		// A failed push leaves the host in an unknown state, so forget its
+		// fingerprint: the next attempt runs the full path, never the gate.
+		clearSyncFingerprint(hostKey)
 		progress.Warn(fmt.Sprintf("remote-receive-config failed: %v", err))
 		return err
 	}
 
+	// The send succeeded, so the host holds the state fp describes. Record it
+	// now, whether or not the disk cache write below succeeds: the cache is a
+	// separate record, and a write failure must not force a rebuild next time.
+	if fpErr == nil {
+		setSyncFingerprint(hostKey, fp)
+	}
 	if err := RecordCredentialHashes(hostKey, sentCreds); err != nil {
 		// Non-fatal: worst case the credentials are re-pushed next sync.
 		progress.Warn("record credential hashes failed: " + err.Error())

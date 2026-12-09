@@ -1761,9 +1761,17 @@ func IsHarmfulAlwaysDecision(decision string, req PermissionRequest) bool {
 //   - the prefix the rule would persist is broader than the splitter can
 //     evaluate (a bare shell, interpreter, eval or launcher head).
 //
-// Non-bash requests have no whole-line split and use IsHarmfulRequest.
+// Non-bash requests have no whole-line split and use IsHarmfulRequest. An
+// out-of-workspace path ask with a root (OutOfScopePathRoot) persists that
+// path root, not a bash rule, so only the harmful-constituent check applies.
 func IsHarmfulAlwaysRule(req PermissionRequest) bool {
 	if req.ToolName != "bash" {
+		return IsHarmfulRequest(req)
+	}
+	// "always" on a path ask persists a directory root to extra_allowed_paths,
+	// never a bash prefix rule, so the opaque-head and broad-prefix checks below
+	// do not apply to it. A statically harmful constituent still refuses.
+	if IsOutOfScopePathRequest(req) && OutOfScopePathRoot(req) != "" {
 		return IsHarmfulRequest(req)
 	}
 	command := bashCommand(req.Args)

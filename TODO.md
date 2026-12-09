@@ -1,3 +1,8 @@
+## Open: preference memory follow-ups (2026-12-09)
+
+- **`claude-code/*` main-model sessions never receive the preference-memory fragment.** `PrepareMessages` builds it, but `internal/agent/claude_code_client.go` forwards only the latest user text, so the rules and the global preference file never reach the model. Upgrade: send the fragment through the Claude Code system prompt path, or document the native-only limit.
+- **Writes to the global `~/.claude/CLAUDE.md` do not always ask.** That file is not in the "Ask in all modes" self-escalation list (`docs/concepts/sandbox-permission-mode.md`), so yolo and auto-judge modes may write it without a prompt. Decision pending: always ask for that target.
+
 ## Open: backlog-batch follow-ups (2026-12-09)
 
 From the 2026-12-08/09 autonomous backlog batch (Bucket A + selective B; decisions in `.decisions/log.md` and project memory). Fixed items are flipped in place above; this section lists what remains:
@@ -7610,3 +7615,10 @@ From the peer browser work: `ocode session browser`, the loopback DevTools port,
 - **No free-disk-space check before a download.** A large download can fill the volume. Code: `handleLocalDownloadStart`.
 - **No cap on models started from the Models view and no idle unload.** Every enabled model keeps its server running; only the local API gateway enforces `max_loaded`, on its own starts. Code: `handleLocalModelStart`.
 - **Built-in llama.cpp models still report their cache file path as the model id through the gateway.** Installed models are launched with `--alias` (see `synthesizeChatManifest`); giving the built-in rows an alias changes the id other running ocode versions use to adopt a server, so it needs a coordinated change. Code: `internal/discovery/manifest.go` (`ExpectedServeID`).
+
+## Open: code-review batch follow-ups (2026-12-09)
+
+From the 10-finding `/code-review` pass. The advisor-review fix below is reverted; the rest is in the working tree.
+
+- **`pending_asks_complete` has no knowledge-bundle page.** `/api/sessions/{id}/state` now returns the flag so the client closes a question dialog only on an authoritative list (`pendingAsksSnapshot`). The bundle page describing pending-ask recovery must mention it; the context-writer agent currently resolves to a dead model, so this needs a manual `doc_write` under `/docs` or a writer-model fix.
+- **`session.ErrPendingRewindBusy` is a new server contract.** It maps to HTTP 503 "TUI is busy, try again" (`pendingRewindHTTPError`); `web/src/hooks/useChat.ts` keeps the restore armed on it. Any other consumer of a bridged rewind error must treat it as retryable, not terminal.

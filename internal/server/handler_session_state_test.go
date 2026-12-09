@@ -284,3 +284,30 @@ func TestHandleSessionStateSurfacesLivePendingAsk(t *testing.T) {
 		t.Fatalf("pending_asks = %+v, want nil after resolution", resp.PendingAsks)
 	}
 }
+
+// pending_asks_complete must be false whenever the main-agent transcript could
+// not be scanned (a turn holds the lock, or there is no live agent), so a
+// client never closes a question dialog on a partial list.
+func TestPendingAsksSnapshotCompleteness(t *testing.T) {
+	harn := newChildAskHarness(t, 0)
+	asks, complete := harn.h.pendingAsksSnapshot(harn.sessionID)
+	if !complete {
+		t.Fatal("an idle session's list must be complete")
+	}
+	if asks != nil {
+		t.Fatalf("asks = %+v, want none", asks)
+	}
+
+	// Simulate a turn holding the lock: TryLock fails and the transcript scan
+	// cannot run.
+	harn.as.mu.Lock()
+	_, complete = harn.h.pendingAsksSnapshot(harn.sessionID)
+	harn.as.mu.Unlock()
+	if complete {
+		t.Fatal("a list read without the transcript scan must be partial")
+	}
+
+	if _, complete := harn.h.pendingAsksSnapshot("no-such-session"); complete {
+		t.Fatal("a session with no live agent must not claim a complete list")
+	}
+}

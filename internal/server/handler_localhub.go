@@ -1606,3 +1606,31 @@ func (h *Handler) handleLocalModelRemove(w http.ResponseWriter, r *http.Request)
 	h.publishLocalModelState(id, "removed", "")
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// handleLocalModelReveal selects an installed model's file in the OS file
+// manager. It deliberately bypasses /api/files/open: the models directory lies
+// outside the project roots that endpoint confines paths to. The path comes
+// only from the installed index, looked up by id, never from the request.
+// POST /api/local/models/reveal
+func (h *Handler) handleLocalModelReveal(w http.ResponseWriter, r *http.Request) {
+	id, ok := readLocalModelID(w, r)
+	if !ok {
+		return
+	}
+	installed, err := discovery.ListInstalledModels()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read installed models: "+err.Error())
+		return
+	}
+	m, ok := installedHas(installed, id)
+	if !ok {
+		// Built-in models have no files on disk to reveal.
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown installed local model %q", id))
+		return
+	}
+	if err := revealPathFn(m.Path, false); err != nil {
+		writeError(w, http.StatusInternalServerError, "reveal model file: "+err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

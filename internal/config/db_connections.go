@@ -142,14 +142,19 @@ type DBConfig struct {
 	Connections []DBConnection `json:"connections,omitempty"`
 }
 
+// dbEnvTemplateLegacy is the Fingerprint of an entry read from the
+// pre-fingerprint shape, a bare template string. No connection fingerprint is
+// this value (fingerprints are hex), so it cannot collide with a real match.
+// reconcileDBEnvTemplates applies a legacy entry only to a connection that has
+// neither a URL nor a template, and the next save rewrites it fingerprinted.
+const dbEnvTemplateLegacy = "legacy"
+
 // dbEnvTemplates returns the templates stored under DBEnvTemplatesKey, or an
 // empty map when the key is absent. A malformed value is an error: the caller
 // decides how to surface it, and the raw value stays in Extra untouched.
 //
 // Values written before fingerprints existed are bare template strings. They
-// parse but carry no fingerprint, so they are dropped here: an entry that
-// cannot be matched against a connection is never applied (see
-// reconcileDBEnvTemplates).
+// are returned with the dbEnvTemplateLegacy fingerprint (see reconcileDBEnvTemplates).
 func dbEnvTemplates(extra map[string]json.RawMessage) (map[string]dbEnvTemplateEntry, error) {
 	out := map[string]dbEnvTemplateEntry{}
 	if extra == nil {
@@ -171,7 +176,8 @@ func dbEnvTemplates(extra map[string]json.RawMessage) (map[string]dbEnvTemplateE
 		}
 		var legacy string
 		if err := json.Unmarshal(v, &legacy); err == nil {
-			continue // pre-fingerprint shape: no fingerprint, never applied
+			out[name] = dbEnvTemplateEntry{Template: legacy, Fingerprint: dbEnvTemplateLegacy}
+			continue
 		}
 		return nil, fmt.Errorf("parse %s: value for %q is neither an object nor a string", DBEnvTemplatesKey, name)
 	}
@@ -253,6 +259,10 @@ func dbConnectionEnvFiles(conns []DBConnection) map[string]dbEnvFileEntry {
 // entry's own template; a match means the connection is the database the
 // entry was written for. EncryptedURL is empty here (guarded above), which is
 // what a template entry's fingerprint was written with.
+//
+// A legacy entry (dbEnvTemplateLegacy, a pre-fingerprint bare string) cannot be
+// matched, so it applies on the no-URL, no-template guards alone. Those guards
+// are what keep a stale legacy entry from overriding newer data.
 func reconcileDBEnvTemplates(conns []DBConnection, templates map[string]dbEnvTemplateEntry) {
 	for i := range conns {
 		if conns[i].EncryptedURL != "" {
@@ -265,7 +275,7 @@ func reconcileDBEnvTemplates(conns []DBConnection, templates map[string]dbEnvTem
 		if !ok || entry.Template == "" {
 			continue
 		}
-		if entry.Fingerprint != dbConnectionFingerprint(DBConnection{
+		if entry.Fingerprint != dbEnvTemplateLegacy && entry.Fingerprint != dbConnectionFingerprint(DBConnection{
 			Driver:      conns[i].Driver,
 			EnvTemplate: entry.Template,
 		}) {

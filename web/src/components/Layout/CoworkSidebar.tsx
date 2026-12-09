@@ -55,6 +55,7 @@ interface ConfigState {
   permissionModel?: string;
   permissionModelEnabled?: boolean;
   yolo?: boolean;
+  defaultPermissionMode?: string;
   recapModel?: string;
   recapModelEnabled?: boolean;
   contextMaxTokens?: number;
@@ -386,6 +387,7 @@ export default function CoworkSidebar({
       api.getThinkingBudget(sessionHost).catch(() => null),
       api.getPermissionModel(sessionHost).catch(() => null),
       api.getYolo(undefined, sessionHost).catch(() => null),
+      (api.getPermissionModeConfig?.(sessionHost) as Promise<any> | undefined)?.catch?.(() => null) ?? Promise.resolve(null),
       api.getRecapConfig(sessionHost).catch(() => null),
       api.getAdvisor(sessionHost).catch(() => null),
       api.getAdvisorEnabled(undefined, sessionHost).catch(() => null),
@@ -405,13 +407,14 @@ export default function CoworkSidebar({
       // wire: a remote project's extra roots live on the host that runs it.
       api.getPathsConfig(sessionHost).catch(() => null),
     ])
-      .then(([modelRes, thinkingRes, permRes, yoloRes, recapRes, advisorRes, advisorEnabledRes, smallRes, explorerRes, contextRes, autoContinueRes, speechRes, discoveryRes, pathsRes]) => {
+      .then(([modelRes, thinkingRes, permRes, yoloRes, permModeConfigRes, recapRes, advisorRes, advisorEnabledRes, smallRes, explorerRes, contextRes, autoContinueRes, speechRes, discoveryRes, pathsRes]) => {
         setConfig({
           model: modelRes?.model || "",
           thinkingBudget: thinkingRes?.budget,
           permissionModel: permRes?.model,
           permissionModelEnabled: permRes?.enabled,
           yolo: yoloRes?.yolo,
+          defaultPermissionMode: permModeConfigRes?.mode,
           recapModel: recapRes?.recap_model,
           recapModelEnabled: recapRes?.recap_model_enabled,
           contextMaxTokens: modelRes?.context_max_tokens,
@@ -443,6 +446,23 @@ export default function CoworkSidebar({
     // session yet (host undefined), and the host resolves once a remote tab is
     // activated — without it in deps the sidebar would keep showing the local
     // server's defaults for a remote project.
+  }, [sessionHost]);
+
+  // Refetch the persisted default permission mode when Settings changes it, so a
+  // newly created chat reflects the new default without a page reload/restart.
+  useEffect(() => {
+    const handler = () => {
+      const p = api.getPermissionModeConfig?.(sessionHost) as Promise<any> | undefined;
+      if (p) {
+        p.then((res: any) => {
+          if (res?.mode) {
+            setConfig((prev) => ({ ...prev, defaultPermissionMode: res.mode }));
+          }
+        }).catch(console.error);
+      }
+    };
+    window.addEventListener("ocode:permission-mode-config-changed", handler);
+    return () => window.removeEventListener("ocode:permission-mode-config-changed", handler);
   }, [sessionHost]);
 
   const currentAgent = agents.find((a) => a.name === selectedAgent);
@@ -569,7 +589,7 @@ export default function CoworkSidebar({
   const currentMode =
     tuiStatus?.permission_mode ||
     draftPermissionMode ||
-    (config.yolo ? "yolo" : "normal");
+    (config.defaultPermissionMode || "normal");
 
   // Cycle permission mode for this tab only: normal → yolo → locked → sandbox
   // → normal. A real session PUTs the scoped override; a draft tab has no

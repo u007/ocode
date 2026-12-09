@@ -737,6 +737,9 @@ export type ChatAction =
       sessionId: string;
       messages: Message[];
       total: number;
+      /** Request ids the server lists as pending, from a successful /state
+       *  read. Undefined means unknown: no live question is closed on it. */
+      livePendingQuestionIds?: readonly string[];
     }
   | { type: "SET_TOTAL"; sessionId: string; total: number }
   | { type: "SET_SPENDING"; spendingUSD: number | null }
@@ -954,13 +957,29 @@ function questionAfterSnapshot(
   slice: SessionSlice,
   pendingQuestion: QuestionRequest | null,
   messages: Message[],
+  livePendingQuestionIds?: readonly string[],
 ): QuestionRequest | null {
   if (slice.pendingQuestion?.reopened) return slice.pendingQuestion;
   if (!slice.pendingQuestion) return pendingQuestion;
   if (pendingQuestion) return pendingQuestion;
   if (transcriptSawQuestion(messages, slice.pendingQuestion.request_id))
     return null;
+  if (!serverListsQuestion(slice.pendingQuestion, livePendingQuestionIds))
+    return null;
   return slice.pendingQuestion;
+}
+
+/** False only when the server's pending list is known (a successful /state
+ *  read) and omits this question. This covers a question answered or dismissed
+ *  elsewhere while the client missed question_resolved. A reopened prompt is
+ *  client-local and never listed, so it always counts as listed. Undefined
+ *  means unknown, which keeps the question. */
+export function serverListsQuestion(
+  question: QuestionRequest,
+  livePendingQuestionIds: readonly string[] | undefined,
+): boolean {
+  if (question.reopened || livePendingQuestionIds === undefined) return true;
+  return livePendingQuestionIds.includes(question.request_id);
 }
 
 /** Locate the live tool part a streamed chunk or result belongs to.
@@ -1798,6 +1817,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // and still gets the recovery merge below.
       return updateSession(state, action.sessionId, (s) => {
         const pending = extractPendingFromMessages(action.messages);
+        // A live question the server no longer lists was answered or dismissed
+        // elsewhere (questionAfterSnapshot applies the same gate off-turn).
+        const liveQuestion =
+          s.pendingQuestion &&
+          serverListsQuestion(s.pendingQuestion, action.livePendingQuestionIds)
+            ? s.pendingQuestion
+            : null;
         if (s.turnActive && s.messages.length > 0) {
           // Mid-turn guard: the live buffer/committed messages are newer than
           // this disk snapshot, so they are preserved. Pending asks however
@@ -1819,10 +1845,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               s.pendingPermission != null
                 ? s.permissionQueue
                 : pending.permissionQueue,
-            pendingQuestion: s.pendingQuestion ?? pending.pendingQuestion,
+            pendingQuestion: liveQuestion ?? pending.pendingQuestion,
             hiddenQuestionRequestId: hiddenQuestionAfterHydration(
               s,
-              s.pendingQuestion ?? pending.pendingQuestion,
+              liveQuestion ?? pending.pendingQuestion,
             ),
             hiddenPermissionRequestId: hiddenPermissionAfterHydration(
               s,
@@ -1837,6 +1863,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           s,
           pending.pendingQuestion,
           action.messages,
+          action.livePendingQuestionIds,
         );
         return {
           ...s,

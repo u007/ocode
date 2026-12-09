@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -711,5 +712,27 @@ func TestRewindBridgedSendFailureDoesNotStartTurn(t *testing.T) {
 	}
 	if got := messageContents(loaded.Messages); !reflect.DeepEqual(got, []string{"keep me", "answer before target", "replace me", "discard me"}) {
 		t.Fatalf("failed bridged rewind changed transcript: %v", got)
+	}
+}
+
+// A busy TUI is a retryable condition, never a server fault: the client shows
+// "TUI is busy, try again" and keeps the restore armed.
+func TestPendingRewindHTTPErrorMapsBusyTo503(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+	}{
+		{session.ErrPendingRewindBusy, http.StatusServiceUnavailable},
+		{session.ErrPendingRewindExpired, http.StatusGone},
+		{session.ErrPendingRewindStale, http.StatusConflict},
+		{session.ErrPendingRewindNotFound, http.StatusNotFound},
+		{session.ErrPendingRewindAlreadyCommitted, http.StatusGone},
+		{session.ErrPendingRewindInvalidTarget, http.StatusBadRequest},
+		{errors.New("boom"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		if status, _ := pendingRewindHTTPError(tc.err); status != tc.status {
+			t.Errorf("pendingRewindHTTPError(%v) = %d, want %d", tc.err, status, tc.status)
+		}
 	}
 }
