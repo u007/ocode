@@ -25,15 +25,15 @@ machine cannot exfiltrate anything, so it costs no human round trip.
 
 ## The static auto-allow
 
-`decideSingleCommand` (`internal/agent/permissions.go:9485`) holds two loopback
+`decideSingleCommand` (`internal/agent/permissions.go:9629`) holds two loopback
 allows. Both sit after the hard blocks, the user bans and the harmful-command
 ask, so a loopback target never buys a destructive form an automatic pass:
 
-- `isLoopbackNetcat` (`permissions.go:1478`) at `permissions.go:9600` — `nc`
+- `isLoopbackNetcat` (`permissions.go:1478`) at `permissions.go:9744` — `nc`
   or `ncat` whose host argument is loopback (`netcatHostIsLoopback`,
   `permissions.go:1293`).
 - `isLoopbackNetworkCommandWithVars` (`permissions.go:1501`) at
-  `permissions.go:9608` — `curl`, `wget`, `http`, `https` targeting loopback,
+  `permissions.go:9752` — `curl`, `wget`, `http`, `https` targeting loopback,
   decided by `subprocessTargetsLocalhostWithVars`.
 
 The `WithVars` form exists because the caller runs once per fragment while a
@@ -43,7 +43,7 @@ assignments, a loopback URL in a later fragment cannot see the assignment its
 
 Loopback here is `127.0.0.0/8`, `::1` and the exact name `localhost`
 (`isLoopbackHost`, `permissions.go:1313`, via `netip.Addr.IsLoopback`; reached
-through `isLocalhostDomain`, `permissions.go:6276`). The allow path is
+through `isLocalhostDomain`, `permissions.go:6419`). The allow path is
 narrower than the guard's: `app.localhost`, `localhost.`, `0.0.0.0` and the
 inet_aton shorthands are **not** loopback here and fall to the normal rules,
 while the self-escalation guard does read them as loopback
@@ -76,33 +76,33 @@ score is involved and no prefix rule can be persisted to satisfy them.
 
 ### 1. A permission or config route on loopback
 
-`permissionApiLoopback` (`permissions.go:5157`) is called from
-`isPermissionEscalation` (`permissions.go:4394`) at `permissions.go:2229`,
+`permissionApiLoopback` (`permissions.go:5165`) is called from
+`isPermissionEscalation` (`permissions.go:4402`) at `permissions.go:2237`,
 above the YOLO and sandbox auto-allow shortcuts, so it applies in **every**
 mode. It asks when a network client on the line can reach `/api/permissions*`,
 `/api/config` or `/api/config/*`, `/api/upstash*`, or `/api/mcp*`.
 
-`isPermissionAPIPath` (`permissions.go:4486`) reads the path from the raw
+`isPermissionAPIPath` (`permissions.go:4494`) reads the path from the raw
 request token, cleaned and lowercased, and does **not** percent-decode it: any
 `%` in a loopback path asks outright. A glob or expansion in the path, host or
 userinfo asks too; a port expansion is exempt only when the shell proves it
-numeric (`tokenMayReachPermissionRoute`, `permissions.go:5114`, and
-`loopbackAuthoritySafe`, `permissions.go:5083`). Pinned by
+numeric (`tokenMayReachPermissionRoute`, `permissions.go:5122`, and
+`loopbackAuthoritySafe`, `permissions.go:5091`). Pinned by
 `TestPermissionApiLoopbackCoversConfigPermissionRoutes`,
 `TestPermissionApiLoopbackFailsClosedOnGlobsAndExpansions` and
 `TestIsPermissionAPIPath`.
 
 The label is `bash.prefix.permission.escalation`, and it is **synthetic**:
-`IsSyntheticBashPrefix` (`internal/agent/bash_prefix_candidates.go:20`) rejects
+`IsSyntheticBashPrefix` (`internal/agent/bash_prefix_candidates.go:28`) rejects
 every `permission.*` prefix, so offering it as an "always allow" rule is a
 no-op. The fix is to change the command, not to add a rule.
 
 ### 2. A redirecting environment assignment beside a network client
 
-The same guard's first branch (`permissions.go:5159`) asks when
-`lineRedirectSignalAll` (`permissions.go:4833`) names a redirecting variable or
+The same guard's first branch (`permissions.go:5167`) asks when
+`lineRedirectSignalAll` (`permissions.go:4841`) names a redirecting variable or
 builtin anywhere on the line and `lineHasNetworkClient`
-(`permissions.go:4745`) sees a client. The check is line-wide and
+(`permissions.go:4753`) sees a client. The check is line-wide and
 order-independent, because a loop, function or brace group can run the
 assignment before the client.
 
@@ -137,7 +137,7 @@ Any `%` in a loopback path asks outright, because the guard does not
 percent-decode and `%70ermissions` is not readable as a route. A glob or
 expansion character (`*`, `?`, `[`, `{`, `$`, a backtick, a backslash) in the
 path, host or userinfo asks as well, since the route it reaches cannot be read
-off the text (`isPermissionAPIPath`, `permissions.go:4486`;
+off the text (`isPermissionAPIPath`, `permissions.go:4494`;
 `TestPermissionApiLoopbackFailsClosedOnGlobsAndExpansions`).
 
 ### 5. The harmful-command ask runs first
@@ -150,13 +150,13 @@ still judged on that risk, not waved through by the loopback rule.
 ## The file targets beside it
 
 `isPermissionEscalation` is the union of that loopback guard and
-`escalationWriteTarget` (`permissions.go:4401`), which asks when a command
+`escalationWriteTarget` (`permissions.go:4409`), which asks when a command
 writes a permission-defining file: a project `.ocode/settings.json` or
 `.claude/settings.json` anywhere in the tree, or the ocode global config files
 that gate permissions (`ocodeconfig.json`, `opencode.json`,
 `autopermission-prompt.md`, `smartpermission-prompt.md`,
 `storage-connectors.json`) — see `isPermissionConfigTarget`,
-`permissions.go:4443`. The guard is static only: a write hidden inside an
+`permissions.go:4451`. The guard is static only: a write hidden inside an
 interpreter is a documented residual.
 
 For the full sandbox-mode treatment of this guard, see

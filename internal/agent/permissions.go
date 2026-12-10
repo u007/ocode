@@ -6027,13 +6027,17 @@ var bunCodeFlags = map[string]bool{
 // stdin, or "" for a bare REPL. A bare (non-path-like) name is a file when a
 // regular file exists under the bun working dir (workDir, moved by --cwd) as-is
 // or with a bun script extension, because bun runs a file of that name
-// (`bun foo` -> foo.ts, `bun job.sh` via Bun Shell); a directory is a file too,
-// because bun runs its index (`bun src` -> src/index.ts — verified on bun
-// 1.4.4). Otherwise the name is a package.json script. A relative entry is
-// returned joined with --cwd so it resolves from workDir. An empty workDir
-// cannot be checked, so the name stays a script file (fail closed). A --cwd
-// outside workDir is treated the same way: bun would run another project's
-// manifest script there, which this project's trust does not cover.
+// (`bun foo` -> foo.ts, `bun job.sh` via Bun Shell). Otherwise the name is a
+// package.json script. A relative entry is returned joined with --cwd so it
+// resolves from workDir. An empty workDir cannot be checked, so the name stays a
+// script file (fail closed). A --cwd outside workDir is treated the same way:
+// bun would run another project's manifest script there, which this project's
+// trust does not cover.
+//
+// shortcut: a directory name still counts as a package script, not an entry,
+// although bun runs `<dir>/index.ts` (verified on 1.4.4), so `bun run <dir>` can
+// auto-allow a file without a prompt. Kept by explicit user decision
+// 2026-12-10; upgrade if that gap matters.
 //
 // Precedence note: bun orders built-in > package script > file/dir, but this
 // probes files first, so a name that is both a script and a file asks. That
@@ -6127,10 +6131,6 @@ func bunEntrypoint(args []string, workDir string) (entry string, runs bool) {
 		}
 		if info.Mode().IsRegular() {
 			return resolve(entry + ext), true
-		}
-		if ext == "" && info.IsDir() {
-			// bun runs the directory's index file.
-			return resolve(entry), true
 		}
 	}
 	return "", false

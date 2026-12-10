@@ -43,10 +43,8 @@ func TestClassifyInterpreterExecution(t *testing.T) {
 		{"bun_bare_resolves_ts", "bun wipe", true, "javascript", "script_file", "wipe.ts", ""},
 		{"bun_run_bare_resolves_ts", "bun run wipe --force", true, "javascript", "script_file", "wipe.ts", ""},
 		{"bun_bare_shell_file", "bun job.sh", true, "javascript", "script_file", "job.sh", ""},
-		// A directory named like a script is an entrypoint: bun runs its index
-		// file (verified: `bun run <dir>` runs <dir>/index.ts).
-		{"bun_run_dir_entry", "bun run appdir", true, "javascript", "script_file", "appdir", ""},
-		{"bun_bare_dir_entry", "bun src", true, "javascript", "script_file", "src", ""},
+		// A directory named like a script is not a script file.
+		{"bun_run_dir_is_script", "bun run build", false, "", "", "", ""},
 		// --cwd outside the project asks: bun would run another manifest's script.
 		{"bun_run_cwd_outside_is_file", "bun run --cwd .. wipe", true, "javascript", "script_file", "../wipe", ""},
 		{"bun_cwd_abs_outside_is_file", "bun --cwd /tmp/evil build-it", true, "javascript", "script_file", "/tmp/evil/build-it", ""},
@@ -58,9 +56,7 @@ func TestClassifyInterpreterExecution(t *testing.T) {
 		{"bun_run_cwd_file", "bun run --cwd scripts wipe", true, "javascript", "script_file", "scripts/wipe.ts", ""},
 		{"bun_cwd_before_run", "bun --cwd scripts run wipe", true, "javascript", "script_file", "scripts/wipe.ts", ""},
 		{"bun_run_cwd_eq_path", "bun run --cwd=scripts ./wipe.ts", true, "javascript", "script_file", "scripts/wipe.ts", ""},
-		// A directory under the --cwd is an entrypoint too (web/dev/ has no
-		// index file, but the name still resolves to a directory bun would try).
-		{"bun_run_cwd_dir_entry", "bun run --cwd web dev", true, "javascript", "script_file", "web/dev", ""},
+		{"bun_run_cwd_script_name", "bun run --cwd web dev", false, "", "", "", ""},
 		{"bun_cwd_install", "bun --cwd web install", false, "", "", "", ""},
 		// A preloaded file runs before any built-in.
 		{"bun_preload_before_builtin", "bun --preload ./evil.ts install", true, "javascript", "script_file", "./evil.ts", ""},
@@ -106,7 +102,7 @@ func TestClassifyInterpreterExecution(t *testing.T) {
 		{"grep", "grep foo bar.txt", false, "", "", "", ""},
 	}
 	workDir := t.TempDir()
-	for _, d := range []string{"appdir", "src", "web", "web/dev", "scripts"} {
+	for _, d := range []string{"build", "web", "web/dev", "scripts"} {
 		if err := os.MkdirAll(filepath.Join(workDir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -976,14 +972,9 @@ func TestAskPermissionModelInterpreterBunInlineShipsCode(t *testing.T) {
 // for these bun forms. A mislabel would fall through to the auto-allowed
 // `bun run` / `bun test` two-word prefix.
 func TestBunEntrypointFormsDecideAsk(t *testing.T) {
-	a, root := newConsultAgent(t)
-	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	a, _ := newConsultAgent(t)
 	pm := a.Permissions()
 	for _, cmd := range []string{
-		"bun src",
-		"bun run src",
 		"bun test --preload ./evil.ts",
 		"bun run --cwd .. wipe",
 		"bun run -r./evil.ts",
@@ -995,6 +986,24 @@ func TestBunEntrypointFormsDecideAsk(t *testing.T) {
 		if d := pm.Decide("bash", args); d.Level != PermissionAsk {
 			t.Fatalf("%q: level=%s, want ask (request=%+v)", cmd, d.Level, d.Request)
 		}
+	}
+}
+
+// A directory name is a package script by decision 2026-12-10, NOT an entry:
+// bun 1.4.4 runs <dir>/index.ts, but the command keeps the project-trusted
+// `bun run` auto-allow. Pinned so the gap is explicit; flip to PermissionAsk
+// together with restoring the IsDir branch in bunEntrypoint.
+func TestBunRunDirectoryAutoAllows(t *testing.T) {
+	a, root := newConsultAgent(t)
+	if err := os.MkdirAll(filepath.Join(root, "srcdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(map[string]string{"command": "bun run srcdir"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := a.Permissions().Decide("bash", args); d.Level != PermissionAllow {
+		t.Fatalf("level=%s, want allow (directory-as-script decision)", d.Level)
 	}
 }
 
