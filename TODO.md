@@ -7630,3 +7630,7 @@ From the 10-finding `/code-review` pass. The advisor-review fix below is reverte
 
 - **`pending_asks_complete` has no knowledge-bundle page.** `/api/sessions/{id}/state` now returns the flag so the client closes a question dialog only on an authoritative list (`pendingAsksSnapshot`). The bundle page describing pending-ask recovery must mention it; the context-writer agent currently resolves to a dead model, so this needs a manual `doc_write` under `/docs` or a writer-model fix.
 - **`session.ErrPendingRewindBusy` is a new server contract.** It maps to HTTP 503 "TUI is busy, try again" (`pendingRewindHTTPError`); `web/src/hooks/useChat.ts` keeps the restore armed on it. Any other consumer of a bridged rewind error must treat it as retryable, not terminal.
+
+## Open: External agent awareness — Claude reply listener waits on Spike 3 (2026-12-10)
+
+- **The Claude cross-session reply path stays off until Spike 3 proves it.** One-way send is spike-proven (Claude 2.1.341: `prompting` delivered, `bypass`-claim held); the reply/control channel back to ocode is not — receivers so far ran `--tools ""`, so no `SendMessage` reply was ever captured. Do not build the listener or report anything stronger than `sent (unacknowledged)` until a tools-enabled throwaway receiver completes a full reply round-trip with cleanup verified. Spec: `docs/superpowers/specs/2026-12-10-external-agent-awareness-design.md` §5 (Spike 3 gate) and §9 rollout table (Spike 3 row).
