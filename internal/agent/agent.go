@@ -4970,7 +4970,7 @@ func (a *Agent) consultPermissionModel(name string, args json.RawMessage, req *P
 			Command string `json:"command"`
 		}
 		if err := json.Unmarshal(args, &p); err == nil && p.Command != "" {
-			if ie, ok := classifyInterpreterExecution(p.Command); ok && ie.SourceMode != "remote" {
+			if ie, ok := classifyInterpreterExecution(p.Command, a.effectiveWorkDir()); ok && ie.SourceMode != "remote" {
 				return a.askPermissionModelInterpreter(p.Command, ie)
 			}
 		}

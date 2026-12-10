@@ -790,7 +790,7 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 			interpreterEntrypoint := ""
 			interpreterSource := ""
 			interpreterLanguage := ""
-			if ie, ok := classifyInterpreterExecution(judgeCmd); ok && ie.SourceMode != "remote" {
+			if ie, ok := classifyInterpreterExecution(judgeCmd, a.effectiveWorkDir()); ok && ie.SourceMode != "remote" {
 				interp := map[string]any{
 					"language":    ie.Language,
 					"source_mode": ie.SourceMode,

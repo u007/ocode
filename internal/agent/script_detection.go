@@ -211,23 +211,21 @@ func stripScriptRunner(words []string) ([]string, bool) {
 // invocation ("python x.py" → "x.py"), or "" when nothing on disk is executed:
 // inline eval (-c/-e), -m module, bun/deno built-in subcommands, bare REPL.
 // Mirrors classifyInterpreterExecution's rules so both paths agree.
-func interpreterScriptEntrypoint(bin string, args []string) string {
+func interpreterScriptEntrypoint(bin string, args []string, workDir string) string {
 	if _, found := inlineEvalCode(args); found {
 		return ""
 	}
-	rest := args
-	switch {
-	case (bin == "bun" || bin == "deno") && len(rest) > 0 && rest[0] == "run":
-		rest = rest[1:]
-		if bin == "bun" {
-			// `bun run <name>` with a bare name runs a package.json script.
-			if entry := firstNonFlagArg(rest); entry == "" || !isPathLikeScript(entry) {
-				return ""
-			}
+	if bin == "bun" {
+		if entry, runs := bunEntrypoint(args, workDir); runs && entry != "-" {
+			return entry
 		}
-	case bin == "bun" && len(rest) > 0 && bunBuiltinSubcommands[rest[0]]:
 		return ""
-	case bin == "deno" && len(rest) > 0 && denoBuiltinSubcommands[rest[0]]:
+	}
+	rest := args
+	if bin == "deno" && len(rest) > 0 && rest[0] == "run" {
+		rest = rest[1:]
+	}
+	if bin == "deno" && len(args) > 0 && denoBuiltinSubcommands[args[0]] {
 		return ""
 	}
 	if hasModuleFlag(rest) {
@@ -298,7 +296,7 @@ func (a *Agent) detectExecutedCustomScripts(command string) []string {
 			continue
 		}
 		if isScriptInterpreter(binBase) {
-			add(interpreterScriptEntrypoint(binBase, words[1:]))
+			add(interpreterScriptEntrypoint(binBase, words[1:], a.effectiveWorkDir()))
 			continue
 		}
 		first := words[0]

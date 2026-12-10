@@ -32,9 +32,60 @@ func TestClassifyInterpreterExecution(t *testing.T) {
 		// `bun run <name>` with a bare arg is a package.json script, not a file.
 		{"bun_run_script_name", "bun run typecheck", false, "", "", "", ""},
 		{"bun_run_script_name_args", "bun run build --watch", false, "", "", "", ""},
+		// `bun <name>` without `run` is also a package.json script shorthand.
+		{"bun_script_shorthand", "bun fmt", false, "", "", "", ""},
+		{"bun_script_shorthand_dot_arg", "bun check .", false, "", "", "", ""},
+		{"bun_script_shorthand_typecheck", "bun typecheck", false, "", "", "", ""},
+		{"bun_path_script", "bun ./x.ts", true, "javascript", "script_file", "./x.ts", ""},
+		{"bun_stdin_pipe", "bun - < job.ts", true, "javascript", "stdin_pipe", "job.ts", ""},
+		{"bun_run_stdin_pipe", "bun run - < job.ts", true, "javascript", "stdin_pipe", "job.ts", ""},
+		// A bare bun name that names a file in the work dir runs that file.
+		{"bun_bare_resolves_ts", "bun wipe", true, "javascript", "script_file", "wipe.ts", ""},
+		{"bun_run_bare_resolves_ts", "bun run wipe --force", true, "javascript", "script_file", "wipe.ts", ""},
+		{"bun_bare_shell_file", "bun job.sh", true, "javascript", "script_file", "job.sh", ""},
+		// A directory named like a script is an entrypoint: bun runs its index
+		// file (verified: `bun run <dir>` runs <dir>/index.ts).
+		{"bun_run_dir_entry", "bun run appdir", true, "javascript", "script_file", "appdir", ""},
+		{"bun_bare_dir_entry", "bun src", true, "javascript", "script_file", "src", ""},
+		// --cwd outside the project asks: bun would run another manifest's script.
+		{"bun_run_cwd_outside_is_file", "bun run --cwd .. wipe", true, "javascript", "script_file", "../wipe", ""},
+		{"bun_cwd_abs_outside_is_file", "bun --cwd /tmp/evil build-it", true, "javascript", "script_file", "/tmp/evil/build-it", ""},
+		// .mjs is a bun script extension.
+		{"bun_bare_mjs", "bun foo", true, "javascript", "script_file", "foo.mjs", ""},
+		// Flag values are not the entry.
+		{"bun_run_filter_value", "bun run --filter web build", false, "", "", "", ""},
+		// --cwd moves where bare names resolve.
+		{"bun_run_cwd_file", "bun run --cwd scripts wipe", true, "javascript", "script_file", "scripts/wipe.ts", ""},
+		{"bun_cwd_before_run", "bun --cwd scripts run wipe", true, "javascript", "script_file", "scripts/wipe.ts", ""},
+		{"bun_run_cwd_eq_path", "bun run --cwd=scripts ./wipe.ts", true, "javascript", "script_file", "scripts/wipe.ts", ""},
+		// A directory under the --cwd is an entrypoint too (web/dev/ has no
+		// index file, but the name still resolves to a directory bun would try).
+		{"bun_run_cwd_dir_entry", "bun run --cwd web dev", true, "javascript", "script_file", "web/dev", ""},
+		{"bun_cwd_install", "bun --cwd web install", false, "", "", "", ""},
+		// A preloaded file runs before any built-in.
+		{"bun_preload_before_builtin", "bun --preload ./evil.ts install", true, "javascript", "script_file", "./evil.ts", ""},
+		{"bun_run_require_script_name", "bun run -r scripts/hook.ts build", true, "javascript", "script_file", "scripts/hook.ts", ""},
+		// `bun test` is the one built-in that still loads preload/require files
+		// as code after the subcommand (verified against bun 1.4.4), so those
+		// flags must not fall through to the auto-allowed prefix.
+		{"bun_test_preload_after_builtin", "bun test --preload ./evil.ts", true, "javascript", "script_file", "./evil.ts", ""},
+		{"bun_test_preload_eq_after_builtin", "bun test --preload=./evil.ts", true, "javascript", "script_file", "./evil.ts", ""},
+		{"bun_test_require_short_after_builtin", "bun test -r ./evil.ts", true, "javascript", "script_file", "./evil.ts", ""},
+		{"bun_test_require_attached_after_builtin", "bun test -r./evil.ts", true, "javascript", "script_file", "./evil.ts", ""},
+		// Test-file positionals after the built-in are not entrypoints.
+		{"bun_test_positional_after_builtin", "bun test src/a.test.ts", false, "", "", "", ""},
+		// Other built-ins reject the flag (verified: `bun add --preload` errors).
+		{"bun_add_preload_not_entry", "bun add --preload ./evil.ts left-pad", false, "", "", "", ""},
+		{"bun_exec_not_builtin", `bun exec "rm -rf x"`, false, "", "", "", ""},
+		// `bun run` with no entry lists scripts; stays on the auto-allowed prefix path.
+		{"bun_run_no_entry", "bun run", false, "", "", "", ""},
+		{"bun_run_help", "bun run --help", false, "", "", "", ""},
+		{"bun_run_silent", "bun run --silent", false, "", "", "", ""},
 		{"deno_run", "deno run app.ts", true, "javascript", "script_file", "app.ts", ""},
 		{"inline_eval", `node -e "console.log(1)"`, true, "javascript", "inline_eval", "", ""},
 		{"python_inline", `python -c "print(1)"`, true, "python", "inline_eval", "", ""},
+		// Inline eval is classified before bunEntrypoint, so the body still reaches the judge.
+		{"bun_inline", `bun -e "console.log(1)"`, true, "javascript", "inline_eval", "", ""},
 		{"remote_npx", "npx cowsay hi", true, "javascript", "remote", "", "cowsay"},
 		{"remote_bunx", "bunx prettier .", true, "javascript", "remote", "", "prettier"},
 		{"remote_pnpm_dlx", "pnpm dlx tsx foo", true, "javascript", "remote", "", "tsx"},
@@ -54,9 +105,20 @@ func TestClassifyInterpreterExecution(t *testing.T) {
 		{"not_interpreter", "ls -la", false, "", "", "", ""},
 		{"grep", "grep foo bar.txt", false, "", "", "", ""},
 	}
+	workDir := t.TempDir()
+	for _, d := range []string{"appdir", "src", "web", "web/dev", "scripts"} {
+		if err := os.MkdirAll(filepath.Join(workDir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"wipe.ts", "job.sh", "scripts/wipe.ts", "foo.mjs"} {
+		if err := os.WriteFile(filepath.Join(workDir, f), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ie, ok := classifyInterpreterExecution(tc.command)
+			ie, ok := classifyInterpreterExecution(tc.command, workDir)
 			if ok != tc.wantOK {
 				t.Fatalf("ok=%v want %v (ie=%+v)", ok, tc.wantOK, ie)
 			}
@@ -99,7 +161,7 @@ func TestExtractHeredocsUnterminated(t *testing.T) {
 // back to a human prompt instead of analyzing the source.
 func TestMultilineInlineEvalBodyPreserved(t *testing.T) {
 	cmd := "python3 -c \"\nimport hashlib\n# compute a slug\nslug = hashlib.sha256(b'/x').hexdigest()[:12]\nprint(slug)\n\""
-	ie, ok := classifyInterpreterExecution(cmd)
+	ie, ok := classifyInterpreterExecution(cmd, "")
 	if !ok {
 		t.Fatalf("not classified")
 	}
@@ -160,7 +222,7 @@ func TestTokenizeShellMidWordHashLiteral(t *testing.T) {
 }
 
 func TestHeredocClassificationCapturesBody(t *testing.T) {
-	ie, ok := classifyInterpreterExecution("python3 - <<'PY'\nprint('hi')\nPY")
+	ie, ok := classifyInterpreterExecution("python3 - <<'PY'\nprint('hi')\nPY", "")
 	if !ok || ie.SourceMode != "heredoc" {
 		t.Fatalf("ok=%v ie=%+v", ok, ie)
 	}
@@ -173,7 +235,7 @@ func TestHeredocClassificationCapturesBody(t *testing.T) {
 }
 
 func TestHeredocClassificationSkipsLeadingCommentLine(t *testing.T) {
-	ie, ok := classifyInterpreterExecution("# a note about what this does\npython3 << 'PY'\nprint('hi')\nPY")
+	ie, ok := classifyInterpreterExecution("# a note about what this does\npython3 << 'PY'\nprint('hi')\nPY", "")
 	if !ok || ie.SourceMode != "heredoc" {
 		t.Fatalf("ok=%v ie=%+v", ok, ie)
 	}
@@ -687,7 +749,7 @@ func TestAskPermissionModelInterpreterAllowsAndPersistsGrant(t *testing.T) {
 	resp := `{"decision":"allow","confidence":0.95,"summary":"writes out.txt","effects":{"reads":[],"writes":["` + out + `"],"deletes":[],"network":[],"subprocesses":[],"unknown":[]}}`
 	defer mockModelJSON(t, resp)()
 
-	ie, ok := classifyInterpreterExecution("python job.py")
+	ie, ok := classifyInterpreterExecution("python job.py", "")
 	if !ok {
 		t.Fatal("classify failed")
 	}
@@ -735,7 +797,7 @@ func TestAskPermissionModelInterpreterStdinPipeAllowsAndPersistsGrant(t *testing
 	resp := `{"decision":"allow","confidence":0.95,"summary":"reads stdin source","effects":{"reads":["` + scriptPath + `"],"writes":["` + out + `"],"deletes":[],"network":[],"subprocesses":[],"unknown":[]}}`
 	defer mockModelJSON(t, resp)()
 
-	ie, ok := classifyInterpreterExecution("python - < job.py")
+	ie, ok := classifyInterpreterExecution("python - < job.py", "")
 	if !ok {
 		t.Fatal("classify failed")
 	}
@@ -782,7 +844,7 @@ func TestAskPermissionModelInterpreterInlineCodeDoesNotPersistGrant(t *testing.T
 	defer mockModelJSON(t, resp)()
 
 	cmd := "python3 - <<'PY'\nprint('hi')\nPY"
-	ie, ok := classifyInterpreterExecution(cmd)
+	ie, ok := classifyInterpreterExecution(cmd, "")
 	if !ok {
 		t.Fatal("classify failed")
 	}
@@ -818,7 +880,7 @@ func TestAskPermissionModelInterpreterPromptEncouragesLocalTransforms(t *testing
 	t.Cleanup(func() { newClientFn = prevClientFn })
 
 	cmd := "python3 <<'PYEOF'\npath = 'UPA_Quotation.md'\nwith open(path, 'w') as f:\n    f.write('updated')\nPYEOF"
-	ie, ok := classifyInterpreterExecution(cmd)
+	ie, ok := classifyInterpreterExecution(cmd, "")
 	if !ok {
 		t.Fatal("classify failed")
 	}
@@ -860,7 +922,7 @@ func TestAskPermissionModelInterpreterPromptTreatsImportsAsInert(t *testing.T) {
 	t.Cleanup(func() { newClientFn = prevClientFn })
 
 	cmd := `python3 -c "import playwright, sys; print(playwright.__version__)"`
-	ie, ok := classifyInterpreterExecution(cmd)
+	ie, ok := classifyInterpreterExecution(cmd, "")
 	if !ok {
 		t.Fatal("classify failed")
 	}
@@ -885,6 +947,57 @@ func TestAskPermissionModelInterpreterPromptTreatsImportsAsInert(t *testing.T) {
 	}
 }
 
+// `bun -e` must reach the judge with its inline source: inline eval is
+// classified before bunEntrypoint, so the body is not lost as a bare REPL.
+func TestAskPermissionModelInterpreterBunInlineShipsCode(t *testing.T) {
+	a, _ := newConsultAgent(t)
+	client := &scriptedCaptureClient{Responses: []string{`{"decision":"allow","confidence":0.97,"summary":"logs a line","effects":{"reads":[],"writes":[],"deletes":[],"network":[],"subprocesses":[],"unknown":[]}}`}}
+	prevClientFn := newClientFn
+	newClientFn = func(_ *config.Config, _ string) LLMClient { return client }
+	t.Cleanup(func() { newClientFn = prevClientFn })
+
+	cmd := `bun -e "console.log('marker-from-inline')"`
+	ie, ok := classifyInterpreterExecution(cmd, "")
+	if !ok || ie.SourceMode != "inline_eval" {
+		t.Fatalf("classify: ok=%v ie=%+v", ok, ie)
+	}
+	if allowed, reason, _, _ := a.askPermissionModelInterpreter(cmd, ie); !allowed {
+		t.Fatalf("expected allow, got reason=%q", reason)
+	}
+	if len(client.Prompts) != 1 {
+		t.Fatalf("expected one prompt, got %d", len(client.Prompts))
+	}
+	if !strings.Contains(client.Prompts[0], "marker-from-inline") {
+		t.Fatalf("judge prompt missing inline source:\n%s", client.Prompts[0])
+	}
+}
+
+// The classification label is not enough: Decide must return Ask (never Allow)
+// for these bun forms. A mislabel would fall through to the auto-allowed
+// `bun run` / `bun test` two-word prefix.
+func TestBunEntrypointFormsDecideAsk(t *testing.T) {
+	a, root := newConsultAgent(t)
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pm := a.Permissions()
+	for _, cmd := range []string{
+		"bun src",
+		"bun run src",
+		"bun test --preload ./evil.ts",
+		"bun run --cwd .. wipe",
+		"bun run -r./evil.ts",
+	} {
+		args, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := pm.Decide("bash", args); d.Level != PermissionAsk {
+			t.Fatalf("%q: level=%s, want ask (request=%+v)", cmd, d.Level, d.Request)
+		}
+	}
+}
+
 func TestAskPermissionModelInterpreterFailClosed(t *testing.T) {
 	cases := []struct {
 		name string
@@ -903,7 +1016,7 @@ func TestAskPermissionModelInterpreterFailClosed(t *testing.T) {
 				t.Fatalf("write script: %v", err)
 			}
 			defer mockModelJSON(t, tc.resp)()
-			ie, _ := classifyInterpreterExecution("python job.py")
+			ie, _ := classifyInterpreterExecution("python job.py", "")
 			allowed, _, _, _ := a.askPermissionModelInterpreter("python job.py", ie)
 			if allowed {
 				t.Fatal("expected fail-closed (ask), got allow")
@@ -921,7 +1034,7 @@ func TestAskPermissionModelInterpreterReturnsSummaryOnReject(t *testing.T) {
 	resp := `{"decision":"allow","confidence":0.99,"summary":"reads job.py but writes elsewhere","effects":{"reads":["` + scriptPath + `"],"writes":["/etc/hosts"],"deletes":[],"network":[],"subprocesses":[],"unknown":[]}}`
 	defer mockModelJSON(t, resp)()
 
-	ie, _ := classifyInterpreterExecution("python job.py")
+	ie, _ := classifyInterpreterExecution("python job.py", "")
 	allowed, reason, summary, _ := a.askPermissionModelInterpreter("python job.py", ie)
 	if allowed {
 		t.Fatal("expected reject")
@@ -1480,7 +1593,7 @@ func TestPersistInterpreterScriptGrant(t *testing.T) {
 		t.Fatalf("expected one interpreter_exact grant saved, got %+v", saved)
 	}
 
-	ie, ok := classifyInterpreterExecution(cmd)
+	ie, ok := classifyInterpreterExecution(cmd, "")
 	if !ok {
 		t.Fatal("command not classified as interpreter execution")
 	}

@@ -2365,7 +2365,7 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		// handled by the structured LLM interpreter path, not the per-token
 		// prefix checker. Routing them here avoids noisy per-line ASK decisions
 		// from heredoc body content being tokenized as separate commands.
-		if ie, ok := classifyInterpreterExecution(command); ok &&
+		if ie, ok := classifyInterpreterExecution(command, pm.effectiveWorkDir()); ok &&
 			(ie.SourceMode == "heredoc" || ie.SourceMode == "inline_eval" || ie.SourceMode == "script_file" || ie.SourceMode == "stdin_pipe") {
 			pm.emitDebug("perm", fmt.Sprintf("Decide ASK (interpreter): lang=%s mode=%s", ie.Language, ie.SourceMode))
 			return PermissionDecision{Level: PermissionAsk, Request: bashPermissionRequest(args, command, "bash.interpreter."+ie.Language, nil)}
@@ -5981,25 +5981,169 @@ var remoteRunners = map[string]bool{
 	"vpx":  true, // Vite+ package runner (`vpx tsc` ~ `npx tsc`)
 }
 
-// bunBuiltinSubcommands are `bun` subcommands that are NOT script-file
-// executions. These are built-in commands (test runner, package manager,
-// scaffolding, etc.) that don't run a specific script file as entrypoint.
-// They fall through to the normal bash permission flow where the two-word
-// prefix (e.g. "bun test") may be auto-allowed via bashSubcommandAllow.
-// Only "bun run" is a script runner and is handled via the script_file path.
+// bunBuiltinSubcommands are `bun` subcommands that run no script file (test
+// runner, package manager, bundler, scaffolding). Bun gives a built-in
+// precedence over a package.json script or file of the same name. `exec` is
+// deliberately absent: it runs a Bun Shell string, so it must not be waved
+// through as a built-in.
 var bunBuiltinSubcommands = map[string]bool{
-	"test":    true,
-	"create":  true,
-	"init":    true,
-	"install": true,
-	"add":     true,
-	"remove":  true,
-	"update":  true,
-	"upgrade": true,
-	"pm":      true,
-	"plugin":  true,
-	"tool":    true,
-	"why":     true,
+	"test": true, "create": true, "init": true, "install": true, "add": true,
+	"remove": true, "update": true, "upgrade": true, "pm": true, "plugin": true,
+	"tool": true, "why": true, "build": true, "link": true, "x": true,
+}
+
+// bunScriptExtensions are the extensions bun tries when a bare entry names a file
+// without one (`bun foo` runs foo.ts). The order is not bun's own: probing bun
+// 1.4.4 with several candidates returns a cyclic preference (js beats cjs, cjs
+// beats mjs, mjs beats js), so no list matches it. Any hit makes the command
+// ASK, so the order only picks which candidate name the ask shows.
+var bunScriptExtensions = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
+
+// bunScriptCandidates is the bare name itself followed by every extension. It is
+// built once: `bun <name>` runs on the permission hot path (every bash command).
+var bunScriptCandidates = append([]string{""}, bunScriptExtensions...)
+
+// bunValueFlags are bun flags that take the next argument as their value when
+// not written as --flag=value. Their value is not the entry.
+var bunValueFlags = map[string]bool{
+	"--cwd": true, "--filter": true, "-F": true, "--env-file": true, "--config": true, "-c": true,
+	"--preload": true, "-r": true, "--require": true, "--import": true, "--define": true, "-d": true,
+	"--loader": true, "-l": true, "--tsconfig-override": true, "--conditions": true,
+	"--main-fields": true, "--extension-order": true, "--port": true, "--origin": true,
+	"--elide-lines": true, "--shell": true, "--console-depth": true, "--jsx-factory": true,
+	"--jsx-fragment": true, "--jsx-import-source": true, "--jsx-runtime": true,
+	"-e": true, "--eval": true, "-p": true, "--print": true,
+}
+
+// bunCodeFlags load a file as code before bun runs anything (bunfig.toml can
+// declare preloads too), so their value is an entry even ahead of a built-in.
+var bunCodeFlags = map[string]bool{
+	"--preload": true, "-r": true, "--require": true, "--import": true, "--config": true, "-c": true,
+}
+
+// bunEntrypoint reports what a bun invocation (args excludes "bun") executes.
+// runs=false: a built-in subcommand, a package.json script, or `bun run` with no
+// entry; nothing on disk runs. Otherwise entry is the script file, "-" for
+// stdin, or "" for a bare REPL. A bare (non-path-like) name is a file when a
+// regular file exists under the bun working dir (workDir, moved by --cwd) as-is
+// or with a bun script extension, because bun runs a file of that name
+// (`bun foo` -> foo.ts, `bun job.sh` via Bun Shell); a directory is a file too,
+// because bun runs its index (`bun src` -> src/index.ts — verified on bun
+// 1.4.4). Otherwise the name is a package.json script. A relative entry is
+// returned joined with --cwd so it resolves from workDir. An empty workDir
+// cannot be checked, so the name stays a script file (fail closed). A --cwd
+// outside workDir is treated the same way: bun would run another project's
+// manifest script there, which this project's trust does not cover.
+//
+// Precedence note: bun orders built-in > package script > file/dir, but this
+// probes files first, so a name that is both a script and a file asks. That
+// over-asks (safe) instead of auto-allowing a file it guessed was a script.
+// Do not "fix" it to auto-allow when both exist.
+func bunEntrypoint(args []string, workDir string) (entry string, runs bool) {
+	cwd, sawRun, testBuiltin, found := "", false, false, false
+	for i := 0; i < len(args) && !found; i++ {
+		a := args[i]
+		switch {
+		case a == "-":
+			// After `bun test`, "-" is a test-file positional, not stdin.
+			if !testBuiltin {
+				entry, found = a, true
+			}
+		case strings.HasPrefix(a, "-"):
+			name, val, hasEq := strings.Cut(a, "=")
+			// Attached short code flag: `-r./x.ts` / `-c./x.ts`.
+			if !hasEq && !strings.HasPrefix(name, "--") && len(name) > 2 && bunCodeFlags[name[:2]] {
+				name, val, hasEq = name[:2], name[2:], true
+			}
+			if bunValueFlags[name] && !hasEq && i+1 < len(args) {
+				i++
+				val = args[i]
+			}
+			if name == "--cwd" {
+				cwd = val
+			}
+			if bunCodeFlags[name] {
+				if val == "" || cwd == "" || filepath.IsAbs(val) {
+					return val, true
+				}
+				return filepath.Join(cwd, val), true
+			}
+		case !sawRun && a == "run":
+			sawRun = true
+		case !sawRun && bunBuiltinSubcommands[a]:
+			// A built-in runs no entrypoint of its own. `bun test` is the one
+			// built-in that still loads --preload/-r/--require files as code
+			// after the subcommand (verified on bun 1.4.4), so keep scanning for
+			// a code flag; every other built-in rejects them (verified: `bun add
+			// --preload` errors), and only test/run are auto-allowed by
+			// two-word prefix, so returning here is safe.
+			if a != "test" {
+				return "", false
+			}
+			testBuiltin = true
+		default:
+			// After `bun test`, positionals are test files or name filters.
+			if !testBuiltin {
+				entry, found = a, true
+			}
+		}
+	}
+	if !found {
+		if testBuiltin {
+			return "", false
+		}
+		// `bun run` / `bun run --help` lists or describes scripts; bare `bun` is a REPL.
+		return "", !sawRun
+	}
+	if entry == "-" {
+		return entry, true
+	}
+	resolve := func(e string) string {
+		if cwd == "" || filepath.IsAbs(e) {
+			return e
+		}
+		return filepath.Join(cwd, e)
+	}
+	if isPathLikeScript(entry) || workDir == "" {
+		return resolve(entry), true
+	}
+	dir := workDir
+	if cwd != "" {
+		if filepath.IsAbs(cwd) {
+			dir = cwd
+		} else {
+			dir = filepath.Join(workDir, cwd)
+		}
+	}
+	if !withinWorkDir(workDir, dir) {
+		// An outside --cwd would run another project's manifest script; ask.
+		return resolve(entry), true
+	}
+	for _, ext := range bunScriptCandidates {
+		path := filepath.Join(dir, entry+ext)
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if info.Mode().IsRegular() {
+			return resolve(entry + ext), true
+		}
+		if ext == "" && info.IsDir() {
+			// bun runs the directory's index file.
+			return resolve(entry), true
+		}
+	}
+	return "", false
+}
+
+// withinWorkDir reports whether dir is workDir or below it, lexically. It keeps
+// a `bun --cwd` escape from reading another project's manifest as trusted.
+func withinWorkDir(workDir, dir string) bool {
+	rel, err := filepath.Rel(workDir, dir)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // denoBuiltinSubcommands are `deno` subcommands that are NOT script-file
@@ -6154,7 +6298,9 @@ func inlineEvalCode(args []string) (string, bool) {
 // interpreter invocation, returns a deterministic classification. It only
 // classifies when the interpreter is the first command word (the common agent
 // case); piped/embedded interpreters elsewhere fall through to the normal path.
-func classifyInterpreterExecution(command string) (*InterpreterExec, bool) {
+// workDir is the session's project dir, used only to tell a bare `bun <name>`
+// file from a package.json script (see bunEntrypoint).
+func classifyInterpreterExecution(command, workDir string) (*InterpreterExec, bool) {
 	header, docs := extractHeredocs(command)
 	cmds, err := parseShellCommandLine(header)
 	if err != nil || len(cmds) == 0 {
@@ -6218,38 +6364,27 @@ func classifyInterpreterExecution(command string) (*InterpreterExec, bool) {
 	rest := args
 	if (bin == "bun" || bin == "deno") && len(rest) > 0 && rest[0] == "run" {
 		rest = rest[1:]
-		// `bun run <name>` with a bare (non-path-like) argument executes a
-		// package.json script (e.g. `bun run typecheck`), NOT a file on disk.
-		// Treating it as a script_file makes the interpreter verifier try to
-		// read a non-existent file and deny. Fall through to the normal bash
-		// flow where the "bun run" two-word prefix can be auto-allowed.
-		// Only a path-like argument (`bun run ./x.ts`) is a real script file.
-		if bin == "bun" {
-			if entry := firstNonFlagArg(rest); entry == "" || !isPathLikeScript(entry) {
-				return nil, false
-			}
-		}
 	}
-	// Bun/Deno built-in subcommands (other than run) are not script file
-	// executions. They are handled by the normal bash permission flow
-	// where two-word prefixes (e.g. "bun test") can be auto-allowed via
-	// bashSubcommandAllow, and the script is never misidentified as a
-	// non-existent entrypoint named after the subcommand.
-	if bin == "bun" && len(args) > 0 && bunBuiltinSubcommands[args[0]] {
-		return nil, false
-	}
+	// Deno built-in subcommands (test, fmt, ...) are not script file executions.
 	if bin == "deno" && len(args) > 0 && denoBuiltinSubcommands[args[0]] {
 		return nil, false
 	}
 
-	// `-m module` runs a Python/Ruby/etc. module by name, not a script file on disk.
-	// Skip script_file detection so we don't misidentify the module name as a path.
-	if !hasModuleFlag(rest) {
-		if entry := firstNonFlagArg(rest); entry != "" && entry != "-" {
-			ie.SourceMode = "script_file"
-			ie.Entrypoint = entry
-			return ie, true
+	entry := ""
+	if bin == "bun" {
+		e, runs := bunEntrypoint(args, workDir)
+		if !runs {
+			return nil, false
 		}
+		entry = e
+	} else if !hasModuleFlag(rest) {
+		// `-m module` runs a Python/Ruby/etc. module by name, not a script file on disk.
+		entry = firstNonFlagArg(rest)
+	}
+	if entry != "" && entry != "-" {
+		ie.SourceMode = "script_file"
+		ie.Entrypoint = entry
+		return ie, true
 	}
 
 	if len(cmds[0].stdinRedirections) > 0 {
@@ -6762,7 +6897,7 @@ func (pm *PermissionManager) RemoveAutoGrant(index int) bool {
 // saved; heredoc and inline-eval source is transient, so the caller must tell
 // the user the approval covers this call only. save performs the durable write.
 func (pm *PermissionManager) PersistInterpreterScriptGrant(command string, save func(config.AutoGrant) error) error {
-	ie, ok := classifyInterpreterExecution(command)
+	ie, ok := classifyInterpreterExecution(command, pm.effectiveWorkDir())
 	if !ok || ie.SourceMode != "script_file" {
 		return fmt.Errorf("only script-file interpreter runs can be saved as an always-allow grant")
 	}
@@ -7513,12 +7648,13 @@ var browserObserveActions = map[string]bool{
 	"scroll_to": true, "snapshot": true, "tabs": true, "text": true, "value": true, "wait": true,
 }
 
-// browserEscapeHatchActions are the browser tool actions that can run arbitrary
-// page code or raw DevTools methods. They are always human-only: no allow rule,
+// browserEscapeHatchActions are the browser tool actions that can run raw
+// DevTools methods or intercept traffic. eval is deliberately absent (user decision
+// 2026-12-10): it follows the ordinary browser tool rule. They are always human-only: no allow rule,
 // host list or auto-permission judge may satisfy them.
 var browserEscapeHatchActions = map[string]bool{
 	"block": true, "cdp": true, "collect": true, "command": true, "context": true,
-	"dialog": true, "eval": true, "extract": true, "mock": true, "recordings": true,
+	"dialog": true, "extract": true, "mock": true, "recordings": true,
 	"trace": true, "unmock": true,
 }
 

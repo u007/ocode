@@ -37,6 +37,7 @@ func TestDetectExecutedCustomScripts(t *testing.T) {
 	mk("gen.rb", "puts 1\n")
 	mk("main.php", "<?php echo 1;\n")
 	mk("plot.R", "print(1)\n")
+	mk("wipe.ts", "console.log(3)\n")
 	// outside root: use a real file that is outside allowed roots (not under workDir or temp-allowed? but /etc/hosts is outside because allowed roots are workDir + caches + /tmp etc, but /etc is not allowed)
 	// We use /etc/hosts which exists on macOS/Linux and is not inside any allowed root (except maybe not, but check)
 	outsideFile := "/etc/hosts"
@@ -91,6 +92,14 @@ func TestDetectExecutedCustomScripts(t *testing.T) {
 		{"python -m module skip", "python3 -m pytest tool.py", nil, 0},
 		{"bun builtin skip", "bun test tool.py", nil, 0},
 		{"bun run package script skip", "bun run typecheck", nil, 0},
+		{"bun package script shorthand skip", "bun fmt", nil, 0},
+		// A bare bun name that resolves to a file runs that file.
+		{"bun bare name resolves file", "bun wipe", []string{"wipe.ts"}, 1},
+		{"bun run bare name resolves file", "bun run wipe", []string{"wipe.ts"}, 1},
+		{"bun bare shell script", "bun script.sh", []string{"script.sh"}, 1},
+		// A code flag after the test built-in still loads that file.
+		{"bun test preload after builtin", "bun test --preload ./wipe.ts", []string{"wipe.ts"}, 1},
+		{"bun test require attached after builtin", "bun test -r./wipe.ts", []string{"wipe.ts"}, 1},
 		{"deno builtin skip", "deno fmt scripts/run.ts", nil, 0},
 		{"node missing file", "node nope.js", nil, 0},
 		// Runner-wrapped interpreters.
