@@ -5934,13 +5934,20 @@ func runnerToolAndArgs(fields []string) (string, []string, bool) {
 // isPathLikeScript reports whether a runner argument names a file path (rather
 // than a manifest script name) — it contains a path separator, starts with ".",
 // or has a known script extension.
+// scriptFileExtensions are the JS/TS extensions treated as script files: the
+// membership test below and bunEntrypoint's bare-name probe order share one list
+// so a new extension cannot be added to only one.
+var scriptFileExtensions = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
+
 func isPathLikeScript(arg string) bool {
 	if strings.ContainsAny(arg, "/\\") || strings.HasPrefix(arg, ".") {
 		return true
 	}
-	switch strings.ToLower(filepath.Ext(arg)) {
-	case ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".mts", ".cts":
-		return true
+	ext := strings.ToLower(filepath.Ext(arg))
+	for _, e := range scriptFileExtensions {
+		if e == ext {
+			return true
+		}
 	}
 	return false
 }
@@ -5992,16 +5999,10 @@ var bunBuiltinSubcommands = map[string]bool{
 	"tool": true, "why": true, "build": true, "link": true, "x": true,
 }
 
-// bunScriptExtensions are the extensions bun tries when a bare entry names a file
-// without one (`bun foo` runs foo.ts). The order is not bun's own: probing bun
-// 1.4.4 with several candidates returns a cyclic preference (js beats cjs, cjs
-// beats mjs, mjs beats js), so no list matches it. Any hit makes the command
-// ASK, so the order only picks which candidate name the ask shows.
-var bunScriptExtensions = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
-
-// bunScriptCandidates is the bare name itself followed by every extension. It is
-// built once: `bun <name>` runs on the permission hot path (every bash command).
-var bunScriptCandidates = append([]string{""}, bunScriptExtensions...)
+// bunScriptCandidates is the bare name itself followed by every script
+// extension. It is built once: `bun <name>` runs on the permission hot path
+// (every bash command).
+var bunScriptCandidates = append([]string{""}, scriptFileExtensions...)
 
 // bunValueFlags are bun flags that take the next argument as their value when
 // not written as --flag=value. Their value is not the entry.
@@ -6045,6 +6046,12 @@ var bunCodeFlags = map[string]bool{
 // Do not "fix" it to auto-allow when both exist.
 func bunEntrypoint(args []string, workDir string) (entry string, runs bool) {
 	cwd, sawRun, testBuiltin, found := "", false, false, false
+	resolve := func(e string) string {
+		if cwd == "" || filepath.IsAbs(e) {
+			return e
+		}
+		return filepath.Join(cwd, e)
+	}
 	for i := 0; i < len(args) && !found; i++ {
 		a := args[i]
 		switch {
@@ -6067,10 +6074,10 @@ func bunEntrypoint(args []string, workDir string) (entry string, runs bool) {
 				cwd = val
 			}
 			if bunCodeFlags[name] {
-				if val == "" || cwd == "" || filepath.IsAbs(val) {
-					return val, true
+				if val == "" {
+					return "", true
 				}
-				return filepath.Join(cwd, val), true
+				return resolve(val), true
 			}
 		case !sawRun && a == "run":
 			sawRun = true
@@ -6101,12 +6108,6 @@ func bunEntrypoint(args []string, workDir string) (entry string, runs bool) {
 	}
 	if entry == "-" {
 		return entry, true
-	}
-	resolve := func(e string) string {
-		if cwd == "" || filepath.IsAbs(e) {
-			return e
-		}
-		return filepath.Join(cwd, e)
 	}
 	if isPathLikeScript(entry) || workDir == "" {
 		return resolve(entry), true
@@ -6361,8 +6362,10 @@ func classifyInterpreterExecution(command, workDir string) (*InterpreterExec, bo
 	}
 
 	// `bun run x.ts` / `deno run x.ts` — the file follows the run subcommand.
+	// Bun is fully handled by bunEntrypoint below; only deno still needs the
+	// post-`run` view here.
 	rest := args
-	if (bin == "bun" || bin == "deno") && len(rest) > 0 && rest[0] == "run" {
+	if bin == "deno" && len(rest) > 0 && rest[0] == "run" {
 		rest = rest[1:]
 	}
 	// Deno built-in subcommands (test, fmt, ...) are not script file executions.

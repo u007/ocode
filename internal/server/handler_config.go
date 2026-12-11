@@ -906,16 +906,17 @@ func (h *Handler) HandleGetOcrModels(w http.ResponseWriter, r *http.Request) {
 		// user's configured endpoint instead of the built-in default.
 		baseURL := ""
 		apiKey := ""
+		isLMStudio := false
 		switch name {
 		case "openai-compat":
 			baseURL = ocrCfg.OpenAI.BaseURL
+			isLMStudio = ocrCfg.Backend == "lmstudio" || ocr.LooksLikeLMStudioBaseURL(baseURL)
 			// Resolve the token in priority order (explicit config → base-URL
 			// match → "lmstudio"-named credential). The last step is what makes
 			// an already-connected LM Studio work: its credential is saved by
 			// provider name with no base_url, so a base-URL match alone misses
 			// it and the request 401s, yielding an empty model list.
-			apiKey = auth.ResolveOpenAICompatKey(ocrCfg.OpenAI.APIKey, baseURL,
-				ocrCfg.Backend == "lmstudio" || ocr.LooksLikeLMStudioBaseURL(baseURL))
+			apiKey = auth.ResolveOpenAICompatKey(ocrCfg.OpenAI.APIKey, baseURL, isLMStudio)
 		case "paddle":
 			baseURL = ocrCfg.Paddle.Endpoint
 		}
@@ -938,6 +939,11 @@ func (h *Handler) HandleGetOcrModels(w http.ResponseWriter, r *http.Request) {
 				Error: "no models available at " + baseURL,
 			})
 			continue
+		}
+		// Report an LM Studio endpoint as "lmstudio", mirroring the TUI picker,
+		// so the web OCR model picker can list its models.
+		if isLMStudio {
+			name = "lmstudio"
 		}
 		result.Backends = append(result.Backends, backendModels{
 			Name:   name,

@@ -70,6 +70,8 @@ interface Props {
   host?: string;
 }
 
+const LM_STUDIO_OCR_PROVIDER = "LM Studio";
+
 export default function ModelDialog({ open, onClose, purpose = "main", onPick, currentValues, sessionId, host }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [search, setSearch] = useState("");
@@ -155,6 +157,29 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
   // selectable here. Shared by the initial cached load and the Refresh action.
   const withLocalModels = useCallback(
     async (base: ModelInfo[]): Promise<ModelInfo[]> => {
+      if (purpose === "ocr") {
+        // The OCR endpoint is LM Studio (localhost): list its live models,
+        // mirroring the TUI OCR picker. The server names that backend "lmstudio".
+        let resp;
+        try {
+          resp = await api.getOcrModels();
+        } catch (err) {
+          // The registry list still works without the OCR endpoint, so keep it and report why LM Studio is missing.
+          console.error("load OCR models failed", err);
+          reportActionError(err, "Loading LM Studio OCR models");
+          return base;
+        }
+        const lmstudio = resp.backends.find((b) => b.name === "lmstudio");
+        if (lmstudio?.error) {
+          // The handler returns 200 with a per-backend error when the endpoint is
+          // unreachable, so the catch above never sees it; surface it here.
+          reportActionError(new Error(lmstudio.error), "Loading LM Studio OCR models");
+          return base;
+        }
+        if (!lmstudio || lmstudio.models.length === 0) return base;
+        const extra = lmstudio.models.map((m) => ({ name: m, model: m, provider: LM_STUDIO_OCR_PROVIDER, active: false }));
+        return [...extra, ...base];
+      }
       if (purpose !== "mask" && purpose !== "permission" && purpose !== "autocontinue") {
         return base;
       }

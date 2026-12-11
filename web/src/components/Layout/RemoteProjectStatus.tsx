@@ -61,9 +61,13 @@ export function RemoteProjectStatus({
   project,
   statusState,
   onRevealTab,
+  onRequestRestart,
 }: {
   project: Project;
   statusState: RemoteHostStatusState;
+  /** Opens the row-owned restart confirm. Required: the row owns the one
+   *  dialog all three restart triggers share, so there is no local fallback. */
+  onRequestRestart: () => void;
   /** Called after a chat/terminal is revealed. The sidebar uses it to dismiss
    *  the off-canvas drawer on mobile: the inventory's own controls stop
    *  propagation, so the row's `onSelect` (which dismisses the drawer) never
@@ -72,7 +76,7 @@ export function RemoteProjectStatus({
 }) {
   const host = project.host ?? "";
   const [expanded, setExpanded] = useState(false);
-  const { status, loading, busy, error, stalled, escalation, connect, reconnect, restart } = statusState;
+  const { status, loading, busy, error, stalled, escalation, connect, reconnect } = statusState;
   const { state: projectState, prefetchProjectSessions, openSessionTab, selectProject } = useProjectState();
   const { state: terminalState, attachTerminal, killTerminal: killTerminalTab } = useTerminalState();
   const running = useRunningSessions();
@@ -220,7 +224,7 @@ export function RemoteProjectStatus({
             disabled={busyNow}
             onClick={(e) => {
               stop(e);
-              restart();
+              onRequestRestart();
             }}
           >
             <RotateCw className="w-2.5 h-2.5" />
@@ -257,7 +261,7 @@ export function RemoteProjectStatus({
                 disabled={busyNow}
                 onClick={(e) => {
                   stop(e);
-                  restart();
+                  onRequestRestart();
                 }}
               >
                 <RotateCw className="w-2.5 h-2.5" />

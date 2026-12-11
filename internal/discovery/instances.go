@@ -422,7 +422,11 @@ func waitForChatHealth(modelID, base string, man ServerManifest, alive ChatLiven
 					chatBreakerRecordFailure(modelID)
 				}
 				if detail != "" {
-					return fmt.Errorf("local chat server process for %q exited before becoming healthy: %s", modelID, detail)
+					suffix := ""
+					if strings.Contains(detail, "unknown model architecture") {
+						suffix = " (ocode's bundled llama.cpp build does not support this model's architecture; remove the model or use one built for a supported architecture)"
+					}
+					return fmt.Errorf("local chat server process for %q exited before becoming healthy: %s%s", modelID, detail, suffix)
 				}
 				return fmt.Errorf("local chat server process for %q exited before becoming healthy", modelID)
 			}

@@ -661,12 +661,19 @@ func finishProcess(p *Process, code int, status ProcStatus, onDone func(*Process
 	}
 }
 
+// lookup returns the registered process and its supervisor, or ok=false when id
+// is unknown. Callers release the registry lock before doing anything else.
+func (r *ProcessRegistry) lookup(id string) (p *Process, sup *ProcessSupervisor, ok bool) {
+	r.mu.Lock()
+	p, ok = r.procs[id]
+	sup = r.sup
+	r.mu.Unlock()
+	return p, sup, ok
+}
+
 // Output returns incremental output, status, and exit code for a process.
 func (r *ProcessRegistry) Output(id string) (text string, status ProcStatus, exitCode int, err error) {
-	r.mu.Lock()
-	p, ok := r.procs[id]
-	sup := r.sup
-	r.mu.Unlock()
+	p, sup, ok := r.lookup(id)
 	if !ok {
 		return "", "", 0, fmt.Errorf("unknown process id %q", id)
 	}
@@ -689,10 +696,7 @@ func (r *ProcessRegistry) SpoolPath(id string) string {
 
 // Kill terminates a process group. Idempotent.
 func (r *ProcessRegistry) Kill(id string) (string, error) {
-	r.mu.Lock()
-	p, ok := r.procs[id]
-	sup := r.sup
-	r.mu.Unlock()
+	p, sup, ok := r.lookup(id)
 	if !ok {
 		return "", fmt.Errorf("unknown process id %q", id)
 	}
@@ -797,12 +801,22 @@ func (r *ProcessRegistry) RunningCount() int {
 	return n
 }
 
+// ProcessStatus returns the supervisor-aware lifecycle status of process id,
+// or an error when the registry holds no such process. Unlike reading
+// Process.PID directly, this also covers processes an attached supervisor
+// has marked exited/killed before the local record finalizes.
+func (r *ProcessRegistry) ProcessStatus(id string) (ProcStatus, error) {
+	p, sup, ok := r.lookup(id)
+	if !ok {
+		return "", fmt.Errorf("unknown process id %q", id)
+	}
+	st, _ := r.viewState(p, id, sup)
+	return st, nil
+}
+
 // Dump returns the full current buffer without advancing any cursor.
 func (r *ProcessRegistry) Dump(id string) (string, ProcStatus, int, error) {
-	r.mu.Lock()
-	p, ok := r.procs[id]
-	sup := r.sup
-	r.mu.Unlock()
+	p, sup, ok := r.lookup(id)
 	if !ok {
 		return "", "", 0, fmt.Errorf("unknown process id %q", id)
 	}

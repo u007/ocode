@@ -534,6 +534,15 @@ function SortableProjectRow({
   // Remote host status is owned here (not inside RemoteProjectStatus) so the
   // row's context menu can trigger the same Restart. Disabled for local rows.
   const hostStatus = useRemoteHostStatus(project.host, !!project.host);
+  // Restarting a remote host kills its running chats and terminals, so the
+  // context menu and the status line's Restart buttons all open ONE confirm
+  // owned here; only its confirm calls `hostStatus.restart`.
+  const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
+  const requestRestart = useCallback(() => setRestartConfirmOpen(true), []);
+  const confirmRestart = useCallback(async () => {
+    setRestartConfirmOpen(false);
+    hostStatus.restart();
+  }, [hostStatus.restart]);
   // Warm both of the project's loads while the pointer is still on the row:
   // the session list (so `selectProject` finds a cache hit and the switch never
   // blocks on a round-trip) and the project's active transcript (so the chat
@@ -559,7 +568,7 @@ function SortableProjectRow({
       { separator: true, label: "", onClick: () => {} },
       ...(project.host && onEdit ? [{ label: "Edit connection", icon: <Pencil className="w-3.5 h-3.5" />, onClick: onEdit }] : []),
       ...(project.host
-        ? [{ label: "Restart remote server", icon: <RotateCw className="w-3.5 h-3.5" />, onClick: hostStatus.restart }]
+        ? [{ label: "Restart remote server", icon: <RotateCw className="w-3.5 h-3.5" />, onClick: requestRestart }]
         : []),
       { label: "Duplicate as remote…", icon: <Copy className="w-3.5 h-3.5" />, onClick: onDuplicate },
       { label: "Rename", icon: <Pencil className="w-3.5 h-3.5" />, onClick: rename.start },
@@ -628,7 +637,7 @@ function SortableProjectRow({
     }
 
     return items;
-  }, [groups, project.name, project.path, project.group, project.host, remoteReady, rename.start, onRemove, onCreateGroup, onAddToGroup, onRemoveFromGroup, onEdit, onDuplicate, hostStatus.restart, project.profile, profiles, onSetProfile]);
+  }, [groups, project.name, project.path, project.group, project.host, remoteReady, rename.start, onRemove, onCreateGroup, onAddToGroup, onRemoveFromGroup, onEdit, onDuplicate, requestRestart, project.profile, profiles, onSetProfile]);
 
   const {
     attributes,
@@ -726,10 +735,35 @@ function SortableProjectRow({
                 </div>
               </>
             )}
-            {project.host && <RemoteProjectStatus project={project} statusState={hostStatus} onRevealTab={onRevealTab} />}
+            {project.host && (
+              <RemoteProjectStatus
+                project={project}
+                statusState={hostStatus}
+                onRevealTab={onRevealTab}
+                onRequestRestart={requestRestart}
+              />
+            )}
           </div>
         </div>
       </ContextMenu>
+      {/* Sibling of the clickable row, outside it: dialog portal clicks
+          bubble through the React tree and would otherwise select the
+          project (closing the mobile drawer) behind the dialog. */}
+      {project.host && (
+        <ConfirmDialog
+          open={restartConfirmOpen}
+          title="Restart remote server?"
+          description={
+            <>
+              Restart ocode on <span className="font-medium text-foreground break-all">{project.host}</span>. Running
+              chats and terminals on that host will be interrupted.
+            </>
+          }
+          confirmLabel="Restart host"
+          onConfirm={confirmRestart}
+          onCancel={() => setRestartConfirmOpen(false)}
+        />
+      )}
     </div>
   );
 }
