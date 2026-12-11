@@ -289,6 +289,7 @@ vi.mock("../../hooks/useRemoteTerminals", () => ({
 
 const remoteHostFake = vi.hoisted(() => ({
   connected: false,
+  restart: vi.fn(),
 }));
 
 vi.mock("../../hooks/useRemoteHostStatus", () => ({
@@ -306,7 +307,7 @@ vi.mock("../../hooks/useRemoteHostStatus", () => ({
     busy: "idle",
     refresh: vi.fn(),
     connect: vi.fn(),
-    restart: vi.fn(),
+    restart: remoteHostFake.restart,
   }),
 }));
 
@@ -358,6 +359,7 @@ beforeEach(() => {
   gitCountsFake.calls.length = 0;
   Object.keys(gitCountsFake.byKey).forEach((k) => delete gitCountsFake.byKey[k]);
   remoteHostFake.connected = false;
+  remoteHostFake.restart.mockClear();
 });
 
 describe("ProjectSidebar collapsed rail", () => {
@@ -938,6 +940,24 @@ describe("ProjectSidebar remote right-click edit", () => {
     const nameNode = container.querySelector(".group.relative .truncate.font-medium");
     fireEvent.contextMenu(nameNode!);
     expect(screen.getByText("Restart remote server")).toBeDefined();
+  });
+
+  // Restart kills the host's running chats and terminals, so the menu item
+  // must only open a confirm — the restart itself runs from the dialog.
+  it("context-menu Restart opens a confirm and restarts only on confirm", () => {
+    const { container } = render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    const nameNode = container.querySelector(".group.relative .truncate.font-medium");
+    fireEvent.contextMenu(nameNode!);
+    fireEvent.click(screen.getByText("Restart remote server"));
+    expect(remoteHostFake.restart).not.toHaveBeenCalled();
+    expect(screen.getByText("Restart remote server?")).toBeDefined();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(remoteHostFake.restart).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(nameNode!);
+    fireEvent.click(screen.getByText("Restart remote server"));
+    fireEvent.click(screen.getByText("Restart host"));
+    expect(remoteHostFake.restart).toHaveBeenCalledTimes(1);
   });
 });
 

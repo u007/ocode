@@ -94,6 +94,10 @@ vi.mock("@/lib/tabFocus", () => ({
 
 const project = { path: "/srv", host: "dev@box", name: "srv" } as unknown as Project;
 
+/** Stub for the required row-owned confirm opener; restart tests build their
+ *  own spy so they can assert it, the rest just need the prop present. */
+const mockRequestRestart = vi.fn();
+
 const connected = (over: Partial<RemoteHostStatusState["status"]> = {}) => ({
   host: "dev@box",
   connected: true,
@@ -136,6 +140,7 @@ describe("RemoteProjectStatus", () => {
       "/srv": [{ id: "s1", projectPath: "/srv", title: "Chat one", activeSubTab: "chat" }],
     };
     mockTabFocusRequest.mockReset();
+    mockRequestRestart.mockReset();
     mockRefresh.mockReset();
     copyTextToClipboard.mockClear();
     copyTextToClipboard.mockResolvedValue(true);
@@ -154,7 +159,7 @@ describe("RemoteProjectStatus", () => {
 
   it("renders not connected with a Connect action when disconnected", () => {
     const s = state({ status: connected({ connected: false, version: "", pid: 0 }) });
-    render(<RemoteProjectStatus project={project} statusState={s} />);
+    render(<RemoteProjectStatus project={project} statusState={s} onRequestRestart={mockRequestRestart} />);
     expect(screen.getByText("not connected")).toBeTruthy();
     fireEvent.click(screen.getByText("Connect"));
     expect(s.connect).toHaveBeenCalledTimes(1);
@@ -169,7 +174,7 @@ describe("RemoteProjectStatus", () => {
       stalled: true,
       escalation: "reconnect",
     });
-    render(<RemoteProjectStatus project={project} statusState={s} />);
+    render(<RemoteProjectStatus project={project} statusState={s} onRequestRestart={mockRequestRestart} />);
     expect(screen.getByText("not responding")).toBeTruthy();
     expect(screen.getByTestId("remote-project-stall")).toBeTruthy();
     expect(screen.queryByText("Restart host")).toBeNull();
@@ -184,21 +189,26 @@ describe("RemoteProjectStatus", () => {
       stalled: true,
       escalation: "restart",
     });
-    render(<RemoteProjectStatus project={project} statusState={s} />);
+    render(<RemoteProjectStatus project={project} statusState={s} onRequestRestart={mockRequestRestart} />);
     expect(screen.getByText(/Restarting kills its running chats and terminals/)).toBeTruthy();
     expect(screen.queryByText("Reconnect")).toBeNull();
+    // The button never restarts directly — it asks the row to open the
+    // confirm (full open/cancel/confirm flow is covered in ProjectSidebar's
+    // tests). `s.restart` here is the hook's direct restart, which must
+    // stay untouched.
     fireEvent.click(screen.getByText("Restart host"));
-    expect(s.restart).toHaveBeenCalledTimes(1);
+    expect(mockRequestRestart).toHaveBeenCalledTimes(1);
+    expect(s.restart).not.toHaveBeenCalled();
     expect(s.reconnect).not.toHaveBeenCalled();
   });
 
   it("shows no stall prompt while the host is healthy", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     expect(screen.queryByTestId("remote-project-stall")).toBeNull();
   });
 
   it("renders version, chat and terminal counts when connected", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     // 1 live chat: the open tab. The "Chat two" run only appears once a `runs`
     // frame arrives (see the filter test below), and the host's other two
     // sessions are history, not inventory.
@@ -214,7 +224,7 @@ describe("RemoteProjectStatus", () => {
   // row with past chats and buried the ones in progress.
   it("lists only open or running chats, and counts only those", () => {
     eventBusFake.handlers = [];
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
 
     // Before any run event, only the open tab (s1) is live; the count and the
     // expanded list must agree.
@@ -246,7 +256,7 @@ describe("RemoteProjectStatus", () => {
   it("renders the empty state when nothing is open or running", () => {
     eventBusFake.handlers = [];
     projectStoreFake.tabsByProject = { "/srv": [] };
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
 
     expect(screen.getByText(/· 0 chats ·/)).toBeTruthy();
     fireEvent.click(screen.getByTestId("remote-project-status"));
@@ -256,16 +266,17 @@ describe("RemoteProjectStatus", () => {
     expect(screen.getByText("shell one")).toBeTruthy();
   });
 
-  it("shows an amber outdated marker and Restart only when outdated, and restarts on click", () => {
+  it("shows an amber outdated marker and Restart only when outdated, and only requests a restart on click", () => {
     const s = state({ status: connected({ version: "1.0.0", outdated: true }) });
-    render(<RemoteProjectStatus project={project} statusState={s} />);
+    render(<RemoteProjectStatus project={project} statusState={s} onRequestRestart={mockRequestRestart} />);
     expect(screen.getByLabelText("outdated")).toBeTruthy();
     fireEvent.click(screen.getByText("Restart"));
-    expect(s.restart).toHaveBeenCalledTimes(1);
+    expect(mockRequestRestart).toHaveBeenCalledTimes(1);
+    expect(s.restart).not.toHaveBeenCalled();
   });
 
   it("expands to chats and terminals, attaching a terminal by id", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
 
     // Chats lists the live set (the open tab here); "Chat two" is idle+closed.
@@ -290,7 +301,7 @@ describe("RemoteProjectStatus", () => {
   // count stuck at its mount-time value forever, because expanding did not
   // re-read. That is the "0 terminals" the user reported.
   it("shows a chevron on the expand line only while connected, pointing down when open", () => {
-    const { rerender } = render(<RemoteProjectStatus project={project} statusState={state()} />);
+    const { rerender } = render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     const line = screen.getByTestId("remote-project-status");
     expect(line.querySelector(".lucide-chevron-right")).not.toBeNull();
 
@@ -303,13 +314,14 @@ describe("RemoteProjectStatus", () => {
       <RemoteProjectStatus
         project={project}
         statusState={state({ status: connected({ connected: false, version: "", pid: 0 }) })}
+        onRequestRestart={mockRequestRestart}
       />,
     );
     expect(line.querySelector("svg")).toBeNull();
   });
 
   it("re-reads the host terminal inventory when the row expands", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     expect(mockRefresh).not.toHaveBeenCalled(); // collapsed: no extra fetch
 
     fireEvent.click(screen.getByTestId("remote-project-status"));
@@ -321,7 +333,7 @@ describe("RemoteProjectStatus", () => {
       ...state(),
       status: { ...connected(), connected: false },
     };
-    render(<RemoteProjectStatus project={project} statusState={disconnected} />);
+    render(<RemoteProjectStatus project={project} statusState={disconnected} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
     // A GET here goes through /api/remote/{host}/... and would COLD-CONNECT the
     // host (SSH provision + server start + tunnel) — the 2026-09-18 "sidebar
@@ -330,7 +342,7 @@ describe("RemoteProjectStatus", () => {
   });
 
   it("focuses the chat it opens, bound to this project", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
     fireEvent.pointerUp(screen.getByText("Chat one"));
 
@@ -348,7 +360,7 @@ describe("RemoteProjectStatus", () => {
 
   it("selects a non-active project before revealing its tab", () => {
     projectStoreFake.activeProject = { path: "/elsewhere" };
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
     fireEvent.click(screen.getByText("shell one"));
 
@@ -369,7 +381,7 @@ describe("RemoteProjectStatus", () => {
     ["the same path on another host", { path: "/srv", host: "other@box" }],
   ])("hides the terminal kill X while %s is the selected project", (_label, activeProject) => {
     projectStoreFake.activeProject = activeProject;
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
 
     // The inventory itself stays browsable from a non-selected project...
@@ -384,12 +396,12 @@ describe("RemoteProjectStatus", () => {
 
   it("shows the terminal kill X as soon as the project becomes the selected one", () => {
     projectStoreFake.activeProject = { path: "/elsewhere" };
-    const { rerender } = render(<RemoteProjectStatus project={project} statusState={state()} />);
+    const { rerender } = render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
     expect(screen.queryByLabelText("kill terminal t1")).toBeNull();
 
     projectStoreFake.activeProject = { path: "/srv", host: "dev@box" };
-    rerender(<RemoteProjectStatus project={project} statusState={state()} />);
+    rerender(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     expect(screen.getByLabelText("kill terminal t1")).toBeTruthy();
   });
 
@@ -401,7 +413,7 @@ describe("RemoteProjectStatus", () => {
       error: null,
       refresh,
     });
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
     fireEvent.click(screen.getByLabelText("kill terminal t1"));
 
@@ -419,7 +431,7 @@ describe("RemoteProjectStatus", () => {
       refresh: vi.fn(),
     });
     mockLocalTerminals.mockReturnValue([{ id: "t9", title: "Terminal 9", oscTitle: "vim foo" }]);
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
 
     expect(screen.getByText("vim foo")).toBeTruthy();
@@ -428,12 +440,12 @@ describe("RemoteProjectStatus", () => {
 
   it("shows the busy label and hides action buttons while restarting", () => {
     const s = state({ busy: "restarting", status: connected({ outdated: true }) });
-    render(<RemoteProjectStatus project={project} statusState={s} />);
+    render(<RemoteProjectStatus project={project} statusState={s} onRequestRestart={mockRequestRestart} />);
     expect(screen.getByText("restarting…")).toBeTruthy();
   });
 
   it("copies a listed chat's session ID without opening it", async () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
 
     await act(async () => {
@@ -448,7 +460,7 @@ describe("RemoteProjectStatus", () => {
   });
 
   it("gives every listed chat its own copy button", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
     act(() => emitRunningRun("s2"));
 
@@ -461,7 +473,7 @@ describe("RemoteProjectStatus", () => {
   // <button> it gets no synthetic click for free — keyboard activation has to
   // be wired or the row is mouse-only.
   it("opens a chat row from the keyboard", () => {
-    render(<RemoteProjectStatus project={project} statusState={state()} />);
+    render(<RemoteProjectStatus project={project} statusState={state()} onRequestRestart={mockRequestRestart} />);
     fireEvent.click(screen.getByTestId("remote-project-status"));
 
     const row = screen.getByText("Chat one").closest('[role="button"]')!;

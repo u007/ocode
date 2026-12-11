@@ -113,6 +113,26 @@ func TestWaitForChatHealthFailsFastWhenProcessAlreadyExited(t *testing.T) {
 	}
 }
 
+// An architecture the bundled llama.cpp build does not know (e.g. a GGUF
+// converted with a vendor fork) gets a hint naming the cause, not just the
+// server's raw exit tail.
+func TestWaitForChatHealthUnknownArchitectureHint(t *testing.T) {
+	man := ServerManifest{HealthPath: "/v1/models"}
+	dead := func() (bool, string) {
+		return false, "exit code 1: llama_model_load: error loading model: unknown model architecture: 'raon1nano'"
+	}
+	err := waitForChatHealth("local/test-unknown-arch", "http://127.0.0.1:1", man, dead)
+	if err == nil {
+		t.Fatal("expected an error when the spawned process already exited")
+	}
+	if !strings.Contains(err.Error(), "unknown model architecture: 'raon1nano'") {
+		t.Fatalf("error should keep the server diagnostic, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "does not support this model's architecture") {
+		t.Fatalf("error should explain the cause, got: %v", err)
+	}
+}
+
 // A start the user stopped must not count toward the failure breaker. The
 // process died because StopModelInstance killed it (and removed the record);
 // counting that as a failure would make the next start fail fast for ten
