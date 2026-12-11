@@ -25,8 +25,9 @@ var ErrCancelled = errors.New("secretjob: cancelled")
 // Walk lists the regular files under root eligible for the given
 // operation: forEncrypt=true selects plaintext files (skipping ones already
 // age-encrypted), forEncrypt=false selects age-encrypted files (skipping
-// plaintext ones). It never descends into .git, and never includes keyPath
-// itself (the project's own wrapped key file).
+// plaintext ones). It never descends into .git or .velo (velo's store keeps
+// copies of .env and deleted files, which must not be encrypted in place), and
+// never includes keyPath itself (the project's own wrapped key file).
 func Walk(root, keyPath string, forEncrypt bool) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -34,7 +35,7 @@ func Walk(root, keyPath string, forEncrypt bool) ([]string, error) {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			if d.Name() == ".git" || d.Name() == ".velo" {
 				return filepath.SkipDir
 			}
 			return nil

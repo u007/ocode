@@ -90,6 +90,7 @@ import type {
   VaultItem,
   VaultItemMeta,
   VaultStatus,
+  VeloStatus,
   VaultGenOptions,
   UpstashAccount,
   UpstashAccountInput,
@@ -4704,6 +4705,25 @@ export const api = {
       host,
     );
   },
+
+  // ── Velo snapshot watcher (/api/velo) ──
+  // `project` is the project root the server resolves against its registry;
+  // `host` routes the call to a remote project's own server. Never build the
+  // /api/remote URL here — fetchJSON prefixes it.
+  getVeloStatus: (project: string, host?: string) =>
+    fetchJSON<VeloStatus>(
+      `/api/velo/status?project=${encodeURIComponent(project)}`,
+      undefined,
+      host,
+    ),
+  setVelo: (
+    input: { project: string; enabled: boolean; binary?: string },
+    host?: string,
+  ) =>
+    fetchJSON<VeloStatus>("/api/velo", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }, host),
 
   // ── Command context (repo-analysis prompts for /review, /learn, ...) ──
   // `project` selects which registered repo root the prompt is assembled from

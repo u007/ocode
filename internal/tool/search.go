@@ -275,7 +275,7 @@ func (t GlobTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string,
 		}
 
 		if info.IsDir() {
-			if info.Name() == ".git" || info.Name() == "node_modules" {
+			if info.Name() == ".git" || info.Name() == "node_modules" || info.Name() == veloStoreDirName {
 				return filepath.SkipDir
 			}
 			return nil
@@ -577,7 +577,7 @@ func (t GrepTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string,
 			return nil
 		}
 		if info.IsDir() {
-			if info.Name() == ".git" || info.Name() == "node_modules" {
+			if info.Name() == ".git" || info.Name() == "node_modules" || info.Name() == veloStoreDirName {
 				return filepath.SkipDir
 			}
 			if unscoped {

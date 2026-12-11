@@ -2315,3 +2315,22 @@ export interface UpdateLocalServerRequest {
 export interface LocalServerKeyResponse {
   api_key: string;
 }
+
+/** Lifecycle state of a project's Velo snapshot watcher (the server's `state`). */
+export type VeloState = "disabled" | "starting" | "running" | "external" | "error";
+
+/** GET /api/velo/status and PUT /api/velo. Field names mirror the server's JSON,
+ * including `last_snapshot` (not camelCase). */
+export interface VeloStatus {
+  enabled: boolean;
+  state: VeloState;
+  pid?: number;
+  binary?: string;
+  version?: string;
+  store?: string;
+  last_snapshot?: string;
+  message?: string;
+  /** The user-configured override ("" when automatic). Write this back, never
+   *  `binary`, which is the resolved version-specific path. */
+  configured_binary?: string;
+}

@@ -46,6 +46,7 @@ import (
 	"github.com/u007/ocode/internal/tool"
 	"github.com/u007/ocode/internal/umlinfo"
 	"github.com/u007/ocode/internal/vault"
+	"github.com/u007/ocode/internal/velowatch"
 )
 
 type Handler struct {
@@ -97,6 +98,14 @@ type Handler struct {
 	// project-scoped /api/portmaps panel. nil for a bare NewHandler(); wired
 	// by server.New from procSup.
 	portMaps *portMapRegistry
+	// velo is the per-project velo watcher supervisor. The noVeloService
+	// default keeps the API answering (disabled read, 503 write) until the
+	// velowatch adapter is installed via SetVeloService. Never nil.
+	velo VeloService
+	// veloMgr owns one `velo watch` per enabled local project root. It is built
+	// once in NewHandler with its own process supervisor; nil only for a
+	// hand-built Handler that never wired one.
+	veloMgr *velowatch.Manager
 	// umlIndexer caches the AST symbol index for the UML session sub-tab.
 	umlIndexer *umlinfo.Indexer
 	// remoteHosts owns one remote.RemoteWorkspace per remote host, created
@@ -876,6 +885,8 @@ func NewHandler() *Handler {
 	}
 	appearanceService := appearance.NewService(appearanceHome, appearanceExtra)
 
+	veloMgr := newVeloManager()
+
 	h := &Handler{
 		agents:              make(map[string]*agentSession),
 		cfg:                 cfg,
@@ -900,6 +911,8 @@ func NewHandler() *Handler {
 		mcpCache:            newMCPCache(),
 		mcpSessionOverrides: make(map[string]map[string]bool),
 		mcpReload:           mcpReloadStatus{phase: mcpReloadIdle},
+		velo:                noVeloService{},
+		veloMgr:             veloMgr,
 		titleGen:            newTitleGenState(),
 		bus:                 NewEventBus(),
 		terminalProcs:       newTerminalRegistry(),
@@ -929,6 +942,10 @@ func NewHandler() *Handler {
 		pulsePreviousTerminalRunning: make(map[string]bool),
 		pulsePreviousAsk:             make(map[string]pulseAskMark),
 	}
+	// The HTTP handlers talk to the watcher supervisor only through VeloService;
+	// the adapter maps velowatch.Status into the server's own VeloStatus.
+	h.SetVeloService(veloManagerAdapter{mgr: veloMgr})
+
 	if msgMgr != nil {
 		msgMgr.OnInbound = func(m messaging.Message) {
 			if h.bus != nil {
@@ -1020,6 +1037,15 @@ func NewHandler() *Handler {
 		crashguard.Go(func() { h.publishTodoUpdated(scope.SessionID) })
 	})
 	return h
+}
+
+// SetVeloService installs the velo watcher supervisor. nil restores the
+// noVeloService default, so clearing the service never leaves a nil deref.
+func (h *Handler) SetVeloService(svc VeloService) {
+	if svc == nil {
+		svc = noVeloService{}
+	}
+	h.velo = svc
 }
 
 // allowedProjectRoots returns the set of project roots this server serves

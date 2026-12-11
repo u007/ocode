@@ -263,6 +263,13 @@ func expandTilde(p string) string {
 	return p
 }
 
+// StripLineRef is the exported form of stripLineRef, for callers outside this
+// package that must see the same target the file tools will act on (e.g. a
+// permission guard) instead of re-parsing the line-reference suffix.
+func StripLineRef(p string) string {
+	return stripLineRef(p)
+}
+
 // stripLineRef removes a trailing ":L" or ":L-M" line/range reference from a
 // path (the vim/editor convention "path:start-end"). The file-editing and
 // read tools take start_line/end_line as separate arguments, so a stray

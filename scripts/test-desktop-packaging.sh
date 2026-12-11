@@ -21,6 +21,7 @@ printf 'desktop\n' > "$TMP/desktop"
 for target in "${TARGETS[@]}"; do
   printf '%s\n' "$target" > "$REMOTE/ocode-$target"
   printf '%s\n' "htrcli-$target" > "$REMOTE/htrcli-$target"
+  printf '%s\n' "velo-$target" > "$REMOTE/velo-$target"
 done
 bash "$ROOT/scripts/bundle-macos.sh" "$TMP/desktop" "$APP" "$REMOTE/"
 for target in "${TARGETS[@]}"; do
@@ -28,6 +29,9 @@ for target in "${TARGETS[@]}"; do
   cmp "$REMOTE/ocode-$target" "$dest"
   [[ -x "$dest" ]] || fail "not executable: $target"
   cmp "$REMOTE/htrcli-$target" "$APP/Contents/Resources/remote-binaries/1.2.3/htrcli-$target"
+  vdest="$APP/Contents/Resources/remote-binaries/1.2.3/velo-$target"
+  cmp "$REMOTE/velo-$target" "$vdest"
+  [[ -x "$vdest" ]] || fail "not executable: velo-$target"
 done
 cmp "$TMP/desktop" "$APP/Contents/MacOS/ocode"
 
@@ -112,6 +116,14 @@ if bash "$ROOT/scripts/bundle-macos.sh" "$TMP/desktop" "$APP" "$REMOTE" > "$TMP/
   fail 'accepted empty artifact'
 fi
 [[ -f "$APP/sentinel" ]] || fail 'removed old app on empty artifact'
+# The velo validation loop must reject an empty artifact too, not just copy it.
+printf 'linux-amd64\n' > "$REMOTE/ocode-linux-amd64"
+: > "$REMOTE/velo-linux-amd64"
+if bash "$ROOT/scripts/bundle-macos.sh" "$TMP/desktop" "$APP" "$REMOTE" > "$TMP/error" 2>&1; then
+  fail 'accepted empty velo artifact'
+fi
+grep -q 'velo-linux-amd64' "$TMP/error" || fail 'empty velo artifact not named'
+[[ -f "$APP/sentinel" ]] || fail 'removed old app on empty velo artifact'
 
 # Legacy callers omit the third parameter; no resources should be inherited.
 bash "$ROOT/scripts/bundle-macos.sh" "$TMP/desktop" "$APP"
@@ -127,6 +139,9 @@ mkdir -p "$TMP/build/tools" "$TMP/build/scripts"
 # below covers it, so a checkout with a go.mod is all the fixture needs.
 mkdir -p "$TMP/fakehtrcli/cmd/htrcli"
 : > "$TMP/fakehtrcli/go.mod"
+# velo-remote-binaries cross-builds from VELO_ROOT; the stub `go` below records
+# those builds separately so velo cannot inflate the ocode build count.
+mkdir -p "$TMP/fakevelo"
 cp "$ROOT/Makefile" "$TMP/build/Makefile"
 cp "$ROOT/scripts/bundle-macos.sh" "$TMP/build/scripts/"
 chmod +x "$TMP/build/scripts/bundle-macos.sh"
@@ -144,16 +159,23 @@ cat > "$TMP/build/tools/go" <<'GO'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == build ]]
-[[ -f web-ready && -f htr-ready ]]
+# The velo build runs with cwd in the fake VELO_ROOT, so counters are absolute.
+here="$(cd "$(dirname "$0")/.." && pwd)"
 out=''
+last=''
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -o ]]; then out="$2"; shift; fi
   last="$1"
   shift
 done
-if [[ "$last" == . ]]; then
+if [[ "$last" == ./cmd/velo ]]; then
+  # Velo is a separate module and must not depend on ocode's web/HTR inputs.
   [[ "$CGO_ENABLED" == 0 ]]
-  echo "$GOOS-$GOARCH" >> builds
+  echo "$GOOS-$GOARCH" >> "$here/velo-builds"
+  [[ "${FAIL_VELO_TARGET:-}" != "$GOOS-$GOARCH" ]] || exit 43
+elif [[ "$last" == . ]]; then
+  [[ -f web-ready && -f htr-ready ]]
+  echo "$GOOS-$GOARCH" >> "$here/builds"
   [[ "${FAIL_TARGET:-}" != "$GOOS-$GOARCH" ]] || exit 42
 fi
 mkdir -p "$(dirname "$out")"
@@ -164,6 +186,7 @@ chmod +x "$TMP/build/tools/go"
   cd "$TMP/build"
   export PATH="$PWD/tools:$PATH"
   export HTRCLI_ROOT="$TMP/fakehtrcli"
+  export VELO_ROOT="$TMP/fakevelo"
   if ! make -j8 -f Makefile -f stubs.mk VERSION=1.2.3 desktop-app > "$TMP/make.log" 2>&1; then
     cat "$TMP/make.log" >&2
     fail 'make desktop-app failed'
@@ -171,13 +194,25 @@ chmod +x "$TMP/build/tools/go"
   [[ "$(wc -l < web-ready | tr -d ' ')" == 1 ]] || fail 'web built more than once'
   [[ "$(wc -l < htr-ready | tr -d ' ')" == 1 ]] || fail 'HTR prepared more than once'
   [[ "$(wc -l < builds | tr -d ' ')" == 4 ]] || fail 'wrong build count'
+  [[ "$(wc -l < velo-builds | tr -d ' ')" == 5 ]] || fail 'wrong velo build count'
   for target in "${TARGETS[@]}"; do
     grep -qx "$target" builds
     [[ -x "bin/ocode.app/Contents/Resources/remote-binaries/1.2.3/ocode-$target" ]] || fail "not bundled: $target"
+    [[ -x "bin/ocode.app/Contents/Resources/remote-binaries/1.2.3/velo-$target" ]] || fail "velo not bundled: $target"
+  done
+  # Five velo targets ship; the .app carries the four non-Windows ones above.
+  for artifact in velo-linux-amd64 velo-linux-arm64 velo-darwin-amd64 velo-darwin-arm64 velo-windows-amd64.exe; do
+    [[ -s "bin/remote-binaries/1.2.3/$artifact" ]] || fail "velo artifact missing: $artifact"
   done
   # `make desktop-app` passes VERSION through to the plist (About panel).
   [[ "$(plist_version bin/ocode.app/Contents/Info.plist)" == "1.2.3" ]] \
     || fail "make bundle plist version '$(plist_version bin/ocode.app/Contents/Info.plist)' != '1.2.3'"
+  # A failed velo cross-build fails the target and names the platform.
+  if FAIL_VELO_TARGET=windows-amd64 make -j8 -f Makefile -f stubs.mk VERSION=1.2.3 desktop-app > "$TMP/make.log" 2>&1; then
+    fail 'make ignored failure for velo windows-amd64'
+  fi
+  grep -q 'failed to build velo for windows/amd64' "$TMP/make.log" \
+    || fail 'velo build failure not named'
   for target in "${TARGETS[@]}"; do
     printf 'preserve\n' > bin/ocode.app/sentinel
     if FAIL_TARGET="$target" make -j8 -f Makefile -f stubs.mk VERSION=1.2.3 desktop-app > "$TMP/make.log" 2>&1; then

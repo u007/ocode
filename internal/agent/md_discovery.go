@@ -586,7 +586,7 @@ func walkMarkdownFiles(root string, ignorePaths ...string) []mdRef {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if name == ".git" || name == ".ocode" || name == ".opencode" || name == ".claude" || name == ".qwen" || name == ".agent" || name == ".pnpm" || name == "node_modules" || name == "vendor" || name == "dist" || name == "build" || name == "target" {
+			if name == ".git" || name == ".ocode" || name == ".opencode" || name == ".claude" || name == ".qwen" || name == ".agent" || name == ".pnpm" || name == ".velo" || name == "node_modules" || name == "vendor" || name == "dist" || name == "build" || name == "target" {
 				return filepath.SkipDir
 			}
 			// Skip other hidden dirs.

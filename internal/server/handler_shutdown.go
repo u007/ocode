@@ -38,6 +38,15 @@ func (h *Handler) Shutdown(ctx context.Context) {
 		h.shellSessions.closeAll()
 	}
 	h.flushLiveSessionWrites(ctx)
+	// Velo watchers are independent of any session, so stop them after the
+	// agents (no turn can start one) and before the remote-host teardown. The
+	// manager stops only the watchers this process started; its stop waits are
+	// bounded by ctx.
+	if mgr := h.veloManager(); mgr != nil {
+		if err := mgr.Shutdown(ctx); err != nil {
+			log.Printf("shutdown velo watchers: %v", err)
+		}
+	}
 	if h.remoteHosts != nil {
 		h.remoteHosts.closeAll(ctx)
 	}

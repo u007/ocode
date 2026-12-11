@@ -264,3 +264,29 @@ func TestStatBashRecorderConcurrentCallsKeepSeparateBaselines(t *testing.T) {
 		t.Fatalf("expected both a.txt and b.txt recorded, got %v", got)
 	}
 }
+
+// velo's snapshot store is a noise dir: a bash command that touches it must
+// not surface as a project change (or fire a watcher event downstream). The
+// store is dot-prefixed, so the generic hidden-directory rule already skips it;
+// this checks the outcome, not which rule produced it.
+func TestStatBashRecorderSkipsHiddenVeloDir(t *testing.T) {
+	if !hasShell() {
+		t.Skip("/bin/sh not available")
+	}
+	tmpDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmpDir, ".velo", "objects"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry()
+	rec := NewStatBashRecorder(tmpDir, reg)
+
+	pre := rec.Pre()
+	cmd := "touch .velo/objects/abcd"
+	exitCode := runShell(tmpDir, cmd)
+	rec.Post(pre, cmd, exitCode)
+
+	if list := reg.List(); len(list) != 0 {
+		t.Errorf("expected 0 entries (velo store skipped), got %d: %+v", len(list), list)
+	}
+}

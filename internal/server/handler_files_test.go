@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/u007/ocode/internal/projects"
@@ -147,6 +148,93 @@ func TestHandleFileTreeDepthCap(t *testing.T) {
 	paths2 := flattenTree(t, resp2.Children)
 	if !contains(paths2, filepath.Join("a", "b", "c", "d", "very.txt")) {
 		t.Fatalf("expected very.txt (depth 5) in depth=0 tree, got %v", paths2)
+	}
+}
+
+// velo's snapshot store is never source-navigable, so show_hidden=1 must not
+// expose it. The exclusion is specific: an unrelated hidden directory still
+// appears, proving this is not a blanket hidden ban.
+func TestHandleFileTree_HidesVeloEvenWhenHiddenShown(t *testing.T) {
+	h, tmpDir := newFilesHandler(t)
+	if err := os.MkdirAll(filepath.Join(tmpDir, veloStoreDirName, "objects"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, veloStoreDirName, "objects", "abc"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "visible.go"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, ".hidden-dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, ".hidden-dir", "keep.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.HandleFileTree(w, httptest.NewRequest("GET", "/api/files/tree?show_hidden=1&depth=0", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp FileTreeResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	paths := flattenTree(t, resp.Children)
+	for _, p := range paths {
+		for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+			if part == veloStoreDirName {
+				t.Fatalf("velo store leaked into tree with show_hidden=1: %v", paths)
+			}
+		}
+	}
+	if !contains(paths, "visible.go") {
+		t.Fatalf("expected visible.go in tree, got %v", paths)
+	}
+	if !contains(paths, ".hidden-dir") {
+		t.Fatalf("unrelated hidden dir must still appear with show_hidden=1, got %v", paths)
+	}
+}
+
+// The file-search walk has the same hard exclusion, independent of
+// includeIgnored (the parameter that otherwise re-admits hidden dirs).
+func TestFileSearch_HidesVeloEvenWhenIncludeIgnored(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(veloStoreDirName, "objects", "abcd"), "needle\n")
+	write("visible.go", "needle\n")
+
+	params := fileSearchParams{
+		anchor:         root,
+		ignoreRoot:     root,
+		keywords:       []string{"needle"},
+		includeIgnored: true,
+	}
+	var got []string
+	if _, _, err := searchFiles(context.Background(), params, 100, func(res FileSearchResult) error {
+		got = append(got, res.Path)
+		return nil
+	}); err != nil {
+		t.Fatalf("searchFiles: %v", err)
+	}
+	if !contains(got, "visible.go") {
+		t.Fatalf("expected visible.go in search results, got %v", got)
+	}
+	for _, p := range got {
+		for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+			if part == veloStoreDirName {
+				t.Fatalf("velo store leaked into file search with includeIgnored: %v", got)
+			}
+		}
 	}
 }
 

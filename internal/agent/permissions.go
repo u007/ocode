@@ -2361,6 +2361,38 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 			}
 		}
 
+		// Read-only velo inspection on an enabled project is content-addressed
+		// and cannot write, so auto-allow it in normal mode. The trust boundary
+		// is the resolved binary: it must be the exact velo path and must not
+		// live under a root the agent can write, or a cloned repo could ship a
+		// binary and get it auto-run. Everything else (restore, watch, unknown
+		// flags, out-of-root paths) still falls through to the ask path.
+		if isVeloReadOnlyCommand(pm, command) {
+			// An explicit user ban on the velo verb or on the resolved path wins
+			// over the read-only auto-allow, exactly as it does in
+			// decideSingleCommand. matchBashPrefixRule reduces the binary to its
+			// basename (catching "velo status"), while the literal match catches a
+			// ban keyed on the full resolved path.
+			words := strings.Fields(command)
+			if denied, ok := pm.matchBashPrefixRule(words, PermissionDeny); ok {
+				pm.emitDebug("perm", fmt.Sprintf("Decide DENY (banned velo prefix): prefix=%s command=%q", denied, command))
+				return PermissionDecision{Level: PermissionDeny, HardDeny: true, DenyReason: fmt.Sprintf("user-defined bash ban %q", denied)}
+			}
+			if denied, ok := pm.matchBashPrefixRuleWords(words, PermissionDeny); ok {
+				pm.emitDebug("perm", fmt.Sprintf("Decide DENY (banned velo path): prefix=%s command=%q", denied, command))
+				return PermissionDecision{Level: PermissionDeny, HardDeny: true, DenyReason: fmt.Sprintf("user-defined bash ban %q", denied)}
+			}
+			// A tool-level bash deny wins over the read-only auto-allow, exactly
+			// as the tool rule does for every other bash command in
+			// decideSingleCommand.
+			if pm.Check("bash") == PermissionDeny {
+				pm.emitDebug("perm", "Decide DENY (velo read-only, tool rule): tool=bash")
+				return PermissionDecision{Level: PermissionDeny, DenyReason: "permissions.tools.bash = deny"}
+			}
+			pm.emitDebug("perm", "Decide ALLOW (velo read-only): tool=bash")
+			return PermissionDecision{Level: PermissionAllow}
+		}
+
 		// Interpreter executions (python3 << EOF, node -e "...", etc.) are
 		// handled by the structured LLM interpreter path, not the per-token
 		// prefix checker. Routing them here avoids noisy per-line ASK decisions
@@ -2423,6 +2455,19 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		}
 		pm.emitDebug("perm", "Decide ALLOW (bash, no ask/deny): tool=bash")
 		return PermissionDecision{Level: PermissionAllow}
+	}
+
+	// Self-escalation guard for write tools (mode-independent, above the YOLO and
+	// path-tool auto-allows): <GlobalDataDir>/velo.json decides which project
+	// roots watch and which binary runs, so an agent write there could enable a
+	// watcher or repoint it at a binary it controls. The bash guard covers the
+	// shell route; this covers write/edit/apply_patch. Ask here routes through the
+	// auto-permission judge when auto is on, else a human prompt.
+	if target := pm.veloConfigWriteTarget(toolName, args); target != "" {
+		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (velo config write): tool=%s path=%s", toolName, target))
+		return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
+			ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: "tool." + toolName + ".velo_config",
+		}}
 	}
 
 	if pm.mode == PermissionModeYOLO {
@@ -2860,6 +2905,17 @@ func (pm *PermissionManager) anchorToWorkDir(rawPath string) string {
 // bash command that triggered it (the workdir-only check stayed blind to it).
 func isWithinAllowedScope(pm *PermissionManager, resolved string) bool {
 	return pm.IsPathWithinAllowedRoots(resolved) || isTempDir(resolved) || isAllowedDevicePath(resolved)
+}
+
+// isSandboxWritable reports whether resolved lies under a root the sandbox
+// backend permits writes to. It reuses the classified writable set the OS
+// boundary is built from (AllowedRootsClassified), so the permission layer and
+// the write-wall agree on which roots an agent could have installed a binary in.
+func isSandboxWritable(pm *PermissionManager, resolved string) bool {
+	if pm == nil || resolved == "" {
+		return false
+	}
+	return coveredByWritable(pm.AllowedRootsClassified(), resolved)
 }
 
 // isAllowedDevicePath reports whether resolved is one of the standard POSIX
@@ -4466,11 +4522,69 @@ func isPermissionConfigTarget(resolved string) bool {
 			return true
 		}
 	}
+	// Velo's per-project watcher settings live in the global DATA dir. A write
+	// here can enable a watcher or repoint its binary at an executable the agent
+	// can replace, so it is permission-defining like the config-dir files above.
+	if dataDir, err := paths.GlobalDataDir(); err == nil && base == "velo.json" && pathUnderRoot(resolved, dataDir) {
+		return true
+	}
 	// .claude/settings.json anywhere is a deny-rule source.
 	if filepath.Clean(resolved) != "" && base == "settings.json" && dirBase == ".claude" {
 		return true
 	}
 	return false
+}
+
+// veloConfigToolNames are the write-capable tools whose target can be the
+// per-user velo setting. apply_patch names its files inside patchText, which is
+// why the guard resolves every path the call names instead of one argument;
+// format is included because a configured formatter rewrites the file in place.
+var veloConfigToolNames = map[string]bool{
+	"write": true, "edit": true, "multiedit": true, "multi_file_edit": true,
+	"replace_lines": true, "delete": true, "apply_patch": true, "format": true,
+}
+
+// veloConfigWriteTarget returns the resolved target when a write-capable tool
+// call would write <GlobalDataDir>/velo.json, or "". Every path the call names
+// (path/file_path, multi_file_edit edits[].path, apply_patch file headers) is
+// resolved through the same helpers the login-state guard uses, so no parser is
+// duplicated and a `*** Update File:`/`*** Add File:` form is not missed.
+func (pm *PermissionManager) veloConfigWriteTarget(toolName string, args json.RawMessage) string {
+	if !veloConfigToolNames[toolName] {
+		return ""
+	}
+	cfgPath, err := config.VeloConfigPath()
+	if err != nil || cfgPath == "" {
+		return ""
+	}
+	cfgResolved, ok := resolveForScopeCheck(cfgPath)
+	if !ok {
+		return ""
+	}
+	paths, ok := loginStateToolPaths(toolName, args)
+	if !ok {
+		return ""
+	}
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		// Normalize the way the file tools do before the scope check: they
+		// expand a leading ~ and strip a trailing ":L"/":L-M" line reference.
+		// Comparing the literal argument would miss both spellings, letting a
+		// `~`-prefixed or `:5`-suffixed write to velo.json slip past the guard
+		// even though the tool writes the real file.
+		target := tool.StripLineRef(resolvePath(p, pm.effectiveWorkDir()))
+		resolved, ok := resolveForScopeCheck(target)
+		if !ok {
+			continue
+		}
+		if resolved == cfgResolved || (runtime.GOOS == "windows" && strings.EqualFold(resolved, cfgResolved)) {
+			return resolved
+		}
+	}
+	return ""
 }
 
 // isPermissionAPIPath reports whether a URL token's path names a route the
@@ -4505,6 +4619,8 @@ func isPermissionAPIPath(t string) bool {
 		strings.HasPrefix(clean, "/api/config/") ||
 		clean == "/api/upstash" ||
 		strings.HasPrefix(clean, "/api/upstash/") ||
+		clean == "/api/velo" ||
+		strings.HasPrefix(clean, "/api/velo/") ||
 		clean == "/api/mcp" ||
 		strings.HasPrefix(clean, "/api/mcp/")
 }

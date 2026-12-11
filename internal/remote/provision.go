@@ -199,18 +199,35 @@ func activateArtifact(t Transport, ver, name string) error {
 // `ocode --version` remotely — a mismatch is treated as install failure,
 // per the spec ("never silently launched").
 func ActivateAndVerify(t Transport, ver string) error {
-	if err := activateArtifact(t, ver, "ocode"); err != nil {
+	return activateArtifactAndVerify(t, ver, "ocode", "--version")
+}
+
+// activateArtifactAndVerify chmods the uploaded ".partial" file executable,
+// atomically renames it into place, and verifies it by running
+// `<installed> <verifyArgs…>` remotely. An error, a nonzero exit or empty
+// stdout is an install failure. ocode must also report the exact version it
+// was installed as; a companion binary only has to run.
+func activateArtifactAndVerify(t Transport, ver, name string, verifyArgs ...string) error {
+	if err := activateArtifact(t, ver, name); err != nil {
 		return err
 	}
-	final := RemoteBinaryPath(ver)
+	final := RemoteBinDir + "/" + ver + "/" + name
+	args := strings.Join(verifyArgs, " ")
+	cmd := strings.TrimSpace(shellQuotePath(final) + " " + args)
 
-	verify, err := t.Exec(shellQuotePath(final) + " --version")
+	verify, err := t.Exec(cmd)
 	if err != nil {
-		return fmt.Errorf("verify %s --version: %w", final, err)
+		return fmt.Errorf("verify %s %s: %w", final, args, err)
+	}
+	if verify.ExitCode != 0 {
+		return fmt.Errorf("verify %s %s: exit %d: %s", final, args, verify.ExitCode, strings.TrimSpace(verify.Stderr))
 	}
 	got := strings.TrimSpace(verify.Stdout)
-	if got != ver {
-		return fmt.Errorf("verify %s --version: remote reports %q, expected %q — install treated as failed", final, got, ver)
+	if got == "" {
+		return fmt.Errorf("verify %s %s: no version reported", final, args)
+	}
+	if name == "ocode" && got != ver {
+		return fmt.Errorf("verify %s %s: remote reports %q, expected %q — install treated as failed", final, args, got, ver)
 	}
 	return nil
 }

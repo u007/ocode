@@ -559,3 +559,65 @@ func TestRgrep_SensitiveIgnoresInArgv(t *testing.T) {
 		}
 	}
 }
+
+// velo's snapshot store is hard-excluded in rg's argv, not left to an ignore
+// file the user can delete.
+func TestRgrepTool_HardExcludesVelo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake rg is a POSIX shell script")
+	}
+	dir := t.TempDir()
+	argvFile := filepath.Join(dir, "argv.txt")
+	fake := writeFakeRg(t, dir, `printf '%s\n' "$@" > "`+argvFile+`"`)
+	prev := rgBinResolver
+	rgBinResolver = func() string { return fake }
+	t.Cleanup(func() { rgBinResolver = prev })
+
+	if _, err := (&RgrepTool{}).ExecuteCtx(WithWorkDir(context.Background(), dir), json.RawMessage(`{"pattern":"x"}`)); err != nil {
+		t.Fatalf("rgrep: %v", err)
+	}
+	raw, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("fake rg did not record argv: %v", err)
+	}
+	argv := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	found := false
+	for i, a := range argv {
+		if a == "!"+veloStoreDirName {
+			if i < 1 || argv[i-1] != "--glob" {
+				t.Fatalf("%q is not introduced by --glob; argv=%q", a, argv)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("argv lacks --glob !%s; argv=%q", veloStoreDirName, argv)
+	}
+}
+
+// The exclusion is observable: a match inside the store never reaches the
+// result, even though --hidden is on and no ignore file mentions it.
+func TestRgrepTool_VeloNotSearched(t *testing.T) {
+	if !rgAvailable() {
+		t.Skip("rg not available on PATH or fallback paths")
+	}
+	dir := writeRgrepFixture(t)
+	store := filepath.Join(dir, veloStoreDirName, "objects")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "abcd"), []byte("needle in velo store\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runRgrep(t, context.Background(), dir, map[string]any{"pattern": "needle"})
+	if err != nil {
+		t.Fatalf("rgrep failed: %v", err)
+	}
+	if !strings.Contains(out, "kept.txt") {
+		t.Fatalf("expected kept.txt in output:\n%s", out)
+	}
+	if strings.Contains(out, veloStoreDirName) {
+		t.Fatalf("velo store leaked into rgrep output:\n%s", out)
+	}
+}

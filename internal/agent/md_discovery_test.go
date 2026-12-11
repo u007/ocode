@@ -593,3 +593,32 @@ func TestMDSummarizePassNeverRunsUnlockedWhenTheLockIsHeld(t *testing.T) {
 		}
 	}
 }
+
+// velo's snapshot store holds generated objects, never markdown the agent
+// should treat as project knowledge. The store is skipped by the generic
+// hidden-directory rule (it is dot-prefixed); the explicit ".velo" entry in
+// walkMarkdownFiles is belt-and-suspenders, so this only checks the observable
+// outcome, not which rule produced it.
+func TestWalkMarkdownFilesSkipsHiddenVeloStore(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".velo/notes.md", "# snapshot")
+	write("README.md", "# readme")
+
+	got := walkMarkdownFiles(root)
+	var rels []string
+	for _, r := range got {
+		rels = append(rels, r.rel)
+	}
+	if len(rels) != 1 || rels[0] != "README.md" {
+		t.Fatalf("walk = %v, want [README.md]", rels)
+	}
+}

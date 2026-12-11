@@ -7,13 +7,16 @@ LDFLAGS  := -ldflags="-s -w"
 OUTDIR   := release
 DESKTOP_REMOTE_DIR := bin/remote-binaries/$(VERSION)
 
-.PHONY: desktop-remote-binaries
+.PHONY: desktop-remote-binaries velo-remote-binaries
 
 # HTR is bundled only into managed-Chrome builds. Source checkouts are kept
 # outside this repository so ordinary contributors can build ocode with HTR
 # disabled/fallback behavior; install/desktop builds fail with an actionable
 # message when the approved sibling assets are unavailable.
 HTRCLI_ROOT       ?= ../how-to-recorder/htrcli
+# Velo is provisioned to remote hosts beside ocode, so its sources are a
+# sibling checkout the same way. A missing checkout fails the velo target.
+VELO_ROOT         ?= ../velo
 HTR_EXTENSION_DIR ?= ../how-to-recorder/build
 HTR_GOOS          ?= $(shell go env GOOS)
 HTR_GOARCH        ?= $(shell go env GOARCH)
@@ -120,9 +123,21 @@ desktop: web-build bundle-desktop-assets prepare-htr-assets models-snapshot
 install-desktop: web-build desktop desktop-app
 	$(DESKTOP_INSTALL)
 
+# Velo is a separate module, so it is cross-built from its own checkout. A
+# remote host without a system velo receives this copy; the watcher stays off
+# unless the user enables it.
+velo-remote-binaries:
+	@test -d "$(VELO_ROOT)" || { echo "velo source missing: $(VELO_ROOT) (set VELO_ROOT to the velo source checkout)" >&2; exit 1; }
+	@mkdir -p "$(DESKTOP_REMOTE_DIR)"
+	@for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do \
+		os=$${t%/*}; arch=$${t#*/}; suffix=""; \
+		if [ "$$os" = windows ]; then suffix=".exe"; fi; \
+		(cd "$(VELO_ROOT)" && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath $(LDFLAGS) -o "$(CURDIR)/$(DESKTOP_REMOTE_DIR)/velo-$$os-$$arch$$suffix" ./cmd/velo) || { echo "failed to build velo for $$os/$$arch from $(VELO_ROOT) (set VELO_ROOT to the velo source checkout)" >&2; exit 1; }; \
+	done
+
 # Shared prerequisites run once, even under make -j with desktop. Crossbuilds
 # are sequential so any failed target stops packaging (no unchecked wait).
-desktop-remote-binaries: web-build prepare-htr-assets models-snapshot
+desktop-remote-binaries: velo-remote-binaries web-build prepare-htr-assets models-snapshot
 	mkdir -p "$(DESKTOP_REMOTE_DIR)"
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(RELEASE_TAGS) $(LDFLAGS) -o "$(DESKTOP_REMOTE_DIR)/ocode-linux-amd64" .
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(RELEASE_TAGS) $(LDFLAGS) -o "$(DESKTOP_REMOTE_DIR)/ocode-linux-arm64" .

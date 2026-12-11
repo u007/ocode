@@ -1,5 +1,33 @@
 # Directory Update Log
 
+## 2026-12-12
+
+* **Creation**: Added the velo project-snapshots concept page: per-user toggle (never the repo), supervised watcher and resolution order, remote upload, chat awareness, read-only allowlist and self-escalation guards, scanner hygiene, and the open limits. ([concepts/velo-project-snapshots.md](/concepts/velo-project-snapshots.md))
+
+## 2026-12-11
+
+* **Update**: Re-derived handler_files.go anchors: fileAccessRoots 1154/call sites 1192/1224, resolveProjectFilePathScoped 1081, resolveEditorFilePath 1077, grantedRootFor 1135, HandleMediaToken 1591. ([superpowers/specs/2026-11-15-session-scoped-files-tab-unlock-design.md](/superpowers/specs/2026-11-15-session-scoped-files-tab-unlock-design.md))
+* **Update**: Re-derived handler_files.go anchor: FileNode struct 30-33 (was imports 13-18). ([superpowers/plans/2026-07-24-web-editor-core.md](/superpowers/plans/2026-07-24-web-editor-core.md))
+* **Update**: Re-derived handler_files.go anchor: resolveEditorFilePath 1077. ([concepts/web-server-project-scoping.md](/concepts/web-server-project-scoping.md))
+* **Update**: Re-derived handler_files.go anchors: rawSaveAllowedExt 1892, rawContentHash 1800-1803, expected_hash 1934-1936, rawMissingHash 1790, .bak block 2006-2028. ([concepts/in-app-docx-pdf-editors.md](/concepts/in-app-docx-pdf-editors.md))
+* **Update**: Re-derived handler_files.go anchors: searchFiles 586, HandleFileSearch 778, dispatch 782, compileFileSearchPattern 317. ([concepts/remote-files-content-search.md](/concepts/remote-files-content-search.md))
+* **Update**: Re-derived handler_files.go anchors: containsDotDot 1012, HandleFileRaw 1357, previewRawTypes 1309. ([concepts/markdown-local-images.md](/concepts/markdown-local-images.md))
+* **Update**: Re-derived handler_files.go anchors: HandleFileAccess 1424, HandleFileRaw 1357, HandleMediaToken 1591, pathWithinAnyFileRoot 1223, containedLexical 982. ([concepts/file-editor-grants.md](/concepts/file-editor-grants.md))
+* **Update**: Re-derived handler_files.go:1003 -> 1081 for resolveProjectFilePathScoped. ([gotchas/chat-file-links-silent-noop.md](/gotchas/chat-file-links-silent-noop.md))
+* **Update**: Re-derived handler_files.go anchors: maxTreeNodes 2103, maxSymlinkTreeNodes 2123, fileTreeWalk 2126, buildFileTree 2156, truncation 2176/2241, visit slice 2220-2238, display re-sort 2325-2330, cycle detection 2190-2193. ([concepts/file-tree-walk-budget.md](/concepts/file-tree-walk-budget.md))
+* **Update**: Re-derived handler_files.go anchors: maxTreeNodes 2103, maxSymlinkTreeNodes 2123. ([concepts/file-search-shortest-path-ordering.md](/concepts/file-search-shortest-path-ordering.md))
+* **Update**: Re-derived handler_files.go raw-save anchors after previewRawTypes insert (rawContentHash 1800, HandleSaveFileRaw 1828, readRawSaveBody 1809, rawMissingHash 1790, writeScopeRoot 1180, rename 2030). ([concepts/excel-preview-univer-sheet.md](/concepts/excel-preview-univer-sheet.md))
+* **Creation**: Added the velo project-snapshots design: per-project opt-in watcher, off by default, bundled cross-platform, per-user settings (never the repo), remote SSH support, chat awareness and a narrow read-only bash allowlist. ([superpowers/specs/2026-12-11-velo-project-snapshots-design.md](/superpowers/specs/2026-12-11-velo-project-snapshots-design.md))
+* **Creation**: Added the velo implementation plan (INDEX plus six parts: setting/API, supervisor, permissions/prompt, scanner hygiene, packaging/remote, UI). ([superpowers/plans/2026-12-11-velo-project-snapshots/INDEX.md](/superpowers/plans/2026-12-11-velo-project-snapshots/INDEX.md))
+* **Update**: Documented the new `model3d` preview kind: `.glb`, `.stl`, `.obj`,
+  `.fbx` map to it in `kindByExt`/`PREVIEW_ONLY_KINDS` and were removed from
+  `NON_PREVIEWABLE_EXTS`; `FileTabContent` routes it to `PreviewSurface` which
+  lazy-loads `Model3DViewer.tsx`; notes live in an `<asset>.notes.json` sidecar
+  (text content endpoint, "possibly stale" on size mismatch) with per-note "Chat"
+  handoff to the composer (`dispatchBrowserAnnotation`, `side:chat:<activeTabId>`);
+  server `previewRawTypes` MIME types and `previewOpenKinds` mapping, behind the
+  32 MiB raw-preview cap. ([gotchas/files-tab-preview-only-routing.md](/gotchas/files-tab-preview-only-routing.md))
+
 ## 2026-12-10
 
 * **Update**: Shared decision-state budget cut from 96 KB at 3 bytes/token to 64 KB at 2 bytes/token after a 2026-12-10 Jev 400 max_tokens_exceeded on a ~92 KB verdict; the auto-continue Known limit now states the 64 KB fit and drop behaviour, and the auto-permission enforced-categories shared-budget mention is updated to 64 KB ([concepts/server-auto-continue.md](/concepts/server-auto-continue.md))
@@ -942,7 +970,7 @@
 * **Update**: review follow-ups round 2: remote `.gitignore` write keeps existing content (regression test `TestRemoteGitIgnoreKeepsExistingContent`, `internal/server/handler_git_ignore_test.go`); raw save fsyncs the temp file before rename (`internal/server/handler_files.go`); `LoadContext` logs `memory.ResolvePaths` errors and still omits the fragment (`internal/agent/context.go`); Univer `syncOnly` commands no longer leak the in-flight counter (`web/src/components/Preview/univerMount.ts`); two TUI permission tests isolated from the shared config (`internal/tui/model_test.go`, `internal/tui/sandbox_mode_test.go`); open items recorded in `TODO.md` under "review follow-ups round 2"
 * **Update**: AIHubMix test cache leak marked resolved: `resetAIHubMixCache(t)` snapshots and restores the live cache in `t.Cleanup` (`internal/agent/models_registry_aihubmix_test.go:11-25`); the original "no cleanup" text is kept as history ([gotchas/aihubmix-test-cache-leak.md](/gotchas/aihubmix-test-cache-leak.md))
 * **Update**: web typecheck wording: `tsgo --noEmit` presented as the current command replaced with `bun check .` (the `typecheck` script in `web/package.json`); dated verification records left as written ([gotchas/pdf-preview-webkit-async-iterator.md](/gotchas/pdf-preview-webkit-async-iterator.md); [gotchas/files-tab-preview-only-routing.md](/gotchas/files-tab-preview-only-routing.md))
-* **Update**: Excel preview page: Known data loss note added (the loader keeps display text only; `excelJsCell` and the KNOWN LOSS assertions; linked to TODO.md); anchors re-derived for the `.bak` block, the mode block, the rename (now `handler_files.go:1938`) and `watchUserEdits` (the syncOnly check is at `univerMount.ts:124`) ([concepts/excel-preview-univer-sheet.md](/concepts/excel-preview-univer-sheet.md))
+* **Update**: Excel preview page: Known data loss note added (the loader keeps display text only; `excelJsCell` and the KNOWN LOSS assertions; linked to TODO.md); anchors re-derived for the `.bak` block, the mode block, the rename (now `handler_files.go:2030`) and `watchUserEdits` (the syncOnly check is at `univerMount.ts:124`) ([concepts/excel-preview-univer-sheet.md](/concepts/excel-preview-univer-sheet.md))
 * **Update**: anchors re-derived after drift: compaction cancel page (routes, `compact.go` pass registry and operation context, `HandleCompactSession` branches, `runCompact` and `recordCompactOutcome`, client `cancelCompaction`, `IsCompacting`) ([concepts/compaction-cancellation.md](/concepts/compaction-cancellation.md)); `HandleDismissQuestion` anchored at `handler_questions.go:123` with the log call at `:140` ([gotchas/session-writers-conflict-recovery.md](/gotchas/session-writers-conflict-recovery.md)); web-ask and question-echo pages checked, no anchor off; DevConsole bare anchors (`:43`, `:46`, `:88`) resolve to `useBrowserMessages.ts`, not `capture.js`
 
 ## 2026-11-04

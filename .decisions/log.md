@@ -79,3 +79,13 @@
 - Recommendation: A — the implementation states the policy in two places; only the test disagrees
 - Picked: A (by: user)
 - Scope: TEST-ONLY change: the `read /tmp/test.txt` case of TestPermissions_TempDirAutoAllowed becomes PermissionAllow with a comment citing this decision. The implementation is unchanged — this is not a permission relaxation.
+
+## 2026-12-11 Velo project snapshots: per-project watcher
+- Level: user decision (design approved with "go"; no council run)
+- Options: A project `.ocode/settings.json` / B per-user `velo.json` keyed by root / C no persisted toggle
+- Recommendation: B — a cloned repo must not enable a watcher or supply a binary (advisor security review)
+- Picked: B; toggle in the project menu and Settings → Files & Data → Velo; MIT license pending user confirmation
+- Scope: `docs/superpowers/specs/2026-12-11-velo-project-snapshots-design.md`. Enable starts one `velo watch` and disable stops it through `tool.StartSupervised`. Read-only auto-allow is limited to the resolved binary, read-only subcommands, no redirect flags and in-root paths. `~/www/velo` is untouched until the license is confirmed.
+- Note: the context writer is unavailable, so the spec and the docs index/log were written directly; verify them when the writer works.
+- Approved: user 2026-12-11. Plan split into `INDEX.md` plus parts 01-06; the persistent project-row Velo badge moved to phase 2 because it would need per-project polling.
+- Landed 2026-12-12: per-user toggle, supervised watcher, remote upload, chat awareness, read-only allowlist with write-tool/execution guards, scanner exclusions, UI. Final gates: build, vet, gofmt, all touched Go packages, web 99 tests + typecheck, packaging. Deferred: I5 desktop payload, remote Windows naming, compaction notice (TODO.md).

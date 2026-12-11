@@ -22,6 +22,11 @@ const rgBin = "rg"
 // rgMaxPatternLen mirrors GrepTool's pattern cap.
 const rgMaxPatternLen = 500
 
+// veloStoreDirName is velo's per-project snapshot store. It is hard-excluded
+// from every search regardless of ignore files: it holds thousands of
+// generated object files that are never source-navigable.
+const veloStoreDirName = ".velo"
+
 // rgMaxLineLen caps each emitted content line. A single minified-JS match
 // would otherwise eat the whole 30K truncateOutput budget and hide every
 // other match in the result.
@@ -254,6 +259,7 @@ func (t *RgrepTool) run(ctx context.Context, args json.RawMessage, name string) 
 		"--hidden",         // search dotfiles (.github, config files); .git excluded below
 		"--glob", "!.git",
 		"--glob", "!node_modules",
+		"--glob", "!" + veloStoreDirName,
 		"--color", "never",
 		"--sort", "path", // deterministic result order
 	}

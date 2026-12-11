@@ -221,6 +221,7 @@ func (t RepoOverviewTool) Execute(args json.RawMessage) (string, error) {
 var ignoredDirs = map[string]struct{}{
 	".git": {}, "node_modules": {}, "__pycache__": {}, ".venv": {},
 	"dist": {}, "build": {}, ".next": {}, "target": {}, "vendor": {},
+	".velo": {},
 }
 
 var dependencyFiles = map[string]struct{}{

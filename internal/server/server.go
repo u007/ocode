@@ -868,6 +868,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/skills/{name}/disable", s.authMiddleware(s.handleDisableSkill))
 	s.mux.HandleFunc("GET /api/skills/tanstack-intent", s.pluginAuthMiddleware(s.handleListIntentSkills))
 	s.mux.HandleFunc("POST /api/skills/tanstack-intent/install", s.pluginAuthMiddleware(s.handleInstallIntentSkills))
+
+	// Velo per-project snapshots. The setting lives in <GlobalDataDir>/velo.json;
+	// the remote server owns it for remote projects (the catch-all proxy above
+	// forwards these paths unchanged).
+	s.mux.HandleFunc("GET /api/velo/status", s.authMiddleware(s.handler.HandleVeloStatus))
+	s.mux.HandleFunc("PUT /api/velo", s.authMiddleware(s.handler.HandleSetVelo))
+
 	s.mux.HandleFunc("GET /api/commands", s.authMiddleware(s.handleListCommands))
 	s.mux.HandleFunc("GET /api/command-context/{name}", s.authMiddleware(s.handleCommandContext))
 	s.mux.HandleFunc("GET /api/github/pr/{owner}/{repo}/{number}", s.authMiddleware(s.handleGitHubPR))
@@ -2570,6 +2577,20 @@ func (s *Server) Serve(ln net.Listener) error {
 	go agent.PreloadAIHubMixModels()
 	go agent.PreloadGroqModels()
 	go agent.PreloadKakiitModels()
+	// Restore the velo watcher of every enabled local saved project, so a
+	// restart brings back watchers the server owns rather than waiting for the
+	// project to be opened. Backgrounded with a bounded budget: Ensure spawns a
+	// `velo watch` process per project and must never delay serving. Skipped
+	// under go test, like applyLocalGateway, so a developer's real saved
+	// projects cannot spawn watchers from the suite; tests call
+	// reconcileVeloOnStart directly.
+	if !testing.Testing() {
+		crashguard.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			s.reconcileVeloOnStart(ctx)
+		})
+	}
 	log.Printf("serving on %s", s.addr)
 	// Periodically release idle built agents so agent/plugin processes do not
 	// accumulate as projects accumulate. The registry entry and on-disk

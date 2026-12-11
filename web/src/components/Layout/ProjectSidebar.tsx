@@ -3,11 +3,11 @@ import { useProjectState } from "../../stores/projectStore";
 import { useChatSelector, type ChatState } from "../../stores/chatStore";
 import { useTerminalState } from "../../stores/terminalStore";
 import { prefetchSession } from "../../lib/sessionPrefetch";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import { eventBus } from "../../lib/eventBus";
 import { reportActionErrorMessage } from "../../lib/actionErrors";
 import { runProjectGitAction, type ProjectGitOp } from "../../lib/projectGitActions";
-import type { Project, ProjectGroup } from "../../api/types";
+import type { Project, ProjectGroup, VeloStatus } from "../../api/types";
 import {
   DndContext,
   closestCenter,
@@ -512,6 +512,81 @@ interface SortableProjectRowProps {
   profiles: string[];
 }
 
+/** Velo snapshot-watcher actions for a project's context menu. Status is read
+ *  once when the menu opens (never polled per project). A remote 404 means the
+ *  host's ocode predates /api/velo, so the only thing to offer is a restart:
+ *  never fall back to the local watcher, which would watch the wrong machine. */
+function useVeloMenu(project: Project): {
+  items: ContextMenuItem[];
+  onOpen: () => void;
+} {
+  const [velo, setVelo] = useState<VeloStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const onOpen = useCallback(() => {
+    setError(null);
+    // Drop the previous status until this open's fetch resolves: a failed load
+    // must not leave an update enabled with a stale/unknown configured_binary.
+    setVelo(null);
+    api
+      .getVeloStatus(project.path, project.host)
+      .then(setVelo)
+      .catch((err: unknown) => {
+        if (project.host && err instanceof ApiError && err.status === 404) {
+          setError("Restart the host to enable Velo");
+          return;
+        }
+        setError(err instanceof Error && err.message ? err.message : String(err));
+      });
+  }, [project.path, project.host]);
+
+  const update = useCallback(
+    async (enabled: boolean): Promise<boolean> => {
+      try {
+        const next = await api.setVelo(
+          { project: project.path, enabled, binary: velo?.configured_binary ?? "" },
+          project.host,
+        );
+        setVelo(next);
+        setError(null);
+        return true;
+      } catch (err) {
+        const reason = err instanceof Error && err.message ? `: ${err.message}` : ".";
+        reportActionErrorMessage(`Could not update Velo${reason}`);
+        // Returning false keeps the menu open so the failure is visible here.
+        return false;
+      }
+    },
+    [project.path, project.host, velo?.configured_binary],
+  );
+
+  const items = useMemo<ContextMenuItem[]>(() => {
+    const list: ContextMenuItem[] = [
+      {
+        label: "Enable Velo watch",
+        // A failed status load leaves `velo` null, so there is no known
+        // configured_binary; allowing an update would send binary: "" and drop
+        // a persisted override. Keep both actions off until a status loads.
+        disabled: !velo || velo.enabled,
+        onClick: () => update(true),
+      },
+      {
+        label: "Disable Velo watch",
+        disabled: !velo || !velo.enabled,
+        onClick: () => update(false),
+      },
+    ];
+    if (error) {
+      list.push({ label: error, onClick: () => {}, disabled: true });
+    } else if (velo) {
+      list.push({ label: `Velo: ${velo.state}`, onClick: () => {}, disabled: true });
+    }
+    return list;
+  }, [velo, error, update]);
+
+  return { items, onOpen };
+}
+
 function SortableProjectRow({
   project,
   isActive,
@@ -555,6 +630,7 @@ function SortableProjectRow({
   // pointer crossing the row made the SPA look hung. Connection is an explicit
   // action (the row's Connect button); hover warm-up resumes once connected.
   const remoteReady = !project.host || !!hostStatus.status?.connected;
+  const veloMenu = useVeloMenu(project);
   const prefetchProjectActiveTab = useCallback(() => {
     if (!remoteReady) return;
     prefetchProjectSessions(project);
@@ -565,6 +641,8 @@ function SortableProjectRow({
   const contextItems: ContextMenuItem[] = useMemo(() => {
     const items: ContextMenuItem[] = [
       ...projectGitMenuItems(project.name, project.path, project.host, remoteReady),
+      { separator: true, label: "", onClick: () => {} },
+      ...veloMenu.items,
       { separator: true, label: "", onClick: () => {} },
       ...(project.host && onEdit ? [{ label: "Edit connection", icon: <Pencil className="w-3.5 h-3.5" />, onClick: onEdit }] : []),
       ...(project.host
@@ -637,7 +715,7 @@ function SortableProjectRow({
     }
 
     return items;
-  }, [groups, project.name, project.path, project.group, project.host, remoteReady, rename.start, onRemove, onCreateGroup, onAddToGroup, onRemoveFromGroup, onEdit, onDuplicate, requestRestart, project.profile, profiles, onSetProfile]);
+  }, [groups, project.name, project.path, project.group, project.host, remoteReady, veloMenu.items, rename.start, onRemove, onCreateGroup, onAddToGroup, onRemoveFromGroup, onEdit, onDuplicate, requestRestart, project.profile, profiles, onSetProfile]);
 
   const {
     attributes,
@@ -656,7 +734,7 @@ function SortableProjectRow({
 
   return (
     <div ref={setNodeRef} style={style} className="group relative py-0.5">
-      <ContextMenu items={contextItems}>
+      <ContextMenu items={contextItems} onOpen={veloMenu.onOpen}>
         <div
           className={cn(
             "flex w-full flex-wrap items-start gap-x-2 gap-y-1 rounded-lg px-2 py-[7px] text-left cursor-pointer select-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -1201,6 +1279,7 @@ function CollapsedProjectButton({
   const { state: railState, prefetchProjectSessions } = useProjectState();
   const hostStatus = useRemoteHostStatus(project.host, !!project.host);
   const remoteReady = !project.host || !!hostStatus.status?.connected;
+  const veloMenu = useVeloMenu(project);
   const prefetchProjectActiveTab = useCallback(() => {
     if (!remoteReady) return;
     prefetchProjectSessions(project);
@@ -1261,6 +1340,8 @@ function CollapsedProjectButton({
     const items: ContextMenuItem[] = [
       ...projectGitMenuItems(project.name, project.path, project.host, remoteReady),
       { separator: true, label: "", onClick: () => {} },
+      ...veloMenu.items,
+      { separator: true, label: "", onClick: () => {} },
       ...(onEdit ? [{ label: "Edit connection", icon: <Pencil className="w-3.5 h-3.5" />, onClick: onEdit }] : []),
       { label: "Duplicate as remote…", icon: <Copy className="w-3.5 h-3.5" />, onClick: onDuplicate },
       {
@@ -1316,10 +1397,10 @@ function CollapsedProjectButton({
     }
 
     return items;
-  }, [groups, project.name, project.path, project.host, project.group, remoteReady, onRemove, onAddToGroup, onRemoveFromGroup, onSelect, onToggleExpand, onEdit, onDuplicate, project.profile, profiles, onSetProfile]);
+  }, [groups, project.name, project.path, project.host, project.group, remoteReady, veloMenu.items, onRemove, onAddToGroup, onRemoveFromGroup, onSelect, onToggleExpand, onEdit, onDuplicate, project.profile, profiles, onSetProfile]);
 
   return (
-    <ContextMenu items={contextItems}>
+    <ContextMenu items={contextItems} onOpen={veloMenu.onOpen}>
     <Tooltip>
       <TooltipTrigger asChild>
         <Button

@@ -22,6 +22,7 @@ import DiscoveryForm from "./DiscoveryForm";
 import TUIForm from "./TUIForm";
 import EditorModeForm from "./EditorModeForm";
 import PathsForm from "./PathsForm";
+import VeloForm from "./VeloForm";
 import FeaturesForm from "./FeaturesForm";
 import AutoShareForm from "./AutoShareForm";
 import LimitsForm from "./LimitsForm";
@@ -87,6 +88,7 @@ export type SettingsGroupId =
   | "videogen"
   | "audiogen"
   | "paths"
+  | "velo"
   | "limits"
   | "features"
   | "auto-share"
@@ -156,6 +158,7 @@ const OCODE_GROUPS: GroupDef[] = [
   { id: "editor", label: "Editor Mode", category: "Appearance" },
   // Files & Data
   { id: "paths", label: "Paths & Uploads", category: "Files & Data" },
+  { id: "velo", label: "Velo", category: "Files & Data" },
   { id: "logs", label: "Logs", category: "Files & Data" },
   { id: "limits", label: "Limits", category: "Files & Data" },
   // Profiles
@@ -259,6 +262,8 @@ function renderGroup(
       return <EditorModeForm />;
     case "paths":
       return <PathsForm />;
+    case "velo":
+      return <VeloForm project={cloudProject} host={cloudHost} />;
     case "features":
       return <FeaturesForm />;
     case "auto-share":

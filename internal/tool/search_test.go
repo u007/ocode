@@ -304,3 +304,45 @@ func TestGrepFallback_BlockedBeforeOpen(t *testing.T) {
 		t.Fatalf("expected ok.txt match, got %q", out)
 	}
 }
+
+// Both fallback walkers (glob's own walk and grep without ripgrep) skip velo's
+// snapshot store: it is not in .gitignore in every project, and a snapshot
+// must not turn into a search hit.
+func TestSearchTools_HardExcludeVelo(t *testing.T) {
+	withoutRipgrep(t)
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(veloStoreDirName, "objects", "abcd.txt"), "needle\n")
+	write("visible.txt", "needle\n")
+	ctx := WithWorkDir(context.Background(), dir)
+
+	out, err := GrepTool{}.ExecuteCtx(ctx, json.RawMessage(`{"pattern":"needle","intent":"test"}`))
+	if err != nil {
+		t.Fatalf("grep: %v", err)
+	}
+	if !strings.Contains(out, "visible.txt") {
+		t.Fatalf("expected visible.txt match, got %q", out)
+	}
+	if strings.Contains(out, veloStoreDirName) {
+		t.Fatalf("velo store leaked into grep fallback: %q", out)
+	}
+
+	out, err = GlobTool{}.ExecuteCtx(ctx, json.RawMessage(`{"pattern":"**/*.txt","intent":"test"}`))
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if !strings.Contains(out, "visible.txt") {
+		t.Fatalf("expected visible.txt match, got %q", out)
+	}
+	if strings.Contains(out, veloStoreDirName) {
+		t.Fatalf("velo store leaked into glob walk: %q", out)
+	}
+}

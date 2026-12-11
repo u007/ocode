@@ -232,6 +232,7 @@ var noiseDirNames = map[string]struct{}{
 	"venv":         {},
 	".idea":        {},
 	".vscode":      {},
+	".velo":        {},
 }
 
 // StatBashRecorder is the default BashRecorder. It walks the working

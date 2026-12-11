@@ -114,3 +114,4 @@ ocode.exe
 # testdoctor artifacts (skills/test-suite-cleanup)
 .test-doctor/
 /ocode-desktop.dSYM
+.velo

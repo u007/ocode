@@ -181,6 +181,16 @@ func runPrepareStages(opts ConnectOptions, progress *Progress) (Transport, *tool
 		progress.Done("up to date " + htrcli.Version + " sha256:" + htrcli.Digest[:12])
 	}
 
+	// velo is optional: a host with its own velo keeps it, and a failure here
+	// must never block the connection. The watcher reports unavailable later.
+	progress.Start("velo", "velo")
+	if err := EnsureVelo(transport, goos, goarch); err != nil {
+		log.Printf("remote velo: %v", err)
+		progress.Warn("not installed: " + err.Error())
+	} else {
+		progress.Done("")
+	}
+
 	if opts.NoSync {
 		progress.Start("sync", "credentials synced")
 		progress.Warn("skipped (--no-sync)")

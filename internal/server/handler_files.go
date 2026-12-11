@@ -619,6 +619,11 @@ func searchFiles(ctx context.Context, params fileSearchParams, maxTotal int, emi
 		}
 		if d.IsDir() {
 			name := d.Name()
+			// velo's store is never source-navigable: exclude it even when
+			// includeIgnored asks for ignored and hidden files.
+			if name == veloStoreDirName {
+				return filepath.SkipDir
+			}
 			// When includeIgnored is false (default) we skip common ignored dirs and hidden dirs.
 			// When true we walk everything except we keep skipping .git to avoid huge noisy walks? Mirror TUI:
 			// TUI only skips when !includeIgnored, otherwise walks hidden. Keep behavior identical here.
@@ -2097,6 +2102,11 @@ var ignoredDirNames = map[string]bool{
 	".cache":           true,
 }
 
+// veloStoreDirName is velo's per-project snapshot store. It is hard-excluded
+// from the tree and file search regardless of show_hidden/includeIgnored: a
+// snapshot writes thousands of object files there, none source-navigable.
+const veloStoreDirName = ".velo"
+
 // maxTreeNodes bounds the total number of nodes a single tree walk will
 // visit, so an unbounded depth=0 request (e.g. from the file picker) on a
 // huge monorepo can't hang the request goroutine indefinitely.
@@ -2241,6 +2251,11 @@ func buildFileTree(base, cur string, depth, maxDepth int, w *fileTreeWalk, ances
 		if w.visited >= w.limit {
 			w.truncated = true
 			break
+		}
+		// velo's snapshot store is never source-navigable: hide it even when
+		// showHidden asks for dot-directories.
+		if e.Name() == veloStoreDirName {
+			continue
 		}
 		if !showHidden && (strings.HasPrefix(e.Name(), ".") || ignoredDirNames[e.Name()]) {
 			continue

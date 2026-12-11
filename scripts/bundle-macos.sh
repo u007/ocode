@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Bundle the ocode-desktop binary into a minimal macOS .app.
 # Usage: scripts/bundle-macos.sh <binary> <output.app> [remote-binaries/<version>] [version]
-# The optional version directory must contain all four remote CLI targets.
+# The optional version directory must contain the remote CLI artifacts for all
+# four targets.
 # The optional version string becomes CFBundleShortVersionString — the value
 # macOS's native "About ocode" panel displays. When omitted it is read from
 # internal/version/version.go so the About panel always matches `ocode --version`.
@@ -54,7 +55,7 @@ if [[ $# -ge 3 ]]; then
   REMOTE_DIR="$(cd "$REMOTE_DIR" && pwd)"
   REMOTE_VERSION="$(basename "$REMOTE_DIR")"
   for target in "${TARGETS[@]}"; do
-    for artifact in ocode htrcli; do
+    for artifact in ocode htrcli velo; do
       if [[ ! -f "$REMOTE_DIR/$artifact-$target" || ! -s "$REMOTE_DIR/$artifact-$target" ]]; then
         echo "error: remote binary missing or empty: $REMOTE_DIR/$artifact-$target" >&2
         exit 1
@@ -74,7 +75,7 @@ if [[ -n "$REMOTE_DIR" ]]; then
   REMOTE_DEST="$APP/Contents/Resources/remote-binaries/$REMOTE_VERSION"
   mkdir -p "$REMOTE_DEST"
   for target in "${TARGETS[@]}"; do
-    for artifact in ocode htrcli; do
+    for artifact in ocode htrcli velo; do
       cp "$REMOTE_DIR/$artifact-$target" "$REMOTE_DEST/$artifact-$target"
       chmod +x "$REMOTE_DEST/$artifact-$target"
     done

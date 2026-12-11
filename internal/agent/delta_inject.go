@@ -17,6 +17,32 @@ import (
 // is a system-side signal, and lets callers grep for it.
 const ocLogMarker = "[ocode:notes]"
 
+// veloNoticeMarker prefixes the one-shot user-role velo toggle notice. Like
+// every [ocode:...] marker it is synthetic, so it never triggers the
+// UserPromptSubmit plugin hooks.
+const veloNoticeMarker = "[ocode:velo]"
+
+// injectVeloNotice appends one user-role [ocode:velo] message when a toggle
+// notice is pending, then clears it. The message exists only in the prepared
+// list: it is never persisted to the transcript and never dispatches a turn.
+// base is not mutated; the returned slice is a new one.
+func injectVeloNotice(base []Message, a *Agent) []Message {
+	if a == nil {
+		return base
+	}
+	a.projectCtxMu.Lock()
+	text := strings.TrimSpace(a.veloNotice)
+	a.veloNotice = ""
+	a.projectCtxMu.Unlock()
+	if text == "" {
+		return base
+	}
+	out := make([]Message, 0, len(base)+1)
+	out = append(out, base...)
+	out = append(out, Message{Role: "user", Content: veloNoticeMarker + "\n" + text})
+	return out
+}
+
 // injectNotesTail returns base + (optionally) one user-role
 // message at the very tail that contains a single
 // <oc-log since="N">…</oc-log> block with the agent's

@@ -103,3 +103,40 @@ func TestBundledRemoteBinaryRejectsStaleAndEmpty(t *testing.T) {
 		t.Fatal("empty artifact accepted")
 	}
 }
+
+// The Windows .exe suffix is applied by the underlying lookup, not by the
+// executable-relative wrapper, so this pins bundledRemoteArtifact directly.
+// (The wrapper's own behaviour is pinned by TestBundledArtifactPath_NoBundle.)
+func TestBundledRemoteArtifact_WindowsExeSuffix(t *testing.T) {
+	// Resolve the temp root once: /var is a symlink to /private/var on macOS and
+	// BundledArtifactPath resolves the executable before joining the bundle path.
+	root := resolvedFixture(t, t.TempDir())
+	exe := filepath.Join(root, "ocode-desktop")
+	base := filepath.Join(root, "remote-binaries", version.Version)
+	// A bare windows name is not the artifact the Makefile writes.
+	writeBinaryFixture(t, filepath.Join(base, "velo-windows-amd64"))
+	if path, err := bundledRemoteArtifact(exe, "velo", "windows", "amd64"); err != nil || path != "" {
+		t.Fatalf("bare windows name selected: %q, %v", path, err)
+	}
+	want := filepath.Join(base, "velo-windows-amd64.exe")
+	writeBinaryFixture(t, want)
+	path, err := bundledRemoteArtifact(exe, "velo", "windows", "amd64")
+	if err != nil || path != want {
+		t.Fatalf("windows artifact = %q, %v; want %s", path, err, want)
+	}
+	// Only Windows takes the suffix.
+	linux := filepath.Join(base, "velo-linux-amd64")
+	writeBinaryFixture(t, linux)
+	if path, err := bundledRemoteArtifact(exe, "velo", "linux", "amd64"); err != nil || path != linux {
+		t.Fatalf("linux artifact = %q, %v; want %s", path, err, linux)
+	}
+}
+
+func TestBundledArtifactPath_NoBundleReturnsEmpty(t *testing.T) {
+	// The test binary has no remote-binaries sibling, so the wrapper reports
+	// absence without error and without inventing a path.
+	path, err := BundledArtifactPath("velo", runtime.GOOS, runtime.GOARCH)
+	if err != nil || path != "" {
+		t.Fatalf("BundledArtifactPath = %q, %v; want empty, nil", path, err)
+	}
+}

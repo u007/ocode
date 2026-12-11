@@ -11,6 +11,7 @@ import (
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/paths"
 	"github.com/u007/ocode/internal/skill"
+	"github.com/u007/ocode/internal/velowatch"
 )
 
 const (
@@ -172,20 +173,19 @@ const communicationStylePromptContent = `# Agent Communication & Style Standard
 
 // PrepareMessages prepends the stable base prompt fragments for this agent.
 // It is safe to call more than once; marked fragments are not duplicated.
-// If the environment block in messages is stale (date rolled over), it is
-// stripped first so the refreshed block is re-inserted.
+// Any persisted <env> block is stripped first so the freshly built one is
+// re-inserted (the date or the velo context may have changed since it was made).
 func (a *Agent) PrepareMessages(messages []Message, selectionContext string) []Message {
 	if a == nil {
 		return messages
 	}
-	// Strip stale env block before marker-dedup so the refreshed date is
-	// re-inserted. environmentPrompt() has already updated a.envPromptDate.
-	a.projectCtxMu.Lock()
-	cachedEnvPromptDate := a.envPromptDate
-	a.projectCtxMu.Unlock()
-	if today := time.Now().Format("Mon Jan 2 2006"); cachedEnvPromptDate != "" && cachedEnvPromptDate != today {
-		messages = stripMarker(messages, promptEnvMarker)
-	}
+	// Strip any persisted <env> block so the fresh one is re-inserted below.
+	// The block is a function of stable inputs (date, workDir, velo context,
+	// runtime env) but TWO of them can change mid-session: the date rolling over,
+	// and a velo toggle (SetVeloContext). Dedup below keeps an existing marker,
+	// so without this strip a toggled session would keep the old "velo is
+	// enabled" lines. Regenerating is byte-identical when nothing changed.
+	messages = stripMarker(messages, promptEnvMarker)
 	// The selection is per-turn UI state (sidebar file picks). It rides the
 	// volatile user-role tail, never the system block: every system-role
 	// message is hoisted into the cached system prompt by the provider
@@ -213,7 +213,10 @@ func (a *Agent) PrepareMessages(messages []Message, selectionContext string) []M
 	if sel := strings.TrimSpace(selectionContext); sel != "" {
 		out = append(out, Message{Role: "user", Content: promptSelectionMarker + "\n" + sel})
 	}
-	return out
+	// One-shot velo toggle notice: user-role, tail, consumed on this call so it
+	// is never persisted and never repeats. Placed here (the volatile tail) so
+	// it cannot touch the cached system prefix.
+	return injectVeloNotice(out, a)
 }
 
 // extractSelectionContext pulls the content of an existing
@@ -420,8 +423,40 @@ func (a *Agent) notesProtocolPrompt(id string) string {
 		"A lead that turns out to be wrong is normal; correct it in your own report and resolve it on the bus."
 }
 
-func envHash(cwd, root, projectHost string) string {
-	return strings.Join([]string{cwd, root, projectHost, os.Getenv("NVM_DIR"), os.Getenv("PYENV_ROOT"), os.Getenv("PATH")}, "|")
+func envHash(cwd, root, projectHost string, velo VeloContext) string {
+	return strings.Join([]string{
+		cwd, root, projectHost,
+		velo.Binary, velo.Store,
+		boolString(velo.Enabled),
+		os.Getenv("NVM_DIR"), os.Getenv("PYENV_ROOT"), os.Getenv("PATH"),
+	}, "|")
+}
+
+// boolString renders a bool as a cache-hash token without fmt.
+func boolString(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
+}
+
+// veloEnvLines renders the stable <env> section that tells the model velo is
+// available for this project and how to read snapshots. It is emitted only when
+// the project's watcher is enabled, and its text is a function of VeloContext
+// alone, so the cached block stays byte-stable across turns.
+func veloEnvLines(velo VeloContext) []string {
+	if !velo.Enabled {
+		return nil
+	}
+	bin := velowatch.SanitizeForPrompt(velo.Binary)
+	return []string{
+		"  Velo: content-addressed snapshots are enabled for this project.",
+		"  Velo binary: " + bin,
+		"  Velo store: " + velowatch.SanitizeForPrompt(velo.Store),
+		"  Velo read commands (use the absolute binary path so they auto-allow): " + bin + " status, " + bin + " log --oneline, " + bin + " show <snap> [path], " + bin + " diff [snap], " + bin + " cat <snap>:<path>",
+		"  Velo restore changes files and needs user confirmation.",
+		"  The Velo store keeps copies of .env, .env.* and deleted files; disabling velo or deleting a file does not remove them.",
+	}
 }
 
 func (a *Agent) environmentPrompt() string {
@@ -440,12 +475,13 @@ func (a *Agent) environmentPrompt() string {
 	cachedDate, cachedStr := a.envPromptDate, a.envPromptStr
 	cachedCwd, cachedRoot := a.envPromptCwd, a.envPromptRoot
 	cachedEnvHash, cachedHarness := a.envPromptEnvHash, a.envPromptHarness
+	velo := a.veloContext
 	a.projectCtxMu.Unlock()
 
 	root := findWorkspaceRoot(cwd)
 	harness := ActiveHarness()
 	if cachedDate == today && cachedStr != "" && cachedCwd == cwd &&
-		cachedRoot == root && cachedEnvHash == envHash(cwd, root, host) &&
+		cachedRoot == root && cachedEnvHash == envHash(cwd, root, host, velo) &&
 		cachedHarness == harness {
 		return cachedStr
 	}
@@ -527,6 +563,7 @@ func (a *Agent) environmentPrompt() string {
 	if rp := runtimePathsSection(root, cwd); len(rp) > 0 {
 		lines = append(lines, rp...)
 	}
+	lines = append(lines, veloEnvLines(velo)...)
 	lines = append(lines, "</env>")
 	result := strings.Join(lines, "\n")
 	// Store under the lock. Another goroutine may have filled the cache while we
@@ -537,7 +574,7 @@ func (a *Agent) environmentPrompt() string {
 	a.envPromptStr = result
 	a.envPromptCwd = cwd
 	a.envPromptRoot = root
-	a.envPromptEnvHash = envHash(cwd, root, host)
+	a.envPromptEnvHash = envHash(cwd, root, host, velo)
 	a.envPromptHarness = harness
 	a.projectCtxMu.Unlock()
 	return result

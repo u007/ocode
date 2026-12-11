@@ -32,6 +32,9 @@ const (
 	// internal/tts (e.g. python -m piper).
 	ProcessKindTTS      ProcessKind = "tts"
 	ProcessKindComputer ProcessKind = "computer"
+	// ProcessKindVelo covers the `velo watch` snapshot daemon owned by
+	// internal/velowatch, one per enabled project root.
+	ProcessKindVelo ProcessKind = "velo"
 )
 
 var ErrProcessSupervisorClosed = errors.New("process supervisor is shutting down")

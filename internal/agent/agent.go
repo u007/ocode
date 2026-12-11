@@ -1110,6 +1110,12 @@ type Agent struct {
 	envPromptRoot              string // workspace root used to build envPromptStr
 	envPromptEnvHash           string // hash of NVM_DIR/PYENV_ROOT/PATH-relevant env for cache invalidation
 	envPromptHarness           string // harness identity used to build envPromptStr; /fake-agent switches must rebuild
+	// veloContext is the stable snapshot of this project's velo watcher that the
+	// <env> block reports. Set once at agent build (SetVeloContext); a change
+	// invalidates the cached env block. veloNotice is a one-shot user-role
+	// [ocode:velo] notice set by a mid-session toggle and cleared when injected.
+	veloContext VeloContext
+	veloNotice  string
 	// pipeline, if set, runs in-process hook callbacks for tool calls and chat
 	// requests. Field is named "pipeline" (not "hooks") because the hooks package
 	// is already imported under that name.
@@ -4044,6 +4050,39 @@ func (a *Agent) ProjectHost() string {
 	a.projectCtxMu.Lock()
 	defer a.projectCtxMu.Unlock()
 	return a.projectHost
+}
+
+// VeloContext is the stable snapshot of a project's velo watcher the <env>
+// block reports. It is a pure input to environmentPrompt: the prompt is a
+// function of it and the other stable env inputs, so SetVeloContext must
+// invalidate the cached block when it changes.
+type VeloContext struct {
+	Enabled bool
+	Binary  string
+	Store   string
+}
+
+// SetVeloContext records the project's velo state for the <env> block. It
+// invalidates the cached prompt only when the value actually changes, so a
+// rebuild that recomputes the same context does not bust the cache.
+func (a *Agent) SetVeloContext(ctx VeloContext) {
+	a.projectCtxMu.Lock()
+	if a.veloContext == ctx {
+		a.projectCtxMu.Unlock()
+		return
+	}
+	a.veloContext = ctx
+	a.clearEnvironmentPromptCacheLocked()
+	a.projectCtxMu.Unlock()
+}
+
+// SetVeloNotice stores a one-shot user-role [ocode:velo] notice for the next
+// prepared prompt. An empty text clears it. It never dispatches a turn on its
+// own; injectVeloNotice consumes and clears it during PrepareMessages.
+func (a *Agent) SetVeloNotice(text string) {
+	a.projectCtxMu.Lock()
+	a.veloNotice = text
+	a.projectCtxMu.Unlock()
 }
 
 // bindClaudeCodeClientHooks gives the client the live session context the

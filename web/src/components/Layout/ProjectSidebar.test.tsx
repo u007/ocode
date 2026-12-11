@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within, act } from "@testing-librar
 import type { SessionSlice } from "../../stores/chatStore";
 import type { Project, ProjectGroup } from "../../api/types";
 import ProjectSidebar, { buildProjectSidebarOrder } from "./ProjectSidebar";
+import { ApiError } from "../../api/client";
 
 const project = (path: string, group: string): Project => ({
   path,
@@ -219,6 +220,8 @@ const actionsFake = vi.hoisted(() => ({
 
 const apiFake = vi.hoisted(() => ({
   listProfiles: vi.fn(),
+  getVeloStatus: vi.fn(),
+  setVelo: vi.fn(),
 }));
 
 // The sidebar loads the profile names on mount and subscribes for renames.
@@ -227,12 +230,24 @@ const apiFake = vi.hoisted(() => ({
 // a stream from a component suite that is otherwise pure.
 vi.mock("../../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/client")>();
-  return { ...actual, api: { ...actual.api, listProfiles: apiFake.listProfiles } };
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      listProfiles: apiFake.listProfiles,
+      getVeloStatus: apiFake.getVeloStatus,
+      setVelo: apiFake.setVelo,
+    },
+  };
 });
 // Default for every test: the profile-name fetch never settles, so the mount
 // effect cannot push a state update after a test finished (jsdom would log an
 // act warning for every one of them).
 apiFake.listProfiles.mockReturnValue(new Promise(() => {}));
+// Likewise for Velo: an unrelated test that opens a project menu must not hit
+// the network, and a never-settling promise keeps the menu inert.
+apiFake.getVeloStatus.mockReturnValue(new Promise(() => {}));
+apiFake.setVelo.mockReturnValue(new Promise(() => {}));
 
 vi.mock("../../lib/eventBus", () => ({
   eventBus: {
@@ -1419,5 +1434,142 @@ describe("ProjectSidebar project git menu", () => {
 
     expect(screen.getByText("Git fetch").closest("button")).toBeDisabled();
     expect(screen.getByText("Git push").closest("button")).toBeDisabled();
+  });
+});
+
+// ── Velo context menu ───────────────────────────────────────────────────────
+// Velo is off by default, so the menu must offer an explicit Enable. Status is
+// fetched ONCE when the menu opens (never polled per project) and every call
+// carries the project's host so a remote request reaches that machine.
+const veloDisabled = { enabled: false, state: "disabled" as const };
+const veloRunning = {
+  enabled: true,
+  state: "running" as const,
+  pid: 77,
+  binary: "/usr/bin/velo",
+  configured_binary: "",
+};
+
+describe("ProjectSidebar Velo menu", () => {
+  beforeEach(() => {
+    stateFake.projects = [project("/work/proj", "")];
+    stateFake.groups = [];
+    stateFake.activeProject = null;
+    stateFake.tabsByProject = {};
+    Object.keys(chatSessionsFake).forEach((k) => delete chatSessionsFake[k]);
+    terminalStateFake.byProject = {};
+    apiFake.getVeloStatus.mockReset();
+    apiFake.setVelo.mockReset();
+    actionErrorsFake.report.mockReset();
+  });
+
+  it("fetches status once on open and enables the watch", async () => {
+    apiFake.getVeloStatus.mockResolvedValue(veloDisabled);
+    apiFake.setVelo.mockResolvedValue({ ...veloDisabled, enabled: true, state: "starting" });
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("work/proj"));
+    await waitFor(() => expect(screen.getByText("Velo: disabled")).toBeDefined());
+    expect(apiFake.getVeloStatus).toHaveBeenCalledTimes(1);
+    expect(apiFake.getVeloStatus).toHaveBeenCalledWith("/work/proj", undefined);
+
+    fireEvent.click(screen.getByText("Enable Velo watch"));
+    await waitFor(() =>
+      expect(apiFake.setVelo).toHaveBeenCalledWith(
+        { project: "/work/proj", enabled: true, binary: "" },
+        undefined,
+      ),
+    );
+  });
+
+  it("shows the running state and only offers Disable", async () => {
+    apiFake.getVeloStatus.mockResolvedValue(veloRunning);
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("work/proj"));
+    await waitFor(() => expect(screen.getByText("Velo: running")).toBeDefined());
+    expect(screen.getByText("Enable Velo watch").closest("button")).toBeDisabled();
+    expect(screen.getByText("Disable Velo watch").closest("button")).not.toBeDisabled();
+  });
+
+  it("disables both actions when the status load fails", async () => {
+    // With no loaded status there is no configured_binary, so an update would
+    // send binary: "" and drop a persisted override.
+    apiFake.getVeloStatus.mockRejectedValue(new Error("boom"));
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("work/proj"));
+    await waitFor(() => expect(screen.getByText("boom")).toBeDefined());
+    expect(screen.getByText("Enable Velo watch").closest("button")).toBeDisabled();
+    expect(screen.getByText("Disable Velo watch").closest("button")).toBeDisabled();
+    fireEvent.click(screen.getByText("Enable Velo watch"));
+    expect(apiFake.setVelo).not.toHaveBeenCalled();
+  });
+
+  it("disables with the configured override, never the resolved binary", async () => {
+    // A running watcher reports the resolved path in `binary`; writing that back
+    // would pin a version-specific path. The disable must send configured_binary.
+    apiFake.getVeloStatus.mockResolvedValue(veloRunning);
+    apiFake.setVelo.mockResolvedValue({ ...veloDisabled });
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("work/proj"));
+    await waitFor(() => expect(screen.getByText("Velo: running")).toBeDefined());
+
+    fireEvent.click(screen.getByText("Disable Velo watch"));
+    await waitFor(() =>
+      expect(apiFake.setVelo).toHaveBeenCalledWith(
+        { project: "/work/proj", enabled: false, binary: "" },
+        undefined,
+      ),
+    );
+  });
+
+  it("passes the project host to both calls", async () => {
+    stateFake.projects = [remoteProject("/home/user/app", "devbox")];
+    apiFake.getVeloStatus.mockResolvedValue(veloDisabled);
+    apiFake.setVelo.mockResolvedValue({ ...veloDisabled, enabled: true, state: "starting" });
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("devbox:/home/user/app"));
+    await waitFor(() =>
+      expect(apiFake.getVeloStatus).toHaveBeenCalledWith("/home/user/app", "devbox"),
+    );
+
+    fireEvent.click(screen.getByText("Enable Velo watch"));
+    await waitFor(() =>
+      expect(apiFake.setVelo).toHaveBeenCalledWith(
+        { project: "/home/user/app", enabled: true, binary: "" },
+        "devbox",
+      ),
+    );
+  });
+
+  it("surfaces a failed update as an action error and keeps the menu open", async () => {
+    apiFake.getVeloStatus.mockResolvedValue(veloDisabled);
+    apiFake.setVelo.mockRejectedValue(new Error("boom"));
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("work/proj"));
+    await waitFor(() => expect(screen.getByText("Velo: disabled")).toBeDefined());
+
+    fireEvent.click(screen.getByText("Enable Velo watch"));
+    await waitFor(() =>
+      expect(actionErrorsFake.report).toHaveBeenCalledWith("Could not update Velo: boom"),
+    );
+    // The menu stays open so the failure is visible where it happened.
+    expect(screen.getByText("Enable Velo watch")).toBeDefined();
+  });
+
+  it("tells the user to restart a remote host that predates /api/velo", async () => {
+    stateFake.projects = [remoteProject("/home/user/app", "devbox")];
+    apiFake.getVeloStatus.mockRejectedValue(new ApiError("not found", 404));
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("devbox:/home/user/app"));
+    await waitFor(() =>
+      expect(screen.getByText("Restart the host to enable Velo")).toBeDefined(),
+    );
+    expect(screen.queryByText(/Velo: disabled/)).toBeNull();
   });
 });

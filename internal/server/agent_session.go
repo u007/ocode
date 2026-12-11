@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"github.com/u007/ocode/internal/skill"
 	"github.com/u007/ocode/internal/tool"
 	"github.com/u007/ocode/internal/usage"
+	"github.com/u007/ocode/internal/velowatch"
 )
 
 // bootstrapMCPTimeout bounds the MCP tool enumeration wait during session
@@ -753,6 +755,34 @@ func (h *Handler) buildAgentSession(sessionID, model string, messages []agent.Me
 	// belong to another machine. Empty for local projects, keeping their prompt
 	// byte-identical.
 	ag.SetProjectHost(h.projectHostFor(projectRoot))
+	// Tell the <env> block that velo is available for this project. Resolve the
+	// binary best-effort: a resolution failure reports Enabled:false (the menu
+	// shows the error) rather than failing the session build. This only feeds
+	// the prompt; the watcher itself is ensured below.
+	if entry := config.VeloProjectFor(projectRoot); entry.Enabled {
+		if bin, err := velowatch.ResolveBinaryPath(projectRoot, entry); err == nil {
+			ag.SetVeloContext(agent.VeloContext{
+				Enabled: true,
+				Binary:  bin,
+				Store:   filepath.Join(projectRoot, ".velo"),
+			})
+		}
+	}
+	// A session built for an enabled LOCAL project starts (or adopts) its velo
+	// watcher, but never on this path: Ensure can run `velo version` and
+	// `velo gitignore` (each bounded by velowatch's helper timeout) before
+	// spawning, so doing it inline delays the first turn. Run it off the build
+	// path; a failure is logged and never fails the session build.
+	if projectRoot != "" && h.projectHostFor(projectRoot) == "" {
+		if mgr := h.veloManager(); mgr != nil {
+			root := projectRoot
+			crashguard.Go(func() {
+				if err := mgr.Ensure(root); err != nil {
+					log.Printf("velo: ensure watcher for %s: %v", root, err)
+				}
+			})
+		}
+	}
 	// Child (sub-agent) sessions persist next to their parent, in the same
 	// project's storage dir. The task tool calls this on every streamed
 	// sub-agent message and once at completion, so it must be the live
