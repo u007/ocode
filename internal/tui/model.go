@@ -11613,12 +11613,6 @@ func (m *model) showLocalModelStatus(name string) {
 	m.messages = append(m.messages, message{role: roleAssistant, text: b.String()})
 }
 
-// localModelMemString reports info's RSS memory, or an explanatory
-// placeholder when it can't be measured: PID is 0 for an instance found only
-// via a cross-process port probe (ProbeModelInstance never learns the OS
-// pid of a server spawned by a different ocode process), and RSSBytes itself
-// can fail (process exited between the status check and the RSS read, or
-// permission denied).
 func (m *model) applyLocalModelResult(r localModelActionMsg) {
 	if r.err == nil {
 		if m.config.Ocode.LocalModels == nil {
@@ -11695,11 +11689,18 @@ func isMultiSelectPickerKind(kind string) bool {
 	return kind == "localmodel-enable" || kind == "localmodel-add" || kind == "tanstack-intent-install"
 }
 
+// localModelMemString reports the summed RSS of info's server process tree,
+// or an explanatory placeholder when it can't be measured: PID is 0 for an
+// instance found only via a cross-process port probe (ProbeModelInstance
+// never learns the OS pid of a server spawned by a different ocode process),
+// and ModelInstanceRSS itself refuses once this process no longer owns the
+// server as running — its recorded pid is the parent-monitor wrapper's, and
+// a recycled pid would report an unrelated process's memory.
 func localModelMemString(info discovery.InstanceInfo) string {
 	if info.PID == 0 {
 		return "unknown (started by another ocode process)"
 	}
-	rss, err := discovery.RSSBytes(info.PID)
+	rss, err := discovery.ModelInstanceRSS(info.ModelID)
 	if err != nil {
 		return "unknown (" + err.Error() + ")"
 	}
