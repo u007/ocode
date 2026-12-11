@@ -13,22 +13,18 @@ import (
 // `state` plus the longest question". This budget is set from the STRICTER of
 // the two — the 32k `state` limit — and not from clef's flatter 65,536.
 //
-// The bytes-per-token factor is 3, not the usual 4. That is deliberate and the
-// direction of the error matters: a chars/4 estimate UNDER-estimates the token
-// count of source code and JSON, because punctuation and short identifiers
-// tokenise poorly. A budget sized at 32_000 x 4 bytes would therefore admit
-// states that are genuinely over the documented limit. Measured on the worst
-// realistic payload in this repo (a 200 KB `write` body, which reaches the judge
-// as `arguments.content`) the true ratio is about 3.6 bytes/token.
+// The bytes-per-token factor is 2, not the usual 4, and 3 before 2026-12-10.
+// Source code and JSON tokenise densely, so a chars/4 estimate UNDER-estimates
+// the token count. A 3-bytes/token budget was too loose for markup-heavy state:
+// a 92 KB auto-continue verdict (JSON-escaped chat transcript) came back from
+// Jev as `400 max_tokens_exceeded` on 2026-12-10. Measured ratio on a plain
+// 200 KB `write` body is about 3.6 bytes/token; escaped markup is denser.
 //
-// HONEST LIMITATION: this is an estimate, not a tokenizer, and it still errs
-// toward NOT asking — a state just under 96 KB may exceed 32k real tokens. It
-// cannot be tightened without a real tokenizer, which this package does not
-// carry. TestSharedStateBudget_WorstCaseProductionPayloads is therefore the
-// load-bearing safety net: it measures each judge at its worst realistic size,
-// so a future change that grows a payload past the ceiling fails there rather
-// than degrading auto-mode silently in production.
-const decisionStateBudgetBytes = 96_000
+// HONEST LIMITATION: this is an estimate, not a tokenizer. A state just under
+// 64 KB can still exceed 32k real tokens if the content is denser than 2
+// bytes/token. TestSharedStateBudget_WorstCaseProductionPayloads is the
+// safety net: it measures each judge at its worst realistic size.
+const decisionStateBudgetBytes = 64_000
 
 // imageStateAllowanceBytes is what a request that carries an image takes from its
 // own state budget. The image is not measured by the byte budget: it costs input

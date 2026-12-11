@@ -130,6 +130,16 @@ type autoContinueAction struct {
 	NeedsTodo bool
 }
 
+// End-class action keys, exported so hosts can classify a non-resume
+// AutoContinueDecision.Action without duplicating this closed key set:
+// "end" = the request is satisfied (or a blocking error makes continuing
+// pointless); "await_user" = the reply itself ends by waiting on a decision
+// only the user can make.
+const (
+	AutoContinueActionEnd       = "end"
+	AutoContinueActionAwaitUser = "await_user"
+)
+
 // autoContinueActions is the full option set, in the order presented to the
 // judge. Keys are static; never enumerate per-turn state into them.
 var autoContinueActions = []autoContinueAction{
@@ -178,9 +188,9 @@ var autoContinueActions = []autoContinueAction{
 	{Key: "reject", Summary: "rejecting the proposal on the user's behalf", Class: actionAnswer,
 		Criteria: "the reply asks for a go-ahead on something that is off-spec, outside the user's request, or destructive",
 		Prompt:   "No. Do not do that. Stay within the original request and propose a safer alternative."},
-	{Key: "end", Summary: "reply finished", Class: actionEnd,
+	{Key: AutoContinueActionEnd, Summary: "reply finished", Class: actionEnd,
 		Criteria: "the reply completed the request and ends cleanly, including short acknowledgements and status reports; or the reply reports a blocking error"},
-	{Key: "await_user", Summary: "reply is waiting on the user", Class: actionEnd,
+	{Key: AutoContinueActionAwaitUser, Summary: "reply is waiting on the user", Class: actionEnd,
 		Criteria: "the reply is waiting on a decision only the user can make (an open choice, an ambiguous requirement, a destructive or irreversible action); the next move belongs to the user"},
 }
 

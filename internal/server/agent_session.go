@@ -1284,6 +1284,14 @@ func (h *Handler) publishTurnError(sessionID string, err error, stage string) {
 	// that reacts to turn_error by immediately fetching GET /api/pulse already
 	// sees the error row instead of a stale idle one.
 	h.sessions.setTurnError(sessionID, err.Error())
+	// Stamp WHY the turn died so a stalled chat is explainable from /state /
+	// the status snapshot instead of reading as an ordinary idle. A user
+	// cancellation is its own class (an action, not a failure).
+	if IsTurnCancelled(err) {
+		h.sessions.setStopReason(sessionID, stopReasonCancelled)
+	} else {
+		h.sessions.setStopReason(sessionID, stopReasonProviderError)
+	}
 	h.publishBusEvent("turn_error", sessionID, data)
 	if h.RCBridge() == nil {
 		h.broadcastEvent(SSEEvent{SessionID: sessionID, Event: "error", Data: map[string]string{"error": err.Error()}})
@@ -1664,7 +1672,12 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 			}
 			break
 		}
-		fire, triageDetail := h.autoContinueShouldResume(sessionID, as, autoContinueCount, autoContinueActions)
+		fire, triageDetail, stopReason := h.autoContinueShouldResume(sessionID, as, autoContinueCount, autoContinueActions)
+		if stopReason != "" {
+			// Recorded BEFORE the turn_done/status pushes below, so the same
+			// event stream that says "turn over" also carries why.
+			h.sessions.setStopReason(sessionID, stopReason)
+		}
 		if fire.AnswerJSON != "" {
 			// The judge answered the open question ask on the user's behalf. Both
 			// slices must carry the answer before the re-Step, and a half-applied
@@ -1721,6 +1734,11 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		// step-limit/error cases below; this covers the judge verdict.
 		if triageDetail != "" {
 			h.appendTranscriptNotice(as, headless, triageDetail)
+		}
+		if stopReason == stopReasonChainCap {
+			// The cap gate is only reached when no ask is outstanding (that
+			// gate fires first), so this row can never land after an open ask.
+			h.appendTranscriptNotice(as, headless, fmt.Sprintf("auto-continue paused: chain limit of %d consecutive resumes reached — send a message to continue", autoContinueChainCap))
 		}
 
 		break
@@ -1812,6 +1830,20 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 // server turn, mirroring the TUI's autoContinueMaxChain (agent.AutoContinueChainCap).
 const autoContinueChainCap = agent.AutoContinueChainCap
 
+// Wire vocabulary for SessionState.StopReason / TUIStatus.StopReason, recorded
+// per session via SessionManager.setStopReason. "" (never stamped) means
+// unknown or deliberately unexplained — see the entry field's doc for which
+// paths leave it blank (disabled auto-continue, peer pause, goal verdict).
+const (
+	stopReasonCompleted     = "completed"      // the judge confirmed the reply finished the request
+	stopReasonAwaitingUser  = "awaiting_user"  // the reply ends by waiting on a decision only the user can make
+	stopReasonChainCap      = "chain_cap"      // auto-continue used up its N consecutive resumes for this turn
+	stopReasonOpenAsk       = "open_ask"       // the turn is paused on an unresolved permission/question ask
+	stopReasonJudgeDeclined = "judge_declined" // the auto-continue judge returned a non-resume verdict (floor rejection, veto, invalid answer)
+	stopReasonProviderError = "provider_error" // the Step died on a turn-level error
+	stopReasonCancelled     = "cancelled"      // the user pressed Stop
+)
+
 // sessionHasOutstandingAsk reports whether the session is waiting on the user
 // for a permission or a question answer.
 //
@@ -1846,13 +1878,21 @@ func (h *Handler) sessionHasOutstandingAsk(as *agentSession) bool {
 // model (typesafe Decide or chat YES/NO) when auto-continue is enabled. A
 // pause on an unresolved permission/question ask, an errored turn, or a
 // session waiting on its dialog never auto-continues. detail is the
-// user-facing triage outcome for the transcript.
-func (h *Handler) autoContinueShouldResume(sessionID string, as *agentSession, chainCount int, prior []string) (fire autoContinueFire, detail string) {
+// user-facing triage outcome for the transcript. reason is the wire value for
+// SessionState.StopReason when the turn stops here ("" = resuming, or a path
+// deliberately left unstamped — see the stopReason* constants).
+func (h *Handler) autoContinueShouldResume(sessionID string, as *agentSession, chainCount int, prior []string) (fire autoContinueFire, detail string, reason string) {
 	if as == nil || as.agent == nil {
-		return autoContinueFire{}, ""
+		return autoContinueFire{}, "", ""
 	}
 	if fire, answerDetail, handled := h.autoContinueAnswerQuestion(sessionID, as, chainCount, prior); handled {
-		return fire, answerDetail
+		// An answered ask resumes the turn (no stop); a deferred one leaves the
+		// dialog owning the next move — the open_ask stall state.
+		stop := ""
+		if fire.AnswerJSON == "" {
+			stop = stopReasonOpenAsk
+		}
+		return fire, answerDetail, stop
 	}
 	// A turn paused on a pending permission/question sentinel must not be
 	// resumed behind the user's back — the dialog owns the next move.
@@ -1864,13 +1904,16 @@ func (h *Handler) autoContinueShouldResume(sessionID string, as *agentSession, c
 	// fire (and start a second model) while the user was still looking at the
 	// child's permission prompt.
 	if h.sessionHasOutstandingAsk(as) {
-		return autoContinueFire{}, ""
+		return autoContinueFire{}, "", stopReasonOpenAsk
 	}
 	if !as.agent.AutoContinueEnabled() {
-		return autoContinueFire{}, ""
+		// Deliberately NOT stamped: disabled is the default state of every
+		// chat that never opted in, and a stop reason on each ordinary turn
+		// would make the badge noise instead of signal.
+		return autoContinueFire{}, "", ""
 	}
 	if chainCount >= autoContinueChainCap {
-		return autoContinueFire{}, ""
+		return autoContinueFire{}, "", stopReasonChainCap
 	}
 	// Hard signal first (free, no extra LLM call): the turn was cut off by
 	// the /max-step cap and forced into "stop and summarize". The step-limit
@@ -1878,7 +1921,7 @@ func (h *Handler) autoContinueShouldResume(sessionID string, as *agentSession, c
 	// to just re-summarize instead of resuming work.
 	if as.agent.StepLimitHit() {
 		return autoContinueFire{Action: "continue", Prompt: agent.AutoContinueStepLimitPrompt, Reason: "cut off by /max-step"},
-			fmt.Sprintf("step-limit cutoff (chain %d/%d) — resuming", chainCount+1, autoContinueChainCap)
+			fmt.Sprintf("step-limit cutoff (chain %d/%d) — resuming", chainCount+1, autoContinueChainCap), ""
 	}
 	// Natural stop: ask the configured triage judge how the reply ended and
 	// which fixed action to fire. No judge configured → skip silently (opt-in
@@ -1886,20 +1929,35 @@ func (h *Handler) autoContinueShouldResume(sessionID string, as *agentSession, c
 	// it), so there is no end-of-turn error to report to the judge.
 	// A live /goal owns the natural stop: the goal judge decides instead.
 	if as.agent.GoalEvaluable() {
-		return autoContinueFire{}, ""
+		// Not stamped either: the goal judge owns this stop and its own
+		// surfaces explain the verdict; guessing here would duplicate them.
+		return autoContinueFire{}, "", ""
 	}
 	dec, err := as.agent.AutoContinueJudgeSync(as.messages, nil, prior)
 	if err != nil {
 		log.Printf("serve: auto-continue judge for %s: %v", sessionID, err)
 	}
 	if !dec.Resume {
-		return autoContinueFire{}, dec.Detail
+		reason = stopReasonJudgeDeclined
+		switch dec.Action {
+		case agent.AutoContinueActionEnd:
+			reason = stopReasonCompleted
+		case agent.AutoContinueActionAwaitUser:
+			reason = stopReasonAwaitingUser
+		}
+		if err != nil {
+			// Judge infrastructure failed: the "triage failed" notice already
+			// explains it, and calling that a declined verdict would be a false
+			// signal. Leave the reason unstamped.
+			reason = ""
+		}
+		return autoContinueFire{}, dec.Detail, reason
 	}
 	detail = dec.Detail
 	if detail != "" {
 		detail = fmt.Sprintf("%s (chain %d/%d)", detail, chainCount+1, autoContinueChainCap)
 	}
-	return autoContinueFire{Action: dec.Action, Prompt: dec.Prompt, Reason: "the auto-continue judge chose " + dec.Action}, detail
+	return autoContinueFire{Action: dec.Action, Prompt: dec.Prompt, Reason: "the auto-continue judge chose " + dec.Action}, detail, ""
 }
 
 // autoContinueAnswerQuestion lets the auto-continue question judge answer the

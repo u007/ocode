@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-10
+
+* **Update**: Shared decision-state budget cut from 96 KB at 3 bytes/token to 64 KB at 2 bytes/token after a 2026-12-10 Jev 400 max_tokens_exceeded on a ~92 KB verdict; the auto-continue Known limit now states the 64 KB fit and drop behaviour, and the auto-permission enforced-categories shared-budget mention is updated to 64 KB ([concepts/server-auto-continue.md](/concepts/server-auto-continue.md))
+
 ## 2026-12-09
 
 * **Update**: Whole-stash restore review fix: title/H1 now include whole-stash row restore; Restore semantics covers the shared loadStashFiles loader, cached selected-stash files, hash re-verification (index-shift) guard, fresh workspace recheck via getGitWorkspace, and project-switch guard; Gotchas documents all three guards; Tests section lists the new row-restore tests (index-1 restore, empty-stash error, show-failure error with button re-enabled, hash-mismatch abort, fresh-workspace gate). ([concepts/git-stash-ui.md](/concepts/git-stash-ui.md))

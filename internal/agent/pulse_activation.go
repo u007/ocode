@@ -22,7 +22,7 @@ const (
 	pulseActivationSkip = "skip"
 	// PulseActivationBatchMax is how many events one judge call sees. A larger
 	// backlog is judged in further chunks by the host, never silently truncated.
-	// 50 events at the clip below is ~25 KB of the 96 KB decision-state budget.
+	// 50 events at the clip below is ~25 KB of the 64 KB decision-state budget.
 	PulseActivationBatchMax = 50
 	pulseActivationBatch    = PulseActivationBatchMax
 	pulseActivationCutRns   = 200
@@ -43,9 +43,9 @@ const (
 	// the permission floor reused.
 	pulseActivationMinConfidence = 0.5
 	// pulseActivationStateCap is the marshalled-state size the gate aims under,
-	// well inside decisionStateBudgetBytes (96 KB), which refuses rather than
+	// well inside decisionStateBudgetBytes (64 KB), which refuses rather than
 	// projects "events". Above it, summaries are shrunk before the call.
-	pulseActivationStateCap = 64 * 1024
+	pulseActivationStateCap = 48 * 1024
 )
 
 // PulseActivationEvent is one stop indicator offered to the gate.

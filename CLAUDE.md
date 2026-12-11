@@ -43,8 +43,9 @@ two when both exist, so a second file would never be seen. Do not recreate it.
   `permissions.auto.min_confidence` always governs the opaque relaxation.
   **Every decision request passes one shared state budget**
   (`prepareDecisionState`, `internal/agent/state_budget.go`): measure the
-  MARSHALLED state against `decisionStateBudgetBytes` (96 KB, from Jev's
-  stricter 32k `state` limit at ~3 bytes/token), then project an allowlist of
+  MARSHALLED state against `decisionStateBudgetBytes` (64 KB, from Jev's
+  stricter 32k `state` limit at ~2 bytes/token; 96 KB at 3 bytes/token let a
+  markup-heavy 92 KB verdict through to a `400 max_tokens_exceeded`), then project an allowlist of
   bulky keys to a bounded preview, then REFUSE if it still does not fit. Both
   clients call the same function so clef and Jev cannot drift. Rules that are
   easy to get wrong:
@@ -427,11 +428,11 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
   system-role, the same cache rule as the tail injectors in "Prompt Cache Stability".
 - **While a goal is evaluable (active or paused), the goal judge owns the post-turn
   verdict.** The auto-continue judge is not dispatched alongside it: server
-  `autoContinueShouldResume` (`internal/server/agent_session.go:1842`, the `GoalEvaluable`
-  stand-aside inside the function), TUI `streamDoneMsg` (`internal/tui/model.go:5736`, the
-  `goalEvaluable` branch; the RC branches at `:5495` and `:5572` use the same gate).
+  `autoContinueShouldResume` (`internal/server/agent_session.go:1884`, the `GoalEvaluable`
+  stand-aside inside the function), TUI `streamDoneMsg` (`internal/tui/model.go:5754`, the
+  `goalEvaluable` branch; the RC branches at `:5500` and `:5572` use the same gate).
 - **A pending permission or question ask never auto-resumes a goal.** Server
-  `agent_session.go:1665` (`!h.sessionHasOutstandingAsk(as)` in `runTurn`); TUI post-turn
+  `agent_session.go:1670` (`!h.sessionHasOutstandingAsk(as)` in `runTurn`); TUI post-turn
   decisions sit behind `queueDrainBlocked()`. The one thing that may run on a pending
   `question` ask is the auto-continue QUESTION judge (below), and it runs under a goal
   too: it either rewrites the ask into an answered tool result (after which the loop
@@ -456,7 +457,7 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
 - **Pause never clears.** A paused goal keeps its condition, and `GoalMarkHumanTurn`
   reactivates it. Only `ClearGoal` removes it: `/goal clear`, `/new`, `/clear`, or a
   session switch. Human turns never reactivate `met` or `impossible`.
-- **`/new` and `/clear` clear the goal** (`handleNewCmd`, `internal/tui/model.go:12365`).
+- **`/new` and `/clear` clear the goal** (`handleNewCmd`, `internal/tui/model.go:12391`).
 - **The 50-turn cap is sticky.** Only `SetGoal` (a new `/goal <text>`) resets `Turns`;
   a human turn does not. The judge still runs on a capped turn: a `not_met` pauses as
   `capped`, but `met` and `impossible` still close the goal.
@@ -466,7 +467,7 @@ judge says met or impossible, or pauses the goal. Concept, verdict table and end
 - **Every agent-side goal mutation bumps `goalGen`.** `GoalJudgeSync` writes its verdict
   back only when the generation is unchanged; otherwise the verdict is `stale` and dropped.
 - **`goal` is a session-owned metadata key** (`sessionOwnedMetadataKeys`,
-  `internal/tui/model.go:22400`), so the TUI's carry-forward copy cannot overwrite it.
+  `internal/tui/model.go:22535`), so the TUI's carry-forward copy cannot overwrite it.
 
 ## Advisor reviews are decided by the advisor gate (`advisor_gate`)
 

@@ -157,7 +157,7 @@ func TestTypesafeJudgeShipsEachScriptInCompound(t *testing.T) {
 
 // Two realistic large scripts (~46 KB + ~9 KB) must reach the decision backend
 // whole: under the per-script ceiling, untruncated, and shipped ONCE (not again
-// inside project_context), so the state stays inside the shared 96 KB budget.
+// inside project_context), so the state stays inside the shared 64 KB budget.
 func TestTypesafeJudgeShipsLargeScriptsOnceWithinBudget(t *testing.T) {
 	dir := t.TempDir()
 	big := writeTestScript(t, filepath.Join(dir, "big.sh"),

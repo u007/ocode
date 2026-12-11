@@ -789,3 +789,12 @@ func TestPermissionJudgeInstructions_TeachTheProjectionRule(t *testing.T) {
 		}
 	}
 }
+
+// The pulse activation gate aims its state under pulseActivationStateCap. A cap
+// above decisionStateBudgetBytes lets a state pass the gate and then be refused
+// by prepareDecisionState, so the two must stay ordered.
+func TestPulseActivationStateCapFitsDecisionBudget(t *testing.T) {
+	if pulseActivationStateCap > decisionStateBudgetBytes {
+		t.Fatalf("pulseActivationStateCap (%d) exceeds decisionStateBudgetBytes (%d): a state admitted by the gate would be refused", pulseActivationStateCap, decisionStateBudgetBytes)
+	}
+}

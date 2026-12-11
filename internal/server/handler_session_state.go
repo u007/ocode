@@ -616,6 +616,10 @@ func (h *Handler) publishTurnStatusSnapshot(sessionID string) {
 		}
 	}
 	h.applyTurnTiming(&snap, sessionID)
+	// Why the last turn stopped ("" when unknown/ordinary): stamped from the
+	// registry entry so the sidebar can explain a stalled chat without a
+	// transcript read. Set before turn_done publishes this snapshot.
+	snap.StopReason = h.sessions.TurnStopReason(sessionID)
 	// Agent-loop activity (llm_running / active_tools / active_agents) from the
 	// live agent, so this full snapshot agrees with the mid-turn
 	// `agent_activity` events instead of blanking the status bar's activity row.

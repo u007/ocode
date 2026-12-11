@@ -53,7 +53,7 @@ func TestAutoContinueBlockedByParkedChildAsk(t *testing.T) {
 		t.Fatal("a parked child ask must be reported as an outstanding ask")
 	}
 
-	fire, _ := h.autoContinueShouldResume(id, as, 0, nil)
+	fire, _, _ := h.autoContinueShouldResume(id, as, 0, nil)
 	if fire.Prompt != "" {
 		t.Fatal("a parked sub-agent permission ask must block the auto-continue resume")
 	}

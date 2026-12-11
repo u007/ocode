@@ -57,6 +57,12 @@ type TUIStatus struct {
 	// omitempty: false is the meaningful default.
 	AutoContinueModel string `json:"auto_continue_model,omitempty"`
 	AutoContinueOn    bool   `json:"auto_continue_enabled"`
+	// StopReason explains why the session's most recent turn ended when it is
+	// not simply running or finished ("", omitted = unknown/not recorded — e.g.
+	// after a server restart, which never persists it). Per-session snapshots
+	// stamp it at turn end from the registry entry; see
+	// SessionManager.setStopReason for the vocabulary.
+	StopReason string `json:"stop_reason,omitempty"`
 	// OCR tool model + runtime on/off.
 	OcrBackend string `json:"ocr_backend,omitempty"`
 	OcrModel   string `json:"ocr_model,omitempty"`

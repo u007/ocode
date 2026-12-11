@@ -27,7 +27,7 @@ func TestElevationAskBlocksAutoContinueJudge(t *testing.T) {
 	as.agent.SetMaxSteps(0)
 
 	// Baseline: no pending ask -> the stub judge resumes.
-	fire, _ := h.autoContinueShouldResume(id, as, 0, nil)
+	fire, _, _ := h.autoContinueShouldResume(id, as, 0, nil)
 	if fire.Action != "continue" {
 		t.Fatalf("baseline resume Action = %q, want continue", fire.Action)
 	}
@@ -49,7 +49,7 @@ func TestElevationAskBlocksAutoContinueJudge(t *testing.T) {
 	if !h.sessionHasOutstandingAsk(as) {
 		t.Fatal("sessionHasOutstandingAsk = false with a pending elevation ask")
 	}
-	fire, _ = h.autoContinueShouldResume(id, as, 0, nil)
+	fire, _, _ = h.autoContinueShouldResume(id, as, 0, nil)
 	if fire.Action != "" || fire.Prompt != "" {
 		t.Fatalf("auto-continue fired past a pending elevation ask: %+v", fire)
 	}

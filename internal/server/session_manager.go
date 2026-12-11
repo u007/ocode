@@ -100,6 +100,22 @@ type sessionEntry struct {
 	// without it a failed turn is indistinguishable from an idle one once the
 	// turn_active flag drops.
 	lastTurnErr string
+	// stopReason describes WHY the most recently ended turn stopped: one of
+	// the stopReason* constants in agent_session.go ("completed",
+	// "awaiting_user", "chain_cap", "open_ask", "judge_declined",
+	// "provider_error", "cancelled"). "" means unknown: no turn ran yet, the
+	// server restarted (in-memory only, like turnActive), or the turn ended
+	// on a path deliberately left unstamped — auto-continue simply disabled
+	// (the default state; stamping it would label every idle chat), a peer
+	// pause or goal verdict (each carries its own visible explanation). Set
+	// by the turn goroutine via setStopReason/publishTurnError and cleared
+	// when a new turn becomes active, mirroring lastTurnErr. Exposed as GET
+	// /api/sessions/:id/state `stop_reason` and stamped on the per-session
+	// TUI status snapshot pushed at turn end, so a stalled chat is
+	// explainable without reading the log. Written under m.mu from call
+	// sites that hold as.mu — the same as.mu → m.mu order setTurnActive
+	// already uses inside runTurn.
+	stopReason string
 	// lastSeq is the last event-bus sequence observed for this session, the
 	// reconcile watermark returned by GET /api/sessions/:id/state.
 	lastSeq uint64
@@ -515,6 +531,9 @@ func (m *SessionManager) setTurnActive(sessionID string, active bool) {
 			// A new turn supersedes the previous turn's verdict: the dashboard
 			// must stop showing `error` the moment a retry starts.
 			e.lastTurnErr = ""
+			// Same for the stop reason: a fresh turn clears whatever made the
+			// previous one stop, so the badge never shows a stale gate.
+			e.stopReason = ""
 		} else {
 			if !e.turnStartedAt.IsZero() {
 				e.turnEndedAt = now
@@ -535,6 +554,33 @@ func (m *SessionManager) setTurnError(sessionID, msg string) {
 	if e := m.entries[sessionID]; e != nil {
 		e.lastTurnErr = msg
 	}
+}
+
+// setStopReason records why the session's most recent turn stopped (one of the
+// stopReason* constants in agent_session.go; "" clears). Same ghost-session
+// rule as setTurnError: an unknown id is a no-op rather than an entry
+// creation. Called from the turn goroutine, which holds as.mu — the as.mu →
+// m.mu order matches setTurnActive's call sites inside runTurn.
+func (m *SessionManager) setStopReason(sessionID, reason string) {
+	sessionID = session.CanonicalID(sessionID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.entries[sessionID]; e != nil {
+		e.stopReason = reason
+	}
+}
+
+// TurnStopReason returns why the session's most recent turn stopped ("" when
+// unknown, running, or never recorded). Safe from HTTP handlers without
+// touching as.mu.
+func (m *SessionManager) TurnStopReason(sessionID string) string {
+	sessionID = session.CanonicalID(sessionID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.entries[sessionID]; e != nil {
+		return e.stopReason
+	}
+	return ""
 }
 
 // appendLiveFrame buffers one streaming SSE frame for mid-turn replay if its
@@ -1024,10 +1070,15 @@ func (m *SessionManager) ConsumeSessionStart(sessionID string) (string, bool) {
 // still buffered (nil/empty once the turn ends), so a client reconnecting
 // mid-turn can replay it instead of only seeing it start from a blank slate.
 type SessionState struct {
-	SessionID            string      `json:"session_id"`
-	BootstrapStage       string      `json:"bootstrap_stage"`
-	BootstrapError       string      `json:"bootstrap_error,omitempty"`
-	TurnActive           bool        `json:"turn_active"`
+	SessionID      string `json:"session_id"`
+	BootstrapStage string `json:"bootstrap_stage"`
+	BootstrapError string `json:"bootstrap_error,omitempty"`
+	TurnActive     bool   `json:"turn_active"`
+	// StopReason explains why the most recently ended turn stopped when the
+	// answer is not simply "running" or "finished": see the entry field's doc
+	// for the vocabulary. "" (omitted) means unknown — no turn yet, a server
+	// restart, or a path that carries its own visible explanation.
+	StopReason           string      `json:"stop_reason,omitempty"`
 	Compacting           bool        `json:"compacting"`
 	CompactionStartedAt  time.Time   `json:"compaction_started_at,omitzero"`
 	CompactionGeneration uint64      `json:"compaction_generation,omitzero"`
@@ -1056,6 +1107,7 @@ func (m *SessionManager) State(sessionID string) (SessionState, bool) {
 		BootstrapStage:       e.bootstrapStage,
 		BootstrapError:       e.bootstrapErr,
 		TurnActive:           e.turnActive,
+		StopReason:           e.stopReason,
 		Compacting:           e.compactingCount > 0,
 		CompactionStartedAt:  e.compactionStartedAt,
 		CompactionGeneration: e.compactionGeneration,

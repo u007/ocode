@@ -343,7 +343,7 @@ func TestRunTurnAutoContinuePermissionAskBlocksResume(t *testing.T) {
 	cl.handler = func(call int) string { return "done" }
 	as.messages = append(as.messages, agent.Message{Role: "tool", ToolID: "t1", Content: toolSentinelPermissionAsk()})
 
-	fire, _ := h.autoContinueShouldResume(id, as, 0, nil)
+	fire, _, _ := h.autoContinueShouldResume(id, as, 0, nil)
 	if fire.Prompt != "" {
 		t.Fatal("pending permission ask must block auto-continue")
 	}
