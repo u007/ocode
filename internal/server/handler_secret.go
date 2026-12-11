@@ -78,7 +78,6 @@ func (h *Handler) HandleSecretInit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"key_path": keyPath})
 }
 
-
 // secretScanPath resolves and stats a path using the same rules as
 // /api/secret/scan, so other handlers (e.g. artifact publish) can reuse the
 // secret-scan path resolution instead of re-implementing it.

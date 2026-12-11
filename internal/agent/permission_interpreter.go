@@ -305,18 +305,18 @@ func whitelistedScriptEntries(a *Agent) []map[string]string {
 // by Go-side verification of the model's structured effect summary; any failure
 // falls back to human Ask (allowed=false). consulted==false means no verdict was
 // obtained at all (no model, source unreadable, server down, transport failure) —
-	func (a *Agent) askPermissionModelInterpreter(command string, ie *InterpreterExec) (allowed bool, reason string, summary string, consulted bool) {
-		start := time.Now()
-		modelName := a.autoPermissionModelName()
-		modelLabel := a.autoPermissionModelDisplayName()
-		defer func() {
-			a.emitDebug("PERMISSION", fmt.Sprintf("tier=auto_interp_elapsed lang=%s mode=%s model=%s allowed=%t consulted=%t elapsed=%s", ie.Language, ie.SourceMode, modelLabel, allowed, consulted, time.Since(start)))
-		}()
-		if modelName == "unavailable" {
-			return false, "no permission model configured", "", false
-		}
+func (a *Agent) askPermissionModelInterpreter(command string, ie *InterpreterExec) (allowed bool, reason string, summary string, consulted bool) {
+	start := time.Now()
+	modelName := a.autoPermissionModelName()
+	modelLabel := a.autoPermissionModelDisplayName()
+	defer func() {
+		a.emitDebug("PERMISSION", fmt.Sprintf("tier=auto_interp_elapsed lang=%s mode=%s model=%s allowed=%t consulted=%t elapsed=%s", ie.Language, ie.SourceMode, modelLabel, allowed, consulted, time.Since(start)))
+	}()
+	if modelName == "unavailable" {
+		return false, "no permission model configured", "", false
+	}
 
-		source, sha, truncated, ok := a.acquireInterpreterSource(ie)
+	source, sha, truncated, ok := a.acquireInterpreterSource(ie)
 	if !ok {
 		return false, fmt.Sprintf("interpreter execution (%s %s): source unavailable for analysis", ie.Language, ie.SourceMode), "", false
 	}

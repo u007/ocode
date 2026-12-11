@@ -64,7 +64,7 @@ var smallModelEligibleNames = map[string]bool{
 	// orchestrator-planner intentionally excluded: requires reliable JSON output
 	"orchestrator-explorer": true,
 	"doc-sync":              true,
-	"context-writer":         true,
+	"context-writer":        true,
 	"okf:context":           true,
 	"okf:context-writer":    true,
 	"scout":                 true,
@@ -118,13 +118,13 @@ func injectSmallModelIfEligible(a *Agent, spec *AgentSpec, cfg *config.Config) {
 // context-family agent (context, doc-sync) may use the configured context
 // model.
 var agentPurpose = map[string]string{
-	"explore":  "explorer",
-	"scout":    "explorer",
-	"context":  "context",
-	"doc-sync":        "context",
-	"context-writer":   "context",
-	"okf:context":      "context",
-	"okf:context-writer":"context",
+	"explore":            "explorer",
+	"scout":              "explorer",
+	"context":            "context",
+	"doc-sync":           "context",
+	"context-writer":     "context",
+	"okf:context":        "context",
+	"okf:context-writer": "context",
 }
 
 // injectPurposeModelIfEligible sets spec.Model following the fallback chain:
