@@ -41,11 +41,13 @@ sniffs as binary skips step 1 and falls through to `FileEditor`, which shows
 its "Binary File" placeholder.
 
 The **preview-only kind set** is `pdf`, `docx`, `pptx`, `excel`, `image`,
-`audio`, `video`, `sqlite` (`PREVIEW_ONLY_KINDS`, `web/src/lib/previewKind.ts:193`). These
+`audio`, `video`, `sqlite`, `model3d` (`PREVIEW_ONLY_KINDS`,
+`web/src/lib/previewKind.ts:200`). These
 are binary containers with no editable text representation. A split-preview
 format is never preview-only even when its kind is in that set: `.svg` (kind
 `image`) and `.csv`/`.tsv` (kind `excel`) are edited as text (see the
-2026-12-03 section). Raster images and `.xlsx`/`.xls` stay preview-only.
+2026-12-03 section). Raster images, `.xlsx`/`.xls`, and 3D models stay
+preview-only.
 `markdown`, `text`, and `mermaid` are not in the set and keep the Monaco editor
 (`.mmd` was promoted to split preview on 2026-09-28, see the history note
 below). `.mdx` is also **deliberately excluded** and keeps the Monaco editor
@@ -88,7 +90,7 @@ follows the viewer that was routed to.
 | `docx` | yes | DOM text index (`useDomFind`) |
 | `html` | yes | serialized agent injected into the iframe `srcDoc` |
 | `pdf` | yes | pdf.js text items (`usePdfFind`) |
-| `pptx` / `excel` / `image` / media; `text` / `json` / `mermaid` (Monaco) | no | no bar is rendered |
+| `pptx` / `excel` / `image` / media; `text` / `json` / `mermaid` (Monaco); `model3d` | no | no bar is rendered |
 
 Two consequences of that placement:
 
@@ -113,7 +115,8 @@ File open classification is a **three-tier model — not an extension allowlist*
 
 1. **Specialized renderer** — if the extension maps to one of
    `pdf`, `docx`, `pptx`, `xlsx`, `xls`, `csv`, `png`, `jpg`, `jpeg`, `gif`,
-   `webp`, `svg`, `audio`, `video`, `mmd`, `md`, `markdown`, `mdx`.
+   `webp`, `svg`, `audio`, `video`, `mmd`, `md`, `markdown`, `mdx`, `sqlite`,
+   or `.glb`/`.stl`/`.obj`/`.fbx` (`model3d`).
 2. **Binary / no renderer** (`null`) — if the extension is in
    `NON_PREVIEWABLE_EXTS` (`web/src/lib/previewKind.ts`): archives
    (`.zip`, `.tar`, `.gz`, `.7z`, `.rar`, `.bz2`), executables and shared
@@ -217,7 +220,7 @@ only, still out of `kindByExt`).
 
 `PreviewKind` (`previewKind.ts:27`) gained `audio` and `video`, and
 `previewOpenKinds` (`internal/tool/preview.go`) and `previewRawTypes`
-(`internal/server/handler_files.go:1259`) gained matching types/captured
+(`internal/server/handler_files.go:1309`) gained matching types/captured
 extensions. 2026-09-16: `.mmd` (Mermaid flow) was already in the markdown kind
 and renders through `MermaidViewer`. 2026-09-21: `.mdx` added to the markdown
 kind. 2026-09-28: `.mmd` promoted to Edit/Preview/Split — `splitPreviewKindForPath`
@@ -231,6 +234,42 @@ in Monaco; only `splitPreviewKindForPath` returns `"json"`. The SPLIT_KIND_LABEL
 map gained `json: "JSON"`. Invalid JSON (common while typing in split mode) shows
 an inline parse-error message — the preview never throws.
 kind (previewable, editor default Edit with mode switch).
+
+## 3D model preview — kind `model3d` (2026-12-11)
+
+`previewKind` (`web/src/lib/previewKind.ts:40`) gained `model3d`, and
+`kindByExt` (`:104-107`) maps `.glb`, `.stl`, `.obj`, `.fbx` to it. The four
+were removed from `NON_PREVIEWABLE_EXTS` (`:120`), so they no longer degrade to
+raw text or the OS-open fallback. `.gltf` stays out (it references external
+`.bin`/texture files a single blob URL cannot load), and `.blend`/`.3ds` stay
+out (no browser loader). `model3d` is in `PREVIEW_ONLY_KINDS` (`:200`):
+`FileTabContent` routes `previewKind === "model3d"` to the shared
+`PreviewSurface` as preview-only and read-only — Monaco is never offered.
+`PreviewSurface` lazy-loads the new `web/src/components/Preview/Model3DViewer.tsx`,
+which renders the asset with three.js loaders from `three/addons/loaders`
+(GLTFLoader, OBJLoader, STLLoader, FBXLoader) plus `OrbitControls`.
+
+**Notes.** A user can pin a note/comment at an exact 3D position: the raycast
+hit point `[x, y, z]`, the surface normal, and the mesh/node name
+(`Note { id, position: [number, number, number], text, type, node?, camera?,
+updatedAt }`). Notes persist in a sidecar `<asset>.notes.json` next to the asset
+(schema `{version, assetSize, notes[]}`), read and written through the **text**
+content endpoint (`getFileContent`/`saveFileContent`) — `.json` is not in the
+server's raw allowlist (`previewRawTypes`). A sidecar `assetSize` that no longer
+matches the loaded asset flags the notes "possibly stale" without deleting them.
+Each note has a **"Chat"** button that sends
+`Note on <file> at [x,y,z] (node: ...): "text"` to the active chat composer via
+the app-level annotation path (`dispatchBrowserAnnotation`, state key
+`side:chat:<activeTabId>`) — it fills the composer and never auto-sends.
+
+**Server.** `previewRawTypes` (`internal/server/handler_files.go:1346`) now
+serves `.glb`→`model/gltf-binary`, `.stl`→`model/stl`, `.obj`→
+`text/plain; charset=utf-8`, `.fbx`→`application/octet-stream`, so
+`GET /api/files/raw` serves them; `previewOpenKinds`
+(`internal/tool/preview.go:63`) maps the same four to `model3d`, and they were
+removed from `previewNonTextExts`. The raw preview is capped at 32 MiB
+(see "Transport caps stayed in place"); a larger model surfaces the
+"exceeds the 32 MiB preview limit" error in the viewer's error view.
 
 ## UTF-16 / UTF-32 BOM transcoding (2026-09-23)
 
@@ -254,7 +293,7 @@ Tests: `internal/server/text_content_test.go`,
 ## Transport caps stayed in place
 
 The 32 MiB document budget and the 128 MiB remote-buffered cap were kept; media
-was carved out first (branching at `handler_files.go:1342`), so media streams
+was carved out first (branching at `handler_files.go:1398`), so media streams
 while documents stay buffered. The split is verified by
 `TestPreviewRawCoversOfficeSet` and `TestPreviewRawCapSplitsMedia`
 (`handler_preview_test.go`).
@@ -265,8 +304,8 @@ while documents stay buffered. The split is verified by
 | Remote (`remoteFileRaw`) | 32 MiB buffered | 128 MiB buffered (`previewRawMediaMaxBytes`) |
 
 The local non-media path only ever sees the 32 MiB document budget
-(`handler_files.go:1347`), because media already branched to streaming at
-`:1342`. `previewRawMediaMaxBytes` therefore now applies **only to the remote
+(`handler_files.go:1403`), because media already branched to streaming at
+`:1398`. `previewRawMediaMaxBytes` therefore now applies **only to the remote
 buffered path**: `remoteFileRaw`
 (`internal/server/handler_remote_files.go:756`) calls
 `remoteReadFileCapped(..., previewRawCap(ct))` (`:781`) — remote media is
@@ -291,7 +330,7 @@ capability** in `?media_token=`:
   lazy, on `issue` (the only growth point). Tokens are in-process only and die
   with the server — no on-disk store to leak; a restart drops them by design.
 - **Issue endpoint** — `POST /api/files/media-token` → `Handler.HandleMediaToken`
-  (`internal/server/handler_files.go:1535`), registered as
+  (`internal/server/handler_files.go:1591`), registered as
   `s.authMiddleware(s.handleMediaToken)` (`internal/server/server.go:523`), i.e.
   issuing **requires the normal credential**. Validation: non-empty `path`;
   `host` must be empty (`"media streaming is local-only"` — remote is
@@ -421,6 +460,24 @@ typecheck and unit tests on 2026-12-03.
 
 ## New/changed files
 
+**2026-12-11 — 3D model preview (kind `model3d`):**
+
+- `docs/gotchas/files-tab-preview-only-routing.md` — this page: documents the
+  `model3d` kind, its extensions, the read-only `Model3DViewer`, and the notes
+  sidecar + chat handoff.
+- `web/src/lib/previewKind.ts` — `model3d` added to the `PreviewKind` union,
+  `kindByExt` (`.glb`/`.stl`/`.obj`/`.fbx`), and `PREVIEW_ONLY_KINDS`; the four
+  removed from `NON_PREVIEWABLE_EXTS`.
+- `web/src/components/Preview/Model3DViewer.tsx` (new) — read-only viewer:
+  three.js GLTF/OBJ/STL/FBX loaders + OrbitControls; notes pinned at raycast
+  hit points in an `<asset>.notes.json` sidecar (text content endpoint); per-note
+  "Chat" handoff via `dispatchBrowserAnnotation` (`side:chat:<activeTabId>`).
+- `internal/server/handler_files.go` — `previewRawTypes` gains
+  `.glb`→`model/gltf-binary`, `.stl`→`model/stl`, `.obj`→
+  `text/plain; charset=utf-8`, `.fbx`→`application/octet-stream`.
+- `internal/tool/preview.go` — `previewOpenKinds` maps the four to `model3d`;
+  removed from `previewNonTextExts`.
+
 **2026-12-03 — split-preview text formats stay editable:**
 
 - `web/src/lib/previewKind.ts` — `previewOnlyKindForPath` returns null for any
@@ -483,6 +540,9 @@ need not appear in `previewRawTypes` — denylisted paths never reach the raw
 fetch. The old contract where `kindByExt` also held text entries (requiring all
 three to be kept in sync with a text layer) is replaced by this narrower
 requirement: only specialized renderer entries must match across the three.
+
+`model3d` keeps the contract: `.glb`, `.stl`, `.obj`, `.fbx` appear in all
+three of `kindByExt`, `previewOpenKinds`, and `previewRawTypes`.
 
 ## Test-suite status
 

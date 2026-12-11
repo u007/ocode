@@ -57,6 +57,13 @@ var previewOpenKinds = map[string]string{
 	".webm": "video",
 	".ogv":  "video",
 	".mov":  "video",
+	// 3D models rendered by Model3DViewer (three.js). `.gltf` stays out: it
+	// references external .bin/texture files a single blob URL cannot load;
+	// `.blend`/`.3ds` have no browser loader.
+	".glb": "model3d",
+	".stl": "model3d",
+	".obj": "model3d",
+	".fbx": "model3d",
 }
 
 // previewNonTextExts lists known binary formats with no in-browser renderer.
@@ -81,7 +88,7 @@ var previewNonTextExts = map[string]bool{
 	".zpaq": true, ".lzo": true,
 	// Executables, libraries, object/debug artifacts.
 	".exe": true, ".dll": true, ".dylib": true, ".so": true, ".o": true,
-	".obj": true, ".a": true, ".lib": true, ".bin": true, ".class": true,
+	".a": true, ".lib": true, ".bin": true, ".class": true,
 	".pyc": true, ".pyo": true, ".pyd": true, ".wasm": true, ".elf": true,
 	".com": true, ".sys": true, ".ko": true, ".app": true, ".msix": true,
 	".appx": true, ".node": true, ".out": true, ".pdb": true, ".dsym": true,
@@ -116,8 +123,8 @@ var previewNonTextExts = map[string]bool{
 	".msg": true, ".pub": true,
 	// Other opaque binary containers.
 	".swf": true, ".ai": true, ".eps": true, ".indd": true, ".sketch": true,
-	".fig": true, ".blend": true, ".stl": true, ".fbx": true, ".3ds": true,
-	".glb": true, ".dwg": true, ".der": true, ".p12": true, ".pfx": true,
+	".fig": true, ".blend": true, ".3ds": true,
+	".dwg": true, ".der": true, ".p12": true, ".pfx": true,
 	".jks": true, ".keystore": true, ".nib": true, ".car": true, ".icns": true,
 	".pak": true, ".bundle": true, ".parquet": true, ".avro": true, ".orc": true,
 	".arrow": true, ".feather": true, ".npy": true, ".npz": true, ".pkl": true,

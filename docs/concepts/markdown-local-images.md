@@ -35,7 +35,7 @@ Everything else is a disk path:
   base — the document's own folder, not the project root. `normalizeJoin`
   (`localImagePath.ts:44`) resolves `.` and `..` lexically before the request, because the
   server refuses any path that carries a `..` segment (`containsDotDot`,
-  `internal/server/handler_files.go:927`).
+  `internal/server/handler_files.go:1012`).
 - **Absolute** (`/shots/a.png`), **home** (`~/shots/a.png`) and **Windows**
   (`C:\shots\a.png`, `\\host\share\a.png`) pass through unchanged. The server
   owns `~/` expansion and its own containment checks.
@@ -63,9 +63,9 @@ span shows the alt text or path (`MarkdownViewer.tsx:148-154`); the `<img>` keep
 `height` the source set. An in-flight fetch is not aborted on unmount —
 `api.fetchFileRaw` takes no `signal` — only its result is dropped (`MarkdownViewer.tsx:127`).
 
-On the server, `HandleFileRaw` (`internal/server/handler_files.go:1266`) uses
+On the server, `HandleFileRaw` (`internal/server/handler_files.go:1357`) uses
 the same anchoring and containment rules as `HandleFileContent`, and the
-extension must be in `previewRawTypes` (`:1224`) — `png`, `jpg`, `jpeg`, `gif`,
+extension must be in `previewRawTypes` (`:1309`) — `png`, `jpg`, `jpeg`, `gif`,
 `webp`, `svg`, plus the document and media types. Anything else is rejected.
 
 ## Raw HTML is parsed and sanitized

@@ -37,6 +37,7 @@ export type PreviewKind =
   | "html"
   | "json"
   | "sqlite"
+  | "model3d"
   | "text";
 
 /**
@@ -98,6 +99,12 @@ const kindByExt: Record<string, PreviewKind> = {
   ".sqlite3": "sqlite",
   ".db": "sqlite",
   ".db3": "sqlite",
+  // 3D models rendered by Model3DViewer through three.js. `.gltf` (JSON plus
+  // external buffers/textures) and locked formats (`.blend`, `.3ds`) stay out.
+  ".glb": "model3d",
+  ".stl": "model3d",
+  ".obj": "model3d",
+  ".fbx": "model3d",
 };
 
 /**
@@ -119,7 +126,7 @@ const NON_PREVIEWABLE_EXTS: ReadonlySet<string> = new Set([
   ".msi", ".msp", ".snap", ".flatpak", ".crx", ".xpi", ".whl", ".gem",
   ".nupkg", ".vsix", ".zpaq", ".lzo",
   // Executables, libraries, object/debug artifacts.
-  ".exe", ".dll", ".dylib", ".so", ".o", ".obj", ".a", ".lib", ".bin",
+  ".exe", ".dll", ".dylib", ".so", ".o", ".a", ".lib", ".bin",
   ".class", ".pyc", ".pyo", ".pyd", ".wasm", ".elf", ".com", ".sys", ".ko",
   ".app", ".msix", ".appx", ".node", ".out", ".pdb", ".dsym",
   // Fonts.
@@ -145,8 +152,8 @@ const NON_PREVIEWABLE_EXTS: ReadonlySet<string> = new Set([
   ".xltx", ".xltm", ".pptm", ".pot", ".potx", ".potm", ".pps", ".ppsx",
   ".ppsm", ".vsd", ".vsdx", ".one", ".msg", ".pub",
   // Other opaque binary containers.
-  ".swf", ".ai", ".eps", ".indd", ".sketch", ".fig", ".blend", ".stl",
-  ".fbx", ".3ds", ".glb", ".dwg", ".der", ".p12", ".pfx", ".jks", ".keystore",
+  ".swf", ".ai", ".eps", ".indd", ".sketch", ".fig", ".blend",
+  ".3ds", ".dwg", ".der", ".p12", ".pfx", ".jks", ".keystore",
   ".nib", ".car", ".icns", ".pak", ".bundle", ".parquet", ".avro", ".orc",
   ".arrow", ".feather", ".npy", ".npz", ".pkl", ".pickle", ".pt", ".pth",
   ".onnx", ".h5", ".hdf5", ".safetensors", ".ckpt", ".gguf", ".msgpack",
@@ -190,7 +197,7 @@ export function previewKindForPath(path: string): PreviewKind | null {
  * them in the editor only ever produced a "Binary File — Edit anyway" dead end.
  * `markdown`, `text`, and `mermaid` stay editable and are deliberately excluded.
  */
-const PREVIEW_ONLY_KINDS: ReadonlySet<PreviewKind> = new Set(["pdf", "docx", "pptx", "excel", "image", "audio", "video", "sqlite"]);
+const PREVIEW_ONLY_KINDS: ReadonlySet<PreviewKind> = new Set(["pdf", "docx", "pptx", "excel", "image", "audio", "video", "sqlite", "model3d"]);
 
 /**
  * True for a Markdown document (`.md` / `.markdown` / `.mdx`). Markdown is

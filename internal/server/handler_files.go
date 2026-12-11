@@ -1341,6 +1341,12 @@ var previewRawTypes = map[string]string{
 	".webm": "video/webm",
 	".ogv":  "video/ogg",
 	".mov":  "video/quicktime",
+	// 3D models rendered by Model3DViewer (three.js loaders). `.gltf` stays out:
+	// it references external .bin/texture files a single blob URL cannot load.
+	".glb": "model/gltf-binary",
+	".stl": "model/stl",
+	".obj": "text/plain; charset=utf-8",
+	".fbx": "application/octet-stream",
 }
 
 // HandleFileRaw serves previewable file bytes for PreviewHost (pdf.js,

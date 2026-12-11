@@ -43,8 +43,8 @@ The user wants to browse and edit any directory from the Files tab, for the curr
 ## 3. Current behaviour (verified 2026-11-15)
 
 - `fileGrantStore` (`internal/server/handler_file_grants.go:44`), lazily created by `fileGrants()` (`:151`). Referenced only from `handler.go`, `handler_file_grants.go` and `handler_files.go` — all editor surfaces.
-- `fileAccessRoots` (`internal/server/handler_files.go:1069`) = project roots + `ocode.ExtraAllowedPaths`. Called only from `handler_files.go:1107` and `:1139`.
-- `resolveProjectFilePathScoped` (`handler_files.go:996`) and `resolveEditorFilePath` (`:992`) implement the containment rules. The editor scope adds grants through `grantedRootFor` (`:1050`).
+- `fileAccessRoots` (`internal/server/handler_files.go:1154`) = project roots + `ocode.ExtraAllowedPaths`. Called only from `handler_files.go:1192` and `:1224`.
+- `resolveProjectFilePathScoped` (`handler_files.go:1081`) and `resolveEditorFilePath` (`:1077`) implement the containment rules. The editor scope adds grants through `grantedRootFor` (`:1135`).
 - Routes: `POST/DELETE /api/files/grant` and `GET /api/files/grants` (`server.go:487-489`). None accepts a session id or a host.
 - Remote reads: `remoteFileContent` (`handler_remote_files.go:477`) calls `remoteWorkForFileRead` (`handler_remote_work.go:121`). Out-of-project roots are admitted only by `isAllowedScratchRoot` (`:161`).
 - Remote saves: `remoteSaveFileContent` (`handler_remote_files.go:589`) calls `remoteWorkFor` (`handler_remote_work.go:101`), which requires a registered project or a tree root, then `remoteRelCheck` (`:837`). `remoteMutationWorkFor` (`:178`) serves git, `/api/fs/*` and uploads; it is not the editor save path.
@@ -53,7 +53,7 @@ The user wants to browse and edit any directory from the Files tab, for the curr
 - File reads and saves on a remote project travel over the local server's SSH transport, not through the `/api/remote/{host}/api/{rest}` proxy (`server.go:579`).
 - `/rc` starts the same Handler and binds the TUI session through `RegisterExternalSession` (`server.go:2735`) and `BindNewOrVerify`. Session ids are transport-independent.
 - `SessionManager.Rekey` (`session_manager.go:418`) moves the registry entry only; it has no hook for other session-keyed maps. `handler_reset_id.go` orders a reset as: 409 while a turn is active, `session.FlushForDir(..., 10s)`, `sessions.ReleaseAgent(id)`, then the rekey.
-- Media tokens: `HandleMediaToken` (`handler_files.go:1500`) admits via `resolveEditorFilePath`, then issues a token that `/api/files/raw` re-validates at use time.
+- Media tokens: `HandleMediaToken` (`handler_files.go:1591`) admits via `resolveEditorFilePath`, then issues a token that `/api/files/raw` re-validates at use time.
 - The agent-scope separation is already pinned by `TestFileGrant_DoesNotWidenAgentScope` (`internal/server/handler_file_grants_test.go`).
 
 ## 4. Design

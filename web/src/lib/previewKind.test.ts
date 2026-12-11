@@ -37,6 +37,15 @@ describe("previewKindForPath", () => {
     expect(previewKindForPath("song.mp3")).toBe("audio");
     expect(previewKindForPath("clip.mp4")).toBe("video");
     expect(previewKindForPath("screen.webm")).toBe("video");
+    // 3D models route to the Model3DViewer; .gltf/.blend/.3ds stay OS-open.
+    expect(previewKindForPath("car.glb")).toBe("model3d");
+    expect(previewKindForPath("mesh.stl")).toBe("model3d");
+    expect(previewKindForPath("part.obj")).toBe("model3d");
+    expect(previewKindForPath("assembly.fbx")).toBe("model3d");
+    expect(previewKindForPath("car.GLB")).toBe("model3d");
+    expect(previewKindForPath("scene.gltf")).toBe("text");
+    expect(previewKindForPath("model.blend")).toBeNull();
+    expect(previewKindForPath("obj.3ds")).toBeNull();
   });
 
   it("defaults textual and extensionless paths to text", () => {
@@ -94,6 +103,8 @@ describe("previewOnlyKindForPath", () => {
     expect(previewOnlyKindForPath("voice.m4a")).toBe("audio");
     expect(previewOnlyKindForPath("clip.mp4")).toBe("video");
     expect(previewOnlyKindForPath("screen.webm")).toBe("video");
+    expect(previewOnlyKindForPath("car.glb")).toBe("model3d");
+    expect(previewOnlyKindForPath("mesh.stl")).toBe("model3d");
   });
 
   it("keeps split-preview text formats (SVG/CSV/TSV) out of preview-only so they stay editable", () => {

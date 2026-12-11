@@ -539,7 +539,7 @@ git commit -m "feat(web): add ConfirmCloseDialog for unsaved editor tab close"
 - Create: `web/src/components/Files/FilePicker.tsx`
 
 **Interfaces:**
-- Consumes: `Command`, `CommandDialog`, `CommandEmpty`, `CommandGroup`, `CommandInput`, `CommandItem`, `CommandList` (`web/src/components/ui/command.tsx`), `apiPath`/`authHeaders` (`web/src/api/client.ts`), backend `GET /api/files/tree` (existing, returns `FileNode[]` — `internal/server/handler_files.go:13-18`: `{name, path, is_dir, children?}`).
+- Consumes: `Command`, `CommandDialog`, `CommandEmpty`, `CommandGroup`, `CommandInput`, `CommandItem`, `CommandList` (`web/src/components/ui/command.tsx`), `apiPath`/`authHeaders` (`web/src/api/client.ts`), backend `GET /api/files/tree` (existing, returns `FileNode[]` — `internal/server/handler_files.go:30-33`: `{name, path, is_dir, children?}`).
 - Produces: `FilePicker` React component, props `{ open: boolean; onClose: () => void; onOpenFile: (path: string) => void }`.
 
 - [ ] **Step 1: Implement the component**

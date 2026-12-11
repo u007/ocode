@@ -55,13 +55,13 @@ The raw-save contract itself (hash semantics, `force`, 413 cap, atomic write, re
 | `.pdf` | yes | `PdfEditor` |
 | `.xls`, `.xlsm`, `.csv`, `.doc`, `.ppt`, `.pptx` | **no** | preview / legacy OS-open only |
 
-The check runs on the **resolved** target path, after symlink and containment checks (`internal/server/handler_files.go:1801`; remote twin at `internal/server/handler_remote_files.go:626`). Both the local handler and the remote branch call the same helper, so the two gates cannot drift.
+The check runs on the **resolved** target path, after symlink and containment checks (`internal/server/handler_files.go:1892`; remote twin at `internal/server/handler_remote_files.go:626`). Both the local handler and the remote branch call the same helper, so the two gates cannot drift.
 
 Save-time guarantees that the editors depend on (local anchors, remote mirrors them):
 
-- **`expected_hash` is mandatory when overwriting** (`handler_files.go:1841-1844`, `handler_remote_files.go:679-682`) unless `force=1`. The hash is lowercase hex SHA-256 of the exact stored bytes, produced by `rawContentHash` (`handler_files.go:1709-1712`) — deliberately **not** the text save's rune-based `hashContent`, because invalid UTF-8 collisions there would let a stale save pass.
-- **A missing target uses the sentinel `__missing__`** (`rawMissingHash`, `handler_files.go:1697-1699`). The editors only open existing files, so this is the create-from-scratch path, not an editor path.
-- **A one-time `.bak` is written before the overwrite** (`handler_files.go:1915-1935`, remote `handler_remote_files.go:696-700`). It is written *last*, after every containment/symlink check passes, and only when no `.bak` already exists. A backup that cannot be made **aborts the save** — the target is never replaced unbacked. Consequence: after several saves the `.bak` still holds the file from before the *first* save, not the last good version.
+- **`expected_hash` is mandatory when overwriting** (`handler_files.go:1934-1936`, `handler_remote_files.go:679-682`) unless `force=1`. The hash is lowercase hex SHA-256 of the exact stored bytes, produced by `rawContentHash` (`handler_files.go:1800-1803`) — deliberately **not** the text save's rune-based `hashContent`, because invalid UTF-8 collisions there would let a stale save pass.
+- **A missing target uses the sentinel `__missing__`** (`rawMissingHash`, `handler_files.go:1790`). The editors only open existing files, so this is the create-from-scratch path, not an editor path.
+- **A one-time `.bak` is written before the overwrite** (`handler_files.go:2006-2028`, remote `handler_remote_files.go:696-700`). It is written *last*, after every containment/symlink check passes, and only when no `.bak` already exists. A backup that cannot be made **aborts the save** — the target is never replaced unbacked. Consequence: after several saves the `.bak` still holds the file from before the *first* save, not the last good version.
 - Local writes are temp file + chmod + fsync + rename (mode preserved, new files `0600`); the remote branch uses `remoteWriteFileAtomic`. Symlinked targets and symlinked backups are refused.
 
 ## PDF editor (`PdfEditor.tsx`)

@@ -158,7 +158,7 @@ response returns), `HandleRevokeFilePath` (`:215`), `HandleListFileGrants` (`:23
 ### Access probe (`GET /api/files/access`)
 
 `GET /api/files/access?path=…&project_root=…&host=…` (route at `server.go:522`;
-`Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1418`)
+`Server.handleFileAccess` calls `Handler.HandleFileAccess`, `handler_files.go:1424`)
 answers one question: would the editor serve this path? It is **containment
 only**. A local path runs the same resolver as the raw endpoint
 (`resolveEditorFilePath`, `handler_files.go:1077`), so it honors the same grants. A
@@ -184,9 +184,9 @@ returns true only for an outside-root refusal.
   (`handler_db.go:50`) check and must **not** accept grants: the DB surface gains
   write capability later, so its blast radius is different.
 - **`scopeEditorRoots`** — `resolveEditorFilePath` (`handler_files.go:1077`), used
-  by `HandleFileContent` (`:1235`), `HandleFileRaw` (`:1351`),
+  by `HandleFileContent` (`:1235`), `HandleFileRaw` (`:1357`),
   `HandleSaveFileContent` (via `writeScopeRoot`, `:1180`) and
-  `HandleMediaToken` (`:1585`). `resolveOpenPath` shares the rules
+  `HandleMediaToken` (`:1591`). `resolveOpenPath` shares the rules
   (`handler_open.go:96`, `:121`).
 
 `grantedRootFor` (`:1135`) is the only way a request may name a directory outside
@@ -204,7 +204,7 @@ verbatim with **no containment check at all** on `GET /api/files/content` and
 `GET /api/files/raw` — a file outside every root read back 200. The web always
 sent a `project_root`, so the UI never hit it, but the endpoint was reachable.
 `scopeEditorRoots` now confines that case
-(`handler_files.go:1126` → `pathWithinAnyFileRoot`). Do not restore the old
+(`handler_files.go:1223` → `pathWithinAnyFileRoot`). Do not restore the old
 early return.
 
 ## Read vs write asymmetry
@@ -249,7 +249,7 @@ then failed with `path is outside the project root`. The desktop log showed
 The rule: `fileTreeRootForEditor` returns the most specific containing grant when
 there is no project or extra-root match, or when the grant lexically contains
 the requested root and sits inside the matched root
-(`containedLexical(root, best) && containedIn(best, dir)`, `handler_files.go:878`).
+(`containedLexical(root, best) && containedIn(best, dir)`, `handler_files.go:982`).
 The lexical condition keeps a request spelled through the project's own symlink
 form (`/tmp/sub`) anchored to the project. The rule is about anchor identity,
 not symlinks: a broader anchor gives wrong relative paths even without one. File

@@ -88,7 +88,7 @@ ROOT-path bug returns.
 1. The SPA sends the token verbatim (`openFile` → `OPEN_FILE_EVENT`); it never
    expands `~`.
 2. The server owning that `$HOME` expands it: `projects.ExpandHome` in
-   `resolveProjectFilePathScoped` (`internal/server/handler_files.go:1003`) and
+   `resolveProjectFilePathScoped` (`internal/server/handler_files.go:1081`) and
    in `canonicalGrantRoot` (`internal/server/handler_file_grants.go:66`).
 3. An expanded path outside every project root is refused, so the editor-only
    grant prompt runs — grants never widen the agent's scope.

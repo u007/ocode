@@ -20,15 +20,15 @@ timestamp: 2026-12-05T12:49:48Z
 
 For a remote project (`?host=`), the Files-tab content search runs ripgrep on the
 remote host over SSH or WSL. It is not the local walk (`searchFiles`,
-`handler_files.go:563`) and not the remote tree walk (`remoteWalkTree`). Both routes
+`handler_files.go:586`) and not the remote tree walk (`remoteWalkTree`). Both routes
 dispatch on `hostParam(r)`:
 
 | Route | Local handler | Remote handler |
 | --- | --- | --- |
-| `GET /api/files/search` | `HandleFileSearch` (`handler_files.go:728`) | `remoteFileSearch` (`handler_remote_files.go:1041`) |
+| `GET /api/files/search` | `HandleFileSearch` (`handler_files.go:778`) | `remoteFileSearch` (`handler_remote_files.go:1041`) |
 | `GET /api/files/search/stream` | `HandleFileSearchStream` (`handler_search_stream.go:40`) | `remoteFileSearchStream` (`handler_remote_files.go:1102`) |
 
-Routes: `internal/server/server.go:517-518`. Dispatch: `handler_files.go:732` and
+Routes: `internal/server/server.go:517-518`. Dispatch: `handler_files.go:782` and
 `handler_search_stream.go:43`.
 
 The paginated handler calls `remoteSearchFiles` (`handler_remote_files.go:70`), and the
@@ -138,13 +138,13 @@ The script ends with rg's own status (`wait $r; exit $s`). It is not masked by a
   (`logRemoteSearchFailure`, `handler_remote_files.go:269`). Its `error` frame has a
   message but no code. The panel only clears its loading state for it and shows no
   notice.
-- The paginated route (`HandleFileSearch`, `handler_files.go:732-745`) maps a missing rg
+- The paginated route (`HandleFileSearch`, `handler_files.go:778`) maps a missing rg
   and transport errors to 502. Other errors fall through to 400.
 
 ## Regex
 
 Regex mode is first checked as Go RE2 by `compileFileSearchPattern`
-(`handler_files.go:315`), then run by rg's own regex engine. A pattern that RE2 accepts
+(`handler_files.go:317`), then run by rg's own regex engine. A pattern that RE2 accepts
 and rg rejects exits 2. That reaches the user only as a Logs entry, and as an error frame
 when there are no matches.
 

@@ -1,3 +1,9 @@
+## Decided: 3D asset editor v1 scope (2026-12-11)
+
+- `.gltf` is OUT of v1 scope for `PLAN-3d-asset-notes.md`: it references separate `.bin`/texture files a single blob URL can't load, so the `model3d` preview kind covers `.glb/.stl/.obj/.fbx` only. `.gltf`, `.blend`, `.3ds` stay on the OS-open fallback. Notes live in `<asset>.notes.json` sidecars; see the plan for the storage/stale-detection design.
+- **TODO (v1+): hash-based stale detection.** Stale is flagged only when the stored `assetSize` differs from the file's byte length (no content hash yet); add a hash check when sizes match to catch same-size edits. Needs `crypto.subtle` in the viewer.
+- **TODO: remote-project model open not verified.** The Files-tab browser check ran on a local scratch project; opening a `.glb` from a remote (SSH/WSL) project was never exercised. The remote path reads the same `previewRawTypes` list and `fetchFileRaw` takes `?host=`, but the remote load and the remote notes-sidecar write are unverified.
+
 ## Open: auto-continue stop_reason follow-ups (2026-12-10)
 
 From the jev auto-continue diagnosis (`ses_2026-12-10-124118-66abd196`) and the shipped `stop_reason` field (steps 1+2 of the advisor-scored plan; backend landed, tests green). Deferred by explicit user scope choice, not forgotten:

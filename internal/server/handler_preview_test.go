@@ -262,6 +262,19 @@ func TestPreviewRawCoversOfficeSet(t *testing.T) {
 			t.Errorf("previewRawTypes[%q] = %q, want %q", ext, got, wantCT)
 		}
 	}
+	// 3D models rendered by Model3DViewer. `.gltf` stays out (external
+	// buffers/textures); `.blend`/`.3ds` have no browser loader.
+	models3d := map[string]string{
+		".glb": "model/gltf-binary",
+		".stl": "model/stl",
+		".obj": "text/plain; charset=utf-8",
+		".fbx": "application/octet-stream",
+	}
+	for ext, wantCT := range models3d {
+		if got := previewRawTypes[ext]; got != wantCT {
+			t.Errorf("previewRawTypes[%q] = %q, want %q", ext, got, wantCT)
+		}
+	}
 	// Markdown family (incl. MDX): the raw endpoint serves source bytes as
 	// text/markdown; .mdx is previewed through MarkdownViewer, not a binary
 	// renderer.

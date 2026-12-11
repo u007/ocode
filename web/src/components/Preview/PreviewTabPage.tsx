@@ -33,6 +33,7 @@ const PREVIEW_KINDS: Record<PreviewKind, true> = {
   html: true,
   json: true,
   sqlite: true,
+  model3d: true,
   text: true,
 };
 
