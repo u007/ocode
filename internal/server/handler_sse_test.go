@@ -16,7 +16,7 @@ import (
 // the /rc web UI.
 func TestHandleSessionMessagesMirrorsBridge(t *testing.T) {
 	h := NewHandler()
-	bridge := &RCBridge{RcCh: make(chan RCRequest, 1), SessionID: "sess-1", Model: "test-model"}
+	bridge := &RCBridge{RcCh: make(chan RCRequest, 1), SessionID: testSessionID(t), Model: "test-model"}
 	bridge.SetMessages([]agent.Message{
 		{Role: "user", Content: "typed in the tui"},
 		{Role: "assistant", Content: "answer from the agent"},
@@ -25,7 +25,7 @@ func TestHandleSessionMessagesMirrorsBridge(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/chat/messages?session=sess-1", nil).WithContext(ctx)
+	r := httptest.NewRequest("GET", "/api/chat/messages?session="+testSessionID(t), nil).WithContext(ctx)
 
 	done := make(chan struct{})
 	go func() {
@@ -48,7 +48,7 @@ func TestHandleSessionMessagesMirrorsBridge(t *testing.T) {
 	if !strings.Contains(body, "typed in the tui") || !strings.Contains(body, "answer from the agent") {
 		t.Fatalf("expected mirrored messages in frame, got: %q", body)
 	}
-	if !strings.Contains(body, "id: sess-1") {
+	if !strings.Contains(body, "id: "+testSessionID(t)) {
 		t.Fatalf("expected session id metadata in frame, got: %q", body)
 	}
 }
@@ -57,7 +57,7 @@ func TestHandleSessionMessagesFiltersHeadlessSessions(t *testing.T) {
 	h := NewHandler()
 	ctx, cancel := context.WithCancel(context.Background())
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/chat/messages?session=sess-1", nil).WithContext(ctx)
+	r := httptest.NewRequest("GET", "/api/chat/messages?session="+testSessionID(t), nil).WithContext(ctx)
 
 	done := make(chan struct{})
 	go func() {
@@ -67,12 +67,12 @@ func TestHandleSessionMessagesFiltersHeadlessSessions(t *testing.T) {
 
 	time.Sleep(40 * time.Millisecond)
 	h.broadcastEvent(SSEEvent{
-		SessionID: "sess-2",
+		SessionID: testSessionID(t) + "-b",
 		Event:     "text",
 		Data:      TextDelta{Delta: "wrong session"},
 	})
 	h.broadcastEvent(SSEEvent{
-		SessionID: "sess-1",
+		SessionID: testSessionID(t),
 		Event:     "text",
 		Data:      TextDelta{Delta: "right session"},
 	})
@@ -88,7 +88,7 @@ func TestHandleSessionMessagesFiltersHeadlessSessions(t *testing.T) {
 	if strings.Contains(body, "wrong session") {
 		t.Fatalf("leaked another session's event: %q", body)
 	}
-	if !strings.Contains(body, "right session") || !strings.Contains(body, "id: sess-1") {
+	if !strings.Contains(body, "right session") || !strings.Contains(body, "id: "+testSessionID(t)) {
 		t.Fatalf("missing matching session event: %q", body)
 	}
 }
@@ -96,11 +96,11 @@ func TestHandleSessionMessagesFiltersHeadlessSessions(t *testing.T) {
 func TestSendSSEWithSessionResetsEventSourceID(t *testing.T) {
 	w := httptest.NewRecorder()
 	flusher := w
-	sendSSEWithSession(w, flusher, "sess-1", "text", TextDelta{Delta: "one"})
+	sendSSEWithSession(w, flusher, testSessionID(t), "text", TextDelta{Delta: "one"})
 	sendSSEWithSession(w, flusher, "", "status", map[string]string{"ok": "yes"})
 
 	body := w.Body.String()
-	if !strings.Contains(body, "id: sess-1\nevent: text") {
+	if !strings.Contains(body, "id: "+testSessionID(t)+"\nevent: text") {
 		t.Fatalf("expected tagged frame, got: %q", body)
 	}
 	if !strings.Contains(body, "id: \nevent: status") {
@@ -112,12 +112,12 @@ func TestSendSSEWithSessionResetsEventSourceID(t *testing.T) {
 // the TUI after a browser connects are forwarded over the live mirror stream.
 func TestHandleSessionMessagesForwardsLiveEvents(t *testing.T) {
 	h := NewHandler()
-	bridge := &RCBridge{RcCh: make(chan RCRequest, 1), SessionID: "sess-1", Model: "test-model"}
+	bridge := &RCBridge{RcCh: make(chan RCRequest, 1), SessionID: testSessionID(t), Model: "test-model"}
 	h.rc = bridge
 
 	ctx, cancel := context.WithCancel(context.Background())
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/chat/messages?session=sess-1", nil).WithContext(ctx)
+	r := httptest.NewRequest("GET", "/api/chat/messages?session="+testSessionID(t), nil).WithContext(ctx)
 
 	done := make(chan struct{})
 	go func() {
@@ -152,7 +152,7 @@ func TestHandleSessionMessagesForwardsLiveEvents(t *testing.T) {
 // stamp frames at source; the frame the subscriber receives must carry that
 // real session id (Part 06 at-source tagging).
 func TestRCBridgeUnsubscribeStopsDelivery(t *testing.T) {
-	b := &RCBridge{SessionID: "sess-1"}
+	b := &RCBridge{SessionID: testSessionID(t)}
 	ch := b.Subscribe()
 	b.Broadcast(SSEEvent{Event: "text", Data: TextDelta{Delta: "a"}})
 	select {
@@ -160,8 +160,8 @@ func TestRCBridgeUnsubscribeStopsDelivery(t *testing.T) {
 		if ev.Event != "text" {
 			t.Fatalf("expected text event, got %q", ev.Event)
 		}
-		if ev.SessionID != "sess-1" {
-			t.Fatalf("expected at-source tagged frame with session sess-1, got %q", ev.SessionID)
+		if ev.SessionID != testSessionID(t) {
+			t.Fatalf("expected at-source tagged frame, got %q", ev.SessionID)
 		}
 	default:
 		t.Fatal("subscriber did not receive broadcast")

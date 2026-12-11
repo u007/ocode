@@ -189,8 +189,8 @@ func TestHandleResolvePermissionDeniesAndContinues(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, samplePermissionRequest())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir()) // keep test saves out of the real sessions dir
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir()) // keep test saves out of the real sessions dir
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
@@ -255,8 +255,8 @@ func TestHandleResolvePermissionContinuationEmitsHeartbeats(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, samplePermissionRequest())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.bus.Subscribe(nil)
 	defer h.bus.Unsubscribe(sub)
@@ -295,8 +295,8 @@ func TestHandleResolvePermissionContinuationEmitsTurnStarted(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, samplePermissionRequest())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.bus.Subscribe(nil)
 	defer h.bus.Unsubscribe(sub)
@@ -334,8 +334,8 @@ func TestHandleResolvePermissionAlreadyResolved(t *testing.T) {
 			{Role: "assistant", Content: "already continued"},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir()) // keep test saves out of the real sessions dir
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir()) // keep test saves out of the real sessions dir
 
 	// The tail is no longer a permission ask, so lookup finds nothing → 404.
 	body := `{"request_id":"call-1","approved":false}`
@@ -382,8 +382,8 @@ func savedOcodeConfig(t *testing.T) (map[string]any, bool) {
 
 func resolveBody(t *testing.T, h *Handler, as *agentSession, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir()) // keep test saves out of the real sessions dir
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir()) // keep test saves out of the real sessions dir
 	req := httptest.NewRequest("POST", "/api/permissions/resolve", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.HandleResolvePermission(rec, req)
@@ -838,8 +838,8 @@ func TestHandleResolvePermissionBroadcastsResolvedBeforeContinuation(t *testing.
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, samplePermissionRequest())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir()) // keep test saves out of the real sessions dir
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir()) // keep test saves out of the real sessions dir
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)

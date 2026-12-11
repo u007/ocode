@@ -30,20 +30,20 @@ func (f *fakeClientAskBash) GetProvider() string { return "fake" }
 func (f *fakeClientAskBash) GetModel() string    { return "fake-model" }
 
 func TestReproPermissionResolveHeadless(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // isolate session storage from other tests/runs sharing "sess-1"
+	setHomeTree(t, t.TempDir())
 	h := NewHandler()
 	if h.cfg != nil {
 		h.cfg.Model = "fake-model"
 	}
 	ag := agent.NewAgent(&fakeClientAskBash{}, nil, nil, nil)
 	as := &agentSession{agent: ag, model: "fake-model", messages: nil, credVersion: auth.CredentialVersion()}
-	h.agents["sess-1"] = as
+	h.agents[testSessionID(t)] = as
 	// Suppress the background title-generation goroutine: it writes session
 	// files after the test body returns and races t.TempDir's RemoveAll cleanup.
 	// This test asserts the permission gate, not title generation.
-	h.tryClaimTitleGen("sess-1")
+	h.tryClaimTitleGen(testSessionID(t))
 
-	body := `{"content":"list files","sessionId":"sess-1"}`
+	body := `{"content":"list files","sessionId":"` + testSessionID(t) + `"}`
 	req := httptest.NewRequest("POST", "/api/chat", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.HandleChat(rec, req)
@@ -56,7 +56,7 @@ func TestReproPermissionResolveHeadless(t *testing.T) {
 	}
 	permReqID := last.ToolID
 
-	body2, _ := json.Marshal(map[string]interface{}{"request_id": permReqID, "session_id": "sess-1", "approved": true})
+	body2, _ := json.Marshal(map[string]interface{}{"request_id": permReqID, "session_id": testSessionID(t), "approved": true})
 	req2 := httptest.NewRequest("POST", "/api/permissions/resolve", strings.NewReader(string(body2)))
 	rec2 := httptest.NewRecorder()
 	h.HandleResolvePermission(rec2, req2)
@@ -73,7 +73,7 @@ func TestReproPermissionResolveHeadless(t *testing.T) {
 // be refused instead of stepping the agent again on top of the unresolved
 // ask.
 func TestSecondSyncChatRefusedWhilePermissionPending(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // isolate session storage from other tests/runs sharing "sess-1"
+	setHomeTree(t, t.TempDir())
 	h := NewHandler()
 	if h.cfg != nil {
 		h.cfg.Model = "fake-model"
@@ -120,7 +120,7 @@ func TestSecondSyncChatRefusedWhilePermissionPending(t *testing.T) {
 // surface as an error event and stay in the pending queue for retry, rather
 // than being shifted away and silently dropped.
 func TestAsyncTurnRefusedWhilePermissionPending(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // isolate session storage from other tests/runs sharing "sess-1"
+	setHomeTree(t, t.TempDir())
 	h := NewHandler()
 	as := newTestSession(h, "sess-async-pending", &fakeClientAskBash{})
 	// Suppress the background title-generation goroutine: it writes session

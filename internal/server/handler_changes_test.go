@@ -38,7 +38,7 @@ func newChangesHandler(t *testing.T) (*Handler, string, string) {
 	}
 
 	h := NewHandler()
-	const sessionID = "sess-1"
+	sessionID := testSessionID(t)
 	h.agents[sessionID] = &agentSession{agent: a}
 	return h, sessionID, filePath
 }

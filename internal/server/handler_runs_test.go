@@ -26,7 +26,7 @@ func newRunsHandler(t *testing.T) (*Handler, string) {
 	worker.Sub = sub
 
 	h := NewHandler()
-	const sessionID = "sess-1"
+	sessionID := testSessionID(t)
 	h.agents[sessionID] = &agentSession{agent: a}
 	return h, sessionID
 }

@@ -68,8 +68,8 @@ func TestResolveContentAskApprovedDeliversContentWithoutReExecuting(t *testing.T
 			{Role: "tool", ToolID: "call-1", Content: contentAsk(t, payload)},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
@@ -105,8 +105,8 @@ func TestResolveContentAskDeniedWithholdsAndHidesTaxonomy(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: contentAsk(t, payload)},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
@@ -140,8 +140,8 @@ func TestResolveContentAskRefusesAlwaysAllow(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: contentAsk(t, "payload")},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	for _, decision := range []string{"always_rule", "always_tool"} {
 		body := `{"request_id":"call-1","decision":"` + decision + `"}`

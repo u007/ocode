@@ -144,7 +144,7 @@ func TestBoxManagerDepsFailWhenTheStoreCannotResolve(t *testing.T) {
 func TestBrowserBoxes_StartNamesARestoredLoginState(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1", LoginState: "work"}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
 	out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"start","backend":"upstash"}`))
 	if err != nil {
@@ -167,7 +167,7 @@ func TestBrowserBoxes_StartNamesARestoredLoginState(t *testing.T) {
 func TestBrowserBoxes_StartWithoutLoginStateSaysNothing(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, _, _ := boxSetup(t, box)
-	out, err := b.ExecuteCtx(boxSession("sess-1"), json.RawMessage(`{"action":"start","backend":"upstash"}`))
+	out, err := b.ExecuteCtx(boxSession(testSessionID(t)), json.RawMessage(`{"action":"start","backend":"upstash"}`))
 	if err != nil || strings.Contains(out, "Login state") {
 		t.Fatalf("start = %q, %v; want no login-state sentence", out, err)
 	}
@@ -226,7 +226,7 @@ func TestBrowserBoxes_StartReportsLoginStateNotes(t *testing.T) {
 		LoginStateNotes: []string{"3 cookies were rejected by the browser", "site storage for https://big.test was too large and was not restored"},
 	}}
 	b, _, _, _ := boxSetup(t, box)
-	out, err := b.ExecuteCtx(boxSession("sess-1"), json.RawMessage(`{"action":"start","backend":"upstash"}`))
+	out, err := b.ExecuteCtx(boxSession(testSessionID(t)), json.RawMessage(`{"action":"start","backend":"upstash"}`))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

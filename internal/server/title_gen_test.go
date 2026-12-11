@@ -61,19 +61,19 @@ func TestTryClaimTitleGen(t *testing.T) {
 	h := NewHandler()
 	h.titleGen = newTitleGenState()
 
-	if !h.tryClaimTitleGen("sess-1") {
+	if !h.tryClaimTitleGen(testSessionID(t)) {
 		t.Fatal("first claim should succeed")
 	}
-	if h.tryClaimTitleGen("sess-1") {
+	if h.tryClaimTitleGen(testSessionID(t)) {
 		t.Fatal("duplicate claim should fail")
 	}
-	if !h.tryClaimTitleGen("sess-2") {
+	if !h.tryClaimTitleGen(testSessionID(t) + "-b") {
 		t.Fatal("claim for a different session should succeed")
 	}
 
 	// Release via finishSessionTitle (empty title still releases the slot).
-	h.finishSessionTitle("sess-1", "")
-	if !h.tryClaimTitleGen("sess-1") {
+	h.finishSessionTitle(testSessionID(t), "")
+	if !h.tryClaimTitleGen(testSessionID(t)) {
 		t.Fatal("claim after release should succeed")
 	}
 }

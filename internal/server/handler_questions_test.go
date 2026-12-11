@@ -260,8 +260,8 @@ func TestHandleAnswerQuestionResolvesAndContinues(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir()) // keep test saves out of the real sessions dir
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir()) // keep test saves out of the real sessions dir
 
 	// Subscribe to the mirror so we can assert the question_resolved frame fires.
 	sub := h.subscribeHeadless()
@@ -354,8 +354,8 @@ func TestHandleAnswerQuestionReturns202BeforeContinuation(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	body := `{"request_id":"call-1","answers":[{"header":"Deploy target","question":"Where should I deploy?","answers":[{"label":"Staging"}]}]}`
 	req := httptest.NewRequest("POST", "/api/questions", strings.NewReader(body))
@@ -401,8 +401,8 @@ func TestHandleResolvePermissionReturns202BeforeContinuation(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, samplePermissionRequest())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	body := `{"request_id":"call-1","approved":false}`
 	req := httptest.NewRequest("POST", "/api/permissions/resolve", strings.NewReader(body))
@@ -472,8 +472,8 @@ func TestHandleAnswerQuestionContinuationEmitsHeartbeats(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.bus.Subscribe(nil)
 	defer h.bus.Unsubscribe(sub)
@@ -510,8 +510,8 @@ func TestHandleAnswerQuestionContinuationEmitsTurnStarted(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.bus.Subscribe(nil)
 	defer h.bus.Unsubscribe(sub)
@@ -690,8 +690,8 @@ func TestHandleAnswerQuestionBroadcastsResolvedBeforeContinuation(t *testing.T) 
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir()) // keep test saves out of the real sessions dir
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir()) // keep test saves out of the real sessions dir
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
@@ -847,8 +847,8 @@ func TestHandleDismissQuestionClearsPendingAndDoesNotStep(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
@@ -964,8 +964,8 @@ func TestHandleDismissQuestionTwiceIsConflict(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: questionAskContent(t, sampleQuestion())},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	for i, want := range []int{http.StatusOK, http.StatusNotFound} {
 		req := httptest.NewRequest("POST", "/api/questions/cancel", strings.NewReader(`{"request_id":"call-1"}`))
@@ -1290,8 +1290,8 @@ func TestHandleAnswerQuestionAfterDismissResolvesAndContinues(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: tool.QuestionDismissedResult},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
@@ -1346,8 +1346,8 @@ func TestHandleAnswerQuestionAfterDismissSupersededIs404(t *testing.T) {
 			{Role: "user", Content: "something else"},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	body := `{"request_id":"call-1","answers":[{"header":"Deploy target","question":"Where should I deploy?","answers":[{"label":"Staging"}]}]}`
 	req := httptest.NewRequest("POST", "/api/questions", strings.NewReader(body))

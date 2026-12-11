@@ -146,7 +146,7 @@ func TestBrowserBoxes_DefinitionWithBoxesIsStatic(t *testing.T) {
 			t.Errorf("boxed definition lacks %s", want)
 		}
 	}
-	if strings.Contains(s, "tab:") || strings.Contains(s, "bx1") || strings.Contains(s, "sess-1") {
+	if strings.Contains(s, "tab:") || strings.Contains(s, "bx1") || strings.Contains(s, testSessionID(t)) {
 		t.Error("boxed definition embeds a live tab id or session")
 	}
 	if strings.Contains(s, "default") {
@@ -159,7 +159,7 @@ func TestBrowserBoxes_DefinitionWithBoxesIsStatic(t *testing.T) {
 func TestBrowserBoxes_RoutesByExplicitAndDefaultBackend(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}, def: browserBackendUpstash}
 	b, local, bs, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
 	// The default is upstash: open with no backend lands on the box.
 	if out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"open"}`)); err != nil || !strings.Contains(out, "bx1") {
@@ -190,7 +190,7 @@ func TestBrowserBoxes_RoutesByExplicitAndDefaultBackend(t *testing.T) {
 func TestBrowserBoxes_BoxErrorIsNeverALocalFallback(t *testing.T) {
 	box := &fakeBoxes{surfErr: errors.New("browser box: no box is running for this session; call action=start first")}
 	b, local, bs, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	for _, args := range []string{
 		`{"action":"tabs","backend":"upstash"}`,
 		`{"action":"navigate","url":"https://example.com/","backend":"upstash"}`,
@@ -215,7 +215,7 @@ func TestBrowserBoxes_BoxErrorIsNeverALocalFallback(t *testing.T) {
 func TestBrowserBoxes_UpstashWithoutBoxesIsUnavailable(t *testing.T) {
 	local := &fakeSurface{}
 	b, _ := newTestBrowserTool(t, local, 1568)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	if _, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"tabs","backend":"upstash"}`)); err == nil || err.Error() != "browser: the upstash backend is not available in this session" {
 		t.Fatalf("explicit upstash tabs: err = %v, want the not-available error", err)
 	}
@@ -234,7 +234,7 @@ func TestBrowserBoxes_TabNamespacesAreIsolated(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, local, bs, _ := boxSetup(t, box)
 	bs.openKey = "tab:b1" // the same id as the local strip's active tab
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
 	if out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil || !strings.Contains(out, "opened tab b1") {
 		t.Fatalf("box open = %q, %v", out, err)
@@ -292,7 +292,7 @@ func TestBrowserBoxes_StartAndTerminate(t *testing.T) {
 	expires := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1", ExpiresAt: expires}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
 	out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"start","backend":"upstash"}`))
 	if err != nil {
@@ -308,8 +308,8 @@ func TestBrowserBoxes_StartAndTerminate(t *testing.T) {
 			t.Errorf("start result contains %q: %s", leak, out)
 		}
 	}
-	if got := strings.Join(box.calls, ","); got != "start:sess-1" {
-		t.Fatalf("box calls after start = %q, want start:sess-1 only", got)
+	if got := strings.Join(box.calls, ","); got != "start:"+testSessionID(t) {
+		t.Fatalf("box calls after start = %q, want start:%s only", got, testSessionID(t))
 	}
 
 	box.status.Reused = true
@@ -322,8 +322,8 @@ func TestBrowserBoxes_StartAndTerminate(t *testing.T) {
 	if err != nil || !strings.Contains(out, "terminated") {
 		t.Fatalf("terminate = %q, %v", out, err)
 	}
-	if got := box.calls[len(box.calls)-1]; got != "terminate:sess-1" {
-		t.Fatalf("last box call = %q, want terminate:sess-1", got)
+	if got := box.calls[len(box.calls)-1]; got != "terminate:"+testSessionID(t) {
+		t.Fatalf("last box call = %q, want terminate:%s", got, testSessionID(t))
 	}
 
 	box.startErr = errors.New("box quota exceeded")
@@ -337,7 +337,7 @@ func TestBrowserBoxes_StartAndTerminate(t *testing.T) {
 func TestBrowserBoxes_StartAndTerminateNeedUpstash(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	for _, args := range []string{`{"action":"start","backend":"local"}`, `{"action":"start"}`, `{"action":"terminate","backend":"local"}`} {
 		if _, err := b.ExecuteCtx(ctx, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "needs backend=upstash") {
 			t.Fatalf("%s: err = %v, want the needs-upstash refusal", args, err)
@@ -363,7 +363,7 @@ func TestBrowserBoxes_StartAndTerminateNeedUpstash(t *testing.T) {
 func TestBrowserBoxes_SubAgentCannotStartTerminateOrRetain(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	for _, name := range []string{"general", "explore"} {
 		child := b.ForAgent(name).(*browserTool)
 		for _, args := range []string{
@@ -395,7 +395,7 @@ func TestBrowserBoxes_SubAgentCannotStartTerminateOrRetain(t *testing.T) {
 func TestBrowserBoxes_RetainIsRefused(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1", Kind: boxsession.KindRetained, LoginState: "work"}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	for _, args := range []string{
 		`{"action":"open","backend":"upstash","retain":true}`,
 		`{"action":"tabs","backend":"upstash","retain":true}`,
@@ -426,7 +426,7 @@ func TestBrowserBoxes_RetainedStartTexts(t *testing.T) {
 	deleteAt := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-7", Kind: boxsession.KindRetained, LoginState: "work", ExpiresAt: deleteAt}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	const kept = "It is kept between sessions: it is paused when idle or when you call action=terminate, and deleted if unused until 2026-12-20T09:00:00Z (UTC). A pause closes every open tab."
 
 	out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"start","backend":"upstash","retain":true}`))
@@ -434,7 +434,7 @@ func TestBrowserBoxes_RetainedStartTexts(t *testing.T) {
 		t.Fatalf("created retained start = %q, %v", out, err)
 	}
 
-	b.recordOpened(browserTarget{backend: browserBackendUpstash, sessionID: "sess-1"}, "tab:stale")
+	b.recordOpened(browserTarget{backend: browserBackendUpstash, sessionID: testSessionID(t)}, "tab:stale")
 	box.status.Resumed = true
 	out, err = b.ExecuteCtx(ctx, json.RawMessage(`{"action":"start","backend":"upstash","retain":true}`))
 	if err != nil || !strings.Contains(out, `resumed retained box box-7 for login state "work". Its earlier tabs are gone.`) || !strings.HasSuffix(out, kept) {
@@ -461,7 +461,7 @@ func TestBrowserBoxes_RetainedStartTexts(t *testing.T) {
 func TestBrowserBoxes_RetainedTerminatePauses(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}, termKind: boxsession.KindRetained}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"terminate","backend":"upstash"}`))
 	if err != nil || out != "paused the retained browser box for this session. Its tabs are gone, and its login state is saved. Call browser action=start with backend=upstash and retain=true to resume it. To delete it, use Settings, Upstash Box." {
 		t.Fatalf("retained terminate = %q, %v", out, err)
@@ -480,9 +480,9 @@ func TestBrowserBoxes_RetainedTerminatePauses(t *testing.T) {
 func TestBrowserBoxes_PausedAndNeedsLoginStateReachTheModel(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
-	b.recordOpened(browserTarget{backend: browserBackendUpstash, sessionID: "sess-1"}, "tab:bx1")
+	b.recordOpened(browserTarget{backend: browserBackendUpstash, sessionID: testSessionID(t)}, "tab:bx1")
 	box.surfErr = boxsession.ErrPaused
 	if _, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"tabs","backend":"upstash"}`)); !errors.Is(err, boxsession.ErrPaused) {
 		t.Fatalf("tabs on a paused box = %v, want ErrPaused", err)
@@ -504,7 +504,7 @@ func TestBrowserBoxes_PausedAndNeedsLoginStateReachTheModel(t *testing.T) {
 func TestBrowserBoxes_URLRefusedOnTheBox(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, local, bs, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	refused := []string{
 		`{"action":"navigate","url":"http://127.0.0.1:9222/json/version","backend":"upstash"}`,
 		`{"action":"navigate","url":"http://localhost:3000/","backend":"upstash"}`,
@@ -533,7 +533,7 @@ func TestBrowserBoxes_URLRefusedOnTheBox(t *testing.T) {
 func TestBrowserBoxes_UploadsRefusedOnTheBox(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, bs, boxSurf := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	cases := map[string]string{
 		"upload":         `{"action":"upload","target":"#file","files":["/etc/hosts"],"backend":"upstash"}`,
 		"fill_form list": `{"action":"fill_form","backend":"upstash","fields":[{"selector":"#f","value":["/etc/hosts"]}]}`,
@@ -555,7 +555,7 @@ func TestBrowserBoxes_UploadsRefusedOnTheBox(t *testing.T) {
 func TestBrowserBoxes_CloseOpenedTabsUsesTheBoxSession(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, bs, _ := boxSetup(t, box)
-	if _, err := b.ExecuteCtx(boxSession("sess-1"), json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil {
+	if _, err := b.ExecuteCtx(boxSession(testSessionID(t)), json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil {
 		t.Fatalf("box open: %v", err)
 	}
 	if err := b.CloseOpenedTabs(context.Background()); err != nil {
@@ -564,12 +564,12 @@ func TestBrowserBoxes_CloseOpenedTabsUsesTheBoxSession(t *testing.T) {
 	if !hasEntry(bs.closeKeys, "tab:bx1") {
 		t.Fatalf("the box tab was not closed at teardown: %v", bs.closeKeys)
 	}
-	if got := box.calls[len(box.calls)-1]; got != "surfaces:sess-1" {
+	if got := box.calls[len(box.calls)-1]; got != "surfaces:"+testSessionID(t) {
 		t.Fatalf("teardown reached the box as %q, want the recorded session", got)
 	}
 
 	// A new box tab, then the box disappears before teardown.
-	if _, err := b.ExecuteCtx(boxSession("sess-1"), json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil {
+	if _, err := b.ExecuteCtx(boxSession(testSessionID(t)), json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil {
 		t.Fatalf("second box open: %v", err)
 	}
 	box.surfErr = errors.New("box is gone")
@@ -584,7 +584,7 @@ func TestBrowserBoxes_CloseOpenedTabsUsesTheBoxSession(t *testing.T) {
 func TestBrowserBoxes_UnreadableDefaultBackendIsAToolError(t *testing.T) {
 	box := &fakeBoxes{defErr: errors.New("read the Upstash Box settings: invalid character")}
 	b, local, bs, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
 	_, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"tabs"}`))
 	if err == nil || !strings.Contains(err.Error(), "cannot read the browser backend setting") || !strings.Contains(err.Error(), "invalid character") {
@@ -615,7 +615,7 @@ func TestBrowserBoxes_UnreadableDefaultBackendIsAToolError(t *testing.T) {
 func TestBrowserBoxes_ReplacedBoxDropsItsTabsRefsAndScreenshot(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, bs, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 
 	if out, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil || !strings.Contains(out, "opened tab bx1") {
 		t.Fatalf("open on box-1 = %q, %v", out, err)
@@ -684,7 +684,7 @@ func TestBrowserURLRefusalMessagesShareOneFormat(t *testing.T) {
 func TestBrowserBoxes_CloseOnAReplacedBoxSkipsTheOldTabs(t *testing.T) {
 	box := &fakeBoxes{status: browserBoxStatus{BoxID: "box-1"}}
 	b, _, _, _ := boxSetup(t, box)
-	ctx := boxSession("sess-1")
+	ctx := boxSession(testSessionID(t))
 	if _, err := b.ExecuteCtx(ctx, json.RawMessage(`{"action":"open","backend":"upstash"}`)); err != nil {
 		t.Fatalf("open on box-1: %v", err)
 	}

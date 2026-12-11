@@ -49,6 +49,10 @@ From the 2026-12-08/09 autonomous backlog batch (Bucket A + selective B; decisio
 - **A directory name is treated as a package script.** bun runs `<dir>/index.ts` for `bun <dir>` / `bun run <dir>` (verified on bun 1.4.4), but `bunEntrypoint` returns `runs=false`, so the command can auto-allow through the trusted `bun run` prefix. Restored by explicit user decision 2026-12-10; upgrade by treating a directory as an entry (the behaviour of commit 502caa6a).
 - **A `bunfig.toml` preload is invisible.** `bun test` / `bun run` load `preload` entries declared in `bunfig.toml` before any entry the classifier can see, so a project that adds one runs that file under the auto-allowed prefix. Static classification cannot see inside the config; documenting it here rather than pretending the preload scan is complete.
 
+## Open: server test-suite database-lock noise (2026-12-11)
+
+- **Test session ids are per-test now.** `testSessionID(t)` (`internal/server/test_session_id_test.go`) replaces the shared `sess-1`/`sess-2` literals, so a leftover live-writer or turn goroutine no longer collides with the next test's sqlite file (the `SQLITE_BUSY` noise). Remaining hygiene: a test's turn goroutines (`internal/server/agent_session.go:2445`) can still outlive the test and write its own session afterwards; only tests that call `setHomeTree` drain via `session.FlushAll` on cleanup, so drain the rest the same way when it matters. This was never the cause of the earlier 10-minute "timeout": that run used `-timeout 600s` against a package that takes ~620s (CI uses `-timeout 30m`, `.github/workflows/ci.yml:126`).
+
 ## Open: opencode image provider follow-ups (2026-12-06)
 
 - **The `/image model` picker does not list `gemini-nano-banana-2.1`.** The cached models.dev list (fetched 2026-12-05) showed no such image model under `opencode`. Set it with `/image model opencode/gemini-nano-banana-2.1`.

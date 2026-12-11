@@ -27,7 +27,7 @@ func TestRunStatesReportsSessionRuns(t *testing.T) {
 	_ = running
 
 	h := NewHandler()
-	const sessionID = "sess-1"
+	sessionID := testSessionID(t)
 	h.agents[sessionID] = &agentSession{agent: a}
 
 	states := h.RunStates()

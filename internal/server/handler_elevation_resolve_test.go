@@ -93,8 +93,8 @@ func TestResolveElevationStoresSecretBeforeReExecution(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, ask)},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	var order []string
 	origExec := executeApprovedWithTempPathFn
@@ -159,8 +159,8 @@ func TestResolveOrdinaryAskIgnoresPassword(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, ask)},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	var storeCalled bool
 	origExec := executeApprovedWithTempPathFn

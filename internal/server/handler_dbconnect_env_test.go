@@ -161,9 +161,9 @@ func TestDBConnectUnlockResolvesTemplateFromProjectEnvFile(t *testing.T) {
 	}
 
 	// Bind the session to the project so the unlock can find its .env.
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	rec := dbUnlockSession(t, h, "s1", "master-pw", "sess-1")
+	rec := dbUnlockSession(t, h, "s1", "master-pw", testSessionID(t))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unlock = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -193,9 +193,9 @@ func TestDBConnectUnlockTemplatePrefersProjectEnvOverProcessEnv(t *testing.T) {
 		map[string]string{"name": "env", "url": "${OCODE_TEST_DB_URL}", "password": "master-pw"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add = %d body=%s", rec.Code, rec.Body.String())
 	}
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	if rec := dbUnlockSession(t, h, "s1", "master-pw", "sess-1"); rec.Code != http.StatusOK {
+	if rec := dbUnlockSession(t, h, "s1", "master-pw", testSessionID(t)); rec.Code != http.StatusOK {
 		t.Fatalf("unlock = %d body=%s", rec.Code, rec.Body.String())
 	}
 	url, ok := h.dbGrantURL("s1", "env")
@@ -218,9 +218,9 @@ func TestDBConnectUnlockTemplatePrefersEnvLocalOverEnv(t *testing.T) {
 		map[string]string{"name": "env", "url": "${OCODE_TEST_DB_URL}", "password": "master-pw"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add = %d body=%s", rec.Code, rec.Body.String())
 	}
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	if rec := dbUnlockSession(t, h, "s1", "master-pw", "sess-1"); rec.Code != http.StatusOK {
+	if rec := dbUnlockSession(t, h, "s1", "master-pw", testSessionID(t)); rec.Code != http.StatusOK {
 		t.Fatalf("unlock = %d body=%s", rec.Code, rec.Body.String())
 	}
 	url, _ := h.dbGrantURL("s1", "env")
@@ -272,9 +272,9 @@ func TestDBConnectUnlockTemplateMissingVariableIsRefused(t *testing.T) {
 		map[string]string{"name": "env", "url": "${OCODE_TEST_ABSENT_DB_URL}", "password": "master-pw"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add = %d body=%s", rec.Code, rec.Body.String())
 	}
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	rec := dbUnlockSession(t, h, "s1", "master-pw", "sess-1")
+	rec := dbUnlockSession(t, h, "s1", "master-pw", testSessionID(t))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unlock = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -307,9 +307,9 @@ func TestDBConnectUnlockWrongPasswordIsRejectedBeforeAnyTemplateResolves(t *test
 		map[string]string{"name": "env", "url": "${OCODE_TEST_ABSENT_DB_URL}", "password": "master-pw"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add env = %d body=%s", rec.Code, rec.Body.String())
 	}
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	rec := dbUnlockSession(t, h, "s1", "wrong-pw", "sess-1")
+	rec := dbUnlockSession(t, h, "s1", "wrong-pw", testSessionID(t))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unlock with a wrong password = %d, want 401 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -328,9 +328,9 @@ func TestDBConnectUnlockTemplateResolvingToInvalidURLIsRefused(t *testing.T) {
 		map[string]string{"name": "env", "url": "${OCODE_TEST_DB_URL}", "password": "master-pw"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add = %d body=%s", rec.Code, rec.Body.String())
 	}
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	rec := dbUnlockSession(t, h, "s1", "master-pw", "sess-1")
+	rec := dbUnlockSession(t, h, "s1", "master-pw", testSessionID(t))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unlock = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -351,9 +351,9 @@ func TestDBConnectUnlockTemplateErrorDoesNotLeakTheValue(t *testing.T) {
 		map[string]string{"name": "env", "url": "${OCODE_TEST_DB_URL}", "password": "master-pw"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add = %d body=%s", rec.Code, rec.Body.String())
 	}
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
-	rec := dbUnlockSession(t, h, "s1", "master-pw", "sess-1")
+	rec := dbUnlockSession(t, h, "s1", "master-pw", testSessionID(t))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unlock = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -456,14 +456,14 @@ func TestDBConnectUnlockViaSessionIDTemplateNeedsNoMasterPassword(t *testing.T) 
 	h := dbEnvHandler(t)
 	project := t.TempDir()
 	dbEnvFile(t, project, ".env", "OCODE_TEST_DB_URL=postgres://app:pw@127.0.0.1:1/app\n")
-	h.sessions.Register("sess-1", project)
+	h.sessions.Register(testSessionID(t), project)
 
 	if rec := dbPostJSON(t, h.HandleDBConnectAdd, "/api/dbconnect/connections",
 		map[string]string{"name": "env", "url": "${OCODE_TEST_DB_URL}"}); rec.Code != http.StatusCreated {
 		t.Fatalf("add = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	rec := dbUnlockSession(t, h, "s1", "", "sess-1")
+	rec := dbUnlockSession(t, h, "s1", "", testSessionID(t))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unlock without a password = %d body=%s", rec.Code, rec.Body.String())
 	}

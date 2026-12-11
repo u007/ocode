@@ -36,8 +36,8 @@ func TestApprovedCallRaisingNewContentAskDoesNotReachTheModel(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: "PERMISSION_ASK:" + `{"tool_name":"some_mcp","rule":"tool.some_mcp","args":"{}"}`},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	// The approved re-execution returns a flagged result, i.e. a second ask.
 	origExec := executeApprovedWithTempPathFn
@@ -157,8 +157,8 @@ func TestApprovedCallReturningSentinelLookalikeIsStillDeliveredToTheModel(t *tes
 			{Role: "tool", ToolID: "call-1", Content: "PERMISSION_ASK:" + `{"tool_name":"some_mcp","rule":"tool.some_mcp","args":"{}"}`},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	origExec := executeApprovedWithTempPathFn
 	executeApprovedWithTempPathFn = func(*agent.Agent, string, json.RawMessage, string, string) (string, error) {
@@ -216,8 +216,8 @@ func TestApprovedContentAskIsTruncatedLikeAnyToolResult(t *testing.T) {
 			{Role: "tool", ToolID: "call-1", Content: contentAsk(t, payload)},
 		},
 	}
-	h.agents["sess-1"] = as
-	h.sessions.Register("sess-1", t.TempDir())
+	h.agents[testSessionID(t)] = as
+	h.sessions.Register(testSessionID(t), t.TempDir())
 
 	sub := h.subscribeHeadless()
 	defer h.unsubscribeHeadless(sub)
