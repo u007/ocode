@@ -10,7 +10,7 @@ import (
 // They run page code or raw DevTools methods, so only a human answer lets them
 // through. This is a tightening of the existing ask, not a new gate.
 func TestPermissions_BrowserEscapeHatchesAreHumanOnly(t *testing.T) {
-	for _, action := range []string{"eval", "cdp", "command"} {
+	for _, action := range []string{"cdp", "command"} {
 		t.Run(action, func(t *testing.T) {
 			args := json.RawMessage(`{"action":"` + action + `"}`)
 
@@ -153,5 +153,16 @@ func TestBrowserReadActionsAreGuarded(t *testing.T) {
 		if src == nil || src.Label == "" {
 			t.Errorf("action %s has no content guard source", action)
 		}
+	}
+}
+
+// TestBrowserEvalFollowsTheOrdinaryBrowserRule pins the 2026-12-10 decision: eval
+// is not human-only, so a tool-level allow lets it through.
+func TestBrowserEvalFollowsTheOrdinaryBrowserRule(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.SetRule("browser", PermissionAllow)
+	dec := pm.Decide("browser", json.RawMessage(`{"action":"eval","expression":"1"}`))
+	if dec.Level != PermissionAllow {
+		t.Fatalf("eval under a browser allow rule = %s; want Allow", dec.Level)
 	}
 }
