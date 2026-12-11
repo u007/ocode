@@ -22,6 +22,7 @@ import EditorHelpDialog from "./EditorHelpDialog";
 import { loadEditorScroll, saveEditorScroll } from "./editorTabsPersistence";
 import { parseDiffPatch, type DiffLine, type Hunk } from "../../lib/parseDiffPatch";
 import { resolveEditorDiffSource } from "../../lib/editorDiffSource";
+import { raiseViewZoneForClicks } from "../../lib/monacoViewZone";
 import type { ChangeDiff, GitDiffFile, GitStatus } from "../../api/types";
 
 // Ensure Monaco is configured before any editor mounts.
@@ -801,6 +802,7 @@ function FileEditorImpl({
             domNode,
           };
           (zone as unknown as { __deletedTextLines?: string[] }).__deletedTextLines = textLines;
+          raiseViewZoneForClicks(domNode);
           const id = accessor.addZone(zone);
           viewZonesRef.current.push({ id, delegate: zone });
         }

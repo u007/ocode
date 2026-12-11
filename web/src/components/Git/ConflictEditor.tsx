@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import "../../lib/monaco-setup";
 import { conflictSideLabels } from "./conflictSideLabels";
+import { raiseViewZoneForClicks } from "@/lib/monacoViewZone";
 import { parseBlocks, resolveBlockText, type Block, type Choice } from "./conflictBlocks";
 
 interface Props {
@@ -140,6 +141,7 @@ export function ConflictEditor({
           btn.onclick = () => choose(b, choice);
           node.appendChild(btn);
         }
+        raiseViewZoneForClicks(node);
         return accessor.addZone({ afterLineNumber: b.start - 1, heightInPx: 22, domNode: node });
       });
     });
