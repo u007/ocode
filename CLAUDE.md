@@ -239,6 +239,16 @@ exfiltration. The live mode is per chat session on the web/desktop server.
 Writable roots, the full Ask list, platform matrix and persistence:
 `docs/concepts/sandbox-permission-mode.md`.
 
+## Velo project snapshots (opt-in, per project)
+
+Velo is a content-addressed directory snapshotter bundled with the desktop app and **off by default**. The toggle is per user (`<GlobalDataDir>/velo.json`), never the repo. Full page: `docs/concepts/velo-project-snapshots.md`. Invariants:
+
+- Enabling a local project starts one supervised `velo watch`; disabling stops only the watcher ocode started. History and the `.gitignore` line are kept. The remote server owns a remote project's watcher.
+- Read-only velo commands auto-allow only for the exact resolved binary outside every agent-writable root, a strict verb/flag/path allowlist, and one simple command. Never widen it to `watch`/`restore`/unknown flags/out-of-root paths; an explicit `/ban` and `permissions.tools.bash = deny` win.
+- `velo.json` is a self-escalation surface: bash writes AND the write tools (`write`, `edit`, `multiedit`, `multi_file_edit`, `replace_lines`, `delete`, `apply_patch`, `format`, with `~`/`:line` normalized) ask. Do not remove that guard.
+- The permission decision path never executes the binary; it uses the path-only resolver (`ResolveBinaryPath`). Keep execution out of the decision.
+- `.velo` is hard-excluded from the file tree, searches, discovery, the Changes walk and the secret scanner, even with `show_hidden`. Keep it excluded.
+
 ## Secret and PII redaction (`internal/redact`)
 
 Secrets are redacted unconditionally on the way to a model. PII is **opt-in**
