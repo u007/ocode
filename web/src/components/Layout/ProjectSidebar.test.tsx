@@ -1572,4 +1572,21 @@ describe("ProjectSidebar Velo menu", () => {
     );
     expect(screen.queryByText(/Velo: disabled/)).toBeNull();
   });
+
+  it("tells the user to restart when a remote update answers 404", async () => {
+    stateFake.projects = [remoteProject("/home/user/app", "devbox")];
+    apiFake.getVeloStatus.mockResolvedValue(veloDisabled);
+    apiFake.setVelo.mockRejectedValue(new ApiError("not found", 404));
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+
+    fireEvent.contextMenu(screen.getByText("devbox:/home/user/app"));
+    await waitFor(() => expect(screen.getByText("Velo: disabled")).toBeDefined());
+
+    fireEvent.click(screen.getByText("Enable Velo watch"));
+    await waitFor(() =>
+      expect(actionErrorsFake.report).toHaveBeenCalledWith(
+        "Could not update Velo: Restart the host to enable Velo",
+      ),
+    );
+  });
 });

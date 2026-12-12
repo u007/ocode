@@ -268,6 +268,10 @@ func (rw *RemoteWorkspace) ensureBinary() error {
 	if _, err := EnsureHTRCli(rw.Transport, goos, goarch); err != nil {
 		return fmt.Errorf("htrcli: %w", err)
 	}
+	// velo is optional, as in the CLI connect path: it never blocks the connection.
+	if err := EnsureVelo(rw.Transport, goos, goarch); err != nil {
+		log.Printf("remote velo: %v", err)
+	}
 	return nil
 }
 

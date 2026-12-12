@@ -292,3 +292,18 @@ func TestEnsureBinaryActivatesUploadedBinary(t *testing.T) {
 		t.Errorf("--version verification did not run; exec calls: %v", ft.execCalls)
 	}
 }
+
+// The web/desktop connect must provision velo, not only the CLI connect.
+func TestWorkspaceEnsureBinaryProvisionsVelo(t *testing.T) {
+	ft := newConnectFakeTransport(ServeState{})
+	rw := &RemoteWorkspace{Transport: ft}
+	if err := rw.ensureBinary(); err != nil {
+		t.Fatalf("ensureBinary: %v", err)
+	}
+	for _, cmd := range ft.execCalls {
+		if cmd == "command -v velo" {
+			return
+		}
+	}
+	t.Fatalf("velo was never probed; commands: %q", ft.execCalls)
+}

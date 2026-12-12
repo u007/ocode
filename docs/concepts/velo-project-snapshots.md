@@ -1,13 +1,13 @@
 ---
 type: Concept
 title: Velo project snapshots
-description: Opt-in per-project velo support in ocode.app. A per-user toggle (never the repo) starts one supervised `velo watch` on a project root and stops it on disable. Covers the storage path, binary resolution, the remote upload, chat awareness, the strict read-only bash allowlist and its self-escalation guards, scanner hygiene, and the failure states.
+description: Opt-in per-project velo support in ocode.app. A per-user toggle (never the repo) starts one supervised `velo watch` on a project root and stops it on disable. Covers the storage path, binary resolution, the velo install on remote connect, chat awareness, the strict read-only bash allowlist and its self-escalation guards, scanner hygiene, and the failure states.
 tags:
   - velo
   - snapshots
   - permissions
   - remote
-timestamp: 2026-12-11T19:17:50Z
+timestamp: 2026-12-12T18:19:19Z
 ---
 # Velo project snapshots
 
@@ -64,12 +64,23 @@ removed on disable.
 ## Remote projects
 
 A remote project is a full ocode server on the host, so that server owns the
-watcher locally. On enable, the remote server looks for a system `velo` first;
-if none exists, the local client uploads the bundled artifact to
+watcher locally.
+
+The velo binary is installed when the host connects, not when a project is
+enabled. Both connect paths call `EnsureVelo`: the CLI connect
+(`internal/remote/connect.go`) and the web/desktop connect
+(`RemoteWorkspace.ensureBinary` in `internal/remote/workspace.go`). If the host
+has no system `velo`, the local client uploads the bundled artifact to
 `~/.ocode/bin/<version>/velo`, activates it, and verifies `velo version`. A host
-with a system velo is left untouched. The remote server is detached, so the
-watcher survives a local disconnect. An older remote server without the
-endpoint returns 404 and the UI asks to restart the host.
+with a system velo is left untouched. An install failure is logged and does not
+fail the connect; the remote server then has no binary to resolve, so enable
+reports the missing-binary error.
+
+The remote server is detached, so the watcher survives a local disconnect.
+
+An older remote server without the velo endpoint answers 404. The sidebar
+status read and the sidebar enable/disable update both show "Restart the host to
+enable Velo". The Settings Velo form still shows the raw error.
 
 ## Chat awareness
 

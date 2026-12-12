@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-13
+
+* **Update**: Remote projects: velo installs on host connect (CLI and web/desktop), not on enable; install failure is non-fatal; sidebar shows restart hint on old-server 404, Settings shows raw error ([concepts/velo-project-snapshots.md](/concepts/velo-project-snapshots.md))
+
 ## 2026-12-12
 
 * **Update**: Refreshed code line anchors after the line shift (anchor-only change). Refreshed the timestamp. ([superpowers/specs/2026-11-17-root-elevation-design.md](/superpowers/specs/2026-11-17-root-elevation-design.md))

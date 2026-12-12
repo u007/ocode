@@ -551,7 +551,10 @@ function useVeloMenu(project: Project): {
         setError(null);
         return true;
       } catch (err) {
-        const reason = err instanceof Error && err.message ? `: ${err.message}` : ".";
+        const reason =
+          project.host && err instanceof ApiError && err.status === 404
+            ? ": Restart the host to enable Velo"
+            : err instanceof Error && err.message ? `: ${err.message}` : ".";
         reportActionErrorMessage(`Could not update Velo${reason}`);
         // Returning false keeps the menu open so the failure is visible here.
         return false;
