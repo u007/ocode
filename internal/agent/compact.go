@@ -1298,6 +1298,8 @@ func (a *Agent) runInlineSummary(ctx context.Context, messages []Message, rt com
 		a.emitDebug("COMPACT", fmt.Sprintf("inline summary skipped: %s window=%d max_output=%d unknown to the registry", modelID, rt.WindowTokens, maxOutput))
 		return "", false, nil
 	}
+	// PrepareMessages leaves the one-shot [ocode:velo] notice pending; only Step's
+	// real request consumes it (injectVeloNotice), so this summary never does.
 	request := a.PrepareMessages(messages, "")
 	used := int(a.LastInputTokens())
 	if used <= 0 {

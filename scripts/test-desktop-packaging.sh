@@ -194,24 +194,31 @@ chmod +x "$TMP/build/tools/go"
   [[ "$(wc -l < web-ready | tr -d ' ')" == 1 ]] || fail 'web built more than once'
   [[ "$(wc -l < htr-ready | tr -d ' ')" == 1 ]] || fail 'HTR prepared more than once'
   [[ "$(wc -l < builds | tr -d ' ')" == 4 ]] || fail 'wrong build count'
-  [[ "$(wc -l < velo-builds | tr -d ' ')" == 5 ]] || fail 'wrong velo build count'
+  [[ "$(wc -l < velo-builds | tr -d ' ')" == 4 ]] || fail 'wrong velo build count'
+  # A missing VELO_ROOT is a warning and a skip: exit 0, no velo build, no artifact.
+  make -f Makefile velo-remote-binaries VELO_ROOT="$TMP/missing-velo" > "$TMP/velo-missing.log" 2>&1 \
+    || { cat "$TMP/velo-missing.log" >&2; fail 'missing VELO_ROOT did not exit 0'; }
+  grep -q 'warning: velo source missing' "$TMP/velo-missing.log" || fail 'missing VELO_ROOT not warned'
+  grep -q 'skipping' "$TMP/velo-missing.log" || fail 'missing VELO_ROOT skip not reported'
+  [[ "$(wc -l < velo-builds | tr -d ' ')" == 4 ]] || fail 'missing VELO_ROOT still built velo'
   for target in "${TARGETS[@]}"; do
     grep -qx "$target" builds
     [[ -x "bin/ocode.app/Contents/Resources/remote-binaries/1.2.3/ocode-$target" ]] || fail "not bundled: $target"
     [[ -x "bin/ocode.app/Contents/Resources/remote-binaries/1.2.3/velo-$target" ]] || fail "velo not bundled: $target"
   done
-  # Five velo targets ship; the .app carries the four non-Windows ones above.
-  for artifact in velo-linux-amd64 velo-linux-arm64 velo-darwin-amd64 velo-darwin-arm64 velo-windows-amd64.exe; do
+  # Four velo targets ship, and the .app carries all of them above.
+  for artifact in velo-linux-amd64 velo-linux-arm64 velo-darwin-amd64 velo-darwin-arm64; do
     [[ -s "bin/remote-binaries/1.2.3/$artifact" ]] || fail "velo artifact missing: $artifact"
   done
+  [[ ! -e "bin/remote-binaries/1.2.3/velo-windows-amd64.exe" ]] || fail 'velo windows artifact still built'
   # `make desktop-app` passes VERSION through to the plist (About panel).
   [[ "$(plist_version bin/ocode.app/Contents/Info.plist)" == "1.2.3" ]] \
     || fail "make bundle plist version '$(plist_version bin/ocode.app/Contents/Info.plist)' != '1.2.3'"
   # A failed velo cross-build fails the target and names the platform.
-  if FAIL_VELO_TARGET=windows-amd64 make -j8 -f Makefile -f stubs.mk VERSION=1.2.3 desktop-app > "$TMP/make.log" 2>&1; then
-    fail 'make ignored failure for velo windows-amd64'
+  if FAIL_VELO_TARGET=darwin-arm64 make -j8 -f Makefile -f stubs.mk VERSION=1.2.3 desktop-app > "$TMP/make.log" 2>&1; then
+    fail 'make ignored failure for velo darwin-arm64'
   fi
-  grep -q 'failed to build velo for windows/amd64' "$TMP/make.log" \
+  grep -q 'failed to build velo for darwin/arm64' "$TMP/make.log" \
     || fail 'velo build failure not named'
   for target in "${TARGETS[@]}"; do
     printf 'preserve\n' > bin/ocode.app/sentinel

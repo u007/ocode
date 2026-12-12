@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api } from "../../api/client";
 import type { VeloStatus } from "../../api/types";
 import VeloForm from "./VeloForm";
@@ -134,5 +134,27 @@ describe("VeloForm", () => {
     expect(screen.getByRole("checkbox", { name: "Enable Velo watch" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(setVelo).not.toHaveBeenCalled();
+  });
+
+  it("ignores a stale status response after the project changes", async () => {
+    let resolveA!: (value: VeloStatus) => void;
+    let resolveB!: (value: VeloStatus) => void;
+    const a = new Promise<VeloStatus>((resolve) => { resolveA = resolve; });
+    const b = new Promise<VeloStatus>((resolve) => { resolveB = resolve; });
+    getVeloStatus.mockImplementation((project) => (project === "/a" ? a : b));
+
+    const { rerender } = render(<VeloForm project="/a" />);
+    rerender(<VeloForm project="/b" />);
+
+    resolveB({ enabled: false, state: "disabled", configured_binary: "/b/velo" });
+    await waitFor(() => expect(screen.getByDisplayValue("/b/velo")).toBeDefined());
+
+    // The old project's slow response must not overwrite the new project, or a
+    // later Save would write project A's override to project B.
+    await act(async () => {
+      resolveA({ enabled: true, state: "running", configured_binary: "/a/velo" });
+    });
+    expect(screen.getByDisplayValue("/b/velo")).toBeDefined();
+    expect(screen.queryByDisplayValue("/a/velo")).toBeNull();
   });
 });

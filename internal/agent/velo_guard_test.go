@@ -115,6 +115,8 @@ func veloGuardToolArgs(t *testing.T, tool, p string) json.RawMessage {
 		v = map[string]any{"file_path": p}
 	case "multi_file_edit":
 		v = map[string]any{"edits": []map[string]string{{"path": p}}}
+	case "apply_patch":
+		v = map[string]string{"patchText": "*** Begin Patch\n*** Update File: " + p + "\n@@\n-{}\n+{}\n*** End Patch"}
 	default:
 		v = map[string]string{"path": p}
 	}
@@ -148,7 +150,7 @@ func TestDecide_VeloConfigWriteNormalizedPathForms(t *testing.T) {
 		"line":     cfgPath + ":5",
 		"range":    cfgPath + ":5-9",
 	}
-	tools := []string{"write", "edit", "multiedit", "multi_file_edit", "replace_lines", "delete", "format"}
+	tools := []string{"write", "edit", "multiedit", "multi_file_edit", "replace_lines", "delete", "apply_patch", "format"}
 
 	for _, tool := range tools {
 		for form, p := range paths {

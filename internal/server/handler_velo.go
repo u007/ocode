@@ -80,12 +80,17 @@ func (h *Handler) HandleSetVelo(w http.ResponseWriter, r *http.Request) {
 	}
 	entry := config.VeloProject{Enabled: req.Enabled, Binary: req.Binary}
 	if err := h.velo.SetEnabled(r.Context(), root, entry); err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
+		// SetEnabled returns only config-save (and stop) errors: an enable returns
+		// as soon as the start is claimed, so a spawn failure shows through Status
+		// (state error, message), not through this error.
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	st := h.velo.Status(root)
 	// Tell the live sessions of this project about the new state on their next
-	// turn. The notice is one-shot and never dispatches a turn on its own.
+	// turn. This runs after every successful save, even when the start fails
+	// later, so no session keeps the pre-toggle state. The notice is one-shot
+	// and never dispatches a turn on its own.
 	h.notifyVeloToggle(root, entry, st)
 	writeJSON(w, http.StatusOK, st)
 }
@@ -96,6 +101,14 @@ func (h *Handler) HandleSetVelo(w http.ResponseWriter, r *http.Request) {
 // notice rides the next prepared prompt only; a session that is not found is
 // not an error.
 func (h *Handler) notifyVeloToggle(root string, entry config.VeloProject, st VeloStatus) {
+	// A just-enabled watcher is still "starting" and its resolved binary is not
+	// known yet. Resolve the path (no execution) so the <env> block and the
+	// notice never advertise an empty binary; the session build does the same.
+	if entry.Enabled && st.Binary == "" {
+		if bin, err := velowatch.ResolveBinaryPath(root, config.VeloProjectFor(root)); err == nil {
+			st.Binary = bin
+		}
+	}
 	text := veloToggleNotice(root, entry, st)
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.agents))

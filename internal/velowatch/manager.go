@@ -49,20 +49,25 @@ type Manager struct {
 
 // run is one project's watcher generation. Its mutex guards every mutable field;
 // Manager.mu only guards the map.
+//
+// gen is bumped under mu by every claimStart and every stop, before any process
+// is terminated. A waiter whose gen no longer matches is not the owner of the
+// run, so a late exit can never overwrite a newer run's state.
 type run struct {
 	id   string
 	root string
 
-	mu       sync.Mutex
-	state    State
-	pid      int
-	binary   string
-	version  string
-	message  string
-	stopping bool
-	cmd      *exec.Cmd
-	tail     *tailWriter
-	done     chan struct{}
+	mu        sync.Mutex
+	gen       uint64
+	state     State
+	pid       int
+	binary    string
+	version   string
+	message   string
+	cmd       *exec.Cmd
+	tail      *tailWriter
+	done      chan struct{}
+	killedPID int
 }
 
 // NewManager builds a manager. The caller owns shutdown through Shutdown.
@@ -79,8 +84,9 @@ func NewManager(opts Options) *Manager {
 }
 
 // Ensure starts root's watcher when the project is enabled and no watcher is
-// already running or externally owned. It is a no-op for a disabled project and
-// for a running, starting or external one. A stopped or errored run is retried.
+// already starting, running or externally owned. It is a no-op for a disabled
+// project. A stopped or errored run is retried. Ensure is synchronous, so a boot
+// caller sees the start error, but r.mu is never held during the slow work.
 func (m *Manager) Ensure(root string) error {
 	root = strings.TrimSpace(root)
 	if root == "" {
@@ -93,29 +99,41 @@ func (m *Manager) Ensure(root string) error {
 	}
 
 	r := m.runFor(clean)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	switch r.state {
-	case StateStarting, StateRunning, StateExternal:
+	gen, ok := m.claimStart(r)
+	if !ok {
 		return nil
 	}
-	return m.startLocked(r, entry)
+	return m.runStart(r, gen, entry)
 }
 
 // SetEnabled persists root's entry (under config's own lock and re-read) and
-// then starts or stops the watcher to match.
+// then starts or stops the watcher to match. An enable returns as soon as the
+// start is claimed: the resolve and spawn run in the background, and a start
+// failure surfaces only through Status (state error and message). A disable
+// stops the watcher and waits for it to exit, bounded by ctx.
 func (m *Manager) SetEnabled(ctx context.Context, root string, entry config.VeloProject) error {
 	clean := config.CanonicalVeloRoot(root)
-	if clean == "." {
+	if clean == "" {
 		return fmt.Errorf("velo: empty project root")
 	}
 	if err := config.SetVeloProject(clean, entry); err != nil {
 		return err
 	}
-	if entry.Enabled {
-		return m.Ensure(clean)
+	if !entry.Enabled {
+		return m.stop(ctx, clean)
 	}
-	return m.stop(ctx, clean)
+	saved := config.VeloProjectFor(clean)
+	r := m.runFor(clean)
+	gen, ok := m.claimStart(r)
+	if !ok {
+		return nil
+	}
+	crashguard.Go(func() {
+		if err := m.runStart(r, gen, saved); err != nil {
+			m.logf("velo: start watcher for %s: %v", clean, err)
+		}
+	})
+	return nil
 }
 
 // Shutdown stops every watcher this manager started and then shuts the
@@ -140,24 +158,52 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// startLocked resolves, ensures the ignore entry, spawns the watcher and starts
-// the waiter. r.mu is held by the caller.
-func (m *Manager) startLocked(r *run, entry config.VeloProject) error {
-	binary, version, err := ResolveBinary(r.root, entry)
-	if err != nil {
-		r.failLocked(err)
-		return err
+// claimStart moves r to starting under r.mu and bumps its generation. It returns
+// the new generation, or ok false when a start, running or external watcher
+// already holds the run. Starting implies r.cmd == nil.
+func (m *Manager) claimStart(r *run) (gen uint64, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch r.state {
+	case StateStarting, StateRunning, StateExternal:
+		return 0, false
 	}
+	r.gen++
 	r.state = StateStarting
 	r.message = ""
-	r.stopping = false
+	return r.gen, true
+}
+
+// runStart resolves the binary, ensures the gitignore entry and spawns the
+// watcher for generation gen. r.mu is held only for the short reads and writes
+// around the slow work. A stop, or a newer claim, makes the attempt stale: it
+// skips the spawn, or it terminates the process it already spawned.
+func (m *Manager) runStart(r *run, gen uint64, entry config.VeloProject) error {
+	binary, version, err := ResolveBinary(r.root, entry)
+	if err != nil {
+		r.failIfCurrent(gen, err)
+		return err
+	}
+	r.mu.Lock()
+	if r.gen != gen {
+		r.mu.Unlock()
+		return nil
+	}
 	r.binary = binary
 	r.version = version
+	r.mu.Unlock()
 
 	// `not a git repo` and `store outside root` are normal, non-fatal helper
 	// answers; a watcher still runs there.
 	if err := EnsureGitignore(context.Background(), binary, r.root); err != nil {
 		m.logf("velo: %v", err)
+	}
+
+	r.mu.Lock()
+	stale := r.gen != gen
+	r.mu.Unlock()
+	if stale {
+		return nil
 	}
 
 	cmd := exec.CommandContext(context.Background(), binary, "watch", "--root", r.root)
@@ -172,34 +218,50 @@ func (m *Manager) startLocked(r *run, entry config.VeloProject) error {
 		ReplaceTerminal: true,
 	}
 	if _, err := tool.StartSupervised(m.sup, cmd, reg); err != nil {
-		r.failLocked(err)
+		r.failIfCurrent(gen, err)
 		return err
 	}
 
+	pid := cmd.Process.Pid
 	done := make(chan struct{})
+	r.mu.Lock()
+	if r.gen != gen {
+		r.killedPID = pid
+		r.mu.Unlock()
+		crashguard.Go(func() { m.wait(r, cmd, done, pid, gen) })
+		terminateAndWait(context.Background(), cmd, done)
+		return nil
+	}
 	r.cmd = cmd
 	r.tail = tail
-	r.pid = cmd.Process.Pid
+	r.pid = pid
 	r.state = StateRunning
 	r.done = done
-	pid := cmd.Process.Pid
-	crashguard.Go(func() { m.wait(r, cmd, done, pid) })
+	r.mu.Unlock()
+	crashguard.Go(func() { m.wait(r, cmd, done, pid, gen) })
 	return nil
 }
 
-// failLocked records a start failure. r.mu is held by the caller.
-func (r *run) failLocked(err error) {
+// failIfCurrent records a start failure for generation gen. A failure from a
+// superseded attempt is dropped, so it cannot overwrite a newer run's state.
+func (r *run) failIfCurrent(gen uint64, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gen != gen {
+		return
+	}
 	r.state = StateError
 	r.message = err.Error()
 	r.pid = 0
 	r.cmd = nil
 }
 
-// wait owns cmd.Wait. It records the terminal state and closes the run's done
-// channel, then marks the supervisor record. A stop that set `stopping` wins;
-// a store-lock exit is `external`; anything else is `error` with the last tail
-// line.
-func (m *Manager) wait(r *run, cmd *exec.Cmd, done chan struct{}, pid int) {
+// wait owns cmd.Wait for generation gen. Only the current owner (same gen and
+// r.cmd == cmd) writes the run's state: a store-lock exit is `external`, and
+// anything else is `error` with the last tail line. A non-owner touches no run
+// field and only closes its own done. The supervisor record is marked killed
+// when stop or a stale start terminated this pid, and exited otherwise.
+func (m *Manager) wait(r *run, cmd *exec.Cmd, done chan struct{}, pid int, gen uint64) {
 	code := 0
 	if err := cmd.Wait(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -210,39 +272,42 @@ func (m *Manager) wait(r *run, cmd *exec.Cmd, done chan struct{}, pid int) {
 	}
 
 	r.mu.Lock()
-	stopping := r.stopping
-	tail := ""
-	if r.tail != nil {
-		tail = r.tail.text()
-	}
-	r.cmd = nil
-	r.pid = 0
-	switch {
-	case stopping:
-		r.state = StateDisabled
-		r.message = ""
-	case strings.Contains(tail, externalLockText):
-		r.state = StateExternal
-		r.message = lastNonEmptyLine(tail)
-	default:
-		r.state = StateError
-		r.message = lastNonEmptyLine(tail)
-		if r.message == "" {
-			r.message = fmt.Sprintf("velo watch exited with status %d", code)
+	owner := r.gen == gen && r.cmd == cmd
+	killed := r.killedPID == pid
+	if owner {
+		tail := ""
+		if r.tail != nil {
+			tail = r.tail.text()
+		}
+		r.cmd = nil
+		r.pid = 0
+		if strings.Contains(tail, externalLockText) {
+			r.state = StateExternal
+			r.message = lastNonEmptyLine(tail)
+		} else {
+			r.state = StateError
+			r.message = lastNonEmptyLine(tail)
+			if r.message == "" {
+				r.message = fmt.Sprintf("velo watch exited with status %d", code)
+			}
 		}
 	}
 	close(done)
 	r.mu.Unlock()
 
-	if stopping {
+	if killed {
 		m.sup.MarkKilledPID(r.id, pid, code)
 	} else {
 		m.sup.MarkExitedPID(r.id, pid, code)
 	}
 }
 
-// stop terminates root's watcher if this manager started a live one, then
-// records `disabled`. Another process's watcher is never signalled.
+// stop records `disabled` at once, then terminates root's watcher if this
+// manager started a live one and waits for it to exit, bounded by ctx. The
+// generation is bumped before any terminate, so the exit that stop causes is
+// seen by its waiter as a non-owner. Reporting disabled first lets an enable
+// issued during the wait start a fresh run instead of being a silent no-op.
+// Another process's watcher is never signalled.
 func (m *Manager) stop(ctx context.Context, root string) error {
 	r := m.lookup(config.CanonicalVeloRoot(root))
 	if r == nil {
@@ -251,21 +316,7 @@ func (m *Manager) stop(ctx context.Context, root string) error {
 	r.mu.Lock()
 	cmd := r.cmd
 	done := r.done
-	running := r.state == StateRunning || r.state == StateStarting
-	if running {
-		r.stopping = true
-	}
-	r.mu.Unlock()
-
-	if running && cmd != nil && cmd.Process != nil {
-		_ = tool.TerminateProcess(cmd.Process, true)
-		if !waitClosed(done, stopGracePeriod, ctx) {
-			_ = tool.ForceKillProcess(cmd.Process, true)
-			waitClosed(done, stopForcePeriod, ctx)
-		}
-	}
-
-	r.mu.Lock()
+	r.gen++
 	r.state = StateDisabled
 	r.message = ""
 	// Drop the resolved binary/version so Status stops reporting a stale path
@@ -273,8 +324,29 @@ func (m *Manager) stop(ctx context.Context, root string) error {
 	r.binary = ""
 	r.version = ""
 	r.pid = 0
+	r.cmd = nil
+	live := cmd != nil && cmd.Process != nil
+	if live {
+		r.killedPID = cmd.Process.Pid
+	}
 	r.mu.Unlock()
+
+	if live {
+		terminateAndWait(ctx, cmd, done)
+	}
 	return nil
+}
+
+// terminateAndWait asks cmd's process group to exit and waits up to
+// stopGracePeriod for done. If that wait ends without done closing, it
+// force-kills the group and waits up to stopForcePeriod. Both waits end early
+// when ctx ends.
+func terminateAndWait(ctx context.Context, cmd *exec.Cmd, done chan struct{}) {
+	_ = tool.TerminateProcess(cmd.Process, true)
+	if !waitClosed(done, stopGracePeriod, ctx) {
+		_ = tool.ForceKillProcess(cmd.Process, true)
+		waitClosed(done, stopForcePeriod, ctx)
+	}
 }
 
 // runFor returns root's run, creating it on first use.

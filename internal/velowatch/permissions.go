@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/redact"
 )
 
 // readOnlySubcommands is the closed set of velo verbs that only inspect the
@@ -52,7 +53,11 @@ var veloValueFlags = map[string]bool{
 //   - the verb is in readOnlySubcommands and every flag is in the read-only
 //     allowlist;
 //   - every positional, --file value and the path half of a snap:path ref
-//     resolves inside the project root.
+//     resolves inside the project root;
+//   - none of those paths names sensitive material (veloSensitivePath). A
+//     sensitive path falls to the normal ask: velo's store keeps copies of
+//     .env, .env.* and deleted files, so `cat <snap>:.env` must not skip the
+//     prompt.
 //
 // A nil isWritable is treated as "writable" (refuse): a caller that cannot say
 // where writes are allowed must not get the auto-allow.
@@ -98,7 +103,7 @@ func ReadOnlyAllowed(root, command string, isWritable func(realPath string) bool
 	for i := 2; i < len(fields); i++ {
 		tok := fields[i]
 		if !strings.HasPrefix(tok, "-") {
-			if !veloPathInsideRoot(rootReal, tok) {
+			if veloSensitivePath(tok) || !veloPathInsideRoot(rootReal, tok) {
 				return false
 			}
 			continue
@@ -127,7 +132,7 @@ func ReadOnlyAllowed(root, command string, isWritable func(realPath string) bool
 		if strings.HasPrefix(value, "-") {
 			return false
 		}
-		if name == "--file" && !veloPathInsideRoot(rootReal, value) {
+		if name == "--file" && (veloSensitivePath(value) || !veloPathInsideRoot(rootReal, value)) {
 			return false
 		}
 	}
@@ -202,6 +207,24 @@ func veloPathInsideRoot(root, p string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// veloSensitivePath reports whether tok, a positional or --file value, names
+// sensitive material. It reuses redact.IsSensitiveFile, the same predicate the
+// read-tool masking path uses; a second list here would drift from it. The
+// check covers the whole token and the text after every ':', so the path half
+// of a snap:path ref is caught whatever the snapshot part is, and a bare path
+// with no colon is checked as itself.
+func veloSensitivePath(tok string) bool {
+	if redact.IsSensitiveFile(tok) {
+		return true
+	}
+	for i := 0; i < len(tok); i++ {
+		if tok[i] == ':' && redact.IsSensitiveFile(tok[i+1:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // isWindowsDrivePath reports whether p starts with a drive letter and colon, so

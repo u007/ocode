@@ -22,7 +22,10 @@ const ocLogMarker = "[ocode:notes]"
 // UserPromptSubmit plugin hooks.
 const veloNoticeMarker = "[ocode:velo]"
 
-// injectVeloNotice appends one user-role [ocode:velo] message when a toggle
+// injectVeloNotice is called only by Step, once per model request. Compaction
+// and PrepareMessages must never call it: a consume there drops the notice
+// before any real request sees it. It appends one user-role [ocode:velo]
+// message when a toggle
 // notice is pending, then clears it. The message exists only in the prepared
 // list: it is never persisted to the transcript and never dispatches a turn.
 // base is not mutated; the returned slice is a new one.

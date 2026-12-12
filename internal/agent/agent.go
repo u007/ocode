@@ -1955,6 +1955,10 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 	preInjectMessages := append([]Message(nil), messages...)
 	a.RunDiscoveryForMessages(messages)
 	messages = a.PrepareMessages(messages, "")
+	// One-shot [ocode:velo] toggle notice. Only this real model request consumes
+	// it; PrepareMessages no longer does. Same position as before: after the
+	// stable prefix, before the volatile tail.
+	messages = injectVeloNotice(messages, a)
 	// UserPromptSubmit plugin hooks (user-role tail, once per human prompt). Must
 	// run before the other user-role tails below: it looks for the human prompt
 	// as the last user-role message. See injectPluginPromptTail.

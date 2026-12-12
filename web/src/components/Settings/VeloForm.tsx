@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { VeloStatus } from "../../api/types";
 import { Button } from "../ui/button";
@@ -9,12 +9,21 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+// Velo starts its watcher in the background after a save, which can take 20s+.
+// While the server reports "starting" the status is re-read every
+// POLL_INTERVAL_MS; after SLOW_START_MS the form also says it is slow.
+const POLL_INTERVAL_MS = 1500;
+const SLOW_START_MS = 10_000;
+
 // Settings → Files & Data → Velo.
 //
 // Project-scoped: the server reads and writes the per-user setting for the
 // SELECTED project root, and `host` routes both calls to a remote project's
-// server. Status is loaded on mount and whenever the project changes; it is
-// never polled — this form only shows what the last load or save returned.
+// server. Status is loaded on mount and whenever the project changes. The one
+// exception is state "starting": the status is re-read every 1.5s until the
+// state leaves "starting", and the project or host change or unmount stops it.
+// Poll results update only the status panel, never the form inputs, so an edit
+// in progress is not overwritten.
 export default function VeloForm({
   project,
   host,
@@ -28,6 +37,50 @@ export default function VeloForm({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [slowStart, setSlowStart] = useState(false);
+  // A request generation invalidates a stale status/save response after the
+  // selected project changes. Without it a slow load for project A can apply
+  // after the form switched to B, and Save would write A's override to B.
+  const genRef = useRef(0);
+
+  const starting = status?.state === "starting";
+  const statusState = status?.state;
+
+  // Polls only while the watcher is starting. Keyed on the state string, not the
+  // status object: every poll returns a new object, and re-running the effect on
+  // each one would restart the slow-start timer and the poll chain.
+  useEffect(() => {
+    if (!project || statusState !== "starting") {
+      setSlowStart(false);
+      return;
+    }
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    const slowTimer = setTimeout(() => {
+      if (!cancelled) setSlowStart(true);
+    }, SLOW_START_MS);
+    // Chained timeouts, not setInterval: a slow read must not overlap the next one.
+    const poll = async () => {
+      try {
+        const next = await api.getVeloStatus(project, host);
+        if (cancelled) return;
+        setStatus(next);
+        if (next.state === "starting") {
+          pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        // Stop polling on a failed read; the error stays visible until the next load or save.
+        setError(errorMessage(err));
+      }
+    };
+    pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(slowTimer);
+      clearTimeout(pollTimer);
+    };
+  }, [project, host, statusState]);
 
   const apply = (next: VeloStatus) => {
     setStatus(next);
@@ -38,6 +91,7 @@ export default function VeloForm({
   };
 
   const load = useCallback(async () => {
+    const gen = ++genRef.current;
     if (!project) {
       setStatus(null);
       setEnabled(false);
@@ -52,11 +106,14 @@ export default function VeloForm({
     // configured_binary) in the form, or a save would write it to this project.
     setStatus(null);
     try {
-      apply(await api.getVeloStatus(project, host));
+      const next = await api.getVeloStatus(project, host);
+      if (gen !== genRef.current) return;
+      apply(next);
     } catch (err) {
+      if (gen !== genRef.current) return;
       setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (gen === genRef.current) setLoading(false);
     }
   }, [project, host]);
 
@@ -66,11 +123,15 @@ export default function VeloForm({
 
   const save = async () => {
     if (!project) return;
+    const gen = ++genRef.current;
     setSaving(true);
     setError(null);
     try {
-      apply(await api.setVelo({ project, enabled, binary }, host));
+      const next = await api.setVelo({ project, enabled, binary }, host);
+      if (gen !== genRef.current) return;
+      apply(next);
     } catch (err) {
+      if (gen !== genRef.current) return;
       setError(errorMessage(err));
     } finally {
       setSaving(false);
@@ -88,7 +149,7 @@ export default function VeloForm({
       <div className="space-y-1">
         <h2 className="text-sm font-semibold text-foreground">Velo</h2>
         <p className="text-xs text-muted-foreground">
-          Watches this project's git history and keeps restorable snapshots.
+          Watches this project's files and keeps restorable snapshots.
         </p>
       </div>
       {noProject && (
@@ -106,7 +167,18 @@ export default function VeloForm({
               <div>
                 <span className="text-muted-foreground">State: </span>
                 {status.state}
+                {starting && (
+                  <span role="status" className="ml-2 inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Starting velo… this can take a while
+                  </span>
+                )}
               </div>
+              {starting && slowStart && (
+                <div className="text-amber-400">
+                  Still starting — velo is slow to respond (check the binary path)
+                </div>
+              )}
               {status.version && (
                 <div>
                   <span className="text-muted-foreground">Version: </span>
@@ -125,7 +197,11 @@ export default function VeloForm({
                   {status.last_snapshot}
                 </div>
               )}
-              {status.message && <div className="text-amber-400">{status.message}</div>}
+              {status.message && (
+                <div className={status.state === "error" ? "text-red-400" : "text-amber-400"}>
+                  {status.message}
+                </div>
+              )}
             </div>
           )}
           <label className="flex items-center gap-2 text-xs text-foreground">
@@ -153,7 +229,7 @@ export default function VeloForm({
           <Button
             size="sm"
             onClick={save}
-            disabled={controlsDisabled}
+            disabled={controlsDisabled || starting}
             className="h-8 text-xs"
           >
             {saving && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}

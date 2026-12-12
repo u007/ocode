@@ -102,7 +102,7 @@ func ResolveBinaryPath(root string, entry config.VeloProject) (string, error) {
 // space, so a crafted binary or store path cannot inject a new prompt line.
 func SanitizeForPrompt(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
 			return ' '
 		}
 		return r

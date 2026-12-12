@@ -3,6 +3,7 @@ package velowatch
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -136,7 +137,7 @@ func TestManager_EnableStartsAndDisableStops(t *testing.T) {
 	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	st := m.Status(root)
+	st := waitState(t, m, root, StateRunning)
 	if st.State != StateRunning {
 		t.Fatalf("state = %q, want %q", st.State, StateRunning)
 	}
@@ -180,6 +181,7 @@ func TestManager_StatusConfiguredBinaryAndStopClearsResolved(t *testing.T) {
 	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
+	waitState(t, m, root, StateRunning)
 	st := m.Status(root)
 	if st.ConfiguredBinary != stub {
 		t.Fatalf("ConfiguredBinary = %q, want %q", st.ConfiguredBinary, stub)
@@ -223,6 +225,7 @@ func TestManager_SecondEnableDoesNotSpawn(t *testing.T) {
 	if err := m.SetEnabled(context.Background(), root, entry); err != nil {
 		t.Fatalf("first enable: %v", err)
 	}
+	waitState(t, m, root, StateRunning)
 	waitForFile(t, pidFile)
 	pid := m.Status(root).PID
 
@@ -276,7 +279,7 @@ func TestManager_ShutdownStopsEveryRun(t *testing.T) {
 		if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
 			t.Fatalf("enable root %d: %v", i, err)
 		}
-		pids = append(pids, m.Status(root).PID)
+		pids = append(pids, waitState(t, m, root, StateRunning).PID)
 	}
 	if err := m.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
@@ -313,5 +316,237 @@ func TestManager_StatusReadsLastSnapshot(t *testing.T) {
 	}
 	if got := m.Status(root).Store; got != filepath.Join(config.CanonicalVeloRoot(root), ".velo") {
 		t.Fatalf("Store = %q, want %q", got, filepath.Join(config.CanonicalVeloRoot(root), ".velo"))
+	}
+}
+
+// writeGitignoreDelayStub is writeWatcherStub with the `gitignore` branch
+// sleeping for delay seconds, so a test can hold a start in its slow phase.
+func writeGitignoreDelayStub(t *testing.T, delay string) string {
+	t.Helper()
+	return writeShellStub(t, `case "$1" in
+  version)
+    printf '%s\n' "velo-stub 9.9"
+    exit 0
+    ;;
+  gitignore)
+    sleep `+delay+`
+    exit 0
+    ;;
+  watch)
+    printf '%s\n' "$$" >> "$VELO_PIDFILE"
+    printf '%s\n' "watching $3"
+    while :; do sleep 0.2; done
+    ;;
+esac
+exit 0
+`)
+}
+
+func TestManager_SetEnabledReturnsBeforeStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stubs need a POSIX shell")
+	}
+	setHomeTree(t, t.TempDir())
+	root := t.TempDir()
+	t.Setenv("VELO_PIDFILE", filepath.Join(t.TempDir(), "pid"))
+	stub := writeGitignoreDelayStub(t, "2")
+
+	m := NewManager(Options{})
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+
+	began := time.Now()
+	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if elapsed := time.Since(began); elapsed >= time.Second {
+		t.Fatalf("SetEnabled took %s, want it to return before the slow start", elapsed)
+	}
+	if st := m.Status(root); st.State != StateStarting {
+		t.Fatalf("state = %q, want %q", st.State, StateStarting)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for m.Status(root).State != StateRunning {
+		if time.Now().After(deadline) {
+			t.Fatalf("watcher did not reach %q within 10s; state = %q", StateRunning, m.Status(root).State)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestManager_StopDuringStartNeverSpawns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stubs need a POSIX shell")
+	}
+	setHomeTree(t, t.TempDir())
+	root := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	t.Setenv("VELO_PIDFILE", pidFile)
+	stub := writeGitignoreDelayStub(t, "1")
+
+	m := NewManager(Options{})
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+
+	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if err := m.SetEnabled(context.Background(), root, config.VeloProject{}); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	time.Sleep(2500 * time.Millisecond)
+
+	if _, err := os.Stat(pidFile); err == nil {
+		t.Fatal("watcher was spawned after the stop superseded its start")
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat pid file: %v", err)
+	}
+	if st := m.Status(root); st.State != StateDisabled {
+		t.Fatalf("state = %q, want %q", st.State, StateDisabled)
+	}
+}
+
+func TestManager_StartFailureSurfacesInStatus(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	root := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "no-such-velo")
+
+	m := NewManager(Options{})
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+
+	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: missing}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	st := waitState(t, m, root, StateError)
+	if st.Message == "" {
+		t.Fatal("error state carries no message")
+	}
+	if err := m.Ensure(root); err == nil {
+		t.Fatal("Ensure: want the start error, got nil")
+	}
+}
+
+func TestManager_StaleWaiterDoesNotClobberNewerRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stubs need a POSIX shell")
+	}
+	setHomeTree(t, t.TempDir())
+	root := t.TempDir()
+	t.Setenv("VELO_PIDFILE", filepath.Join(t.TempDir(), "pid"))
+	stub := writeWatcherStub(t)
+	entry := config.VeloProject{Enabled: true, Binary: stub}
+
+	m := NewManager(Options{})
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+	if err := m.SetEnabled(context.Background(), root, entry); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	waitState(t, m, root, StateRunning)
+
+	r := m.lookup(config.CanonicalVeloRoot(root))
+	r.mu.Lock()
+	oldCmd, oldDone, oldPID, oldGen := r.cmd, r.done, r.pid, r.gen
+	r.mu.Unlock()
+	if oldCmd == nil || oldPID == 0 {
+		t.Fatalf("running run has cmd=%v pid=%d", oldCmd, oldPID)
+	}
+
+	// An already-cancelled context makes stop return without waiting for the
+	// old waiter, so the new run is claimed while the old one is still exiting.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := m.stop(cancelled, root); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if err := m.Ensure(root); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	select {
+	case <-oldDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("old watcher did not exit within 10s")
+	}
+
+	r.mu.Lock()
+	newGen := r.gen
+	r.mu.Unlock()
+	if newGen <= oldGen {
+		t.Fatalf("gen = %d after re-ensure, want > %d", newGen, oldGen)
+	}
+	st := m.Status(root)
+	if st.State != StateRunning {
+		t.Fatalf("state = %q after old waiter exit, want %q (message %q)", st.State, StateRunning, st.Message)
+	}
+	if st.PID == oldPID {
+		t.Fatalf("PID = %d is the old watcher's PID", st.PID)
+	}
+	if !processAlive(st.PID) {
+		t.Fatalf("new watcher PID %d is not alive", st.PID)
+	}
+}
+
+func TestManager_LateWaiterIgnoresStaleRun(t *testing.T) {
+	m := NewManager(Options{})
+	root := t.TempDir()
+
+	short := exec.Command("sh", "-c", "exit 3")
+	if err := short.Start(); err != nil {
+		t.Fatalf("start short process: %v", err)
+	}
+	long := exec.Command("sleep", "30")
+	if err := long.Start(); err != nil {
+		t.Fatalf("start long process: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = long.Process.Kill()
+		_ = long.Wait()
+	})
+	shortDone := make(chan struct{})
+
+	r := m.runFor(root)
+	r.mu.Lock()
+	r.state = StateRunning
+	r.gen = 2
+	r.cmd = long
+	r.pid = long.Process.Pid
+	r.done = make(chan struct{})
+	r.mu.Unlock()
+
+	// The waiter belongs to generation 1, which is no longer the run's owner.
+	m.wait(r, short, shortDone, short.Process.Pid, 1)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state != StateRunning {
+		t.Fatalf("stale waiter changed state to %q, want %q", r.state, StateRunning)
+	}
+	if r.cmd != long {
+		t.Fatal("stale waiter cleared the newer run's cmd")
+	}
+	if r.pid != long.Process.Pid {
+		t.Fatalf("stale waiter changed pid to %d, want %d", r.pid, long.Process.Pid)
+	}
+	select {
+	case <-shortDone:
+	default:
+		t.Fatal("stale waiter did not close its own done channel")
+	}
+}
+
+func TestSetEnabled_EmptyRootRejected(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	m := NewManager(Options{})
+
+	for _, root := range []string{"", "   "} {
+		if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true}); err == nil {
+			t.Fatalf("SetEnabled(%q): want an error, got nil", root)
+		}
+	}
+	path, err := config.VeloConfigPath()
+	if err != nil {
+		t.Fatalf("VeloConfigPath: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("empty root wrote the velo config: stat err = %v", err)
 	}
 }

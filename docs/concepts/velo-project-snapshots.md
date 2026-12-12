@@ -24,9 +24,17 @@ starts it.
 - Right-click a project in the sidebar → `Enable Velo watch` / `Disable Velo watch`.
   The menu fetches the status once on open; it never polls every project.
 - Settings → Files & Data → `Velo` edits the same entry and shows the live state.
+  While the state is `starting` the form shows a spinner, keeps Save disabled, and
+  re-reads the status every 1.5s until the state leaves `starting` (the only
+  polling; a hint appears after 10s). A `error` message is shown in red.
 - Enabling starts exactly one supervised `velo watch` for that root. Disabling
   terminates the watcher ocode started. `.velo` and the `.gitignore` line stay:
   disabling never deletes history.
+- Enable is asynchronous. The config save is synchronous and is the only thing
+  `PUT /api/velo` can fail on (HTTP 500). The spawn runs in the background, so the
+  response carries `state: starting`. A spawn failure (missing binary, crash at
+  start) shows as `state: error` with a `message` in `GET /api/velo/status`, not as
+  an HTTP error. Disable waits for the watcher to exit, bounded by the request.
 - A user-owned `velo watch` that already holds the store lock is reported
   `external`; ocode starts no duplicate and never kills it.
 
@@ -70,7 +78,8 @@ what velo is, the absolute binary and store, and the probe commands spelled
 with that absolute path (the allowlist requires it). A mid-session toggle calls
 `SetVeloContext` and queues a one-shot user-role `[ocode:velo]` notice, so the
 next prompt reflects the new state; the notice covers enable and disable and is
-never persisted. `.velo` keeps copies of `.env`, `.env.*` and deleted files,
+never persisted. Only Step's model request consumes it; compaction and the TUI
+pre-send path leave it pending. `.velo` keeps copies of `.env`, `.env.*` and deleted files,
 and disabling does not remove them; the prompt and the UI say so.
 
 ## Read-only allowlist and guards
@@ -83,6 +92,14 @@ sandbox writable roots); one simple command with a strict per-rune allowlist
 `status|list|log|show|diff|cat|hash|verify`; only read-only flags with no
 value-slot smuggling; and every path/`--file`/`snap:path` argument inside the
 root. An explicit `/ban` prefix and `permissions.tools.bash = deny` win.
+
+Sensitive paths always ask. Every positional, `--file` value and the path half
+of a `snap:path` ref is checked with `redact.IsSensitiveFile`, the predicate the
+read-tool masking uses (`.env`, `.env.*`, `*.pem`, `*.key`, `id_*` keys,
+`*credentials*`, `secrets.*`, `.npmrc`, `auth.json`, and so on). A match falls to
+the normal ask, so `cat <snap>:.env` is never silently auto-allowed. The check is
+deliberately broader than the agent's own list (for example `.env.example` also
+asks); a narrower list here would drift from the masking predicate.
 
 The decision path never executes the binary: it uses the path-only resolver.
 `<GlobalDataDir>/velo.json` is a self-escalation surface: bash writes and

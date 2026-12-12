@@ -14,8 +14,9 @@ DESKTOP_REMOTE_DIR := bin/remote-binaries/$(VERSION)
 # disabled/fallback behavior; install/desktop builds fail with an actionable
 # message when the approved sibling assets are unavailable.
 HTRCLI_ROOT       ?= ../how-to-recorder/htrcli
-# Velo is provisioned to remote hosts beside ocode, so its sources are a
-# sibling checkout the same way. A missing checkout fails the velo target.
+# Velo is optional. It is provisioned to remote hosts beside ocode, so its
+# sources are a sibling checkout the same way. A missing checkout is a warning
+# and a skip; a present checkout that fails to build still fails the build.
 VELO_ROOT         ?= ../velo
 HTR_EXTENSION_DIR ?= ../how-to-recorder/build
 HTR_GOOS          ?= $(shell go env GOOS)
@@ -123,17 +124,22 @@ desktop: web-build bundle-desktop-assets prepare-htr-assets models-snapshot
 install-desktop: web-build desktop desktop-app
 	$(DESKTOP_INSTALL)
 
-# Velo is a separate module, so it is cross-built from its own checkout. A
-# remote host without a system velo receives this copy; the watcher stays off
-# unless the user enables it.
+# Velo is optional and is a separate module, cross-built from its own checkout
+# for the four targets scripts/bundle-macos.sh ships (linux and darwin, amd64
+# and arm64). A missing VELO_ROOT checkout is a warning and a skip, so the
+# desktop build is not blocked by it; a present checkout that fails to build
+# fails the target. A remote host without a system velo receives this copy; the
+# watcher stays off unless the user enables it.
 velo-remote-binaries:
-	@test -d "$(VELO_ROOT)" || { echo "velo source missing: $(VELO_ROOT) (set VELO_ROOT to the velo source checkout)" >&2; exit 1; }
-	@mkdir -p "$(DESKTOP_REMOTE_DIR)"
-	@for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do \
-		os=$${t%/*}; arch=$${t#*/}; suffix=""; \
-		if [ "$$os" = windows ]; then suffix=".exe"; fi; \
-		(cd "$(VELO_ROOT)" && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath $(LDFLAGS) -o "$(CURDIR)/$(DESKTOP_REMOTE_DIR)/velo-$$os-$$arch$$suffix" ./cmd/velo) || { echo "failed to build velo for $$os/$$arch from $(VELO_ROOT) (set VELO_ROOT to the velo source checkout)" >&2; exit 1; }; \
-	done
+	@if ! test -d "$(VELO_ROOT)"; then \
+		echo "warning: velo source missing: $(VELO_ROOT); velo is optional, skipping velo-remote-binaries (set VELO_ROOT to the velo source checkout to bundle velo)" >&2; \
+	else \
+		mkdir -p "$(DESKTOP_REMOTE_DIR)"; \
+		for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do \
+			os=$${t%/*}; arch=$${t#*/}; \
+			(cd "$(VELO_ROOT)" && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath $(LDFLAGS) -o "$(CURDIR)/$(DESKTOP_REMOTE_DIR)/velo-$$os-$$arch" ./cmd/velo) || { echo "failed to build velo for $$os/$$arch from $(VELO_ROOT) (set VELO_ROOT to the velo source checkout)" >&2; exit 1; }; \
+		done; \
+	fi
 
 # Shared prerequisites run once, even under make -j with desktop. Crossbuilds
 # are sequential so any failed target stops packaging (no unchecked wait).

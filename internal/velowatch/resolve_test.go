@@ -133,12 +133,21 @@ func TestResolveBinary_NoCandidateIsError(t *testing.T) {
 	}
 }
 
+func gitWorkTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	return root
+}
+
 func TestEnsureGitignore_InvokesHelper(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	stub := writeShellStub(t, `printf '%s\n' "$@" > "`+argsFile+`"
 exit 0
 `)
-	root := t.TempDir()
+	root := gitWorkTree(t)
 	if err := EnsureGitignore(context.Background(), stub, root); err != nil {
 		t.Fatalf("EnsureGitignore: %v", err)
 	}
@@ -162,7 +171,7 @@ func TestEnsureGitignore_NonzeroExitIncludesStderr(t *testing.T) {
 	stub := writeShellStub(t, `printf '%s\n' "boom on stderr" >&2
 exit 3
 `)
-	err := EnsureGitignore(context.Background(), stub, t.TempDir())
+	err := EnsureGitignore(context.Background(), stub, gitWorkTree(t))
 	if err == nil {
 		t.Fatal("expected a non-zero exit to return an error")
 	}
@@ -174,7 +183,44 @@ exit 3
 func TestEnsureGitignore_SuccessIsNil(t *testing.T) {
 	stub := writeShellStub(t, `exit 0
 `)
-	if err := EnsureGitignore(context.Background(), stub, t.TempDir()); err != nil {
+	if err := EnsureGitignore(context.Background(), stub, gitWorkTree(t)); err != nil {
 		t.Fatalf("EnsureGitignore: %v", err)
+	}
+}
+
+// TestEnsureGitignore_SkipsNonGitRoot: velo's gitignore helper CREATES
+// .gitignore when it is missing, so ocode must not call it for a directory git
+// does not track.
+func TestEnsureGitignore_SkipsNonGitRoot(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "called")
+	stub := writeShellStub(t, `printf called > "`+marker+`"
+exit 0
+`)
+	root := t.TempDir()
+	if err := EnsureGitignore(context.Background(), stub, root); err != nil {
+		t.Fatalf("EnsureGitignore: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("gitignore helper ran for a non-git root (marker err=%v)", err)
+	}
+}
+
+// TestEnsureGitignore_AncestorGitCounts: a project can be a subdirectory of a
+// repository, so a .git in an ancestor means the helper still runs.
+func TestEnsureGitignore_AncestorGitCounts(t *testing.T) {
+	parent := gitWorkTree(t)
+	root := filepath.Join(parent, "sub", "project")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "called")
+	stub := writeShellStub(t, `printf called > "`+marker+`"
+exit 0
+`)
+	if err := EnsureGitignore(context.Background(), stub, root); err != nil {
+		t.Fatalf("EnsureGitignore: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("gitignore helper did not run under an ancestor repo: %v", err)
 	}
 }

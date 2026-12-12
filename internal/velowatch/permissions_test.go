@@ -82,6 +82,54 @@ func TestReadOnlyAllowed(t *testing.T) {
 	}
 }
 
+// TestReadOnlyAllowed_SensitivePathsAsk: a read of secret material through a
+// snapshot (.env, nested .env, ssh keys, credential files) must not skip the
+// permission ask, in any positional or --file position. Ordinary paths in the
+// same command shape still auto-allow, so the rule is narrow.
+func TestReadOnlyAllowed_SensitivePathsAsk(t *testing.T) {
+	root, bin := veloAllowProject(t)
+
+	sensitive := []string{
+		bin + " cat snap1:.env",
+		bin + " cat snap1:.env.local",
+		bin + " cat snap1:.env.production",
+		bin + " cat snap1:config/.env",
+		bin + " cat snap1:config/.env.staging",
+		bin + " cat snap1:CONFIG/.ENV",
+		bin + " show snap1 .env",
+		bin + " show snap1 config/.env",
+		bin + " cat snap1:.ssh/id_ed25519",
+		bin + " cat snap1:.ssh/id_rsa",
+		bin + " cat snap1:keys/server.pem",
+		bin + " cat snap1:secrets.json",
+		bin + " cat snap1:.npmrc",
+		bin + " diff snap1 .env",
+		bin + " verify --file .env",
+		bin + " verify --file config/.env",
+		bin + " verify --file=.env.local",
+		bin + " verify --file .ssh/id_ed25519",
+	}
+	for _, cmd := range sensitive {
+		if ReadOnlyAllowed(root, cmd, neverWritable) {
+			t.Errorf("ReadOnlyAllowed(%q) = true, want false: a sensitive path must ask", cmd)
+		}
+	}
+
+	ordinary := []string{
+		bin + " cat snap1:src/main.go",
+		bin + " cat snap1:config/app.yaml",
+		bin + " show snap1 src/env.go",
+		bin + " show snap1 config/environment.yaml",
+		bin + " verify --file go.mod",
+		bin + " verify --file src/config.go",
+	}
+	for _, cmd := range ordinary {
+		if !ReadOnlyAllowed(root, cmd, neverWritable) {
+			t.Errorf("ReadOnlyAllowed(%q) = false, want true: an ordinary path must still auto-allow", cmd)
+		}
+	}
+}
+
 // TestReadOnlyAllowed_BinaryUnderWritableRoot: the trust boundary is the real
 // binary path. A predicate that reports it writable (project/temp/sandbox) must
 // refuse even a syntactically read-only command.

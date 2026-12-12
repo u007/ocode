@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/session"
 )
@@ -24,11 +26,46 @@ type fakeVeloService struct {
 	statusCalls []string
 	setCalls    []veloSetCall
 	err         error
+	// status, when set, is returned by Status instead of the running default.
+	// It lets a test model a start that is still in flight or has failed.
+	status *VeloStatus
 }
 
 func (f *fakeVeloService) Status(root string) VeloStatus {
 	f.statusCalls = append(f.statusCalls, root)
+	if f.status != nil {
+		return *f.status
+	}
 	return VeloStatus{Enabled: true, State: "running", PID: 42, Binary: "/opt/velo", Version: "1.2.3"}
+}
+
+// veloCaptureClient records the messages of the last provider request, so a
+// test can see exactly what a Step sends to the model.
+type veloCaptureClient struct {
+	msgs []agent.Message
+}
+
+func (c *veloCaptureClient) Chat(messages []agent.Message, _ []map[string]interface{}) (*agent.Message, error) {
+	c.msgs = append([]agent.Message(nil), messages...)
+	return &agent.Message{Role: "assistant", Content: "ok"}, nil
+}
+func (c *veloCaptureClient) GetProvider() string { return "fake" }
+func (c *veloCaptureClient) GetModel() string    { return "fake-model" }
+
+// stepVeloNotices runs one real Step on a and returns the [ocode:velo] user
+// messages in the request the model received.
+func stepVeloNotices(t *testing.T, a *agent.Agent, cl *veloCaptureClient) []string {
+	t.Helper()
+	if _, err := a.Step([]agent.Message{{Role: "user", Content: "hello"}}); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	var out []string
+	for _, m := range cl.msgs {
+		if m.Role == "user" && strings.HasPrefix(m.Content, "[ocode:velo]") {
+			out = append(out, m.Content)
+		}
+	}
+	return out
 }
 
 func (f *fakeVeloService) SetEnabled(_ context.Context, root string, entry config.VeloProject) error {
@@ -154,20 +191,101 @@ func TestHandleSetVelo_RejectsMalformedJSON(t *testing.T) {
 	}
 }
 
-func TestHandleSetVelo_UnavailableServiceIs503(t *testing.T) {
+// TestHandleSetVelo_UnavailableServiceIs500 pins the error mapping: a SetEnabled
+// error (here the default noVeloService) is a server fault, so 500, not 503.
+func TestHandleSetVelo_UnavailableServiceIs500(t *testing.T) {
 	h, root := veloTestHandler(t)
 	h.SetVeloService(nil) // restores noVeloService
 
 	req := httptest.NewRequest(http.MethodPut, "/api/velo", strings.NewReader(veloBody(t, root, true, "")))
 	rec := httptest.NewRecorder()
 	h.HandleSetVelo(rec, req)
-	if rec.Code != http.StatusServiceUnavailable {
+	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }
 
+// TestHandleSetVelo_SetEnabledErrorIs500AndSkipsNotice: a failed save never
+// reaches the sessions, since nothing changed for them to learn.
+func TestHandleSetVelo_SetEnabledErrorIs500AndSkipsNotice(t *testing.T) {
+	h, root := veloTestHandler(t)
+	h.SetVeloService(&fakeVeloService{err: errors.New("save velo.json: disk full")})
+
+	id := session.NewSessionID()
+	cl := &veloCaptureClient{}
+	as := newTestSession(h, id, cl)
+	h.sessions.Register(id, root)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/velo", strings.NewReader(veloBody(t, root, true, "")))
+	rec := httptest.NewRecorder()
+	h.HandleSetVelo(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body = %s", rec.Code, rec.Body.String())
+	}
+	if got := stepVeloNotices(t, as.agent, cl); len(got) != 0 {
+		t.Fatalf("failed save notified the session: %q", got)
+	}
+}
+
+// TestHandleSetVelo_ReturnsFreshStartingStatus: enable returns as soon as the
+// start is claimed, so the response must carry the manager's state at that
+// moment (starting), not a cached or pre-toggle value.
+func TestHandleSetVelo_ReturnsFreshStartingStatus(t *testing.T) {
+	h, root := veloTestHandler(t)
+	h.SetVeloService(&fakeVeloService{status: &VeloStatus{Enabled: true, State: "starting"}})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/velo", strings.NewReader(veloBody(t, root, true, "")))
+	rec := httptest.NewRecorder()
+	h.HandleSetVelo(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var st VeloStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal %s: %v", rec.Body.String(), err)
+	}
+	if st.State != "starting" || !st.Enabled {
+		t.Fatalf("response status = %+v, want enabled state starting", st)
+	}
+}
+
+// TestHandleSetVelo_StartFailureStillNotifies: the save succeeded, so the
+// toggle is real even though the spawn failed later. The handler must still
+// notify the live session, and report the error state it reads from Status
+// with a 200 (the failure is not a save error).
+func TestHandleSetVelo_StartFailureStillNotifies(t *testing.T) {
+	h, root := veloTestHandler(t)
+	h.SetVeloService(&fakeVeloService{status: &VeloStatus{
+		Enabled: true,
+		State:   "error",
+		Message: "velo binary not found",
+	}})
+
+	id := session.NewSessionID()
+	cl := &veloCaptureClient{}
+	as := newTestSession(h, id, cl)
+	h.sessions.Register(id, root)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/velo", strings.NewReader(veloBody(t, root, true, "")))
+	rec := httptest.NewRecorder()
+	h.HandleSetVelo(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	var st VeloStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal %s: %v", rec.Body.String(), err)
+	}
+	if st.State != "error" || st.Message != "velo binary not found" {
+		t.Fatalf("response status = %+v, want the error state from Status", st)
+	}
+	if got := stepVeloNotices(t, as.agent, cl); len(got) != 1 || !strings.Contains(got[0], "ENABLED") {
+		t.Fatalf("session notices after a start failure = %q, want one ENABLED notice", got)
+	}
+}
+
 // TestHandleSetVelo_NotifiesLiveSessionViaCanonicalRoot proves a toggle reaches
-// the next prepared prompt of a live session even when the request names a
+// the next model request of a live session even when the request names a
 // symlink alias of the project: the notice path must compare canonical roots,
 // not the literal strings (a lexical compare left the session unreachable).
 func TestHandleSetVelo_NotifiesLiveSessionViaCanonicalRoot(t *testing.T) {
@@ -185,7 +303,8 @@ func TestHandleSetVelo_NotifiesLiveSessionViaCanonicalRoot(t *testing.T) {
 	h.SetVeloService(&fakeVeloService{})
 
 	id := session.NewSessionID()
-	as := newTestSession(h, id, instantClient{})
+	cl := &veloCaptureClient{}
+	as := newTestSession(h, id, cl)
 	h.sessions.Register(id, realRoot)
 
 	req := httptest.NewRequest(http.MethodPut, "/api/velo", strings.NewReader(veloBody(t, alias, true, "")))
@@ -195,11 +314,8 @@ func TestHandleSetVelo_NotifiesLiveSessionViaCanonicalRoot(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	prepared := as.agent.PrepareMessages(nil, "")
-	for _, m := range prepared {
-		if m.Role == "user" && strings.Contains(m.Content, "[ocode:velo]") && strings.Contains(m.Content, "ENABLED") {
-			return
-		}
+	got := stepVeloNotices(t, as.agent, cl)
+	if len(got) != 1 || !strings.Contains(got[0], "ENABLED") {
+		t.Fatalf("model request velo notices = %q, want one ENABLED notice", got)
 	}
-	t.Fatalf("next prepared prompt has no velo ENABLED notice; prepared %d messages", len(prepared))
 }

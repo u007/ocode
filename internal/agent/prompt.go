@@ -213,10 +213,12 @@ func (a *Agent) PrepareMessages(messages []Message, selectionContext string) []M
 	if sel := strings.TrimSpace(selectionContext); sel != "" {
 		out = append(out, Message{Role: "user", Content: promptSelectionMarker + "\n" + sel})
 	}
-	// One-shot velo toggle notice: user-role, tail, consumed on this call so it
-	// is never persisted and never repeats. Placed here (the volatile tail) so
-	// it cannot touch the cached system prefix.
-	return injectVeloNotice(out, a)
+	// The one-shot [ocode:velo] toggle notice is not injected here. Only Step's
+	// real model request consumes it (Step calls injectVeloNotice right after its
+	// PrepareMessages). Compaction and the TUI pre-send path also call
+	// PrepareMessages, so consuming here would drop the notice before any model
+	// request saw it.
+	return out
 }
 
 // extractSelectionContext pulls the content of an existing

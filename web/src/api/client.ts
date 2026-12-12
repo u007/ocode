@@ -4716,6 +4716,9 @@ export const api = {
       undefined,
       host,
     ),
+  // Returns as soon as the save is recorded. When enabling, the response can
+  // already be state "starting" while the watcher launches in the background;
+  // callers poll getVeloStatus until the state leaves "starting".
   setVelo: (
     input: { project: string; enabled: boolean; binary?: string },
     host?: string,
