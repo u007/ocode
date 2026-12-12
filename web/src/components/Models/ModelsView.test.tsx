@@ -149,7 +149,7 @@ describe("ModelsView shell", () => {
 describe("LibraryTab", () => {
   it("renders rows with names without the local/ prefix, engine, size, state and port", async () => {
     render(<ModelsView />);
-    const row = (await screen.findByText("qwen-7b")).closest("tr");
+    const row = (await screen.findByText("qwen-7b")).closest("article");
     expect(row).not.toBeNull();
     const qwen = within(row!);
     expect(qwen.getByText("Installed")).toBeInTheDocument();
@@ -158,7 +158,7 @@ describe("LibraryTab", () => {
     expect(qwen.getByText("Stopped")).toBeInTheDocument();
     expect(qwen.getByText("—")).toBeInTheDocument();
 
-    const phi = within(screen.getByText("phi-mini").closest("tr")!);
+    const phi = within(screen.getByText("phi-mini").closest("article")!);
     expect(phi.getByText("Built-in")).toBeInTheDocument();
     expect(phi.getByText("Ready")).toBeInTheDocument();
     expect(phi.getByText("8081")).toBeInTheDocument();
@@ -172,7 +172,7 @@ describe("LibraryTab", () => {
     emit("local_model_state", { id: "local/qwen-7b", state: "ready", error: "" });
 
     expect(await screen.findByRole("button", { name: "Stop qwen-7b" })).toBeInTheDocument();
-    const row = within(screen.getByText("qwen-7b").closest("tr")!);
+    const row = within(screen.getByText("qwen-7b").closest("article")!);
     expect(row.getByText("Ready")).toBeInTheDocument();
     // The list is not refetched for a model it already has.
     expect(mocked.listLocalModels).toHaveBeenCalledTimes(1);
@@ -212,14 +212,14 @@ describe("LibraryTab", () => {
       models: [model({ id: "local/phi-mini", source: "builtin", size: 0 })],
     });
     render(<ModelsView />);
-    const row = within((await screen.findByText("phi-mini")).closest("tr")!);
+    const row = within((await screen.findByText("phi-mini")).closest("article")!);
     expect(row.getByRole("img", { name: "Size unknown" })).toHaveTextContent("—");
     expect(row.queryByText("0 B")).toBeNull();
   });
 
   it("still shows the formatted size for a model with a known size", async () => {
     render(<ModelsView />);
-    const row = within((await screen.findByText("qwen-7b")).closest("tr")!);
+    const row = within((await screen.findByText("qwen-7b")).closest("article")!);
     expect(row.getByText("4.2 GB")).toBeInTheDocument();
     expect(row.queryByRole("img", { name: "Size unknown" })).toBeNull();
   });

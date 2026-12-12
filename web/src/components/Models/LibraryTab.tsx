@@ -49,7 +49,6 @@ export interface LibraryTabProps {
   onGoToDiscover: () => void;
 }
 
-/** Installed and built-in models, with Start / Stop / Remove per row. */
 export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
   const { models, status, error, refresh } = store;
   const [busy, setBusy] = useState<{ id: string; action: LibraryAction } | null>(null);
@@ -57,6 +56,8 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
   const [pendingRemove, setPendingRemove] = useState<LocalModel | null>(null);
   const [removeError, setRemoveError] = useState("");
   const [revealError, setRevealError] = useState("");
+
+  const removing = busy?.action === "remove";
 
   const reveal = async (model: LocalModel) => {
     setRevealError("");
@@ -72,8 +73,6 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
     setBusy({ id: model.id, action });
     setActionError("");
     try {
-      // The server answers 202 and the state arrives as a local_model_state
-      // event; the refetch reconciles this list with whatever it has by now.
       if (action === "start") await api.startLocalModel(model.id);
       else await api.stopLocalModel(model.id);
       await refresh();
@@ -101,8 +100,6 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
       setBusy(null);
     }
   };
-
-  const removing = busy?.action === "remove";
 
   if (status === "loading") {
     return (
@@ -144,107 +141,96 @@ export function LibraryTab({ store, onGoToDiscover }: LibraryTabProps) {
       )}
 
       {models.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <caption className="sr-only">Local models</caption>
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">Model</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Source</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Engine</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Size</th>
-                <th scope="col" className="py-2 pr-3 font-medium">State</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Port</th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {models.map((m) => {
-                const name = displayModelName(m.id);
-                const rowBusy = busy?.id === m.id;
-                return (
-                  <tr key={m.id} className="border-b align-middle">
-                    <td className="py-2 pr-3 font-mono text-xs break-all">{name}</td>
-                    <td className="py-2 pr-3">
-                      <Badge variant="secondary">{SOURCE_LABEL[m.source]}</Badge>
-                    </td>
-                    <td className="py-2 pr-3">{ENGINE_LABEL[m.engine]}</td>
-                    <td className="py-2 pr-3 tabular-nums">
-                      {m.size === 0 ? (
-                        <span role="img" aria-label="Size unknown">
-                          —
-                        </span>
-                      ) : (
-                        formatSize(m.size)
-                      )}
-                    </td>
-                    <td className="py-2 pr-3">
-                      <span className="inline-flex items-center gap-2">
-                        <span aria-hidden="true" className={cn("h-2 w-2 rounded-full", STATE_DOT[m.state])} />
-                        <span>{MODEL_STATE_LABEL[m.state]}</span>
+        <div className="grid gap-3" role="list" aria-label="Local models">
+          {models.map((m) => {
+            const name = displayModelName(m.id);
+            const rowBusy = busy?.id === m.id;
+            return (
+              <article
+                key={m.id}
+                className="rounded-xl border bg-card p-4"
+                role="listitem"
+              >
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="font-mono text-sm font-semibold">{name}</span>
+                  <Badge variant="secondary">{SOURCE_LABEL[m.source]}</Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 mb-2 text-xs">
+                  <Badge variant="outline">{ENGINE_LABEL[m.engine]}</Badge>
+                  <span className="tabular-nums">
+                    {m.size === 0 ? (
+                      <span role="img" aria-label="Size unknown">
+                        —
                       </span>
-                      {m.error && <p className="mt-1 text-xs text-destructive">{m.error}</p>}
-                    </td>
-                    <td className="py-2 pr-3 tabular-nums">{m.state === "ready" ? m.port : "—"}</td>
-                    <td className="py-2 pr-3">
-                      <div className="flex justify-end gap-2">
-                        {m.state === "stopped" && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            aria-label={`Start ${name}`}
-                            disabled={rowBusy}
-                            onClick={() => void startOrStop(m, "start")}
-                          >
-                            Start
-                          </Button>
-                        )}
-                        {(m.state === "ready" || m.state === "starting") && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            aria-label={`Stop ${name}`}
-                            disabled={rowBusy}
-                            onClick={() => void startOrStop(m, "stop")}
-                          >
-                            Stop
-                          </Button>
-                        )}
-                        {m.source !== "builtin" && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-label={`Show ${name} in file manager`}
-                            onClick={() => void reveal(m)}
-                          >
-                            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                            Show in folder
-                          </Button>
-                        )}
-                        {canRemove(m) && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-label={`Remove ${name}`}
-                            disabled={rowBusy}
-                            onClick={() => {
-                              setRemoveError("");
-                              setPendingRemove(m);
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            Remove
-                          </Button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    ) : (
+                      formatSize(m.size)
+                    )}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      aria-hidden="true"
+                      className={cn("h-2 w-2 rounded-full", STATE_DOT[m.state])}
+                    />
+                    <span>{MODEL_STATE_LABEL[m.state]}</span>
+                  </span>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {m.state === "ready" ? m.port : "—"}
+                  </span>
+                </div>
+                {m.error && <p className="mb-2 text-xs text-destructive">{m.error}</p>}
+                <div className="flex flex-wrap items-center gap-2">
+                  {m.state === "stopped" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Start ${name}`}
+                      disabled={rowBusy}
+                      onClick={() => void startOrStop(m, "start")}
+                    >
+                      Start
+                    </Button>
+                  )}
+                  {(m.state === "ready" || m.state === "starting") && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Stop ${name}`}
+                      disabled={rowBusy}
+                      onClick={() => void startOrStop(m, "stop")}
+                    >
+                      Stop
+                    </Button>
+                  )}
+                  {m.source !== "builtin" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Show ${name} in file manager`}
+                      onClick={() => void reveal(m)}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      Show in folder
+                    </Button>
+                  )}
+                  {canRemove(m) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Remove ${name}`}
+                      disabled={rowBusy}
+                      onClick={() => {
+                        setRemoveError("");
+                        setPendingRemove(m);
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Remove
+                    </Button>
+                  )}
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
 
