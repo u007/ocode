@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { ModelsView } from "./ModelsView";
 import { api, ApiError } from "@/api/client";
 import type { BusEnvelope } from "@/lib/eventBus";
+
+import { requestURLOpen } from "../../lib/externalLinks";
 import type { CatalogFile, CatalogModel, LocalDownloadJob } from "@/api/types";
 
 const bus = vi.hoisted(() => ({
@@ -31,6 +33,19 @@ vi.mock("@/lib/eventBus", () => ({
     },
   },
 }));
+
+vi.mock("../../lib/externalLinks", () => ({
+  requestURLOpen: vi.fn(),
+  isHTTPURL: (value: string) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+      return false;
+    }
+  },
+}));
+
 
 vi.mock("@/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/client")>();
@@ -532,6 +547,45 @@ describe("DiscoverTab model card and fit estimates", () => {
     expect(card.querySelector("script")).toBeNull();
     expect(card).toHaveTextContent("Intro");
   });
+
+  it("renders benign embedded HTML from a card", async () => {
+    mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "Intro\n\n<b>bold</b> and <i>italic</i>\n" });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const card = await screen.findByRole("region", { name: "Model card" });
+    expect(card.querySelector("b")).not.toBeNull();
+    expect(card.querySelector("i")).not.toBeNull();
+    expect(card).toHaveTextContent("Intro bold and italic");
+  });
+
+  it("dispatches an open-url event when a raw <a> link is clicked", async () => {
+    vi.mocked(requestURLOpen).mockClear();
+    mocked.getLocalCatalogCard.mockResolvedValue({
+      markdown: 'Intro\n\n<a href="https://example.com">link</a>\n',
+    });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const card = await screen.findByRole("region", { name: "Model card" });
+    const link = card.querySelector('a[href="https://example.com"]');
+    expect(link).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(link!);
+    });
+    expect(requestURLOpen).toHaveBeenCalledWith("https://example.com", undefined);
+  });
+
+  it("does not load a raw <img src> and shows alt text instead", async () => {
+    mocked.getLocalCatalogCard.mockResolvedValue({
+      markdown: 'Intro\n\n<img src="https://tracker.example/p.png" alt="x">\n',
+    });
+    await openRepo([file({ path: "model-Q4.gguf" })]);
+    const card = await screen.findByRole("region", { name: "Model card" });
+    expect(card.querySelector("img[src]")).toBeNull();
+    expect(card).toHaveTextContent("Intro");
+    expect(card).toHaveTextContent("x");
+  });
+
+
+
+
 
   it("does not load an image from a card and shows its alt text instead", async () => {
     mocked.getLocalCatalogCard.mockResolvedValue({ markdown: "Intro ![x](https://tracker.example/p.png)\n" });

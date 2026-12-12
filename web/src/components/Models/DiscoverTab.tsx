@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Lock } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
 import { api } from "@/api/client";
 import type {
   CatalogFile,
@@ -517,6 +519,12 @@ interface FilePanelProps {
   onRetry: () => void;
 }
 
+const MODEL_CARD_REMARK_PLUGINS = [remarkGfm];
+// Raw HTML is parsed (rehype-raw) then stripped of anything unsafe
+// (rehype-sanitize drops script/style/iframe and event handlers), so a model
+// card can use benign embedded HTML without exposing the page to XSS.
+const MODEL_CARD_REHYPE_PLUGINS = [rehypeRaw, rehypeSanitize];
+
 /** The repo's model card, rendered as markdown. A repo with no card shows nothing. */
 function ModelCard({ cardState, onRetry }: { cardState: CardState; onRetry: () => void }) {
   if (cardState.status === "loading") {
@@ -537,13 +545,18 @@ function ModelCard({ cardState, onRetry }: { cardState: CardState; onRetry: () =
     );
   }
   if (cardState.status !== "ready" || cardState.markdown === "") return null;
-  // No rehype-raw: raw HTML in the card is not rendered. Links go through
-  // MarkdownLink, which asks before opening anything. Images go through
-  // CardImage, which never requests the remote source.
+  // Raw HTML is rendered after sanitization (script/style/iframe and event
+  // handlers are stripped). Links go through MarkdownLink, which asks before
+  // opening anything. Images go through CardImage, which never requests the
+  // remote source.
   return (
-    <section aria-label="Model card" className="max-h-96 overflow-y-auto rounded-md bg-muted/40 p-3">
+    <section aria-label="Model card" className="max-h-96 overflow-y-auto rounded-xl border bg-card p-4">
       <div className="prose prose-invert prose-sm max-w-none break-words text-sm [overflow-wrap:anywhere]">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: MarkdownLink, img: CardImage }}>
+        <ReactMarkdown
+          remarkPlugins={MODEL_CARD_REMARK_PLUGINS}
+          rehypePlugins={MODEL_CARD_REHYPE_PLUGINS}
+          components={{ a: MarkdownLink, img: CardImage }}
+        >
           {cardState.markdown}
         </ReactMarkdown>
       </div>
