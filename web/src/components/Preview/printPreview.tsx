@@ -393,7 +393,12 @@ export async function buildPrintDocument(kind: PreviewKind, source: PrintSource,
       return documentShell(
         title,
         `${styles}\n<style>${PAGE_CSS}${MARKDOWN_PRINT_CSS}</style>`,
-        `<article class="prose max-w-none">${body}</article>`,
+        // The print document is a standalone white page with no theme class, so
+        // the inlined app CSS leaves `:root` on the dark palette; the shared prose
+        // rules derive their colours from it. Reuse the editor's neutral light
+        // palette on the article so print resolves dark-on-white without a
+        // second copy of the values (index.css `.editor-appearance-light`).
+        `<article class="prose max-w-none editor-appearance-light">${body}</article>`,
       );
     }
     case "text":

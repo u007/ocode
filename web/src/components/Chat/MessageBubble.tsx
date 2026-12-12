@@ -152,17 +152,19 @@ const MARKDOWN_COMPONENTS: Components = {
   ol: ({ children }) => <ol className="list-decimal pl-4 mb-2">{children}</ol>,
   li: ({ children }) => <li className="mb-1">{children}</li>,
   h1: ({ children }) => <h1 className="text-lg font-bold mb-2">{children}</h1>,
+  // h2/h3 weight (600) and blockquote colour come from the shared prose rules;
+  // only the size/margin and the left rule stay here so one stylesheet owns.
   h2: ({ children }) => (
-    <h2 className="text-base font-bold mb-2">{children}</h2>
+    <h2 className="text-base mb-2">{children}</h2>
   ),
-  h3: ({ children }) => <h3 className="text-sm font-bold mb-2">{children}</h3>,
+  h3: ({ children }) => <h3 className="text-sm mb-2">{children}</h3>,
   blockquote: ({ children }) => (
-    <blockquote className="border-l-4 border-border pl-3 italic text-muted-foreground mb-2">
+    <blockquote className="border-l-4 border-border pl-3 mb-2">
       {children}
     </blockquote>
   ),
   a: (props) => (
-    <MarkdownLink className="text-link hover:underline" {...props} />
+    <MarkdownLink className="text-link" {...props} />
   ),
   // Tables wrap to the bubble width instead of scrolling sideways: the wrapper
   // no longer owns `overflow-x-auto`, and every cell breaks long unbroken tokens
@@ -173,7 +175,7 @@ const MARKDOWN_COMPONENTS: Components = {
     </div>
   ),
   th: ({ children }) => (
-    <th className="break-words [overflow-wrap:anywhere] border border-border px-2 py-1 text-left font-semibold bg-card text-foreground [&_.file-link]:underline">
+    <th className="break-words [overflow-wrap:anywhere] border border-border px-2 py-1 text-left font-semibold text-foreground [&_.file-link]:underline">
       {children}
     </th>
   ),

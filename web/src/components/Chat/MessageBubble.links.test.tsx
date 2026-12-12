@@ -59,13 +59,13 @@ describe("FileLink surface overrides", () => {
     expect(link.className).toContain("text-link");
   });
 
-  it("table header cells sit on the card surface and keep text-link", () => {
+  it("table header cells keep the foreground text and never the accent highlight", () => {
     const { container } = render(
       <AssistantText content={"| File |\n| --- |\n| `web/src/App.tsx` |"} />,
     );
     const th = container.querySelector("th");
     expect(th).not.toBeNull();
-    expect(th!.className).toContain("bg-card");
+    expect(th!.className).toContain("text-foreground");
     expect(th!.className).not.toContain("bg-accent");
   });
 });

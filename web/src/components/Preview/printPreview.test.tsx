@@ -26,6 +26,13 @@ describe("buildPrintDocument", () => {
     expect(html).not.toContain('class="dark"');
   });
 
+  it("gives the markdown print document the light palette", async () => {
+    const html = await buildPrintDocument("markdown", { origin: "editor", path: "a.md", content: "# Title" }, "a.md");
+    // The article reuses `.editor-appearance-light` (index.css) so the shared
+    // prose colours resolve dark-on-white instead of the dark `:root` values.
+    expect(html).toContain('class="prose max-w-none editor-appearance-light"');
+  });
+
   it("inlines linked and head stylesheets for markdown", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, text: async () => "body{}" })));
     const link = document.createElement("link");

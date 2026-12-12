@@ -145,6 +145,125 @@ html.light {
   --link: 199 89% 60%;
 }
 
+/*
+ * Markdown prose: ONE stylesheet for every react-markdown surface (sidebar
+ * preview, Files tab split, chat bubbles, dialogs, print) so all of them read
+ * the same way. @tailwindcss/typography keeps supplying the type scale,
+ * spacing and rhythm; this block re-points its colour variables at the theme
+ * tokens (prose then follows the active palette AND the scoped light/dark
+ * preview palettes instead of the plugin's hard-coded zinc grays — a fixed
+ * hex would break both the /themes re-colour and the appearance toggle) and
+ * swaps the plugin's default ornaments for a calmer GitHub-flavoured set:
+ * palette link colour with hover-only underline, inline code as a quiet chip
+ * (no literal `backticks`), bordered code blocks, tinted table header,
+ * plain blockquotes (no italics, no smart-quote pseudo-elements).
+ */
+@layer components {
+  /* The `body` prefix lifts specificity above the plugin's own `.prose` and
+     `.prose-invert` variable rules (both 0-1-0), so the theme colours win in
+     every polarity — including the dark default, which carries `prose-invert`
+     and would otherwise re-point everything at the plugin's zinc grays.
+
+     The element rules carry the plugin's `.not-prose` guard so an opted-out
+     subtree is never styled. The inline-chip rule is deliberately written with
+     `:where()` (0-1-0): a surface that owns its chip (`bg-card` plus its own
+     padding utilities) then wins the tie, while a surface with no competing
+     utility still gets the shared chip. */
+  body .prose,
+  body .prose-invert {
+    --tw-prose-body: hsl(var(--foreground) / 0.85);
+    --tw-prose-headings: hsl(var(--foreground));
+    --tw-prose-lead: hsl(var(--muted-foreground));
+    --tw-prose-links: hsl(var(--link));
+    --tw-prose-bold: hsl(var(--foreground));
+    --tw-prose-counters: hsl(var(--muted-foreground));
+    --tw-prose-bullets: hsl(var(--muted-foreground) / 0.7);
+    --tw-prose-hr: hsl(var(--border));
+    --tw-prose-quotes: hsl(var(--muted-foreground));
+    --tw-prose-quote-borders: hsl(var(--border));
+    --tw-prose-captions: hsl(var(--muted-foreground));
+    --tw-prose-kbd: hsl(var(--foreground));
+    --tw-prose-kbd-shadows: hsl(var(--muted-foreground) / 0.35);
+    --tw-prose-code: hsl(var(--foreground));
+    --tw-prose-pre-code: hsl(var(--foreground) / 0.9);
+    --tw-prose-pre-bg: hsl(var(--muted) / 0.4);
+    --tw-prose-th-borders: hsl(var(--border));
+    --tw-prose-td-borders: hsl(var(--border) / 0.6);
+  }
+
+  /* Links keep the palette link colour; underline on hover and keyboard focus. */
+  .prose a:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    text-decoration: none;
+  }
+  .prose a:not(:where([class~="not-prose"], [class~="not-prose"] *)):hover,
+  .prose a:not(:where([class~="not-prose"], [class~="not-prose"] *)):focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* Headings one step lighter than the plugin's 800/700 so the hierarchy
+     reads calm — and stays monotonic (h3 is not heavier than h2); h2 gets the
+     GitHub hairline. */
+  .prose h1:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    font-weight: 700;
+  }
+  .prose h2:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    font-weight: 600;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid hsl(var(--border) / 0.6);
+  }
+  .prose h3:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    font-weight: 600;
+  }
+
+  /* Inline code: a quiet chip instead of the plugin's literal backticks.
+     `:where()` keeps the chip at 0-1-0 so the chat's own `bg-card` wins. */
+  .prose code:not(:where([class~="not-prose"], [class~="not-prose"] *))::before,
+  .prose code:not(:where([class~="not-prose"], [class~="not-prose"] *))::after {
+    content: none;
+  }
+  .prose :where(code):not(:where(pre code)):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    background-color: hsl(var(--muted) / 0.7);
+    border-radius: calc(var(--radius) - 4px);
+    padding: 0.15em 0.4em;
+    font-weight: 500;
+  }
+
+  /* Fenced blocks: a bordered surface on the muted tone, no chip inside. */
+  .prose pre:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius);
+  }
+  .prose pre code:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    background-color: transparent;
+    padding: 0;
+    font-weight: 400;
+  }
+
+  /* Blockquotes: plain muted text behind a hairline — the plugin's italics
+     and smart-quote pseudo-elements read as noise in technical prose. */
+  .prose blockquote:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    font-style: normal;
+    font-weight: 400;
+  }
+  .prose blockquote:not(:where([class~="not-prose"], [class~="not-prose"] *)) p:first-of-type::before,
+  .prose blockquote:not(:where([class~="not-prose"], [class~="not-prose"] *)) p:last-of-type::after {
+    content: none;
+  }
+
+  /* Tables: tinted header row so the columns read as columns. Derive the tint
+     from muted-foreground, whose spread stays visible in both polarities (the
+     light `--muted` composite is almost white). */
+  .prose thead th:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    background-color: hsl(var(--muted-foreground) / 0.12);
+  }
+
+  /* Images sit on the page like cards. */
+  .prose img:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+    border-radius: var(--radius);
+  }
+}
+
 @layer utilities {
   /*
    * The app shell must fill the VISIBLE viewport, not the large one.
