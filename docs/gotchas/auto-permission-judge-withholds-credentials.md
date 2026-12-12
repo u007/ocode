@@ -4,7 +4,7 @@ title: Auto-Permission Judge — Credential Material Is Withheld from the Judge 
 description: |-
   buildPermissionContext never embeds credential-bearing file contents in the LLM permission judge's prompt: a sensitive target file gets a "(contents withheld: sensitive file)" marker, while executed custom scripts and referenced files are skipped entirely. Documents the full judge context inventory (project_context), the withholding invariant, and the side-task-client redaction chokepoint Agent.bindSideClient (nine call sites, the askPermissionModel registry-gated exception, the open permission_interpreter.go leak).
 resource: internal/agent/agent.go:5745; internal/agent/agent.go:4919
-timestamp: 2026-12-05T12:49:48Z
+timestamp: 2026-12-12T06:20:44Z
 tags:
   - security
   - permissions
@@ -66,12 +66,12 @@ sensitiveContextFile := func(p string) bool {
 
 `internal/agent/agent.go:5697`. `redact.IsSensitiveFile`
 (`internal/redact/sensitive.go:55`) and `isSecretMaterialPath`
-(`internal/agent/permissions.go:4004`) cover `.env` / `.env.*` (except the
+(`internal/agent/permissions.go:4087`) cover `.env` / `.env.*` (except the
 committed `.env.example|.sample|.template|.dist`), `*.pem|*.key|*.p12|*.pfx|
 *.secrets`, `id_rsa|id_dsa|id_ecdsa|id_ed25519`, `.npmrc|.netrc|.pypirc|
 .pgpass`, `*credentials*`, `secrets.*`, `auth.json`, `ocodeconfig.json`,
 `opencode.json`. `isLoginStatePath`
-(`internal/agent/permissions.go:3808`) withholds a browser login-state file
+(`internal/agent/permissions.go:3891`) withholds a browser login-state file
 (cookies and storage) too: it matches a login-state path segment, or a resolved
 path under a login-state root, so an alias to a state file is caught even though
 its own name is ordinary.
@@ -142,7 +142,7 @@ attaches the hook itself only when `a.judgeMaskRegistry() != nil`
 is load-bearing, not a shortcut.
 
 **Open leak (TODO.md, 2026-09-29 — not fixed).**
-`internal/agent/permission_interpreter.go:314` still builds its client with
+`internal/agent/permission_interpreter.go:343` still builds its client with
 `bindOpenCodeSessionID` only, yet it sends the command plus interpreter source
 to the auto-permission model. Whether it becomes `bindSideClient` (privacy) or
 stays intentionally unmasked (the judge needs raw text to judge exfiltration) is

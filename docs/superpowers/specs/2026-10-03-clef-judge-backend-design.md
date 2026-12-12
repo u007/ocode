@@ -11,7 +11,7 @@ tags:
   - decider
   - state-budget
   - design-spec
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-12T06:20:44Z
 ---
 # Clef decision-judge backend + per-judge model selection — design
 
@@ -258,7 +258,7 @@ Four non-judge decision callers share the same `Decide` path
 (`internal/agent/doc_maintenance.go:226`,
 `internal/agent/memory_maintenance.go:203`,
 `internal/agent/task_contract.go:96`,
-`internal/agent/permission_interpreter.go:233`). They move to the seam and gain
+`internal/agent/permission_interpreter.go:343`). They move to the seam and gain
 no UI slot.
 
 ## §2 The Clef backend

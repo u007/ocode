@@ -13,7 +13,7 @@ tags:
   - web
   - remote-ssh
   - wsl
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-12T06:20:44Z
 ---
 # Root Elevation via sudo/su with a Masked Human Password Prompt (design)
 
@@ -53,16 +53,16 @@ Let an LLM-issued `bash` tool call run a command that begins with `sudo` or `su`
 
 ### 4.1 Detection and gating in `Decide()`
 
-`Decide()` (`internal/agent/permissions.go:2091`) is the single choke point. Add an elevation pre-check **on the raw command words, before wrapper peeling**:
+`Decide()` (`internal/agent/permissions.go:2155`) is the single choke point. Add an elevation pre-check **on the raw command words, before wrapper peeling**:
 
 - Parse `params.Command` the way `buildBashCmd` does (`bash -c <command>` on Unix, `cmd /C <command>` on Windows) and take the first non-assignment word. `sudo` is registered as a transparent wrapper in the wrapper-flags map (`internal/agent/permissions_wrappers.go:31`) and is peeled by `effectiveCommandWords` (`:52`); a naive check on peeled words would make a leading `sudo` disappear and let the underlying command be auto-allowed. Detect on the unpeeled leading token.
 - If the leading token is `sudo` or `su` (basename match), set `ElevationKind = "sudo" | "su"` and `ElevationCommand = params.Command`, and force the outcome to a **human ask**. On Unix set `NeedsPassword = true`; on Windows set `NeedsPassword = false` — UAC authenticates on the secure desktop, so the forced ask is a plain elevation-intent confirmation and no masked field is shown. Enforce this inside `Decide()` so no caller can bypass it. No auto-allow source may satisfy an elevation ask: config allow rules, persisted bash prefixes (`docs/concepts/bash-prefix-always-allow.md`), YOLO mode, the auto-permission judge / any `Decider`, and `AlwaysDecisionRule` / `AlwaysDecisionTool` are all overridden.
-- **Inline-secret smuggling is a HardDeny** — no prompt, tool error with a clear message ("elevation requires a masked password prompt; inline secrets are not accepted"). Patterns: `-S` / `--stdin` on `sudo`; any `SUDO_ASKPASS` env assignment anywhere before the elevation token; a pipe or redirection feeding the elevation (`echo … | sudo`, `printf … | sudo`, here-doc / here-string), extending the existing `; sudo`, `&& sudo`, `| sudo` hard-block list in `isHardBlockedCommand` (`internal/agent/permissions.go:7468-7487`, chain list at `:7479`) to also cover `su`; and `su -c` forms attempting to pass a password inline.
+- **Inline-secret smuggling is a HardDeny** — no prompt, tool error with a clear message ("elevation requires a masked password prompt; inline secrets are not accepted"). Patterns: `-S` / `--stdin` on `sudo`; any `SUDO_ASKPASS` env assignment anywhere before the elevation token; a pipe or redirection feeding the elevation (`echo … | sudo`, `printf … | sudo`, here-doc / here-string), extending the existing `; sudo`, `&& sudo`, `| sudo` hard-block list in `isHardBlockedCommand` (`internal/agent/permissions.go:8713-8732`, chain list at `:7479`) to also cover `su`; and `su -c` forms attempting to pass a password inline.
 - **No shell-function wrapper and no command rewriting.** The PTY runs the original command string unchanged, preserving quoting.
 
 ### 4.2 Wire format
 
-`PermissionRequest` (`internal/agent/permissions.go:94-164`) gains three fields, all `omitempty`:
+`PermissionRequest` (`internal/agent/permissions.go:94-177`) gains three fields, all `omitempty`:
 
 - `NeedsPassword bool` → `needs_password`
 - `ElevationKind string` → `elevation_kind` (`"sudo"` / `"su"`)
@@ -177,10 +177,10 @@ go test ./internal/server -run 'TestPermissionResolve|TestRemoteProxy|TestElevat
 | `internal/tool/bash_build.go:80-101` | `buildBashCmd` — `bash -c` / `cmd /C`, `setProcGroup`, `cmd.Dir`, sandbox wrap; no PTY/stdin today |
 | `internal/tool/exec.go:220-266`, `~405-410` | boundedBuffer stdout/stderr pump; result returned as a string |
 | `internal/agent/agent.go:2318-2324` | `scanToolResult` → `TruncateToolResult` → `Message{Role:"tool"}` fed to the LLM |
-| `internal/agent/permissions.go:94-164` | `PermissionRequest` (no secret field today) |
-| `internal/agent/permissions.go:189-193` | `PermissionResponse` — Level / PersistRule / PersistTool only |
-| `internal/agent/permissions.go:2091` | `Decide()` — gating choke point |
-| `internal/agent/permissions.go:7468-7487`, `:7479` | `isHardBlockedCommand`; `; sudo` / `&& sudo` / `| sudo` chain list |
+| `internal/agent/permissions.go:94-177` | `PermissionRequest` (no secret field today) |
+| `internal/agent/permissions.go:202-206` | `PermissionResponse` — Level / PersistRule / PersistTool only |
+| `internal/agent/permissions.go:2155` | `Decide()` — gating choke point |
+| `internal/agent/permissions.go:8713-8732`, `:7479` | `isHardBlockedCommand`; `; sudo` / `&& sudo` / `| sudo` chain list |
 | `internal/agent/permissions_wrappers.go:31`, `:52` | `sudo` as a transparent wrapper; peeled by `effectiveCommandWords` |
 | `internal/tool/misc.go:15` | `SentinelPermissionAsk = "PERMISSION_ASK:"` |
 | `internal/agent/agent.go:4316-4344` | permission-ask path (main agent `OnPermissionAsk` nil) |

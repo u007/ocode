@@ -14,7 +14,7 @@ tags:
   - websearch
   - jev
   - architecture
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-12T06:20:44Z
 ---
 # Inbound Content Guardrail
 
@@ -327,8 +327,8 @@ Pinned by `TestApprovedCallRaisingNewContentAskDoesNotReachTheModel` (`internal/
 
 Neither host offers an always-allow choice:
 
-- `AlwaysRuleChoiceAvailable` returns `false` for `PermissionScopeContent` (`permissions.go:1934`) — *"there is no rule that would make the next remote result safe"*; persisting anything would silently convert a one-shot judgement into a blanket allow.
-- `AlwaysToolChoiceAvailable` returns `false` for the same reason (`permissions.go:2016`).
+- `AlwaysRuleChoiceAvailable` returns `false` for `PermissionScopeContent` (`permissions.go:1942`) — *"there is no rule that would make the next remote result safe"*; persisting anything would silently convert a one-shot judgement into a blanket allow.
+- `AlwaysToolChoiceAvailable` returns `false` for the same reason (`permissions.go:2024`).
 - The TUI delegates both (`permAlwaysRuleAvailable`, `model.go:18177`; `permAlwaysToolAvailable`, `model.go:18190`), so the buttons are never rendered.
 - **The server re-checks independently** at `handler_permissions_resolve.go:300`-`handler_permissions_resolve.go:309`: a hand-crafted `always_rule` / `always_tool` resolve against a content ask gets HTTP **409** with *"it must be approved individually"*. UI-level hiding is not the security boundary.
 

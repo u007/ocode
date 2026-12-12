@@ -3,7 +3,7 @@ type: Concept
 title: Sandbox Permission Mode
 description: 'Updated sandbox permission mode concept doc with read-vs-write sensitive-path split, new predicate names, and code references'
 tags: []
-timestamp: 2026-11-22T15:12:03Z
+timestamp: 2026-12-12T06:11:12Z
 ---
 ## Decision
 
@@ -207,7 +207,7 @@ write map and full carve-out list are in "Sensitive-path carve-outs" above.
   (previously a body line that happened to read `git reset …` asked).
 - writes to permission-defining files (`.ocode/settings.json`,
   `.claude/settings.json`, `storage-connectors.json`, ocode config gating files) and loopback requests to
-  `/api/permissions*`, `/api/config/*`, `/api/upstash*` or `/api/mcp*` → Ask (self-escalation guard, all modes).
+  `/api/permissions*`, `/api/config/*`, `/api/upstash*` or `/api/mcp*` → Ask (self-escalation guard, all modes). A `curl -c` or `--cookie-jar` jar, next word or attached (`-cPATH`, `--cookie-jar=PATH`), that names one of those files is a write and asks the same way (`curlCookieJarAttached`, `internal/agent/permission_interpreter.go`, through `escalationWriteTarget`, `internal/agent/permissions.go`).
   The path is taken from the raw request token, cleaned and lowercased before matching, and
   the guard does not percent-decode it: any `%` in a loopback path asks outright. Every command
   on a compound line is checked (`permissionApiLoopback`, `internal/agent/permissions.go`),
@@ -238,10 +238,10 @@ write map and full carve-out list are in "Sensitive-path carve-outs" above.
   (`configSourceFlag` and `longOptionMatch`, `internal/agent/network_guard_typesafe.go` and
   `:624`). (d) Redirect state is line-wide and order-independent. If a line contains a network client
   and anywhere on it (any segment, loop, function or group) there is a redirecting environment
-  assignment (prefix or standalone), a `source`, `.` or `eval`, a state-setting builtin or declaration
+  assignment (prefix or standalone), a `source`, `.` or `eval` in command position, a state-setting builtin or declaration
   aimed at a redirect name, a `${NAME:=…}` expansion of one, or `set -a` (or `set -o allexport`),
   which makes every assignment count, the guard asks. Order does not matter, and `FOO=bar curl …`
-  with an unrelated name is not affected. An `export`, `declare`, `typeset`, `local` or `readonly`
+  with an unrelated name is not affected. A `source`, `.` or `eval` word is exempt only when it is provably an argument of an ordinary command in its own segment (`grep -c . f` and `echo eval`; `sourcingWordIsArgument`, `internal/agent/permissions.go:5096`). After a reserved word, a `command`, `builtin` or `exec` wrapper, a non-plain command head, or on any line with a backtick, a newline or a `$(`, it still counts. An `export`, `declare`, `typeset`, `local` or `readonly`
   of a redirect name asks whether or not it has a value. The check is the union `lineRedirectSignalAll`
   (`internal/agent/permissions.go`) of a parsed-command view and a raw-word view with unquoted
   operators spaced out (`spaceOutOperators`, `permissions.go`), so an unspaced `;&|(){}` cannot

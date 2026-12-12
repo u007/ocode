@@ -145,7 +145,7 @@ okf_version: 0.1
 - [Upstash Box and Firecrawl Browser Session Pricing (looked up 2026-11-21)](concepts/upstash-firecrawl-browser-pricing.md) - Dated last-known prices and cost-driving lifecycle rules for Upstash Box (CPU core-hours, storage, auto-pause, keep-alive) and Firecrawl Interact browser sessions (credits per browser minute), kept apart as verified, conflicting and derived figures for a proposal-stage comparison. Re-check the live pages before budgeting.
 - [Upstash Box browser: spike findings (2026-11-21)](concepts/upstash-box-browser-spike-findings.md) - Measured facts from a 2026-11-21 spike of Upstash Box as a remote Chromium (retention fixed at creation, the 3-day ttl cap, external CDP access, cookie and localStorage seeding limits), the Box REST API verified against the SDK source, and the design consequences. Phases 1 and 2 of the design are committed (f96e2da9); phases 3 to 5 are implemented and uncommitted. The phase 3, phase 4 (login-state) and phase 5 (retained box) live findings are in the last sections before Cleanup.
 - [User-Message Jump (Alt+↑ / Alt+↓)](concepts/user-message-jump.md) - Alt+↑/Alt+↓ jump between the user's own messages in a chat transcript (TUI + web), with msg N/M readout; distinct from composer input history and the find bar.
-- [Velo project snapshots](concepts/velo-project-snapshots.md) - Opt-in per-project velo watcher: per-user `velo.json` (never the repo), enable-starts/disable-stops lifecycle, system→sibling→bundled resolution, remote upload, `<env>` + one-shot toggle notice, strict read-only allowlist with write-tool self-escalation guards, `.velo` scanner exclusions, and the limits (I5 desktop payload, remote Windows naming, compaction notice).
+- [Velo project snapshots](concepts/velo-project-snapshots.md) - Opt-in per-project velo support in ocode.app. A per-user toggle (never the repo) starts one supervised `velo watch` on a project root and stops it on disable. Covers the storage path, binary resolution, the remote upload, chat awareness, the strict read-only bash allowlist and its self-escalation guards, scanner hygiene, and the failure states.
 - [VS Code themes and file icon themes](concepts/vscode-themes-and-icons.md) - Reusing an installed VS Code colour theme across web chrome, Monaco, terminal and TUI: theme identity, discovery roots and the five-minute cache, the four conversion outputs and alpha compositing, editor-theme precedence with editorAppearance auto, the local-only API guarantee, the unresolvable-theme fallback chain, and the deliberate limits still unimplemented (icons, marketplace, terminal source vscode, TUI registration).
 - [Web Ask Dialog LLM Context Preview](concepts/web-ask-dialog-llm-context.md) - Permission/question ask dialogs now show the LLM's last message and thinking for user context
 - [Web Chat Composer Input History (↑/↓ Navigation)](concepts/web-chat-input-history.md) - Per-tab ↑/↓ history navigation in the web/desktop chat composer, parity with the TUI's Up/Down : Navigate input history. Local per-tab list, append-on-submit, caret-gated walk, queue precedence, rekey/clear lifecycle.
@@ -329,7 +329,6 @@ okf_version: 0.1
 - [superpowers/plans/2026-09-24-pulse-dashboard/02-last-turn-error.md](superpowers/plans/2026-09-24-pulse-dashboard/02-last-turn-error.md)
 - [superpowers/plans/2026-09-24-pulse-dashboard/03-pulse-rows.md](superpowers/plans/2026-09-24-pulse-dashboard/03-pulse-rows.md)
 - [superpowers/plans/2026-09-24-pulse-dashboard/04-pulse-endpoint.md](superpowers/plans/2026-09-24-pulse-dashboard/04-pulse-endpoint.md)
-- [superpowers/plans/2026-12-11-velo-project-snapshots/INDEX.md](superpowers/plans/2026-12-11-velo-project-snapshots/INDEX.md) - Implementation plan for per-project velo: per-user setting, watcher supervisor, permissions and chat awareness, scanner hygiene, packaging and remote upload, and UI; 16 tasks across six parts.
 - [superpowers/plans/2026-09-24-pulse-dashboard/05-pulse-store.md](superpowers/plans/2026-09-24-pulse-dashboard/05-pulse-store.md)
 - [superpowers/plans/2026-09-24-pulse-dashboard/06-jump-helper.md](superpowers/plans/2026-09-24-pulse-dashboard/06-jump-helper.md)
 - [superpowers/plans/2026-09-24-pulse-dashboard/07-pulse-card.md](superpowers/plans/2026-09-24-pulse-dashboard/07-pulse-card.md)
@@ -392,6 +391,7 @@ okf_version: 0.1
 - [TUI Sidebar Title Expand/Collapse Design](superpowers/specs/2026-09-09-tui-sidebar-title-expand-design.md) - Design for sidebar title expand/collapse behavior, updated to match user decision: transient expansion, reset on session changes, no session JSON persistence.
 - [TUI wheel scroll over chat composer design](superpowers/specs/2026-09-25-tui-wheel-scroll-over-composer-design.md) - Design spec: treat transcript + chat composer as one wheel-scrolling surface on the TUI chat tab — implemented as mouseOverChatWheelRegion with renamed regression test.
 - [Upstash Box as a browser backend for ocode](superpowers/specs/2026-11-21-upstash-box-browser-backend-design.md) - Draft design, revision 2. Phases 1 and 2 committed (f96e2da9). Phases 3 to 5 implemented, uncommitted. An optional Upstash Box Chromium backend for the browser and browser_run tools, with a per-call backend field, an explicit start action, a websocket attach-mode driver, a lease-based sweep, login states kept on the ocode machine, a boxes panel and phased delivery.
+- [Velo project snapshots (design)](superpowers/specs/2026-12-11-velo-project-snapshots-design.md) - Opt-in per-project velo support for ocode.app. A per-user toggle starts one supervised `velo watch` on a project root and stops it on disable; velo is bundled for macOS, Linux and Windows and for remote SSH hosts, with a system install preferred. Covers per-user settings (never the repo), binary resolution, the supervisor, the HTTP API, remote upload, chat awareness, the strict read-only bash allowlist, self-escalation guards, scanner hygiene, and the test plan.
 - [Web Chat Message Copy Menu — Design](superpowers/specs/2026-09-25-web-chat-message-copy-design.md) - Design spec for the web chat per-block copy menu: split Copy control, rendered-vs-raw clipboard paths, shared clipboard helper.
 - [Web Compact Feedback — Final Implementation](superpowers/specs/2026-09-19-web-compact-feedback-final.md) - Superseding spec for the web compact feedback design — final implementation with backend status snapshot, transcript-persisted notice, and simplified composer states
 - [Web/Desktop "Connectors" settings — TUI /connect parity — design](superpowers/specs/2026-10-01-web-connector-settings-design.md) - Design spec for web/desktop Connectors settings (TUI /connect parity): shared auth method catalog, credential-version invalidation, OAuth completion modes (auto/manual), security rules, and the as-built 2026-10-02 connect-flow fixes (committing gate, atomic beginInput, cancel-discards-credential, tail-only masking, 409 input authority).
@@ -539,6 +539,13 @@ okf_version: 0.1
 - [2026-11-08-offline-read-cache.md](superpowers/plans/2026-11-08-offline-read-cache.md)
 - [2026-11-17-cloud-connector-kakiit.md](superpowers/plans/2026-11-17-cloud-connector-kakiit.md)
 - [2026-11-24-pii-redaction.md](superpowers/plans/2026-11-24-pii-redaction.md)
+- [01-setting-and-api.md](superpowers/plans/2026-12-11-velo-project-snapshots/01-setting-and-api.md)
+- [02-supervisor.md](superpowers/plans/2026-12-11-velo-project-snapshots/02-supervisor.md)
+- [03-permissions-and-prompt.md](superpowers/plans/2026-12-11-velo-project-snapshots/03-permissions-and-prompt.md)
+- [04-scanner-hygiene.md](superpowers/plans/2026-12-11-velo-project-snapshots/04-scanner-hygiene.md)
+- [05-packaging-and-remote.md](superpowers/plans/2026-12-11-velo-project-snapshots/05-packaging-and-remote.md)
+- [06-ui.md](superpowers/plans/2026-12-11-velo-project-snapshots/06-ui.md)
+- [INDEX.md](superpowers/plans/2026-12-11-velo-project-snapshots/INDEX.md)
 - [2026-07-11-live-preview-design.md](superpowers/specs/2026-07-11-live-preview-design.md)
 - [01-architecture.md](superpowers/specs/2026-08-29-remote-ssh/01-architecture.md)
 - [02-phase1-connect.md](superpowers/specs/2026-08-29-remote-ssh/02-phase1-connect.md)
@@ -566,6 +573,5 @@ okf_version: 0.1
 - [2026-11-08-offline-capable-web-client-design.md](superpowers/specs/2026-11-08-offline-capable-web-client-design.md)
 - [2026-11-16-ocode-mobile-companion-design.md](superpowers/specs/2026-11-16-ocode-mobile-companion-design.md)
 - [2026-12-10-external-agent-awareness-design.md](superpowers/specs/2026-12-10-external-agent-awareness-design.md)
-- [2026-12-11-velo-project-snapshots-design.md](superpowers/specs/2026-12-11-velo-project-snapshots-design.md) - Approved design for opt-in per-project velo: off-by-default toggle, bundled cross-platform binary, system-first resolution, remote SSH upload, chat awareness, strict read-only allowlist and self-escalation guards.
 - [telegram-bot.md](telegram-bot.md)
 

@@ -919,9 +919,18 @@ func subprocessTargetsHostWithVars(command string, numericVars map[string]bool, 
 		}
 	}
 	sawHost := false
+	cookieJars := curlCookieJarValueIndexes(fields)
 	for i, token := range fields[1:] {
 		if isLocalSubprocessToken(token, numericVars, onHost) {
 			sawHost = true
+			continue
+		}
+		// The value of curl's -c/--cookie-jar is the file cookies are written to,
+		// not a destination. Only a plain file name is skipped, and only when the
+		// -c word is provably an option: a word curl's table does not know may
+		// take it as its value ("--capath -c evil.com" makes evil.com a URL).
+		// fields[i] is the -c word, so its value is fields[i+1].
+		if cookieJars[i+1] && isCookieJarFilename(token) && curlCookieJarOptionProvable(fields, i) {
 			continue
 		}
 		// fields[i] is the previous word: a value given to a data flag
@@ -942,6 +951,146 @@ func subprocessTargetsHostWithVars(command string, numericVars map[string]bool, 
 		}
 	}
 	return sawHost
+}
+
+// curlCookieJarValueIndexes returns the indexes of the words curl reads as the
+// value of -c/--cookie-jar, the file it writes cookies to. The walk follows
+// curl's option table (optionTakesNextWord), so a word is a value only when the
+// option before it takes one, and a positional URL is never mistaken for one.
+// It returns nil unless fields[0] is curl.
+func curlCookieJarValueIndexes(fields []string) map[int]bool {
+	if len(fields) == 0 || filepath.Base(strings.Trim(fields[0], "\"'")) != "curl" {
+		return nil
+	}
+	out := map[int]bool{}
+	for i := 1; i < len(fields); i++ {
+		opt := fields[i]
+		if opt == "--" {
+			break
+		}
+		if !strings.HasPrefix(opt, "-") || opt == "-" {
+			continue
+		}
+		if curlOptionTakesCookieJar(opt) {
+			out[i+1] = true
+			i++
+			continue
+		}
+		if optionTakesNextWord("curl", opt) {
+			i++
+		}
+	}
+	return out
+}
+
+// curlOptionTakesCookieJar reports whether a curl option word takes the cookie
+// jar from the next word: -c, --cookie-jar, or a short bundle whose last letter
+// is c ("-sc jar"). A value-taking letter before the c, or letters after it,
+// makes the c's value the rest of the bundle, so it is not a next-word value.
+func curlOptionTakesCookieJar(opt string) bool {
+	if opt == "--cookie-jar" {
+		return true
+	}
+	if strings.HasPrefix(opt, "--") || !strings.HasPrefix(opt, "-") {
+		return false
+	}
+	for j := 1; j < len(opt); j++ {
+		if opt[j] == 'c' {
+			return j == len(opt)-1
+		}
+		if strings.IndexByte(curlValueShortOptions, opt[j]) >= 0 {
+			return false
+		}
+	}
+	return false
+}
+
+// curlBooleanShortLetters are curl's single-letter options that take no value.
+// A bundle made only of these letters cannot consume the next word.
+const curlBooleanShortLetters = "sSfkLivI"
+
+// curlBooleanLongOptions are curl's long options that take no value.
+var curlBooleanLongOptions = map[string]bool{
+	"--silent": true, "--show-error": true, "--fail": true, "--insecure": true,
+	"--location": true, "--include": true, "--verbose": true, "--head": true,
+}
+
+// curlBooleanWord reports whether an option word takes no value: a known long
+// boolean flag, or a short bundle made only of curlBooleanShortLetters.
+func curlBooleanWord(word string) bool {
+	if curlBooleanLongOptions[word] {
+		return true
+	}
+	if len(word) < 2 || word[0] != '-' || word[1] == '-' {
+		return false
+	}
+	for j := 1; j < len(word); j++ {
+		if strings.IndexByte(curlBooleanShortLetters, word[j]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// curlCookieJarOptionProvable reports whether fields[opt], a -c/--cookie-jar
+// word, is provably an option rather than the value of the word before it. The
+// word before it must be unable to take a value: a non-dash word, a long
+// "--x=y" (its value is attached), or a known boolean flag. A short bundle is
+// provable only when the letters before its c are all boolean. Any other word
+// before it may be an option this table does not know, so the walk in
+// curlCookieJarValueIndexes is not trusted and the jar stays a possible target.
+// This gates only the loopback skip; escalationWriteTarget uses the indexes as is.
+func curlCookieJarOptionProvable(fields []string, opt int) bool {
+	if opt < 1 || opt >= len(fields) {
+		return false
+	}
+	word := fields[opt]
+	if !strings.HasPrefix(word, "--") {
+		for j := 1; j < len(word) && word[j] != 'c'; j++ {
+			if strings.IndexByte(curlBooleanShortLetters, word[j]) < 0 {
+				return false
+			}
+		}
+	}
+	prev := fields[opt-1]
+	if strings.HasPrefix(prev, "--") && strings.Contains(prev, "=") {
+		return true
+	}
+	return !strings.HasPrefix(prev, "-") || curlBooleanWord(prev)
+}
+
+// curlCookieJarAttached returns the cookie-jar file of an option word that
+// carries it attached: "--cookie-jar=PATH" or a short bundle with c followed by
+// the file ("-cPATH", "-scPATH"). ok is false when the word carries none.
+func curlCookieJarAttached(opt string) (file string, ok bool) {
+	if strings.HasPrefix(opt, "--cookie-jar=") {
+		file = strings.TrimPrefix(opt, "--cookie-jar=")
+		return file, file != ""
+	}
+	if strings.HasPrefix(opt, "--") || !strings.HasPrefix(opt, "-") {
+		return "", false
+	}
+	for j := 1; j < len(opt); j++ {
+		if opt[j] == 'c' {
+			file = opt[j+1:]
+			return file, file != ""
+		}
+		if strings.IndexByte(curlValueShortOptions, opt[j]) >= 0 {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// isCookieJarFilename reports whether a curl cookie-jar value is a plain file
+// name. A word that could be a URL, a flag, a glob, an expansion or a shell
+// operator is not, so it stays a possible destination.
+func isCookieJarFilename(token string) bool {
+	t := strings.Trim(token, `"'<>`)
+	if t == "" || strings.HasPrefix(t, "-") || strings.Contains(t, "://") {
+		return false
+	}
+	return !strings.ContainsAny(t, "$`*?[]{}()|&;<>\\")
 }
 
 // dataValueURLsOnHost reports whether every URL embedded in a curl data-flag

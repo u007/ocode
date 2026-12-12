@@ -135,7 +135,7 @@ Rationale: sandbox = YOLO's ordinary-prompt-bypass **plus** OS write-confinement
   - project `.ocode/settings.json`, `.claude/settings.json` (anywhere in the tree, not just workspace root)
   - ocode global config permissions (config dir — already write-Ask from Task 5; keep consistent)
   - any file matching the permission/allowlist config set (tool allow/deny, bash-prefix rules, `extra_allowed_paths`)
-- Modify: the loopback-API exfil/escalation detectors (the existing `isExfiltrationRiskCurl/Wget/HTTPie/Netcat` family, `permissions.go:1020-1252`) — a loopback request whose path targets `/api/permissions*` (mode/yolo/rule endpoints) → Ask, so a shell command can't flip its own mode via the local server.
+- Modify: the loopback-API exfil/escalation detectors (the existing `isExfiltrationRiskCurl/Wget/HTTPie/Netcat` family, `permissions.go:1057-1289`) — a loopback request whose path targets `/api/permissions*` (mode/yolo/rule endpoints) → Ask, so a shell command can't flip its own mode via the local server.
 - Test: `internal/agent/permissions_test.go`
 
 **Interfaces:**

@@ -4499,6 +4499,30 @@ func (pm *PermissionManager) escalationWriteTarget(command, workDir string) bool
 			}
 		}
 	}
+	// curl -c/--cookie-jar writes the cookie jar to a file, so a permission-defining
+	// file named there is a write. Both the next-word and the attached forms count.
+	for _, cmd := range parsed {
+		for _, words := range effectiveCommandWords(cmd.cmdWords) {
+			if len(words) == 0 || filepath.Base(strings.Trim(words[0], "\"'")) != "curl" {
+				continue
+			}
+			jars := curlCookieJarValueIndexes(words)
+			for i, w := range words {
+				candidates := []string{}
+				if jars[i] {
+					candidates = append(candidates, w)
+				}
+				if file, ok := curlCookieJarAttached(w); ok {
+					candidates = append(candidates, file)
+				}
+				for _, p := range candidates {
+					if isPermissionConfigTarget(resolvePath(p, workDir)) {
+						return true
+					}
+				}
+			}
+		}
+	}
 	return false
 }
 
@@ -4852,17 +4876,30 @@ func splitCommandSegments(fields []string) [][]string {
 		cur = nil
 	}
 	for _, f := range fields {
-		t := strings.Trim(f, `"'`)
-		body := strings.TrimRight(t, ";{()}")
-		if body != "" && !isSeparatorWord(body) && !isBlockWord(body) {
-			cur = append(cur, body)
+		word, ends := segmentFieldRole(f)
+		if word != "" {
+			cur = append(cur, word)
 		}
-		if body != t || body == "" || isSeparatorWord(body) || isBlockWord(body) {
+		if ends {
 			flush()
 		}
 	}
 	flush()
 	return out
+}
+
+// segmentFieldRole reads one field of a command line for splitCommandSegments:
+// word is the command word the field contributes ("" for none), and ends
+// reports whether the field closes the segment it is in.
+func segmentFieldRole(f string) (word string, ends bool) {
+	t := strings.Trim(f, `"'`)
+	body := strings.TrimRight(t, ";{()}")
+	word = body
+	if body == "" || isSeparatorWord(body) || isBlockWord(body) {
+		word = ""
+	}
+	ends = body != t || body == "" || isSeparatorWord(body) || isBlockWord(body)
+	return word, ends
 }
 
 // lineHasNetworkClient reports whether any word on the line is a network client.
@@ -4955,18 +4992,28 @@ func spaceOutOperators(command string) string {
 // words with the operators spaced out, and each parsed command on its own. Either
 // view can hide a signal the other shows, so a signal from either one counts.
 func lineRedirectSignalAll(command string) string {
-	if sig := lineRedirectSignal(splitShellFields(spaceOutOperators(command))); sig != "" {
+	trusted := segmentsSplitReliably(command)
+	if sig := lineRedirectSignal(splitShellFields(spaceOutOperators(command)), trusted); sig != "" {
 		return sig
 	}
 	if parsed, err := parseShellCommandLine(command); err == nil {
 		for _, cmd := range parsed {
 			fields := append(append([]string{}, cmd.envVars...), cmd.cmdWords...)
-			if sig := lineRedirectSignal(fields); sig != "" {
+			if sig := lineRedirectSignal(fields, trusted); sig != "" {
 				return sig
 			}
 		}
 	}
 	return ""
+}
+
+// segmentsSplitReliably reports whether the word view of a command line can be
+// trusted to separate its commands, which sourcingWordIsArgument relies on.
+// spaceOutOperators and splitCommandSegments split on ; & | ( ) { } and the
+// keywords, but not on a backtick or a newline, and not on a "$(" inside double
+// quotes. Under any of those, a sourcing word is treated as a command.
+func segmentsSplitReliably(command string) bool {
+	return !strings.ContainsAny(command, "`\n\r") && !strings.Contains(command, "$(")
 }
 
 // lineRedirectSignal names the first thing on a command line that can point a
@@ -4977,7 +5024,9 @@ func lineRedirectSignalAll(command string) string {
 // set -a. The check is line-wide and ignores order, because a loop, a function
 // or a brace group can run any of these before a client. It returns "" when
 // none is present, and it names the variable or the builtin, never a value.
-func lineRedirectSignal(fields []string) string {
+// trusted is segmentsSplitReliably for the line: when false, a source, dot or
+// eval word is always a command.
+func lineRedirectSignal(fields []string, trusted bool) string {
 	allexport := false
 	for i := range fields {
 		if commandWord(fields[i]) != "set" {
@@ -4997,14 +5046,14 @@ func lineRedirectSignal(fields []string) string {
 			}
 		}
 	}
-	for _, f := range fields {
+	for i, f := range fields {
 		w := commandWord(f)
 		switch {
 		case isRedirectEnvAssignment(w):
 			return w[:strings.IndexByte(w, '=')]
 		case allexport && isShellAssignment(w):
 			return "set -a"
-		case isSourcingWord(w):
+		case isSourcingWord(w) && !(trusted && sourcingWordIsArgument(fields, i)):
 			return w
 		}
 		if name := expansionAssignName(f); name != "" {
@@ -5033,6 +5082,80 @@ func isCommandWrapperWord(w string) bool {
 // and so set any variable: source, the dot command, or eval.
 func isSourcingWord(w string) bool {
 	return w == "source" || w == "." || w == "eval"
+}
+
+// sourcingWordIsArgument reports whether fields[i], a source, dot or eval word,
+// is provably an argument rather than a command: it sits after the command word
+// of an ordinary command in its own segment. "grep -c . f" and "echo eval" are
+// arguments; "if . x", "{ . x; }", "command . x", "exec . x" and "! source x"
+// are not. Every doubt keeps the word flagged: a reserved word or a command,
+// builtin or exec wrapper heads the segment, the head is not a plain command
+// name, or the word is not a bare word of its own. The segment boundaries come
+// from segmentFieldRole, the same rule splitCommandSegments uses, and the head
+// from commandHeadIndex.
+func sourcingWordIsArgument(fields []string, i int) bool {
+	want := commandWord(fields[i])
+	if !isSourcingWord(want) {
+		return false
+	}
+	start := 0
+	for j := i - 1; j >= 0; j-- {
+		if _, ends := segmentFieldRole(fields[j]); ends {
+			start = j + 1
+			break
+		}
+	}
+	var seg []string
+	at := -1
+	for j := start; j < len(fields); j++ {
+		word, ends := segmentFieldRole(fields[j])
+		if j == i {
+			if word != want {
+				return false
+			}
+			at = len(seg)
+		}
+		if word != "" {
+			seg = append(seg, word)
+		}
+		if ends && j >= i {
+			break
+		}
+	}
+	if at < 0 {
+		return false
+	}
+	first := 0
+	for first < len(seg) && isShellAssignment(seg[first]) {
+		first++
+	}
+	if first >= at || isReservedCommandWord(seg[first]) || isCommandWrapperWord(seg[first]) {
+		return false
+	}
+	h := commandHeadIndex(seg)
+	if h != first {
+		return false
+	}
+	return plainCommandName(seg[h]) && !isSourcingWord(seg[h])
+}
+
+// isReservedCommandWord reports whether a word is a shell keyword that opens or
+// closes a compound command, so the word after it is not a plain command.
+func isReservedCommandWord(w string) bool {
+	switch w {
+	case "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for",
+		"in", "select", "case", "esac", "function", "time", "coproc", "{", "}", "!", "[[", "]]":
+		return true
+	}
+	return false
+}
+
+var plainCommandNameRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./+-]*$`)
+
+// plainCommandName reports whether a word is a bare command name or path
+// (grep, ./run.sh, /usr/bin/env) with no quote, expansion or operator in it.
+func plainCommandName(w string) bool {
+	return plainCommandNameRE.MatchString(w)
 }
 
 // commandHeadIndex returns the index of the command word of a simple command,
