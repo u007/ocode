@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { loadModel, parseNotesSidecar, type NotesSidecar } from "./Model3DViewer";
+import { loadModel, movedBeyondClickSlop, parseNotesSidecar, type NotesSidecar } from "./Model3DViewer";
+
+describe("movedBeyondClickSlop", () => {
+  it("treats a click that did not move as a click", () => {
+    expect(movedBeyondClickSlop({ x: 100, y: 100 }, { x: 100, y: 100 })).toBe(false);
+  });
+
+  it("treats a small jitter within the slop as a click", () => {
+    expect(movedBeyondClickSlop({ x: 100, y: 100 }, { x: 103, y: 104 })).toBe(false);
+  });
+
+  it("treats a move of more than 5px as an orbit drag", () => {
+    expect(movedBeyondClickSlop({ x: 100, y: 100 }, { x: 110, y: 100 })).toBe(true);
+    expect(movedBeyondClickSlop({ x: 100, y: 100 }, { x: 104, y: 104 })).toBe(true);
+  });
+
+  it("treats a click with no recorded pointerdown as a click", () => {
+    expect(movedBeyondClickSlop(null, { x: 500, y: 500 })).toBe(false);
+  });
+});
 
 describe("parseNotesSidecar", () => {
   it("parses a valid sidecar with notes", () => {

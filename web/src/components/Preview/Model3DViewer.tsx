@@ -65,6 +65,22 @@ function emptyNote(position: [number, number, number], node?: string): Note {
   };
 }
 
+/** Pixels a pointer may travel between pointerdown and click before the gesture
+ *  counts as an orbit drag instead of a click that places a note. */
+export const CLICK_SLOP_PX = 5;
+
+/** True when the pointer moved far enough between pointerdown and click that the
+ *  click must be ignored (it is the tail of an orbit drag). A click with no
+ *  recorded pointerdown is treated as a plain click. */
+export function movedBeyondClickSlop(
+  down: { x: number; y: number } | null,
+  up: { x: number; y: number },
+  slopPx: number = CLICK_SLOP_PX,
+): boolean {
+  if (!down) return false;
+  return Math.hypot(up.x - down.x, up.y - down.y) > slopPx;
+}
+
 function extOf(path: string) {
   const base = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   const dot = base.lastIndexOf(".");
@@ -130,6 +146,11 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
   const assetSizeRef = useRef<number | null>(null);
   const onClickRef = useRef<((e: MouseEvent) => void) | null>(null);
   const resizeListenerRef = useRef<(() => void) | null>(null);
+  // Where the current pointer gesture started; used to tell an orbit drag from a click.
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
+  // Notes as they were last loaded from or successfully saved to the sidecar.
+  // Discard restores this snapshot, so unsaved edits are dropped, not kept.
+  const savedNotesRef = useRef<Note[]>([]);
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -227,6 +248,7 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
         } else {
           assetSizeRef.current = assetBuf.byteLength;
         }
+        savedNotesRef.current = storedNotes;
 
         const container = containerRef.current;
         if (!container) return;
@@ -301,6 +323,11 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
 
         // Click → raycast → place note
         onClickRef.current = (e: MouseEvent) => {
+          // OrbitControls fires a click after every drag; only a click that
+          // stayed put places a note.
+          const down = pointerDownRef.current;
+          pointerDownRef.current = null;
+          if (movedBeyondClickSlop(down, { x: e.clientX, y: e.clientY })) return;
           if (!sceneRef.current || !cameraRef.current || !containerRef.current) return;
           const rect = containerRef.current.getBoundingClientRect();
           mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -413,14 +440,22 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
     if (sidecarReadError) {
       throw new Error(`Cannot save notes: previous read of ${sidecarPath} failed (${sidecarReadError.message}). Reload to retry.`);
     }
+    const toSave = notes;
     const sidecar: NotesSidecar = {
       version: SCHEMA_VERSION,
       assetSize: assetSizeRef.current ?? undefined,
-      notes,
+      notes: toSave,
     };
     await api.saveFileContent(sidecarPath, JSON.stringify(sidecar), projectRoot, undefined, undefined, projectHost);
+    savedNotesRef.current = toSave;
     setDirty(false);
   }, [sidecarPath, notes, projectRoot, projectHost, sidecarReadError]);
+
+  const discardNotes = useCallback(() => {
+    setNotes(savedNotesRef.current);
+    setDirty(false);
+    setOpenNote(null);
+  }, []);
 
   const addNote = useCallback(
     (note: Note) => {
@@ -510,7 +545,7 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
               Save notes
             </Button>
           )}
-          {dirty && <Button size="sm" variant="outline" onClick={() => setDirty(false)}>Discard</Button>}
+          {dirty && <Button size="sm" variant="outline" onClick={discardNotes}>Discard</Button>}
         </div>
       </div>
 
@@ -519,6 +554,9 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
         ref={containerRef}
         className="flex-1 min-h-0 relative bg-background"
         onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          pointerDownRef.current = { x: e.clientX, y: e.clientY };
+        }}
       >
         {loading && !error && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground pointer-events-none">

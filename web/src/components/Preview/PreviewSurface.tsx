@@ -136,7 +136,18 @@ export default function PreviewSurface({
         {kind === "text" && <TextViewer path={path} projectRoot={projectRoot} projectHost={projectHost} revision={revision} />}
         {kind === "sqlite" && <SQLiteViewer path={path} projectRoot={projectRoot} projectHost={projectHost} revision={revision} />}
         {kind === "image" && <ImageViewer path={path} projectRoot={projectRoot} projectHost={projectHost} content={content} />}
-        {kind === "model3d" && <Model3DViewer path={path} projectRoot={projectRoot} projectHost={projectHost} revision={revision} />}
+        {/* Keyed by project and path: a new model remounts the viewer so notes,
+            dirty/stale flags and the open-note dialog never carry over from the
+            previous model. revision is deliberately not in the key (live reload). */}
+        {kind === "model3d" && (
+          <Model3DViewer
+            key={`${projectHost ?? ""}|${projectRoot ?? ""}|${path}`}
+            path={path}
+            projectRoot={projectRoot}
+            projectHost={projectHost}
+            revision={revision}
+          />
+        )}
         {kind === "audio" && <MediaViewer path={path} projectRoot={projectRoot} projectHost={projectHost} kind="audio" active={active} />}
         {kind === "video" && <MediaViewer path={path} projectRoot={projectRoot} projectHost={projectHost} kind="video" active={active} />}
       </Suspense>
