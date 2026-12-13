@@ -474,6 +474,7 @@ Soft-keyboard arrow keys now work (ghostty-web drops them: `keyCode === 229`, an
 - **Autocorrect doubles a word (hypothesis, not fixed).** `insertReplacementText` (autocorrect) is sent like `insertText` without erasing the word it replaces, so the original stays and the word can appear twice. Confirm with the on-device trace before changing the code.
 - **Stuck composition drops later text (hypothesis, not fixed).** A missed `compositionend` can leave ghostty-web's `isComposing` set, which makes it drop later input. Confirm with the on-device trace before changing the code.
 - **Get one on-device event trace first.** Record keydown, beforeinput, composition and selectionchange for a Backspace, an autocorrected word and a composed word on SwiftKey or Gboard. The double-send check and both hypotheses above need it.
+
 ## Open: the collapsed status bar sits under the floating SpeechToolbar on a phone (2026-10-31)
 
 The slim row now keeps the cowork/sidebar toggle beside the expand chevron, which fixes "no way to open the sidebar once collapsed" on desktop/web. On a phone that row is the default, and the floating `SpeechToolbar` (`fixed bottom-2 inset-x-2 z-40`, visible by default) still overlays the bottom strip and intercepts clicks for the whole bar — the pre-existing expand chevron included. A separate uncommitted change in the main checkout publishes the bar's measured height as `--speech-toolbar-height` and adds it to `.app-viewport`'s bottom padding; re-verify the toggle at 390×844 once that lands (it is what makes the row tappable).
