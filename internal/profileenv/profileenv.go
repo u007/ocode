@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/paths"
@@ -29,6 +31,173 @@ type storedProject struct {
 	Path    string `json:"path"`
 	Host    string `json:"host"`
 	Profile string `json:"profile"`
+}
+
+// profileCache caches the parsed projects list and config profiles, keyed on
+// the resolved data directory plus each source file's path, mtime and size.
+// Two writes in the same second can share an mtime, so size is part of the key
+// too. OCODE_PROFILE is deliberately not cached — it is read on every call.
+type profileCache struct {
+	mu        sync.RWMutex
+	dataDir   string
+	projects  []storedProject
+	profiles  map[string]config.ProfileIdentity
+	projectsPath  string
+	projectsMtime time.Time
+	projectsSize  int64
+	configPath    string
+	configMtime   time.Time
+	configSize    int64
+}
+
+var cache profileCache
+
+func init() {
+	shell.DirEnv = For
+	// Pre-resolve the data directory once; tests that move HOME via setHomeTree
+	// invalidate the cache by calling ResetCache.
+	if dir, err := paths.GlobalDataDir(); err == nil {
+		cache.dataDir = dir
+	}
+}
+
+// ResetCache drops the cached parsed data. Tests use it after moving HOME, and
+// callers use it after writing projects.json or ocodeconfig.json.
+func ResetCache() {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.projects = nil
+	cache.profiles = nil
+	cache.projectsPath = ""
+	cache.projectsMtime = time.Time{}
+	cache.projectsSize = 0
+	cache.configPath = ""
+	cache.configMtime = time.Time{}
+	cache.configSize = 0
+}
+
+// loadCache reloads projects.json and ocodeconfig.json when either file's
+// path/mtime/size has changed, and returns the cached parsed data. On any read
+// or stat error it drops the entry so stale identity is never served.
+func loadCache() ([]storedProject, map[string]config.ProfileIdentity, error) {
+	dataDir, err := paths.GlobalDataDir()
+	if err != nil {
+		log.Printf("profileenv: resolve data dir: %v", err)
+		ResetCache()
+		return nil, nil, err
+	}
+	projectsPath := filepath.Join(dataDir, "projects.json")
+	configPath, err := getGlobalOcodeConfigPath()
+	if err != nil {
+		log.Printf("profileenv: resolve config path: %v", err)
+		ResetCache()
+		return nil, nil, err
+	}
+
+	projectsInfo, projectsErr := os.Stat(projectsPath)
+	configInfo, configErr := os.Stat(configPath)
+
+	cache.mu.RLock()
+	projectsUnchanged := cache.projectsPath == projectsPath &&
+		projectsInfo != nil &&
+		cache.projectsMtime == projectsInfo.ModTime() &&
+		cache.projectsSize == projectsInfo.Size()
+	configUnchanged := cache.configPath == configPath &&
+		configInfo != nil &&
+		cache.configMtime == configInfo.ModTime() &&
+		cache.configSize == configInfo.Size()
+	cache.mu.RUnlock()
+
+	if projectsUnchanged && configUnchanged && cache.projects != nil && cache.profiles != nil {
+		cache.mu.RLock()
+		defer cache.mu.RUnlock()
+		return cache.projects, cache.profiles, nil
+	}
+
+	// Reload whichever file changed (or both on first load).
+	var projects []storedProject
+	var profiles map[string]config.ProfileIdentity
+	reloadProjects := !projectsUnchanged || cache.projects == nil
+	reloadConfig := !configUnchanged || cache.profiles == nil
+
+	if reloadProjects {
+		if projectsErr != nil {
+			if !errors.Is(projectsErr, fs.ErrNotExist) {
+				log.Printf("profileenv: stat projects: %v", projectsErr)
+			}
+			projects = nil
+		} else {
+			raw, readErr := os.ReadFile(projectsPath)
+			if readErr != nil {
+				log.Printf("profileenv: read projects: %v", readErr)
+				ResetCache()
+				return nil, nil, readErr
+			}
+			if len(raw) == 0 {
+				projects = nil
+			} else if parseErr := json.Unmarshal(raw, &projects); parseErr != nil {
+				log.Printf("profileenv: parse projects: %v", parseErr)
+				ResetCache()
+				return nil, nil, parseErr
+			}
+		}
+	}
+
+	if reloadConfig {
+		if configErr != nil {
+			if !errors.Is(configErr, fs.ErrNotExist) {
+				log.Printf("profileenv: stat config: %v", configErr)
+			}
+			profiles = nil
+		} else {
+			cfg, loadErr := config.LoadOcodeConfigCopy()
+			if loadErr != nil {
+				log.Printf("profileenv: load config: %v", loadErr)
+				ResetCache()
+				return nil, nil, loadErr
+			}
+			profiles = make(map[string]config.ProfileIdentity, len(cfg.Profiles))
+			for name, delta := range cfg.Profiles {
+				profiles[name] = delta.Identity()
+			}
+		}
+	}
+
+	// Preserve the other side's cached value when only one file changed.
+	if !reloadProjects {
+		cache.mu.RLock()
+		projects = cache.projects
+		cache.mu.RUnlock()
+	}
+	if !reloadConfig {
+		cache.mu.RLock()
+		profiles = cache.profiles
+		cache.mu.RUnlock()
+	}
+
+	cache.mu.Lock()
+	cache.dataDir = dataDir
+	cache.projects = projects
+	cache.profiles = profiles
+	cache.projectsPath = projectsPath
+	if projectsInfo != nil {
+		cache.projectsMtime = projectsInfo.ModTime()
+		cache.projectsSize = projectsInfo.Size()
+	}
+	cache.configPath = configPath
+	if configInfo != nil {
+		cache.configMtime = configInfo.ModTime()
+		cache.configSize = configInfo.Size()
+	}
+	cache.mu.Unlock()
+
+	return projects, profiles, nil
+}
+
+// getGlobalOcodeConfigPath wraps config.ActiveOcodeConfigPath, which is
+// exported so profileenv can reach it without an import cycle.
+func getGlobalOcodeConfigPath() (string, error) {
+	return config.ActiveOcodeConfigPath()
 }
 
 // For returns the env entries for the profile bound to the local project that
@@ -54,6 +223,17 @@ func SSHCommand(dir string) string {
 		return ""
 	}
 	return sshCommand(id.GitSSHKey)
+}
+
+// ClaudeConfigDir returns the expanded CLAUDE_CONFIG_DIR the bound profile
+// imposes on dir, or "" when it imposes none. It is read fresh on every call
+// (not cached) so a claude_config_dir change takes effect immediately.
+func ClaudeConfigDir(dir string) string {
+	id, ok := identityFor(dir)
+	if !ok || id.ClaudeConfigDir == "" {
+		return ""
+	}
+	return expandHome(id.ClaudeConfigDir)
 }
 
 // Apply appends For(cmd.Dir) to cmd.Env, keeping the inherited environment when
@@ -82,45 +262,30 @@ func identityFor(dir string) (config.ProfileIdentity, bool) {
 	if name == "" {
 		return config.ProfileIdentity{}, false
 	}
+	// OCODE_PROFILE overrides the bound profile name but is never cached — it
+	// is read on every call.
 	if env := os.Getenv("OCODE_PROFILE"); env != "" {
 		name = env
 	}
-	cfg, err := config.LoadOcodeConfigCopy()
+	_, profiles, err := loadCache()
 	if err != nil {
-		log.Printf("profileenv: load config: %v", err)
 		return config.ProfileIdentity{}, false
 	}
-	id := cfg.Profiles[name].Identity()
-	return id, id != (config.ProfileIdentity{})
+	id, ok := profiles[name]
+	return id, ok
 }
 
 // boundProfile returns the profile bound to the local project whose root is the
 // longest path prefix of dir, or "" when no project matches. A missing projects
 // file simply means no binding.
 func boundProfile(dir string) string {
-	dataDir, err := paths.GlobalDataDir()
+	projects, _, err := loadCache()
 	if err != nil {
-		log.Printf("profileenv: resolve data dir: %v", err)
-		return ""
-	}
-	raw, err := os.ReadFile(filepath.Join(dataDir, "projects.json"))
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("profileenv: read projects: %v", err)
-		}
-		return ""
-	}
-	if len(raw) == 0 {
-		return ""
-	}
-	var list []storedProject
-	if err := json.Unmarshal(raw, &list); err != nil {
-		log.Printf("profileenv: parse projects: %v", err)
 		return ""
 	}
 	dir = resolvePath(dir)
 	profile, best := "", -1
-	for _, p := range list {
+	for _, p := range projects {
 		if p.Host != "" || p.Path == "" {
 			continue
 		}

@@ -24,6 +24,11 @@ import (
 // loses the conversation inside Claude Code.
 const ClaudeCodeSessionMetadataKey = "claude_code_session_id"
 
+// ClaudeCodeConfigDirMetadataKey is the session-metadata key holding the
+// CLAUDE_CONFIG_DIR that was in effect when the Claude Code session id was
+// created. Used to detect config-folder changes across restarts.
+const ClaudeCodeConfigDirMetadataKey = "claude_code_config_dir"
+
 // ClaudeCodeRewindMetadataKey marks a committed rewind whose next turn must
 // start a fresh CLI conversation. It is set with the transcript shrink and
 // cleared when the new CLI session id is captured, so a restart between the
@@ -95,6 +100,13 @@ func ClaudeCodeMainModelIDs() []string {
 type ClaudeCodeSessionStore struct {
 	Load func(projectRoot, sessionID string) (string, error)
 	Save func(projectRoot, sessionID, claudeSessionID string) error
+	// SaveClaudeConfigDir persists the CLAUDE_CONFIG_DIR that was in effect
+	// when the session id was created. Nil means not supported.
+	SaveClaudeConfigDir func(projectRoot, sessionID, claudeConfigDir string) error
+	// LoadClaudeConfigDir returns the CLAUDE_CONFIG_DIR that was in effect
+	// when the session id was created, or "" when unknown (ids saved before
+	// this field existed). Nil means not supported.
+	LoadClaudeConfigDir func(projectRoot, sessionID string) (string, error)
 	// RewindPending reports whether a committed rewind awaits its next turn.
 	// A nil function means no persisted rewind marker.
 	RewindPending func(projectRoot, sessionID string) (bool, error)
@@ -184,9 +196,17 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		}
 		// A committed rewind intentionally drops CLI history: start fresh and
 		// replay the kept turns. Without the marker a missing id with earlier
-		// turns stays a hard error, so history is never lost silently.
+		// turns stays a hard error, so history is never lost silently — unless
+		// the profile's claude_config_dir changed, in which case the stored id
+		// is stale and starting fresh is correct.
 		if c.claudeSessionIDValue() == "" && hasPriorClaudeConversation(messages) && !rewind {
-			return nil, fmt.Errorf("claude-code: the stored Claude session id is missing, so earlier turns cannot be resumed; start a new chat")
+			currentDir := profileenv.ClaudeConfigDir(c.WorkDir)
+			if currentDir == c.claudeConfigDirValue() {
+				return nil, fmt.Errorf("claude-code: the stored Claude session id is missing, so earlier turns cannot be resumed; start a new chat")
+			}
+			// claude_config_dir changed: the stored id is stale, start fresh.
+			c.setClaudeSessionID("")
+			c.setClaudeConfigDir("")
 		}
 		if rewind && lastUserStart > 0 {
 			lastUser = claudeCodeRewindContext(messages[:lastUserStart]) + "\n\n" + lastUser
@@ -1172,6 +1192,18 @@ func (c *GenericClient) setClaudeSessionID(id string) {
 	c.sessionMu.Unlock()
 }
 
+func (c *GenericClient) claudeConfigDirValue() string {
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
+	return c.claudeConfigDir
+}
+
+func (c *GenericClient) setClaudeConfigDir(dir string) {
+	c.sessionMu.Lock()
+	c.claudeConfigDir = dir
+	c.sessionMu.Unlock()
+}
+
 // takeClaudeRewindPending consumes the in-memory rewind marker.
 func (c *GenericClient) takeClaudeRewindPending() bool {
 	c.sessionMu.Lock()
@@ -1238,9 +1270,28 @@ func (c *GenericClient) hydrateClaudeSessionID() {
 		emitDebug("CLAUDE-CODE", fmt.Sprintf("load session id for %s: %v", sessionID, err))
 		return
 	}
-	if id != "" {
-		c.setClaudeSessionID(id)
+	if id == "" {
+		return
 	}
+	// Load the claude_config_dir that was in effect when the session id was
+	// created. An empty stored value means the id predates this field: treat
+	// it as "unchanged" so existing ids keep working.
+	storedDir := ""
+	if store.LoadClaudeConfigDir != nil {
+		storedDir, err = store.LoadClaudeConfigDir(c.WorkDir, sessionID)
+		if err != nil {
+			emitDebug("CLAUDE-CODE", fmt.Sprintf("load claude_config_dir for %s: %v", sessionID, err))
+			storedDir = ""
+		}
+	}
+	currentDir := profileenv.ClaudeConfigDir(c.WorkDir)
+	if storedDir != "" && currentDir != storedDir {
+		// claude_config_dir changed: the stored id is stale, start fresh.
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("claude_config_dir changed for %s, starting fresh session", sessionID))
+		return
+	}
+	c.setClaudeSessionID(id)
+	c.setClaudeConfigDir(currentDir)
 }
 
 func (c *GenericClient) persistClaudeSessionID(id string) {
@@ -1253,12 +1304,25 @@ func (c *GenericClient) persistClaudeSessionID(id string) {
 		return
 	}
 	c.setClaudeSessionID(id)
-	// A captured id proves the fresh session started: the rewind is consumed.
-	c.setClaudeRewindPending(false)
+	// Resolve the store key early so we can persist both the id and the
+	// claude_config_dir together.
 	store, sessionID, ok := c.claudeStoreKey()
 	if !ok || store.Save == nil {
+		c.setClaudeRewindPending(false)
 		return
 	}
+	// Record the claude_config_dir in effect so a later change forces a fresh
+	// session instead of resuming under the old config dir. Persist it
+	// alongside the id so a restart still detects the change.
+	dir := profileenv.ClaudeConfigDir(c.WorkDir)
+	c.setClaudeConfigDir(dir)
+	if store.SaveClaudeConfigDir != nil {
+		if err := store.SaveClaudeConfigDir(c.WorkDir, sessionID, dir); err != nil {
+			emitDebug("CLAUDE-CODE", fmt.Sprintf("save claude_config_dir for %s: %v", sessionID, err))
+		}
+	}
+	// A captured id proves the fresh session started: the rewind is consumed.
+	c.setClaudeRewindPending(false)
 	if err := store.Save(c.WorkDir, sessionID, id); err != nil {
 		emitDebug("CLAUDE-CODE", fmt.Sprintf("save session id for %s: %v", sessionID, err))
 	}

@@ -40,6 +40,8 @@ There is no window-profile fallback. A directory with no bound local project get
 
 `OCODE_PROFILE` overrides the profile name, but only inside a bound project. `profileenv` reads `projects.json` directly because importing the projects package would close an import cycle (projects, remote, tool, profileenv).
 
+> Multi-tenant caveat: `OCODE_PROFILE` is read from the process environment via `os.Getenv`, so it is the same for every session in a single `ocode serve` process. If set, every bound project receives that one identity instead of its own bound profile. It is intended for single-user local use, not for isolating identity across projects on a shared server.
+
 ## How it is applied
 
 Values go to the child process as environment variables:
@@ -75,4 +77,4 @@ End to end: a `!` commit, and Git tab commit, fetch, pull and push, with a fake 
 - Hooks, and MCP and LSP child processes.
 - Plugin and skill listing.
 - Open shells keep the environment they started with until they are reopened.
-- Changing a profile's `claude_config_dir` breaks resuming existing Claude Code chats.
+- Changing a profile's `claude_config_dir` breaks resuming existing Claude Code chats: ocode detects the change and starts a fresh Claude Code conversation instead of resuming the old one. If the stored session ID is stale for any other reason, `--resume` fails against the old config folder and the user starts a new chat manually.

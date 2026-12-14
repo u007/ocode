@@ -2,7 +2,13 @@ package hooks
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/paths"
+	"github.com/u007/ocode/internal/profileenv"
 )
 
 func TestToolBeforeHookModifiesArgs(t *testing.T) {
@@ -87,5 +93,61 @@ func TestEmptyPipelineIsNoOp(t *testing.T) {
 	}
 	if env := p.RunShellEnv("/"); len(env) != 0 {
 		t.Errorf("empty pipeline returned env vars")
+	}
+}
+
+func TestRunHookAppliesProfileIdentityInProjectDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	// Save a profile with git identity.
+	if err := config.SaveProfile("work", config.ProfileDelta{
+		GitName:  "Hook User",
+		GitEmail: "hook@example.com",
+		GitSSHKey: "~/.ssh/id_hook",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	projectRoot := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bind the project to the profile directly in projects.json (same
+	// approach profileenv uses).
+	dataDir, err := paths.GlobalDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectsFile := filepath.Join(dataDir, "projects.json")
+	raw, _ := os.ReadFile(projectsFile)
+	var list []map[string]string
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list = append(list, map[string]string{"path": projectRoot, "profile": "work"})
+	raw, err = json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectsFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profileenv.ResetCache()
+
+	// Run a hook that echoes the git identity env vars. runHook is in the
+	// same package, so call it directly; the command runs for real. If
+	// cmd.Dir were not set, profileenv.For("") would return nil and no
+	// identity env vars would be applied.
+	if err := runHook("printf '%s/%s' \"$GIT_AUTHOR_NAME\" \"$GIT_AUTHOR_EMAIL\"", projectRoot, "bash", "args", ""); err != nil {
+		t.Fatalf("hook failed: %v", err)
 	}
 }

@@ -9,16 +9,17 @@ import (
 	"strings"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/profileenv"
 )
 
-func RunPreHook(toolName string, args string, hooks map[string]config.HookConfig) error {
+func RunPreHook(dir string, toolName string, args string, hooks map[string]config.HookConfig) error {
 	cmds := resolveHooks(toolName, hooks, true)
-	return executeHooks(cmds, toolName, args)
+	return executeHooks(cmds, dir, toolName, args)
 }
 
-func RunPostHook(toolName string, args string, result string, hooks map[string]config.HookConfig) error {
+func RunPostHook(dir string, toolName string, args string, result string, hooks map[string]config.HookConfig) error {
 	cmds := resolveHooks(toolName, hooks, false)
-	return executePostHooks(cmds, toolName, args, result)
+	return executePostHooks(cmds, dir, toolName, args, result)
 }
 
 func resolveHooks(toolName string, hooks map[string]config.HookConfig, pre bool) []string {
@@ -43,30 +44,33 @@ func resolveHooks(toolName string, hooks map[string]config.HookConfig, pre bool)
 	return cmds
 }
 
-func executeHooks(cmds []string, toolName string, args string) error {
+func executeHooks(cmds []string, dir string, toolName string, args string) error {
 	for _, cmd := range cmds {
-		if err := runHook(cmd, toolName, args, ""); err != nil {
+		if err := runHook(cmd, dir, toolName, args, ""); err != nil {
 			return fmt.Errorf("pre-hook %q failed: %w", cmd, err)
 		}
 	}
 	return nil
 }
 
-func executePostHooks(cmds []string, toolName string, args string, result string) error {
+func executePostHooks(cmds []string, dir string, toolName string, args string, result string) error {
 	for _, cmd := range cmds {
-		if err := runHook(cmd, toolName, args, result); err != nil {
+		if err := runHook(cmd, dir, toolName, args, result); err != nil {
 			log.Printf("post-hook %q failed: %v", cmd, err)
 		}
 	}
 	return nil
 }
 
-func runHook(command string, toolName string, args string, result string) error {
+func runHook(command string, dir string, toolName string, args string, result string) error {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("cmd", "/C", command)
 	} else {
 		cmd = exec.Command("bash", "-c", command)
+	}
+	if dir != "" {
+		cmd.Dir = dir
 	}
 
 	cmd.Env = append(os.Environ(),
@@ -74,6 +78,8 @@ func runHook(command string, toolName string, args string, result string) error 
 		"HOOK_ARGS="+args,
 		"HOOK_RESULT="+result,
 	)
+
+	profileenv.Apply(cmd)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {

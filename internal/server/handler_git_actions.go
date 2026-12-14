@@ -392,7 +392,7 @@ func (h *Handler) HandleGitPull(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if err := remoteRunNetwork(r.Context(), rw, remoteGitCommand(rw.Path, "pull", flag)); err != nil {
+		if err := remoteRunNetwork(r.Context(), rw, remoteGitCommandWithProfile(h, rw, "pull", flag)); err != nil {
 			writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
 			return
 		}
@@ -515,7 +515,7 @@ func (h *Handler) HandleGitResetRemote(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "git fetch before reset failed: "+err.Error())
 			return
 		}
-		if err := remoteRunNetwork(r.Context(), rw, remoteGitCommand(rw.Path, "reset", "--hard", "@{upstream}")); err != nil {
+		if err := remoteRunNetwork(r.Context(), rw, remoteGitCommandWithProfile(h, rw, "reset", "--hard", "@{upstream}")); err != nil {
 			writeError(w, http.StatusInternalServerError, "git reset to remote failed: "+err.Error())
 			return
 		}
@@ -680,7 +680,7 @@ func (h *Handler) HandleGitStash(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if err := remoteGitMutation(r.Context(), rw, remoteGitCommand(rw.Path, remoteStashPushArgs(req, remoteQuoteSpecs(specs))...)); err != nil {
+		if err := remoteGitMutation(r.Context(), rw, remoteGitCommandWithProfile(h, rw, remoteStashPushArgs(req, remoteQuoteSpecs(specs))...)); err != nil {
 			writeError(w, http.StatusInternalServerError, "git stash failed: "+err.Error())
 			return
 		}
@@ -906,7 +906,7 @@ func (h *Handler) HandleGitCommit(w http.ResponseWriter, r *http.Request) {
 			args = append(args, "--")
 			args = append(args, remoteQuoteSpecs(specs)...)
 		}
-		if err := remoteGitMutation(r.Context(), rw, remoteGitCommand(rw.Path, args...)); err != nil {
+		if err := remoteGitMutation(r.Context(), rw, remoteGitCommandWithProfile(h, rw, args...)); err != nil {
 			writeError(w, http.StatusInternalServerError, "git commit failed: "+err.Error())
 			return
 		}

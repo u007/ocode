@@ -36,6 +36,32 @@ func init() {
 				agent.ClearClaudeCodeRewind(md)
 			})
 		},
+		SaveClaudeConfigDir: func(projectRoot, sessionID, claudeConfigDir string) error {
+			if projectRoot == "" || sessionID == "" {
+				return nil
+			}
+			return UpdateMetadataForDir(projectRoot, sessionID, func(md map[string]any) {
+				md[agent.ClaudeCodeConfigDirMetadataKey] = claudeConfigDir
+			})
+		},
+		LoadClaudeConfigDir: func(projectRoot, sessionID string) (string, error) {
+			if projectRoot == "" || sessionID == "" {
+				return "", nil
+			}
+			exists, err := ExistsForDir(projectRoot, sessionID)
+			if err != nil {
+				return "", err
+			}
+			if !exists {
+				return "", nil
+			}
+			md, err := ReadMetadataForDir(projectRoot, sessionID)
+			if err != nil {
+				return "", err
+			}
+			dir, _ := md[agent.ClaudeCodeConfigDirMetadataKey].(string)
+			return dir, nil
+		},
 		RewindPending: func(projectRoot, sessionID string) (bool, error) {
 			if projectRoot == "" || sessionID == "" {
 				return false, nil

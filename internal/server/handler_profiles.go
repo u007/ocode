@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/u007/ocode/internal/auth"
@@ -351,6 +352,37 @@ func (h *Handler) handleSetProfileIdentity(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	// Path fields must name existing files/directories when set. Expand a
+	// leading "~" to the user's home before checking, matching how profileenv
+	// applies them at spawn time. An unset (empty) field is allowed.
+	if id.GitSSHKey != "" {
+		key, err := expandHome(id.GitSSHKey)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid git_ssh_key: "+err.Error())
+			return
+		}
+		if info, err := os.Stat(key); err != nil {
+			writeError(w, http.StatusBadRequest, "git_ssh_key does not exist: "+key)
+			return
+		} else if info.IsDir() {
+			writeError(w, http.StatusBadRequest, "git_ssh_key is a directory, not a file: "+key)
+			return
+		}
+	}
+	if id.ClaudeConfigDir != "" {
+		dir, err := expandHome(id.ClaudeConfigDir)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid claude_config_dir: "+err.Error())
+			return
+		}
+		if info, err := os.Stat(dir); err != nil {
+			writeError(w, http.StatusBadRequest, "claude_config_dir does not exist: "+dir)
+			return
+		} else if !info.IsDir() {
+			writeError(w, http.StatusBadRequest, "claude_config_dir is not a directory: "+dir)
+			return
+		}
+	}
 	if err := config.SetProfileIdentity(name, id); err != nil {
 		if errors.Is(err, config.ErrProfileNotFound) {
 			writeError(w, http.StatusNotFound, "profile not found")
@@ -363,6 +395,19 @@ func (h *Handler) handleSetProfileIdentity(w http.ResponseWriter, r *http.Reques
 		h.bus.Publish("profile.changed", "", "", map[string]string{"action": "identity_set", "name": name})
 	}
 	writeJSON(w, http.StatusOK, id)
+}
+
+// expandHome rewrites a leading "~" or "~/" to the user's home directory,
+// matching how profileenv.expandHome applies the value at spawn time.
+func expandHome(p string) (string, error) {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, p[1:]), nil
 }
 
 func (h *Handler) handleGetProfileAuth(w http.ResponseWriter, r *http.Request) {

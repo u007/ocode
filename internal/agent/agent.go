@@ -6558,7 +6558,7 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	}
 
 	argsStr := string(args)
-	if err := hooks.RunPreHook(name, argsStr, hooksCfg); err != nil {
+	if err := hooks.RunPreHook(a.WorkDir(), name, argsStr, hooksCfg); err != nil {
 		return fmt.Sprintf("pre-hook blocked: %v", err), nil
 	}
 
@@ -6714,7 +6714,7 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 		if err == nil {
 			resultStr = result
 		}
-		_ = hooks.RunPostHook(name, argsStr, resultStr, hooksCfg)
+		_ = hooks.RunPostHook(a.WorkDir(), name, argsStr, resultStr, hooksCfg)
 	}
 
 	if a.pipeline != nil && err == nil {

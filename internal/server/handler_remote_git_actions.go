@@ -169,7 +169,7 @@ func (h *Handler) remoteGitHunk(w http.ResponseWriter, r *http.Request, host str
 		}
 		switch req.Action {
 		case "stage":
-			if err := remoteGitMutation(ctx, rw, remoteGitCommand(rw.Path, "add", "--", remoteQuoteSpecPath(spec))); err != nil {
+			if err := remoteGitMutation(ctx, rw, remoteGitCommandWithProfile(h, rw, "add", "--", remoteQuoteSpecPath(spec))); err != nil {
 				writeError(w, http.StatusBadRequest, "git add failed: "+err.Error())
 				return
 			}
@@ -390,7 +390,7 @@ func (h *Handler) remoteGitStashDrop(w http.ResponseWriter, r *http.Request, hos
 		writeError(w, http.StatusBadRequest, rerr.Error())
 		return
 	}
-	if err := remoteGitMutation(r.Context(), rw, remoteGitCommand(rw.Path, "stash", "drop", remote.ShellQuote(rev))); err != nil {
+	if err := remoteGitMutation(r.Context(), rw, remoteGitCommandWithProfile(h, rw, "stash", "drop", remote.ShellQuote(rev))); err != nil {
 		writeError(w, http.StatusInternalServerError, "git stash drop failed: "+err.Error())
 		return
 	}

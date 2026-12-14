@@ -343,6 +343,12 @@ type GenericClient struct {
 	// claudeSideQuery marks a /btw or peer-ask client. It forks the main CLI
 	// session read-only in plan mode and never saves the id it gets back.
 	claudeSideQuery    bool
+	// claudeConfigDir is the CLAUDE_CONFIG_DIR that was in effect when the
+	// stored Claude session id was created. If the profile's claude_config_dir
+	// changes, the stored id becomes stale because the session data lives under
+	// the old config dir; chatClaudeCode clears it and starts fresh.
+	// Guarded by sessionMu.
+	claudeConfigDir string
 	sessionMu          sync.RWMutex
 	opencodeFallbackMu sync.Mutex
 	opencodeFallback   func() string

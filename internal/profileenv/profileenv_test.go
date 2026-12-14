@@ -234,3 +234,103 @@ func TestApplyAppendsAfterInheritedEnv(t *testing.T) {
 		t.Fatalf("unbound command Env changed: %v", unbound.Env)
 	}
 }
+
+// TestForProjectsJsonRewrite takes effect after rewriting projects.json with a
+// new binding, once ResetCache drops the stale parsed data.
+func TestForProjectsJsonRewrite(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	root := filepath.Join(t.TempDir(), "proj")
+	bindProject(t, "work", config.ProfileDelta{GitName: "Work"}, root)
+
+	if got := For(root); !hasEntry(got, "GIT_AUTHOR_NAME=Work") {
+		t.Fatalf("before rewrite: For = %v, want Work", got)
+	}
+
+	// Rewrite projects.json to bind the same root to a different profile,
+	// replacing the old entry rather than appending.
+	dataDir, err := paths.GlobalDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectsFile := filepath.Join(dataDir, "projects.json")
+	raw, err := os.ReadFile(projectsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []map[string]string
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	for i := range list {
+		if list[i]["path"] == root {
+			list[i]["profile"] = "other"
+		}
+	}
+	raw, err = json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectsFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Save the "other" profile so its identity exists in ocodeconfig.json.
+	if err := config.SaveProfile("other", config.ProfileDelta{GitName: "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	ResetCache()
+
+	if got := For(root); !hasEntry(got, "GIT_AUTHOR_NAME=Other") {
+		t.Fatalf("after rewrite: For = %v, want Other", got)
+	}
+}
+
+// TestForProfileChange takes effect after changing a profile's identity in
+// ocodeconfig.json, once ResetCache drops the stale parsed profiles.
+func TestForProfileChange(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	root := filepath.Join(t.TempDir(), "proj")
+	bindProject(t, "work", config.ProfileDelta{GitName: "First", GitEmail: "first@example.com"}, root)
+
+	if got := For(root); !hasEntry(got, "GIT_AUTHOR_EMAIL=first@example.com") {
+		t.Fatalf("before change: For = %v, want first@example.com", got)
+	}
+
+	// Change the profile's email in ocodeconfig.json.
+	if err := config.SaveProfile("work", config.ProfileDelta{GitName: "First", GitEmail: "second@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	ResetCache()
+
+	if got := For(root); !hasEntry(got, "GIT_AUTHOR_EMAIL=second@example.com") {
+		t.Fatalf("after change: For = %v, want second@example.com", got)
+	}
+}
+
+// TestForFollowsHomeChange follows setHomeTree: after moving HOME, the cache
+// must resolve to the new data dir and not leak the old bindings.
+func TestForFollowsHomeChange(t *testing.T) {
+	home1 := t.TempDir()
+	setHomeTree(t, home1)
+	root1 := filepath.Join(t.TempDir(), "proj1")
+	bindProject(t, "work", config.ProfileDelta{GitName: "HomeOne"}, root1)
+
+	if got := For(root1); !hasEntry(got, "GIT_AUTHOR_NAME=HomeOne") {
+		t.Fatalf("home1: For = %v, want HomeOne", got)
+	}
+
+	// Move to a different HOME; the old binding must not leak.
+	home2 := t.TempDir()
+	setHomeTree(t, home2)
+	ResetCache()
+
+	root2 := filepath.Join(t.TempDir(), "proj2")
+	bindProject(t, "work", config.ProfileDelta{GitName: "HomeTwo"}, root2)
+
+	if got := For(root2); !hasEntry(got, "GIT_AUTHOR_NAME=HomeTwo") {
+		t.Fatalf("home2: For = %v, want HomeTwo", got)
+	}
+	// The old root is no longer under any bound project in the new data dir.
+	if got := For(root1); got != nil {
+		t.Fatalf("old root under new HOME: For = %v, want nil", got)
+	}
+}

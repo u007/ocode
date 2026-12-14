@@ -7,6 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/projects"
+	"github.com/u007/ocode/internal/remote"
 )
 
 // Remote listings read `git status --porcelain` without -z, so git C-quotes
@@ -145,5 +149,58 @@ func TestRemoteGitSpecValidator(t *testing.T) {
 		if _, err := remoteGitSpec(p); err == nil {
 			t.Errorf("remoteGitSpec(%q) accepted, want error", p)
 		}
+	}
+}
+
+func TestRemoteGitCommandWithProfileForwardsIdentity(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+
+	h := NewHandler()
+	h.SetWorkDir(t.TempDir())
+	store, err := projects.NewStoreAt(filepath.Join(t.TempDir(), "projects.json"))
+	if err != nil {
+		t.Fatalf("projects store: %v", err)
+	}
+	h.projects = store
+	target, err := remote.ParseTarget("ci.local")
+	if err != nil {
+		t.Fatalf("parse target: %v", err)
+	}
+	if err := store.AddRemote(target.String(), repo); err != nil {
+		t.Fatalf("add remote: %v", err)
+	}
+	if err := config.SaveProfile("work", config.ProfileDelta{
+		GitName:  "Ada Work",
+		GitEmail: "ada@work.example",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetProfileRef(projects.ProjectRef{Path: repo, Host: "ci.local"}, "work"); err != nil {
+		t.Fatal(err)
+	}
+
+	rw := remoteWork{Target: target, Path: repo}
+	cmd := remoteGitCommandWithProfile(h, rw, "commit", "-m", "test")
+
+	if !strings.Contains(cmd, "GIT_AUTHOR_NAME='Ada Work'") {
+		t.Fatalf("command missing GIT_AUTHOR_NAME: %s", cmd)
+	}
+	if !strings.Contains(cmd, "GIT_COMMITTER_NAME='Ada Work'") {
+		t.Fatalf("command missing GIT_COMMITTER_NAME: %s", cmd)
+	}
+	if !strings.Contains(cmd, "GIT_AUTHOR_EMAIL='ada@work.example'") {
+		t.Fatalf("command missing GIT_AUTHOR_EMAIL: %s", cmd)
+	}
+	if !strings.Contains(cmd, "GIT_COMMITTER_EMAIL='ada@work.example'") {
+		t.Fatalf("command missing GIT_COMMITTER_EMAIL: %s", cmd)
+	}
+
+	// Unbound profile: no identity env vars.
+	rw2 := remoteWork{Target: target, Path: t.TempDir()}
+	cmd2 := remoteGitCommandWithProfile(h, rw2, "commit", "-m", "test")
+	if strings.Contains(cmd2, "GIT_AUTHOR_NAME") {
+		t.Fatalf("unbound project should not have identity env: %s", cmd2)
 	}
 }

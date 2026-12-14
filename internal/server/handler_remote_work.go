@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/projects"
 	"github.com/u007/ocode/internal/remote"
 )
@@ -714,6 +715,39 @@ func remoteGitCommandEnv(dir string, env []string, args ...string) string {
 	parts = append(parts, "git")
 	parts = append(parts, args...)
 	return strings.Join(parts, " ")
+}
+
+// remoteGitCommandWithProfile is remoteGitCommand with the bound profile's git
+// identity prepended as env assignments. Only name/email are forwarded: the SSH
+// key path and Claude config dir are local to this machine and meaningless on
+// the remote host. Returns the plain command (no identity) when the project is
+// not bound to a profile or the profile sets no identity fields.
+func remoteGitCommandWithProfile(h *Handler, rw remoteWork, args ...string) string {
+	var env []string
+	if h.projects != nil {
+		target := rw.Target.String()
+		if target != "" {
+			if proj, ok := h.remoteProjectEntry(target, rw.Path); ok && proj.Profile != "" {
+				if delta, ok := config.GetProfile(proj.Profile); ok {
+					if delta.GitName != "" {
+						env = append(env, "GIT_AUTHOR_NAME="+shellQuoteRemote(delta.GitName),
+							"GIT_COMMITTER_NAME="+shellQuoteRemote(delta.GitName))
+					}
+					if delta.GitEmail != "" {
+						env = append(env, "GIT_AUTHOR_EMAIL="+shellQuoteRemote(delta.GitEmail),
+							"GIT_COMMITTER_EMAIL="+shellQuoteRemote(delta.GitEmail))
+					}
+				}
+			}
+		}
+	}
+	return remoteGitCommandEnv(rw.Path, env, args...)
+}
+
+// shellQuoteRemote quotes a value for safe inclusion in a remote shell VAR=value
+// assignment. Values are single-quoted; inner single quotes are escaped.
+func shellQuoteRemote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // shellQuotePathPOSIX quotes a path for use in a remote shell command. The
