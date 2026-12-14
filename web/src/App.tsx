@@ -3,6 +3,7 @@ import pkg from "../package.json";
 import { Routes, Route } from "react-router-dom";
 import { Maximize2, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Plus, X } from "lucide-react";
 import { useIsMobile } from "./hooks/useIsMobile";
+import { useEditorTabsSync } from "./hooks/useEditorTabsSync";
 import { useOfflineStatus } from "./hooks/useOfflineStatus";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { ChatProvider, useChatDispatch, useChatStateRef, getSessionSlice } from "./stores/chatStore";
@@ -639,6 +640,8 @@ function HomeApp() {
     registerExcelSaveHandler,
     unregisterExcelSaveHandler,
   } = useEditorTabs();
+  // Mirror this window's file tabs to the local server for the open_tabs peer tool.
+  useEditorTabsSync(editorTabs, activeEditorTabId);
 
   // Editor tabs are global state (so switching projects preserves each
   // project's open files), but the Files tab must only ever SHOW the ACTIVE

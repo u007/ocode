@@ -343,6 +343,17 @@ func saveAckScript(message string, ok bool) (string, bool) {
 	return fmt.Sprintf(`window.dispatchEvent(new CustomEvent("ocode:save-ack",{detail:%s}))`, detail), true
 }
 
+// savePanelMu keeps one save panel open at a time. A multi-file download ends
+// several saves together, and a panel requested while another is up never
+// returns, so that file is silently lost.
+var savePanelMu sync.Mutex
+
+func promptOneAtATime(prompt func() (string, error)) (string, error) {
+	savePanelMu.Lock()
+	defer savePanelMu.Unlock()
+	return prompt()
+}
+
 // openFinishedSave shows the native save panel for a completed transfer and
 // moves the temp file to the chosen path. The panel blocks on the Wails main
 // thread, so the work runs in its own goroutine (the same rule as the print
@@ -362,7 +373,7 @@ func openFinishedSave(window application.Window, fin finishedSave) {
 		if home, err := os.UserHomeDir(); err == nil {
 			dialog.SetDirectory(filepath.Join(home, "Downloads"))
 		}
-		path, err := dialog.PromptForSingleSelection()
+		path, err := promptOneAtATime(dialog.PromptForSingleSelection)
 		if err != nil {
 			log.Printf("ocode-desktop: save panel for %q failed: %v", fin.name, err)
 			showSaveError(app, fin.name, err)

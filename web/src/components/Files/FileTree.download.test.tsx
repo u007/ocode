@@ -202,6 +202,17 @@ describe("FileTree download and drop", () => {
       expect(mocks.saveResponseAsFile).not.toHaveBeenCalled();
     });
 
+    it("applies to every selected file, even when a folder row is right-clicked", async () => {
+      await renderTree();
+      fireEvent.click(screen.getByRole("button", { name: "src — select" }));
+      fireEvent.click(screen.getByRole("button", { name: "a.ts — select" }));
+      fireEvent.contextMenu(screen.getByText("src"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Download$/ }));
+
+      await waitFor(() => expect(mocks.fsDownloadStream).toHaveBeenCalledTimes(2));
+      expect(mocks.fsDownloadStream).toHaveBeenCalledWith("/proj/a.ts", "/proj", undefined);
+    });
+
     it("is offered from the columns view too", async () => {
       localStorage.setItem("ocode.ui.filetree_view.v1", "columns");
       await renderTree();

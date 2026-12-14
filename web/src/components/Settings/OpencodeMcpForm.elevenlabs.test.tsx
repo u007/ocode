@@ -7,9 +7,15 @@ const setMCPEnabled = vi.fn();
 const reloadMCPAndWait = vi.fn();
 const connectElevenLabs = vi.fn();
 const getMCPAuthStatus = vi.fn();
+// The access toggle loads on mount; default to enabled so these ElevenLabs
+// tests are unaffected by it.
+const getMCPAccessConfig = vi.fn(async (..._args: unknown[]) => ({ enabled: true }));
+const setMCPAccessConfig = vi.fn();
 
 vi.mock("../../api/client", () => ({
   api: {
+    getMCPAccessConfig: (...a: unknown[]) => getMCPAccessConfig(...a),
+    setMCPAccessConfig: (...a: unknown[]) => setMCPAccessConfig(...a),
     getMCP: (...a: unknown[]) => getMCP(...a),
     setMCPEnabled: (...a: unknown[]) => setMCPEnabled(...a),
     reloadMCPAndWait: (...a: unknown[]) => reloadMCPAndWait(...a),

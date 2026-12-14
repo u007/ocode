@@ -2,10 +2,18 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api/client";
 import type { MCPStatus } from "../../api/types";
 import { Button } from "../ui/button";
+import { Switch } from "../ui/switch";
 import { Loader2, RefreshCw } from "lucide-react";
+
+const MCP_ACCESS_LABEL = "Let other AI tools access this app (MCP)";
 
 export default function OpencodeMcpForm() {
   const [servers, setServers] = useState<MCPStatus[]>([]);
+  // The access toggle has its own load and save state: a failed read disables
+  // the switch (null = unknown), so the UI never shows a stale "on".
+  const [mcpAccess, setMcpAccess] = useState<boolean | null>(null);
+  const [mcpAccessBusy, setMcpAccessBusy] = useState(false);
+  const [mcpAccessError, setMcpAccessError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
@@ -29,6 +37,37 @@ export default function OpencodeMcpForm() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getMCPAccessConfig()
+      .then((res) => {
+        if (!cancelled) setMcpAccess(res.enabled);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("load MCP access setting failed", err);
+        setMcpAccessError(`Could not read the MCP access setting: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const toggleMcpAccess = async (next: boolean) => {
+    setMcpAccessBusy(true);
+    setMcpAccessError(null);
+    try {
+      const res = await api.setMCPAccessConfig(next);
+      setMcpAccess(res.enabled);
+    } catch (err) {
+      console.error("save MCP access setting failed", err);
+      setMcpAccessError(`Could not save the MCP access setting: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setMcpAccessBusy(false);
+    }
+  };
 
   const reloadAll = async () => {
     setReloading(true);
@@ -105,6 +144,21 @@ export default function OpencodeMcpForm() {
 
   return (
     <div className="p-6 max-w-lg space-y-4">
+      <div className="rounded-md border border-border p-3 space-y-2">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-medium text-foreground">{MCP_ACCESS_LABEL}</span>
+          <Switch
+            checked={mcpAccess === true}
+            onCheckedChange={toggleMcpAccess}
+            disabled={mcpAccess === null || mcpAccessBusy}
+            aria-label={MCP_ACCESS_LABEL}
+          />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Lets other AI tools read, message and approve sessions in this app.
+        </p>
+        {mcpAccessError && <div className="text-xs text-red-400">{mcpAccessError}</div>}
+      </div>
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold text-foreground">MCP Servers</h2>
         <button

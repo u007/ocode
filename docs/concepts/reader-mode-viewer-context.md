@@ -13,7 +13,7 @@ tags:
   - layout
   - invariant
   - agent-tools
-timestamp: 2026-12-03T09:00:00Z
+timestamp: 2026-12-14T09:01:40Z
 status: active
 ---
 # Reader Mode and Viewer Context
@@ -264,7 +264,7 @@ Read is what `viewer_state` reports. Control is what `viewer_control` can do.
 | Markdown (rendered) | `heading` (nearest at or above the viewport top), visible text, selection | scroll heading or direction; select text (the DOM range comes from the find index and is reported as a selection); find open, next, prev, close via `useDomFind` (helpers in `web/src/components/Preview/viewerControlDom.ts`) |
 | Word (`DocxViewer`) | same as Markdown | same as Markdown |
 | PDF (`PdfViewer`) | `page` and `pageCount`, the visible page's text-layer text (null until that layer is built), selection | scroll page or direction; select text opens find on that text (no DOM text range is exposed); find via `usePdfFind` |
-| PPTX (`PptxViewer`) | `slide` and `slideCount`, the current slide's block text, selection | scroll slide or direction; select text in the current slide; no find |
+| PPTX (`PptxViewer`) | `slide` and `slideCount`, the current slide's text (`deckTexts`, which may include master and layout text), selection | scroll slide or direction; select text in the current slide; no find |
 | HTML (`HtmlViewer`) | path and kind only. The sandboxed iframe cannot be read | find only, via `useIframeFind`. `HtmlViewer` now takes a `path` prop |
 | Monaco (TextViewer, and the markdown "Edit as text" branch) | selected lines and text; visible lines and text, via `useMonacoViewerReport` (250 ms throttle, also on content change) | scroll line or direction; select lines or text; find open, next, prev, close through `model.findMatches` (no FindBar UI). `FileEditor` gained `onEditorMount` and `onViewportChange` for this |
 | Excel (`ExcelViewer`, Univer) | active sheet, active range, selected cells as TSV | select range via `UniverSheetHandle.activateRange` (`FRange.activate()` plus `setActiveSheet`); nothing else |

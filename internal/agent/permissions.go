@@ -4456,12 +4456,51 @@ func sandboxSensitivePathRelaxed(resolved string, write, secretsRelaxed bool) bo
 // documented residual (Part 04) — the OS write-wall can't stop it either since
 // the file lives in a writable root, so config edits belong outside sandbox.
 func (pm *PermissionManager) isPermissionEscalation(command string) bool {
-	return pm.escalationWriteTarget(command, pm.workDir) || permissionApiLoopback(command)
+	return pm.escalationWriteTarget(command, pm.workDir) || permissionApiLoopback(command) || peerControlReach(command)
 }
 
-// escalationWriteTarget reports whether the command writes to any
-// permission-defining target. It reuses the redirection + path-arg extraction
-// so the common write forms (redirect, tee, cp, editor) are caught.
+// peerControlReach reports whether a bash command reaches the peer control
+// plane: starting `ocode mcp serve` (an outside agent then drives live sessions
+// through the socket, including their pending asks), or naming a peer socket
+// under the peers directory. Both are asks in every mode, like a write to a
+// permission file. Each command of a compound line is peeled by
+// effectiveCommandWords, so env, sudo and cd && wrappers are covered. A line
+// that does not parse falls back to a raw token scan, so it still asks.
+// `ocode session ...` and `ocode mcp list` do not match.
+func peerControlReach(command string) bool {
+	fields := splitShellFields(command)
+	for _, f := range fields {
+		if strings.Contains(f, "peers/") && strings.Contains(f, ".sock") {
+			return true
+		}
+	}
+	parsed, err := parseShellCommandLine(command)
+	if err != nil {
+		for i := range fields {
+			if ocodeMCPServeAt(fields[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, cmd := range parsed {
+		for _, words := range effectiveCommandWords(cmd.cmdWords) {
+			if ocodeMCPServeAt(words) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ocodeMCPServeAt reports whether words start with `ocode mcp serve`, where
+// ocode may be a path (its basename is compared).
+func ocodeMCPServeAt(words []string) bool {
+	return len(words) >= 3 &&
+		filepath.Base(strings.Trim(words[0], "\"'")) == "ocode" &&
+		words[1] == "mcp" && words[2] == "serve"
+}
+
 func (pm *PermissionManager) escalationWriteTarget(command, workDir string) bool {
 	parseTarget := command
 	if header, _ := extractHeredocs(command); len(header) > 0 {

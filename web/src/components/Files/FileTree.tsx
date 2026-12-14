@@ -143,7 +143,7 @@ interface FileMenuActions {
   cancelInlineRename: () => void;
   newFile: (dir: string) => void;
   newFolder: (dir: string) => void;
-  duplicate: (path: string) => void;
+  duplicate: (paths: string[]) => void;
   secret: (path: string, name: string, isDir: boolean, mode: SecretMode) => void;
   gitStage: (paths: string[]) => void;
   gitUnstage: (paths: string[]) => void;
@@ -842,7 +842,7 @@ function TreeNode({
           <Clipboard className="w-3.5 h-3.5 mr-2" /> Paste
         </ContextMenuItem>
       )}
-      <ContextMenuItem onSelect={() => menu.duplicate(node.path)}>
+      <ContextMenuItem onSelect={() => menu.duplicate(effectivePaths)}>
         <Files className="w-3.5 h-3.5 mr-2" /> Duplicate
       </ContextMenuItem>
       <ContextMenuSeparator />
@@ -855,7 +855,7 @@ function TreeNode({
       <ContextMenuItem onSelect={() => menu.rename(node.path)}>
         <Pencil className="w-3.5 h-3.5 mr-2" /> Rename…
       </ContextMenuItem>
-      <ContextMenuItem onSelect={() => menu.copyPath(requestPath)}>
+      <ContextMenuItem onSelect={() => menu.copyPath(effectivePaths.map((p) => treePathForRequest(projectRoot, p)).join("\n"))}>
         <Link2 className="w-3.5 h-3.5 mr-2" /> Copy path
       </ContextMenuItem>
       {isDir && menu.startTerminalHere && (
@@ -868,7 +868,7 @@ function TreeNode({
           <FolderSearch className="w-3.5 h-3.5 mr-2" /> {revealMenuLabel(isDir, menu.fileManager)}
         </ContextMenuItem>
       )}
-      {!isDir && (
+      {(!isDir || effectivePaths.length > 1) && (
         <ContextMenuItem onSelect={() => menu.download(effectivePaths)}>
           <Download className="w-3.5 h-3.5 mr-2" /> Download
         </ContextMenuItem>
@@ -2440,7 +2440,10 @@ function FileTreeView({
         },
       });
     },
-    duplicate: (path) => runFs(() => api.fsDuplicate(anchorPath(path), requestRoot, projectHost)),
+    duplicate: (paths) =>
+      runFs(async () => {
+        for (const p of paths) await api.fsDuplicate(anchorPath(p), requestRoot, projectHost);
+      }),
     secret: (path, name, isDir, mode) => setSecretAction({ path, name, isDir, mode }),
     gitStage: (paths) => runGit((p) => api.gitStage(p, requestRoot, projectHost), paths),
     gitUnstage: (paths) => runGit((p) => api.gitUnstage(p, requestRoot, projectHost), paths),
@@ -3204,7 +3207,7 @@ function FileTreeView({
                                               <Eye className="w-3.5 h-3.5 mr-2" /> Preview in sidebar
                                             </ContextMenuItem>
                                           )}
-                                          <ContextMenuItem onSelect={() => menu.copyPath(requestPath)}>
+                                          <ContextMenuItem onSelect={() => menu.copyPath(effectivePaths.map((p) => treePathForRequest(activeRoot, p)).join("\n"))}>
                                             <Link2 className="w-3.5 h-3.5 mr-2" /> Copy path
                                           </ContextMenuItem>
                                           {isDir && menu.startTerminalHere && (
@@ -3217,7 +3220,7 @@ function FileTreeView({
                                               <FolderSearch className="w-3.5 h-3.5 mr-2" /> {revealMenuLabel(isDir, menu.fileManager)}
                                             </ContextMenuItem>
                                           )}
-                                          {!isDir && (
+                                          {(!isDir || effectivePaths.length > 1) && (
                                             <ContextMenuItem onSelect={() => menu.download(effectivePaths)}>
                                               <Download className="w-3.5 h-3.5 mr-2" /> Download
                                             </ContextMenuItem>
@@ -3244,7 +3247,7 @@ function FileTreeView({
                                           <ContextMenuItem onSelect={() => menu.rename(node.path)}>
                                             <Pencil className="w-3.5 h-3.5 mr-2" /> Rename…
                                           </ContextMenuItem>
-                                          <ContextMenuItem onSelect={() => menu.duplicate(node.path)}>
+                                          <ContextMenuItem onSelect={() => menu.duplicate(effectivePaths)}>
                                             <Files className="w-3.5 h-3.5 mr-2" /> Duplicate
                                           </ContextMenuItem>
                                           <ContextMenuSeparator />

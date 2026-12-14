@@ -28,6 +28,26 @@ Clear stored OAuth tokens.
 \fBdebug \fI<name>\fR
 Diagnose connection issues.
 .TP
+\fBserve\fR
+Run a stdio MCP server (newline-delimited JSON-RPC 2.0) that lets an outside
+AI tool drive live ocode sessions on this machine through the peer control
+socket. It has no HTTP route. A running ocode app (the TUI, \fBocode serve\fR
+or the desktop app) must be listening; otherwise the tools report that no app
+is running. Tools: \fBlist_sessions\fR, \fBsearch_sessions\fR,
+\fBread_session\fR, \fBsession_info\fR, \fBsend_message\fR (queued as an
+external agent), \fBask_session\fR (read-only side question),
+\fBwait_session\fR, \fBstop_session\fR, \fBpending_asks\fR,
+\fBopen_tabs\fR (editor, terminal and browser tabs, and file previews),
+\fBresolve_permission\fR, \fBanswer_question\fR and
+\fBdismiss_question\fR. The three resolver tools are not listed when the
+server is started by an ocode agent (the \fBOCODE_SESSION_ID\fR or
+\fBOCODE_MCP_CHILD\fR environment variable is set), and elevation, box start,
+escape hatch and login-state asks are refused for any caller: only the user
+approves those, in the session. Stdout carries only the protocol; diagnostics
+go to stderr. Access is on by default and can be turned off in ocode Settings
+(\fBLet other AI tools access this app (MCP)\fR), which refuses every tool call
+at once without a restart.
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Show this help message and exit.
 .SH EXAMPLES
@@ -43,5 +63,8 @@ Authenticate with a remote server:
 .TP
 Debug connection:
 .B ocode mcp debug myserver
+.TP
+Run the session-control MCP server (an outside client launches it):
+.B ocode mcp serve
 .SH SEE ALSO
 .BR ocode (1)

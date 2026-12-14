@@ -87,9 +87,10 @@ func Call(ctx context.Context, sock string, req Request) (Response, error) {
 		return Response{}, fmt.Errorf("dial %s: %w", sock, err)
 	}
 	defer conn.Close()
-	// The server bounds ask and wait itself; allow its timeout plus slack.
+	// The server bounds ask, wait and tool calls itself; allow its timeout plus
+	// slack. A tool call can run a side query, so it gets the same budget as ask.
 	deadline := time.Now().Add(timeoutOf(req) + 10*time.Second)
-	if req.Op != OpAsk && req.Op != OpWait {
+	if req.Op != OpAsk && req.Op != OpWait && req.Op != OpTool {
 		deadline = time.Now().Add(30 * time.Second)
 	}
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {

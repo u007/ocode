@@ -1603,6 +1603,10 @@ func (c *GenericClient) chatOpenAI(ctx context.Context, messages []Message, tool
 	if (c.Provider == "opencode-go" || c.Provider == "opencode") && opencodeResponsesOnlyModel(c.Model) {
 		return c.chatOpenAIResponses(ctx, messages, tools)
 	}
+	// Meta's Model API serves Muse models over the Responses API.
+	if c.Provider == "meta" && isMuseModel(c.Model) {
+		return c.chatOpenAIResponses(ctx, messages, tools)
+	}
 	if c.UseOAuth && c.Provider == "grok" {
 		if plugin, ok := providerplugin.Get("grok"); ok && plugin.ModelAllowed(c.Model) {
 			return c.chatGrokSubscription(ctx, messages, tools)
@@ -3325,9 +3329,11 @@ func (c *GenericClient) chatOpenAIResponsesAttempt(ctx context.Context, messages
 	// Muse Spark via Zen/Console is a plain Responses model. Console rejects
 	// GPT/Codex-specific fields (include reasoning.encrypted_content,
 	// text.verbosity) and encrypted reasoning items with generic
-	// invalid_request_error (muse-only 400). Omit them for muse-spark.
-	isMuseSpark := strings.HasPrefix(model, "muse-spark")
-	if isMuseSpark && len(input) > 0 {
+	// invalid_request_error (muse-only 400). Omit them for muse-spark only on
+	// Zen providers; Meta's own API accepts the standard Responses payload
+	// including include: ["reasoning.encrypted_content"].
+	isMuseSpark := strings.HasPrefix(strings.ToLower(model), "muse-spark")
+	if isZenProvider(c.Provider) && isMuseSpark && len(input) > 0 {
 		kept := input[:0]
 		for _, item := range input {
 			if t, _ := item["type"].(string); t == "reasoning" {
@@ -3347,7 +3353,7 @@ func (c *GenericClient) chatOpenAIResponsesAttempt(ctx context.Context, messages
 		"store":        false,
 		"stream":       true,
 	}
-	if !isMuseSpark {
+	if !(isZenProvider(c.Provider) && isMuseSpark) {
 		payload["include"] = []string{"reasoning.encrypted_content"}
 		payload["text"] = map[string]interface{}{"verbosity": "medium"}
 	}
@@ -3985,6 +3991,21 @@ func openAICodexResponsesLite(model string) bool {
 // GPT-5.6 family does, via openAICodexResponsesLite.
 func opencodeResponsesOnlyModel(model string) bool {
 	return openAICodexResponsesLite(model) || strings.HasPrefix(model, "muse-spark")
+}
+
+// isZenProvider reports whether the provider is the opencode Zen gateway
+// (opencode-go or opencode). Zen-specific muse-spark workarounds (stripping
+// encrypted_content reasoning items, omitting include/text.verbosity) apply
+// only to Zen; Meta's own API accepts the standard Responses payload.
+func isZenProvider(provider string) bool {
+	return provider == "opencode-go" || provider == "opencode"
+}
+
+// isMuseModel reports whether the model is a Muse model served by Meta's Model
+// API (muse-spark-*, muse-ember-*). Meta serves these over the Responses API.
+func isMuseModel(model string) bool {
+	lower := strings.ToLower(model)
+	return strings.HasPrefix(lower, "muse-spark") || strings.HasPrefix(lower, "muse-ember")
 }
 
 func openAIResponseText(response map[string]interface{}) string {
@@ -4727,6 +4748,7 @@ var providers = map[string]providerInfo{
 	"local":                 {"", ""},
 	"claude-code":           {"", "claude-code://local"},
 	"antigravity":           {"", "antigravity://local"},
+	"meta":                  {"MODEL_API_KEY", "https://api.meta.ai/v1"},
 	"cloudflare-workers":    {"CLOUDFLARE_API_KEY", ""},
 	"cloudflare-gateway":    {"CLOUDFLARE_GATEWAY_KEY", ""},
 	"codex":                 {"OPENAI_API_KEY", "https://api.openai.com/v1"},

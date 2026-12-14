@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
-import JSZip from "jszip";
 import { api } from "../../api/client";
+import { buildDeck } from "../../test/pptxFixture";
 import { IMAGE_MIME_BY_EXT, imageMimeForPath, previewKindForPath } from "../../lib/previewKind";
 import { buildPrintDocument } from "./printPreview";
+
+// Deck parsing and the renderer library load slowly on a loaded machine; the default 5 s is too tight.
+const PPTX_TEST_TIMEOUT_MS = 30_000;
 
 const mermaid = vi.hoisted(() => ({
   initialize: vi.fn(),
@@ -290,65 +293,108 @@ describe("buildPrintDocument: docx", () => {
 });
 
 describe("buildPrintDocument: pptx", () => {
-  async function deckBytes(): Promise<ArrayBuffer> {
-    const zip = new JSZip();
-    zip.file(
-      "ppt/presentation.xml",
-      '<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldSz cx="9144000" cy="5143500"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
-    );
-    zip.file(
-      "ppt/_rels/presentation.xml.rels",
-      '<?xml version="1.0"?><Relationships xmlns="urn:rels"><Relationship Id="rId1" Type="urn:slide" Target="slides/slide1.xml"/></Relationships>',
-    );
-    zip.file(
-      "ppt/slides/slide1.xml",
-      '<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:p><a:r><a:t>Q3 &amp; &lt;b&gt;growth&lt;/b&gt;</a:t></a:r></a:p></p:sld>',
-    );
-    zip.file(
-      "ppt/slides/_rels/slide1.xml.rels",
-      '<?xml version="1.0"?><Relationships xmlns="urn:rels"><Relationship Id="rId2" Type="http://x/image" Target="../media/image1.png"/></Relationships>',
-    );
-    zip.file("ppt/media/image1.png", PNG_HEADER);
-    return zip.generateAsync({ type: "arraybuffer" });
-  }
+  const PRINT_BLOB_URL = "blob:print/picture";
+  const realFetch = globalThis.fetch;
 
-  it("prints each slide as the viewer's card, with its text escaped and its image inlined", async () => {
-    vi.mocked(api.fetchFileRaw).mockResolvedValue(await deckBytes());
+  beforeEach(() => {
+    // jsdom has no blob URLs. The renderer makes one per picture; print reads it back with fetch.
+    Object.assign(URL, { createObjectURL: vi.fn(() => PRINT_BLOB_URL), revokeObjectURL: vi.fn() });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) =>
+        input.startsWith("blob:") ? { blob: async () => new Blob([PNG_HEADER], { type: "image/png" }) } : realFetch(input),
+      ),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(URL, "createObjectURL");
+    Reflect.deleteProperty(URL, "revokeObjectURL");
+  });
+
+  it("prints each slide as the renderer draws it: text escaped, background kept, picture inlined", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(
+      await buildDeck([{ paragraphs: ["Q3 & <b>growth</b>"], background: "FF0000", image: true }]),
+    );
 
     const html = await buildPrintDocument("pptx", { origin: "disk", path: "deck.pptx" }, "deck.pptx");
 
+    expect(api.fetchFileRaw).toHaveBeenCalledWith("deck.pptx", undefined, undefined);
     expect(html).toContain("Q3 &amp; &lt;b&gt;growth&lt;/b&gt;");
     expect(html).not.toContain("<b>growth</b>");
+    expect(html).toContain("background-color: rgb(255, 0, 0)");
     expect(html).toContain('src="data:image/png;base64,iVBORw=="');
+    expect(html).not.toContain("blob:");
     expect(html.match(/class="slide"/g)).toHaveLength(1);
-    expect(html).toContain("aspect-ratio:1.7777777777777777");
-  });
+  }, PPTX_TEST_TIMEOUT_MS);
+
+  it("keeps slide text that looks like a blob URL, since only URL attributes are inlined", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await buildDeck([{ paragraphs: ["see blob:container here"], image: true }]));
+
+    const html = await buildPrintDocument("pptx", { origin: "disk", path: "deck.pptx" }, "deck.pptx");
+
+    expect(html).toContain("see blob:container here");
+  }, PPTX_TEST_TIMEOUT_MS);
+
+  it("prints a slide link as text with no live address", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(
+      await buildDeck([{ paragraphs: ["x"], textLink: { text: "Read more", link: { url: "https://example.com/print" } } }]),
+    );
+
+    const html = await buildPrintDocument("pptx", { origin: "disk", path: "deck.pptx" }, "deck.pptx");
+
+    expect(html).toContain("Read more");
+    expect(html).not.toContain("https://example.com/print");
+    expect(html).not.toContain("target=");
+  }, PPTX_TEST_TIMEOUT_MS);
+
+  it("prints landscape pages with exact colour printing and a light colour scheme", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await buildDeck([{ paragraphs: ["x"] }]));
+
+    const html = await buildPrintDocument("pptx", { origin: "disk", path: "deck.pptx" }, "deck.pptx");
+
+    expect(html).toContain("@page { size: landscape; margin: 12mm }");
+    expect(html).toContain("-webkit-print-color-adjust: exact; print-color-adjust: exact");
+    expect(html).toContain(":root { color-scheme: light; background: #fff }");
+  }, PPTX_TEST_TIMEOUT_MS);
+
+  it("fits each slide inside the printable landscape box, at the deck's aspect ratio", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await buildDeck([{ paragraphs: ["x"] }]));
+
+    const html = await buildPrintDocument("pptx", { origin: "disk", path: "deck.pptx" }, "deck.pptx");
+
+    const match = /data-pptx-thumbnail="true" style="width: ([\d.]+)px; height: ([\d.]+)px;/.exec(html);
+    if (!match) throw new Error("slide wrapper not found in print document");
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    expect(width).toBeLessThanOrEqual(965.01);
+    expect(height).toBeLessThanOrEqual(703.01);
+    expect(width / height).toBeCloseTo(960 / 540, 2);
+  }, PPTX_TEST_TIMEOUT_MS);
+
+  it("prints one page per slide, in deck order", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await buildDeck([{ paragraphs: ["First"] }, { paragraphs: ["Second"] }]));
+
+    const html = await buildPrintDocument("pptx", { origin: "disk", path: "deck.pptx" }, "deck.pptx");
+
+    expect(html.match(/class="slide"/g)).toHaveLength(2);
+    expect(html.indexOf("First")).toBeLessThan(html.indexOf("Second"));
+  }, PPTX_TEST_TIMEOUT_MS);
 
   it("refuses live editor text, since a deck has no text to edit", async () => {
     await expect(buildPrintDocument("pptx", { origin: "editor", path: "d.pptx", content: "" }, "d.pptx")).rejects.toThrow(
       "print: d.pptx can only be printed from the saved file",
     );
-  });
+  }, PPTX_TEST_TIMEOUT_MS);
 
   it("refuses a deck above the slide cap instead of printing part of it", async () => {
-    const slideCount = 201;
-    const zip = new JSZip();
-    const sldIds = Array.from({ length: slideCount }, (_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("");
-    zip.file(
-      "ppt/presentation.xml",
-      `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldSz cx="9144000" cy="5143500"/><p:sldIdLst>${sldIds}</p:sldIdLst></p:presentation>`,
-    );
-    const rels = Array.from({ length: slideCount }, (_, i) => `<Relationship Id="rId${i + 1}" Type="urn:slide" Target="slides/slide${i + 1}.xml"/>`).join("");
-    zip.file("ppt/_rels/presentation.xml.rels", `<?xml version="1.0"?><Relationships xmlns="urn:rels">${rels}</Relationships>`);
-    for (let i = 1; i <= slideCount; i++) {
-      zip.file(`ppt/slides/slide${i}.xml`, '<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:p><a:r><a:t>x</a:t></a:r></a:p></p:sld>');
-    }
-    vi.mocked(api.fetchFileRaw).mockResolvedValue(await zip.generateAsync({ type: "arraybuffer" }));
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(await buildDeck(Array.from({ length: 201 }, (_, i) => ({ paragraphs: [`s${i}`] }))));
 
     await expect(buildPrintDocument("pptx", { origin: "disk", path: "big.pptx" }, "big.pptx")).rejects.toThrow(
       "print: big.pptx has 201 slides; printing is limited to 200",
     );
-  });
+  }, PPTX_TEST_TIMEOUT_MS);
 });
 
 describe("image kinds", () => {

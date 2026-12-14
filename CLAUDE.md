@@ -663,8 +663,13 @@ Plan and rationale: `PLAN-peer-control/`.
   widen it to bash or a write tool, and never switch it to an exclusion list.
 - **`tell` is a user turn** marked `[external-agent:<name>]` (`peerctl.ExternalMessage`),
   deliberately not `[ocode:`, so hooks and auto-continue treat it as human input.
-- **Peers never answer asks.** No op resolves a permission or question; `info`
-  only reports `pending_ask`.
+- **Only `OpTool` answers asks** (`server/peer_tools.go`, an explicit tool allowlist; server
+  hosts only, no `host` arg, registered project roots only). Its clients are outside tools via
+  `ocode mcp serve`. It reuses the Pulse resolver tools, so elevation, box start, escape hatch and
+  login state stay human-only; no per-call ask applies to the other requests.
+- **Accepted risk (user decision, 2026-12-14): an ocode agent can self-approve** by talking to the
+  socket directly. `mcp serve` hiding resolvers (`OCODE_SESSION_ID`/`OCODE_MCP_CHILD`) and the
+  `peerControlReach` bash ask are best-effort, not a boundary. Do not describe them as one.
 - **`browser` is a socket op, never an HTTP route** (`OpBrowser`, `peerctl/browser_action.go`).
   It runs through the target's `handleToolCallWithContext` (`Agent.PeerBrowserAction`), so the
   target's own permission prompt reaches its human. A session with no blocking asker
@@ -913,8 +918,9 @@ The Pulse dashboard's overview chat is one current `pulse_…` session at a time
   `session_recap`, `session_ask`, `session_send` (with `queue`), `session_command`. They carry NO
   Allow rule, so every call asks. `sessionCommScope` confines each target to `allowedProjectRoots()`,
   refuses `host`, and refuses the caller's own id (canonical compare, `sessionCommTargetAllowed`).
-  The ask resolvers `permission_resolve`, `question_answer` and `question_dismiss` are **Pulse-only**:
-  a session that could resolve its own or a sibling's permission ask is self-escalation.
+  The ask resolvers `permission_resolve`, `question_answer` and `question_dismiss` never join this
+  allowlist: a session that could resolve its own or a sibling's permission ask is self-escalation.
+  Besides Pulse, only the peer socket serves them (see "Peer control socket").
   `pulse_board`, `project_list`, `agent_runs`, `host_connect`, `session_new` and `session_close` also
   stay Pulse-only. A denylist would leak new Pulse tools, so keep it an allowlist. Command lines go to the model only through `pulseTerminalRows`, which checks
   `terminalAccessAllowed`.

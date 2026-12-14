@@ -1,8 +1,16 @@
 import { runDesktopStorageMigration } from "./lib/desktopStorageMigration";
+import { installClientLogCapture, startClientLogSending } from "./lib/clientLogCapture";
 
-// Registers the app-shell service worker, production builds only. Called after
-// the bootstrap module loads, from every path that renders the app.
+// Console and window-error capture for the read_logs peer tool. Installed once,
+// before any app code runs, so startup output is captured too. It loads no app
+// module, so it is safe ahead of the storage migration below.
+installClientLogCapture();
+
+// Called after the bootstrap module loads, from every path that renders the app.
+// Starts sending the captured console output (the app modules load only now),
+// then registers the app-shell service worker, production builds only.
 function registerServiceWorkerInProd() {
+  void startClientLogSending();
   if (import.meta.env.PROD) {
     void import("./lib/serviceWorker").then(({ registerServiceWorker }) => {
       void registerServiceWorker();

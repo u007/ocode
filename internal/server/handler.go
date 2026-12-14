@@ -358,6 +358,9 @@ type Handler struct {
 	// viewerMu, never h.mu. Lazily initialised by HandlePutSessionViewer.
 	viewerMu     sync.Mutex
 	viewerStates map[string]viewerSnapshot
+	// editorTabs holds, per browser window, the file tabs that window has open
+	// (PUT /api/editor-tabs). Memory only; the zero value is ready to use.
+	editorTabs editorTabsStore
 	// remoteProjectMu serializes remote terminal admission with edits to the
 	// saved remote-project identity. This closes the check-then-reserve race
 	// where an old terminal could be published after an edit commits.

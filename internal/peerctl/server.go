@@ -37,6 +37,14 @@ type Host interface {
 	Browser(ctx context.Context, id string, call BrowserCall) (string, error)
 }
 
+// ToolHost is implemented by a Host that serves OpTool calls. The first
+// registered host that implements it answers; a socket with none replies
+// NoToolHostError. The implementation owns the tool allowlist and every
+// argument check, because dispatch does not look at the session.
+type ToolHost interface {
+	CallTool(ctx context.Context, from, tool string, args json.RawMessage) (string, error)
+}
+
 const (
 	readDeadline  = 5 * time.Second
 	writeDeadline = 5 * time.Second
@@ -204,6 +212,11 @@ func dispatch(ctx context.Context, hosts []Host, req Request) Response {
 			return fail(err)
 		}
 	}
+	// A tool call names no session, and its target may not be live, so it is
+	// handled before the session lookup. Only the first ToolHost answers.
+	if req.Op == OpTool {
+		return dispatchTool(ctx, hosts, req)
+	}
 	if req.Op != OpList && req.SessionID == "" {
 		return fail(errors.New("session_id is required"))
 	}
@@ -291,6 +304,27 @@ func dispatch(ctx context.Context, hosts []Host, req Request) Response {
 	default:
 		return fail(fmt.Errorf("unknown op %q", req.Op))
 	}
+}
+
+// dispatchTool runs an OpTool call on the first host that implements ToolHost.
+func dispatchTool(ctx context.Context, hosts []Host, req Request) Response {
+	if req.Tool == "" {
+		return Response{Error: "tool is required"}
+	}
+	for _, h := range hosts {
+		th, ok := h.(ToolHost)
+		if !ok {
+			continue
+		}
+		tctx, cancel := context.WithTimeout(ctx, timeoutOf(req))
+		defer cancel()
+		text, err := th.CallTool(tctx, req.From, req.Tool, req.ToolArgs)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{Result: text}
+	}
+	return Response{Error: NoToolHostError}
 }
 
 // owner returns the host that lists session id.

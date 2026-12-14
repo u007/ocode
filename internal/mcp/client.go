@@ -309,6 +309,22 @@ func NewRemoteClient(name string, cfg config.MCPConfig) (*MCPClient, error) {
 	return mc, nil
 }
 
+// ChildEnvVar is set to "1" in the environment of every local MCP server ocode
+// starts. A server that is itself `ocode mcp serve` reads it to know an agent
+// spawned it, and then hides the tools that resolve asks.
+const ChildEnvVar = "OCODE_MCP_CHILD"
+
+// localServerEnv is the environment of a local MCP server: the parent's, then
+// the configured variables, then the child marker. exec keeps the last value
+// of a repeated name, so the marker wins over a config entry of the same name.
+func localServerEnv(environment map[string]string) []string {
+	env := os.Environ()
+	for k, v := range environment {
+		env = append(env, k+"="+v)
+	}
+	return append(env, ChildEnvVar+"=1")
+}
+
 func NewLocalClient(name string, cfg config.MCPConfig) (*MCPClient, error) {
 	if len(cfg.Command) == 0 {
 		return nil, fmt.Errorf("no command specified for MCP server %s", name)
@@ -320,12 +336,7 @@ func NewLocalClient(name string, cfg config.MCPConfig) (*MCPClient, error) {
 	}
 
 	cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)
-	if len(cfg.Environment) > 0 {
-		cmd.Env = os.Environ()
-		for k, v := range cfg.Environment {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
+	cmd.Env = localServerEnv(cfg.Environment)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

@@ -50,6 +50,8 @@ func Run(args []string) error {
 		return runLogout(args[1:])
 	case "debug":
 		return runDebug(args[1:])
+	case "serve":
+		return runServe(args[1:])
 	default:
 		printUsage()
 		return fmt.Errorf("unknown mcp subcommand: %s", args[0])
@@ -68,6 +70,7 @@ func printUsage() {
 	fmt.Println("  auth list        List OAuth-capable servers")
 	fmt.Println("  logout <name>    Clear stored OAuth tokens")
 	fmt.Println("  debug <name>     Diagnose connection issues")
+	fmt.Println("  serve            Run an MCP server on stdio that drives live ocode sessions")
 	fmt.Println()
 	fmt.Println("Options:")
 	fmt.Println("  -h, --help    Show this help message")

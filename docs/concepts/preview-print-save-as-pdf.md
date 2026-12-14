@@ -4,7 +4,7 @@ title: Preview Print / Save as PDF
 description: "Print for markdown, html, text, json, mermaid, image, excel, docx and pptx previews: the toolbar button prints a document built from the file (binary kinds through the same api their viewer uses, each rendered by its viewer's own parser or renderer), natively on the desktop (the native print panel from a print window over the Wails bridge, macOS via `ocode_printWindow`, elsewhere via Wails `Print()`) or in the browser (a hidden sandboxed iframe that calls window.print()), plus the bridge rules that guard the desktop path. Markdown ```mermaid fences render in place in the viewer and as inline SVG (pre-rendered in the browser) in print."
 resource: web/src/components/Preview/printPreview.tsx; web/src/components/Preview/printDocument.ts; web/src/components/Preview/PrintPreviewButton.tsx; web/src/components/Preview/MarkdownViewer.tsx; web/src/components/Preview/localImagePath.ts; web/src/components/Preview/pptxDeck.ts; web/src/components/Preview/univerData.ts; web/src/components/Preview/mermaidQueue.ts; web/src/lib/wails.ts; web/src/lib/previewKind.ts; cmd/ocode-desktop/print.go; cmd/ocode-desktop/main.go
 tags: [web, preview, print, pdf, desktop, wails, security]
-timestamp: 2026-11-18T11:03:37Z
+timestamp: 2026-12-14T12:12:58Z
 status: active
 ---
 # Preview Print / Save as PDF
@@ -50,9 +50,12 @@ the `source` prop of `PrintPreviewButton`:
 
 Per kind:
 
-- **markdown:** `renderToStaticMarkup` of `ReactMarkdown` with `remarkGfm`,
-  wrapped in `<article class="prose max-w-none">`
-  (`web/src/components/Preview/printPreview.tsx:388`). It gets no `components`
+- **markdown:** `renderToStaticMarkup` of `ReactMarkdown` with `remarkGfm`
+  (`web/src/components/Preview/printPreview.tsx:509`), wrapped in
+  `<article class="prose max-w-none editor-appearance-light">`
+  (`web/src/components/Preview/printPreview.tsx:522`). The article class gives the
+  inlined prose rules their light palette, since the inlined app CSS leaves `:root`
+  dark. It gets no `components`
   override, so the viewer's image component does not run. Local images are
   inlined by the print builder instead: `inlineLocalImages` runs on the markup
   before the mermaid pass (see [Local images](#local-images)). There is no
@@ -73,7 +76,7 @@ Per kind:
   `javascript:` URLs are removed. Then `inlineLocalImages` inlines the local
   `<img>` files (see [Local images](#local-images)), and the document is
   serialized from `doc.documentElement.outerHTML`
-  (`web/src/components/Preview/printPreview.tsx:411`). Only the bootstrap script
+  (`web/src/components/Preview/printPreview.tsx:537`). Only the bootstrap script
   is appended.
 - **mermaid:** the source is rendered again with mermaid on the light theme
   (`theme: "default"`, `mermaid.render`), and the SVG is placed in the document.
@@ -117,12 +120,40 @@ Per kind:
   writes font names from the file into `<style>` text, unescaped, so a
   `</style><script>` in a font name would break out when the string is
   embedded. The styles call uses `FORCE_BODY` so a leading `<style>` survives.
-- **pptx:** `parsePptx` (`web/src/components/Preview/pptxDeck.ts`) reads the
-  slides, and the viewer's own `SlideCard` (`PptxViewer.tsx`) draws each one, one
-  per page, under the app CSS from `collectAppStyles`. Images are inlined as
-  `data:` URLs. Each card's markup is sanitized with DOMPurify before it is
-  embedded. Slides render one at a time. A deck over `PPTX_PRINT_MAX_SLIDES`
-  (200) throws rather than printing a cut-short document.
+- **pptx:** `pptxBody` (`web/src/components/Preview/printPreview.tsx:460`) loads
+  the deck with `loadDeck` (`web/src/components/Preview/pptxDeck.ts`) and draws
+  each slide with `renderSlide` from `createDeckRenderer` (the library's standalone
+  slide renderer, not its viewer), passing `ignoreLink` so a print render never
+  navigates. The app CSS from `collectAppStyles` goes in the head, one slide per
+  page. Each slide is scaled to fit a 965 x 703 px box
+  (`PPTX_PRINT_SLIDE_BOX`, the printable area of a landscape page with 12 mm
+  margins), and `PPTX_PRINT_CSS` sets `@page { size: landscape; margin: 12mm }`,
+  so the deck prints landscape.
+  - Slides are drawn one at a time into a holder attached to the document and
+    moved off screen (`left: -100000px`), because charts draw only into connected
+    containers. Each handle is disposed before the next slide.
+  - Before a slide is captured, `waitForCanvasesToSettle` waits until every chart
+    canvas has stopped changing across three polls, so an animating chart prints
+    at its final frame. It gives up after 5 s (`CHART_SETTLE_MAX_MS`) and prints
+    what is drawn by then.
+  - `removeLiveLinks` removes `href` and `target` from every `a[href]`, so the
+    printed slide has no live link. The link text stays.
+  - `withCanvasImages` replaces each canvas with an `<img>` of its pixels before
+    DOMPurify runs, because `outerHTML` carries no canvas bitmap.
+  - The renderer keeps images as `blob:` URLs, which do not resolve in the print
+    window. `inlineBlobUrls` replaces them with `data:` URLs, but only in URL
+    attributes (`src`, `poster`, `href`, `xlink:href`) and `style` attributes. Text
+    is never touched.
+  - `PPTX_PRINT_CSS` sets `:root { color-scheme: light; background: #fff }` and
+    `print-color-adjust: exact` on every element, so slide backgrounds and fills
+    are kept when the browser's "Background graphics" option is off.
+  - Each slide's markup is sanitized with DOMPurify (`PPTX_SLIDE_CONFIG`) before it
+    is embedded. A deck over `PPTX_PRINT_MAX_SLIDES` (200) throws rather than
+    printing a cut-short document.
+
+  The print document carries the renderer's slide output, so backgrounds, themes
+  and layouts print as drawn. Deck fonts are not carried into the document (see
+  [Known gaps](#known-gaps)).
 
 `react-dom/server`, `react-markdown`, `remark-gfm`, `mermaid`, `docx-preview`,
 `univerData` (with ExcelJS and SheetJS behind it) and `pptxDeck` are dynamic
@@ -179,7 +210,7 @@ renders no viewer. `components` is passed to `ReactMarkdown`
 **Print.** `buildPrintDocument`'s markdown branch renders the prose with
 `renderToStaticMarkup`, inlines the local images (see [Local images](#local-images)),
 then calls `inlineMermaid(doc.body.innerHTML, mermaidSources(markdown))`
-(`web/src/components/Preview/printPreview.tsx:391`):
+(`web/src/components/Preview/printPreview.tsx:512`):
 
 - `mermaidSources` (`web/src/components/Preview/printPreview.tsx:224`) extracts
   every fence in document order with `MERMAID_FENCE`
@@ -201,7 +232,7 @@ then calls `inlineMermaid(doc.body.innerHTML, mermaidSources(markdown))`
   `"print preview: could not render a mermaid diagram, printing its source"`.
   One broken fence does not abort the whole document. The `.mmd` preview kind
   still propagates the render error
-  (`web/src/components/Preview/printPreview.tsx:414`), because there the diagram
+  (`web/src/components/Preview/printPreview.tsx:540`), because there the diagram
   IS the document.
 
 **No server-side PDF engine.** Mermaid is pre-rendered in the browser (the
@@ -325,7 +356,7 @@ The preview document is untrusted (the `html` kind is the user's file), so it is
 confined at two boundaries:
 
 - **Every embedded body is sanitized.** The `html` file, the docx body and styles,
-  the pptx slide cards and the mermaid SVG each pass through DOMPurify, with
+  the pptx slide markup and the mermaid SVG each pass through DOMPurify, with
   per-call config only. The shared instance gets no hooks or global settings,
   because mermaid uses the same instance for its own labels. Scripts, `on*`
   handlers and `javascript:` URLs are removed from all four. The print bootstrap
@@ -356,18 +387,20 @@ The desktop print window's bridge rules apply to the toolbar path:
 - **`window.print()` cannot be suppressed.** A page cannot suppress the native
   print dialog that `window.print()` opens, so both routes always show it. There
   is no silent print path.
-- **Not verified live.** Coverage is unit tests only: `printPreview.test.tsx`,
+- **Coverage.** Unit tests: `printPreview.test.tsx`,
   `printPreview.kinds.test.ts` (one block per kind, plus the `buildPrintDocument:
   markdown with mermaid fences` cases), `MarkdownViewer.mermaid.test.tsx` (fence
   placement in the viewer), `printPreview.pptx.test.tsx`
-  (a stand-in card that emits raw markup, since the real `SlideCard` escapes its
-  text), `mermaidQueue.test.ts`, `PrintPreviewButton.test.tsx`,
+  (the renderer is replaced by a stand-in whose `renderSlide` emits raw markup, so
+  the sanitizing is tested without the real library's output; a
+  chart-canvas case checks that the canvas prints as an `<img>`),
+  `mermaidQueue.test.ts`, `PrintPreviewButton.test.tsx`,
   `PdfViewer.print.test.tsx` and `print_test.go`. The print routes are not yet
-  checked in Chrome or WebKit, and the desktop shell is not yet checked in the
-  running app. Local-image inlining (see [Local images](#local-images)) is
-  verified by vitest only, not in Chrome, WebKit or the desktop print window.
-  The docx, pptx, excel, image and mermaid documents have not been looked at as
-  printed pages.
+  checked in WebKit, and the desktop shell is not yet checked in the running app.
+  pptx printing was checked in headless Chrome (see [Known gaps](#known-gaps)). Local-image inlining (see
+  [Local images](#local-images)) is verified by vitest only, not in Chrome, WebKit
+  or the desktop print window. The docx, excel, image and mermaid documents have
+  not been looked at as printed pages.
 - **Sanitizing is a removal list, not a proof.** DOMPurify's defaults decide what
   survives, and the config adds `link` (html), `foreignObject` plus its HTML
   integration point (mermaid). `img` `data:` URLs and inline `style` attributes are
@@ -378,6 +411,10 @@ The desktop print window's bridge rules apply to the toolbar path:
   blob URL, see
   [Markdown preview: local images via /api/files/raw](markdown-local-images.md).
   The docx hyperlinks are also filtered (see [Content, not DOM](#content-not-dom)).
+- **Deck fonts are not carried, and pptx print is browser-checked only.** Fonts
+  embedded in a `.pptx` are not carried into the print document. The pptx print,
+  including the link stripping, was checked in headless Chrome. It has not been
+  checked in WebKit or in the desktop print window.
 - **Mermaid and SVG print on a fixed theme.** Mermaid prints on the light theme
   whatever the app theme, and mermaid's own HTML labels are printed as the
   library draws them. Embedded-fence diagrams in a Markdown file use that same

@@ -4,7 +4,7 @@ title: 'Markdown preview: local images via /api/files/raw'
 description: 'How a Markdown preview renders an image that lives on the project''s disk — relative sources resolve against the markdown file''s directory, the bytes come from GET /api/files/raw as a blob URL because a plain img cannot send the Bearer token, raw HTML is parsed and sanitized with the default schema (data: images are not supported), fetches are lazy, and print inlines local img sources as data: URLs through the same resolver (see docs/concepts/preview-print-save-as-pdf.md).'
 resource: web/src/components/Preview/MarkdownViewer.tsx; web/src/components/Preview/MarkdownViewer.images.test.tsx; web/src/components/Preview/localImagePath.ts; web/src/api/client.ts; internal/server/handler_files.go
 tags: [web, preview, markdown, images, blob, auth]
-timestamp: 2026-11-18T04:01:51Z
+timestamp: 2026-12-14T09:29:36Z
 status: active
 ---
 # Markdown preview: local images via /api/files/raw
@@ -119,7 +119,7 @@ different path.
 Print resolves local images through the same resolver as the viewer.
 `buildPrintDocument` (`web/src/components/Preview/printPreview.tsx`) runs
 `inlineLocalImages` (`printPreview.tsx:157`) on the parsed document for both the
-markdown kind (call at `:390`) and the html kind (call at `:409`, after
+markdown kind (call at `:481`) and the html kind (call at `:505`, after
 DOMPurify). For each `img[src]` that `localImagePath` (`localImagePath.ts:16`)
 maps to a project file, `localImageDataUrl` (`printPreview.tsx:139`) reads the
 bytes with `api.fetchFileRaw(path, projectRoot, projectHost)` and the src is
@@ -130,7 +130,7 @@ A failed read is logged with `console.error` and the src is kept as written, so
 one missing file does not block the print. A `srcset` candidate that names a
 local file is removed, so the browser does not pick an unresolved candidate.
 
-The markdown kind renders with plain `ReactMarkdown` (`printPreview.tsx:388`)
+The markdown kind renders with plain `ReactMarkdown` (`printPreview.tsx:479`)
 and does not run `rehype-raw`, so only `![]()` images are inlined. A raw HTML
 `<img src="./shots/a.png" width="260">` in markdown prints as escaped text: it
 never becomes an `img` element, so it is not inlined, unlike the on-screen

@@ -208,6 +208,7 @@ var Providers = []Provider{
 	{ID: "cloudflare-gateway", Label: "Cloudflare AI Gateway", EnvVar: "CLOUDFLARE_GATEWAY_KEY"},
 	{ID: "codex", Label: "OpenAI Codex", EnvVar: "OPENAI_API_KEY", OAuthFlow: "openai"},
 	{ID: "kakiit", Label: "kakiit LLM Gateway", EnvVar: "KAKIIT_API_KEY"},
+	{ID: "meta", Label: "Meta Model API", EnvVar: "MODEL_API_KEY"},
 }
 
 // GetBaseURL returns the per-credential base URL override, or "" if none.

@@ -14,8 +14,8 @@ import type { ConvertedWorkbook } from "./univerData";
 // wails bridge and prints it from its own window.
 //
 // Each kind is built by the same code its viewer runs (the Excel converter, the
-// PPTX parser and SlideCard, docx-preview, mermaid). Heavy renderers are dynamic
-// imports so they stay out of the entry chunk.
+// PPTX renderer, docx-preview, mermaid). Heavy renderers are dynamic imports so
+// they stay out of the entry chunk.
 
 export const PRINTABLE_KINDS: ReadonlySet<PreviewKind> = new Set<PreviewKind>([
   "markdown",
@@ -341,34 +341,155 @@ async function docxParts(source: PrintSource): Promise<{ styles: string; body: s
   };
 }
 
-const PPTX_PRINT_CSS = "@page { margin: 12mm } .slide { break-after: page } .slide:last-child { break-after: auto }";
+// Landscape pages: a slide is wider than a portrait page. print-color-adjust keeps
+// slide backgrounds and fills when the browser's "Background graphics" option is
+// off. :root (not html) so the light scheme outranks the app's own :root dark scheme.
+const PPTX_PRINT_CSS =
+  "@page { size: landscape; margin: 12mm } :root { color-scheme: light; background: #fff } " +
+  "* { -webkit-print-color-adjust: exact; print-color-adjust: exact } " +
+  ".slide { break-after: page } .slide:last-child { break-after: auto }";
 
 /** Most slides one print document may hold. A deck above this is refused, never cut short. */
 const PPTX_PRINT_MAX_SLIDES = 200;
 
 /**
- * Each slide is the viewer's own SlideCard, with its images inlined as data URLs.
- * Slides are rendered one at a time so only one slide's images are inlined at once.
+ * The largest box one slide fills, in CSS px at 96 dpi. It is the printable area
+ * of a landscape page with 12 mm margins: A4 is 273 x 186 mm and US Letter is
+ * 255 x 192 mm. The width is the Letter bound and the height the A4 bound, so a
+ * slide fits either page size.
+ */
+const PPTX_PRINT_SLIDE_BOX = { width: 965, height: 703 };
+
+/** Charts animate in after they are drawn. Print waits for their canvases to stop changing, up to this bound. */
+const CHART_SETTLE_POLL_MS = 100;
+const CHART_SETTLE_STABLE_POLLS = 3;
+const CHART_SETTLE_MAX_MS = 5000;
+
+/** The renderer's slide markup: HTML and SVG with inline styles. Scripts, handlers and javascript: URLs are removed. */
+const PPTX_SLIDE_CONFIG: Config = { USE_PROFILES: { html: true, svg: true, svgFilters: true } };
+
+const BLOB_URL = /blob:[^"'()\s<>&]+/g;
+
+/** Attributes whose value the browser fetches as a URL. Only these can carry a blob: URL the print window cannot resolve. */
+const URL_ATTRIBUTES = ["src", "poster", "href", "xlink:href"];
+
+/**
+ * Replaces each blob: URL in `root`'s URL attributes and style attributes with its
+ * bytes as a data: URL. The renderer keeps images and EMF previews as blob URLs,
+ * which do not resolve in the print window. Text is never touched. The fetch
+ * reads a blob this document created, so no network is involved.
+ */
+async function inlineBlobUrls(root: HTMLElement): Promise<void> {
+  const inlined = new Map<string, string>();
+  const dataUrlOf = async (url: string): Promise<string> => {
+    const known = inlined.get(url);
+    if (known !== undefined) return known;
+    const response = await fetch(url);
+    const dataUrl = await blobToDataUrl(await response.blob());
+    inlined.set(url, dataUrl);
+    return dataUrl;
+  };
+  const rewrite = async (value: string): Promise<string> => {
+    let out = value;
+    for (const url of new Set(value.match(BLOB_URL) ?? [])) {
+      out = out.split(url).join(await dataUrlOf(url));
+    }
+    return out;
+  };
+  for (const el of [root, ...Array.from(root.querySelectorAll("*"))]) {
+    for (const name of [...URL_ATTRIBUTES, "style"]) {
+      const value = el.getAttribute(name);
+      if (value !== null && value.includes("blob:")) el.setAttribute(name, await rewrite(value));
+    }
+  }
+}
+
+/** Removes every link address from `root`, so the printed document has no live link. The link text stays. */
+function removeLiveLinks(root: HTMLElement): void {
+  for (const anchor of Array.from(root.querySelectorAll("a[href]"))) {
+    anchor.removeAttribute("href");
+    anchor.removeAttribute("target");
+  }
+}
+
+/**
+ * Resolves once every canvas under `root` has stopped changing, so an animating
+ * chart is printed at its final frame. Gives up after CHART_SETTLE_MAX_MS and
+ * prints what is drawn by then.
+ */
+async function waitForCanvasesToSettle(root: HTMLElement): Promise<void> {
+  const canvases = Array.from(root.querySelectorAll("canvas"));
+  if (canvases.length === 0) return;
+  const deadline = Date.now() + CHART_SETTLE_MAX_MS;
+  let previous = "";
+  let stable = 0;
+  while (Date.now() < deadline) {
+    const snapshot = canvases.map((canvas) => canvas.toDataURL()).join("|");
+    stable = snapshot === previous ? stable + 1 : 0;
+    previous = snapshot;
+    if (stable >= CHART_SETTLE_STABLE_POLLS) return;
+    await new Promise((resolve) => setTimeout(resolve, CHART_SETTLE_POLL_MS));
+  }
+  console.warn(`print: a chart did not settle within ${CHART_SETTLE_MAX_MS} ms; the printed chart may be incomplete`);
+}
+
+/**
+ * A detached copy of `live` with each canvas replaced by an <img> of its pixels.
+ * outerHTML carries no canvas bitmap, so a chart would print blank without this.
+ */
+function withCanvasImages(live: HTMLElement): HTMLElement {
+  const copy = live.cloneNode(true) as HTMLElement;
+  const liveCanvases = Array.from(live.querySelectorAll("canvas"));
+  const copyCanvases = Array.from(copy.querySelectorAll("canvas"));
+  liveCanvases.forEach((canvas, i) => {
+    const img = live.ownerDocument.createElement("img");
+    img.setAttribute("src", canvas.toDataURL("image/png"));
+    img.setAttribute("style", canvas.getAttribute("style") ?? "");
+    img.setAttribute("alt", "");
+    copyCanvases[i].replaceWith(img);
+  });
+  return copy;
+}
+
+/**
+ * Each slide is the renderer's own drawing, one slide per page, with its images
+ * and charts inlined as data URLs. Slides are drawn one at a time, attached and
+ * off screen (charts draw only into connected containers), and each handle is
+ * disposed before the next slide.
  */
 async function pptxBody(source: PrintSource): Promise<string> {
-  const [{ parsePptx }, { SlideCard }, { renderToStaticMarkup }] = await Promise.all([
-    import("./pptxDeck"),
-    import("./PptxViewer"),
-    import("react-dom/server"),
-  ]);
-  const slides = await parsePptx(await bytesOf(source));
-  if (slides.length > PPTX_PRINT_MAX_SLIDES) {
-    throw new Error(`print: ${source.path} has ${slides.length} slides; printing is limited to ${PPTX_PRINT_MAX_SLIDES}`);
+  const { loadDeck, createDeckRenderer, ignoreLink } = await import("./pptxDeck");
+  const deck = await loadDeck(await bytesOf(source));
+  const slideCount = deck.slides.length;
+  if (slideCount > PPTX_PRINT_MAX_SLIDES) {
+    throw new Error(`print: ${source.path} has ${slideCount} slides; printing is limited to ${PPTX_PRINT_MAX_SLIDES}`);
   }
-  const pages: string[] = [];
-  for (const slide of slides) {
-    const images = await Promise.all(slide.images.map(blobToDataUrl));
-    const card = renderToStaticMarkup(
-      <SlideCard slide={{ aspect: slide.aspect, blocks: slide.blocks, images }} number={slide.index} forPresent={false} revealAll revealed={0} />,
-    );
-    pages.push(`<section class="slide">${DOMPurify.sanitize(card)}</section>`);
+  const renderer = await createDeckRenderer(deck);
+  const holder = document.createElement("div");
+  holder.style.cssText = "position: fixed; left: -100000px; top: 0; pointer-events: none;";
+  document.body.appendChild(holder);
+  // The largest width that fits the box at the deck's aspect ratio.
+  const width = Math.min(PPTX_PRINT_SLIDE_BOX.width, (PPTX_PRINT_SLIDE_BOX.height * deck.width) / deck.height);
+  try {
+    const pages: string[] = [];
+    for (let index = 0; index < slideCount; index++) {
+      const handle = renderer.renderSlide(index, holder, width, ignoreLink);
+      if (!handle) throw new Error(`print: ${source.path} slide ${index + 1} could not be rendered`);
+      try {
+        await handle.ready;
+        await waitForCanvasesToSettle(handle.element);
+        const copy = withCanvasImages(handle.element);
+        removeLiveLinks(copy);
+        await inlineBlobUrls(copy);
+        pages.push(`<section class="slide">${DOMPurify.sanitize(copy.outerHTML, PPTX_SLIDE_CONFIG)}</section>`);
+      } finally {
+        handle.dispose();
+      }
+    }
+    return pages.join("\n");
+  } finally {
+    holder.remove();
   }
-  return pages.join("\n");
 }
 
 /**

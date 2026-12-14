@@ -132,6 +132,13 @@ import type { ViewerState } from "../lib/viewerContext";
  *  `model` empty resolves at call time to small -> main. `enabled` is ALWAYS
  *  serialised (never omitted), so the UI never has to guess between "off" and
  *  "not loaded yet". */
+/** One window's open file tabs, as PUT to /api/editor-tabs. Paths and flags
+ *  only: never file contents. */
+export interface EditorTabsPayload {
+  viewer_id: string;
+  tabs: { project: string; path: string; active: boolean; dirty: boolean }[];
+}
+
 export interface SpeechSummaryConfig {
   model: string;
   enabled: boolean;
@@ -1699,6 +1706,10 @@ export const api = {
       { method: "DELETE" },
       host,
     ),
+  /** Pushes this window's open file tabs to the local server (paths and
+   *  flags only; see hooks/useEditorTabsSync.ts). Local only: no host. */
+  putEditorTabs: (state: EditorTabsPayload) =>
+    fetchEmpty("/api/editor-tabs", { method: "PUT", body: JSON.stringify(state) }),
   getSmallModel: (host?: string) =>
     fetchJSON<{ model: string; priority: string }>(
       "/api/config/small-model",
@@ -2413,6 +2424,14 @@ export const api = {
     fetchJSON<{ pull_strategy: "rebase" | "merge" }>("/api/config/ocode/git", {
       method: "PUT",
       body: JSON.stringify({ pull_strategy }),
+    }),
+
+  getMCPAccessConfig: () =>
+    fetchJSON<{ enabled: boolean }>("/api/config/ocode/mcp-access"),
+  setMCPAccessConfig: (enabled: boolean) =>
+    fetchJSON<{ enabled: boolean }>("/api/config/ocode/mcp-access", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
     }),
 
   getFeaturesConfig: () =>

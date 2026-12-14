@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Files Tab Clipboard (Cut / Copy / Paste)
-timestamp: 2026-11-25T16:08:45Z
+timestamp: 2026-12-14T08:50:31Z
 description: Files-tab clipboard, drag-in upload and right-click download concept doc with desktop WKWebView verification caveat
 tags:
   - clipboard
@@ -10,10 +10,6 @@ tags:
   - drag-and-drop
   - download
   - concept
----
----
-type: Concept
-title: Files Tab Clipboard (Cut / Copy / Paste)
 ---
 
 # Files tab clipboard (cut / copy / paste)
@@ -39,6 +35,16 @@ Every paste reports the resolved destination: `"Copied 2 items to src/"` (or `"C
 4. **Keyboard shortcuts** (see next section) — `Cmd/Ctrl+V` pastes to the same resolved destination and shows the same destination toast.
 
 No other Files-tab surfaces (search, git badges, reveal dialog) are involved in this workflow.
+
+## Multi-select actions (tree view)
+
+Right-click menus on a tree-view row act on the effective selection (`effectivePaths`): the whole selection when the row is part of it, otherwise only that row. Per action:
+
+- **Copy, Cut, Delete, Duplicate and the git actions** take the whole selection. Duplicate runs one `fsDuplicate` per item in sequence inside one `runFs` call, so the first failure stops the remaining items and shows its error.
+- **Copy path** joins the full paths with newlines, one per line (`treePathForRequest`: the project root joined to each row's path).
+- **Download** appears on a folder row too, but only when more than one item is selected. A folder in that selection fails on its own entry and the rest still save (see Right-click Download below). A lone folder row has no Download item.
+
+The Columns view has no multi-select UI. Its menu items use the same `effectivePaths` code, so with no selection they act on the one item they are opened on.
 
 ## Shortcuts (`FileTree.tsx` keyboard handlers)
 
@@ -112,7 +118,8 @@ Both work for local and remote (`host=`) projects; the tree is one component and
 
 - Saves go through `saveResponseAsFile` (`web/src/lib/saveBlob.ts`). On the desktop shell the Files-tab download now streams end to end — `api.fsDownloadStream` (`web/src/api/client.ts`) returns the raw authenticated Response for `GET /api/fs/download` (auth headers included, parsed error message on `!ok`) without reading the body, and `saveResponseAsFile` forwards `response.body` chunk by coalesced ~8 MiB piece (`getReader()`) through `saveDesktopStream` (`web/src/lib/wails.ts`) when the body is a stream and `Content-Length` is a safe integer — the file is never materialized in the webview; otherwise (missing body or `Content-Length`) it falls back to `saveDesktopBlob` (materialized blob, same chunking), and in a browser it saves via the temporary anchor. In the desktop app the bytes stream to the shell over a chunked bridge (`saveDesktopBlob` in `web/src/lib/wails.ts`; reworked 2026-11-18 from the one-shot base64 bridge `ocode:save-file:` to an 8 MiB-chunk stream). WKWebView drops blob `<a download>` clicks silently, and one bridge string cannot carry a multi-GB file. The SPA sends `ocode:save-file-start:` / `-chunk:` / `-end:` messages (nonce + app-host validated), streaming 8 MiB decoded chunks (`SAVE_CHUNK_BYTES`) via `blob.slice()` + per-chunk `arrayBuffer()`; the whole Blob is never materialized as one buffer or string, chunks go through `bytesToBase64`. Each message waits for the shell's ack before the next is posted (see the acknowledgement bullet below). The shell (`cmd/ocode-desktop/save_file.go`) creates a temp file on start (`os.CreateTemp("", "ocode-save-*.part")`), appends each decoded chunk in strict `seq` order (32 MiB decoded-chunk cap checked on the base64 length before decoding), and aborts the session on an out-of-order chunk, an over-run or bad base64 — temp file deleted, native error dialog, and a refused ack to the page. Because the page waits for each ack, an out-of-order chunk now happens only if the page breaks that protocol; the check is a backstop. On `-end:` it verifies received == declared size, then the native save panel (SaveFile dialog) is shown and the temp file is renamed to the chosen path (copy via a sibling temp + rename when rename fails, e.g. cross-volume); cancelling the panel deletes the temp file. The end ack is sent once the file is handed to the panel, so a cancel or a later rename failure is shown only by the shell's native dialog and never reaches the page. Cap is 2 GiB (`MAX_DESKTOP_SAVE_BYTES` = `desktopSaveMaxBytes = 2 << 30`; the keep-equal rule holds). Abandoned or stalled sessions are reaped by `ensurePendingSaveReaper()` (started once at app start, `reapStalePendingSaves`, idle > 10 min), and every chunk/end message is refused when the window is not ready. The shell also sweeps crash-abandoned `ocode-save-*.part` temp files older than 10 minutes at app start (`reapAbandonedSaveTempFiles`, called from `ensurePendingSaveReaper`), covering a previous process that died mid-transfer. Over the 2 GiB cap the save fails with a download notice.
 - **Desktop save acknowledgements.** Wails v3 runs each page message on its own goroutine (`go a.handleWindowMessage(event)` in the window-message loop), so back-to-back start, chunk and end messages could be handled out of order. The observed failure was end processed before chunk (`incomplete save: 0 of 21320 bytes`), with the late chunk then refused as `unknown session`. `handleSaveMessage` (`cmd/ocode-desktop/save_file.go`, called from the `RawMessageHandler` in `cmd/ocode-desktop/main.go`) handles each save message and then dispatches `ocode:save-ack` into the page with `{id, step, seq, ok}`, built by `saveAckScript` and sent with `window.ExecJS`. `postSaveStep` (`web/src/lib/wails.ts`) posts one message and waits for the ack keyed `id|step|seq` before posting the next. An `ok: false` ack rejects the save (`refused by the desktop shell at <step>`). No ack within `SAVE_ACK_TIMEOUT_MS` (60 s) also rejects. A save body with no session id gets no ack at all, so the page takes the timeout. `saveDesktopBlob` and `saveDesktopStream` therefore resolve only after the shell has accepted the whole transfer.
-- A **Download** item appears on file rows in both the tree view and the columns view, and only on files. It runs on the effective selection (`effectivePaths`), so a multi-selection downloads each file in turn; a folder in that selection fails on its own entry and is reported, and the rest still save.
+- **One save panel at a time.** `openFinishedSave` runs each completed save's panel through `promptOneAtATime` (`savePanelMu`, `cmd/ocode-desktop/save_file.go`), so a second panel opens only after the first closes. Before this, a multi-file download opened several panels at once and only one file was saved (desktop.log 2026-12-14: 4 "started save", 1 "saved"). Verified by `TestPromptOneAtATime` (`cmd/ocode-desktop/save_panel_test.go`) only; a rebuilt desktop app has not yet been used to download several files.
+- A **Download** item appears on file rows in both the tree view and the columns view. On a folder row it appears only when the effective selection has more than one item; the columns view has no multi-select UI, so in practice that happens only in the tree view. It runs on the effective selection (`effectivePaths`), so a multi-selection downloads each file in turn; a folder in that selection fails on its own entry and is reported, and the rest still save.
 - Files are fetched one at a time (WebKit allows about six connections per origin). On the desktop shell the bytes stream from the network through `saveResponseAsFile` (no Blob is materialized in the webview); in a browser the same helper saves via the temporary anchor, whose object URL is revoked on a 10 s timer, as in `csvExport.ts` and `PdfViewer.tsx`.
 - The progress label reuses the upload progress line (`Downloading 1/3…`); the outcome notice is `Downloaded 2 files` or `Downloaded 0 files — <name>: <error>`.
 
@@ -131,9 +138,9 @@ Both work for local and remote (`host=`) projects; the tree is one component and
 
 Download tests: `internal/server/handler_fs_download_test.go` (local stream and headers, the Content-Disposition encoding table, directory refusal, traversal and symlink-out refusal, missing file, over-cap 413, route registered through the real mux, remote stream over the fake-ssh shim, remote empty file, remote directory and traversal refusal, remote over-cap 413).
 
-Web: `web/src/components/Files/FileTree.download.test.tsx` (`dropDestination` and `transferHasFolder`; Download on files but not folders, in both views; the download notice and failure notice; drops into a folder row, a file row, and empty space; folder refusal; non-file drags ignored); `web/src/api/client.fsDownloadStream.test.ts` (query args, host threading, error surfacing).
+Web: `web/src/components/Files/FileTree.download.test.tsx` (`dropDestination` and `transferHasFolder`; Download on files in both views, not on a lone folder row, and on a folder row when the selection has two items (the whole selection downloads); the download notice and failure notice; drops into a folder row, a file row, and empty space; folder refusal; non-file drags ignored); `web/src/api/client.fsDownloadStream.test.ts` (query args, host threading, error surfacing).
 
-Desktop save acknowledgements: `cmd/ocode-desktop/save_ack_test.go` (`TestSaveAckScriptDispatchesIDStepSeqAndOK`, `TestSaveAckScriptReportsRefusalAndStepForEndAndStart`, `TestSaveAckScriptSkipsMessageWithoutSessionID`) and the `desktop save acknowledgements` block in `web/src/lib/saveBlob.test.ts` (the next message waits for the previous ack; a refused chunk rejects). These test the protocol in isolation. No test drives the Wails webview, so the live desktop path is not covered.
+Desktop save acknowledgements: `cmd/ocode-desktop/save_ack_test.go` (`TestSaveAckScriptDispatchesIDStepSeqAndOK`, `TestSaveAckScriptReportsRefusalAndStepForEndAndStart`, `TestSaveAckScriptSkipsMessageWithoutSessionID`) and the `desktop save acknowledgements` block in `web/src/lib/saveBlob.test.ts` (the next message waits for the previous ack; a refused chunk rejects). These test the protocol in isolation. No test drives the Wails webview, so the live desktop path is not covered. Save-panel serialization is tested by `cmd/ocode-desktop/save_panel_test.go` (`TestPromptOneAtATime`), in isolation from the panel itself.
 
 Upload tests (paste and drop share this path): `internal/server/handler_fs_upload_test.go` (raw bytes, subdirectory, never-overwrites, unsafe names table, out-of-project dest, `.git` dest, file-as-dest, 413 + no partial file, route registered through the real mux, remote stdin over the fake-ssh shim).
 

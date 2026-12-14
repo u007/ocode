@@ -13,8 +13,10 @@
 package peerctl
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -31,6 +33,9 @@ const (
 	// OpBrowser runs one allowlisted browser action on a tab of the session's
 	// project strip, through the target's own permission path. See browser_action.go.
 	OpBrowser = "browser"
+	// OpTool runs one allowlisted tool of a process's server host. It names no
+	// session, so it works when the target is not live; see ToolHost.
+	OpTool = "tool"
 )
 
 // Host kinds reported in SessionInfo.Kind.
@@ -58,6 +63,10 @@ type Request struct {
 	Tab    string            `json:"tab,omitempty"`
 	Action string            `json:"action,omitempty"`
 	Args   map[string]string `json:"args,omitempty"`
+	// Tool and ToolArgs carry an OpTool call: the tool name and its raw JSON
+	// arguments, passed through to the host unchanged.
+	Tool     string          `json:"tool,omitempty"`
+	ToolArgs json.RawMessage `json:"tool_args,omitempty"`
 }
 
 // Response is the single reply to a Request. Error is set on failure.
@@ -114,6 +123,20 @@ type BrowserTab struct {
 	Title  string `json:"title"`
 	URL    string `json:"url"`
 	Active bool   `json:"active"`
+}
+
+// noToolHostPrefix starts the error a socket returns for OpTool when none of
+// its hosts implements ToolHost. It is a string, not a sentinel, because the
+// error crosses the socket as text; IsNoToolHost is how a client matches it.
+const noToolHostPrefix = "no_tool_host:"
+
+// NoToolHostError is the reply for an OpTool call that this socket cannot serve.
+const NoToolHostError = noToolHostPrefix + " no ocode server on this socket exposes tools"
+
+// IsNoToolHost reports whether err is the reply for a socket with no ToolHost,
+// so the caller may try another socket. Every other error is final.
+func IsNoToolHost(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), noToolHostPrefix)
 }
 
 var fromPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)

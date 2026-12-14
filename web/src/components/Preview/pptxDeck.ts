@@ -1,108 +1,110 @@
-import JSZip from "jszip";
-import { imageMimeForPath } from "../../lib/previewKind";
+import type { PresentationData } from "@aiden0z/pptx-renderer";
+import pdfModuleUrl from "pdfjs-dist/build/pdf.min.mjs?url";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
-// Reads a .pptx package into slides. Shared by PptxViewer (on-screen cards)
-// and the print document, so both show the same text, images and order.
+// Deck rendering goes through @aiden0z/pptx-renderer, the only renderer for
+// .pptx. The library is imported here and nowhere else, so it loads lazily with
+// the viewer and the print path (it pulls in ECharts). Every deck is untrusted:
+// ZIP limits apply on parse, and external media is blocked on render, so no
+// deck content makes a network request. The EMF-PDF fallback uses the project's
+// own pdfjs-dist assets, given as absolute URLs so the library's blob worker
+// can import them.
 
-export interface DeckBlock {
-  text: string;
+export type Deck = PresentationData;
+
+const LIMIT_PREFIX = "PPTX zip limit exceeded: ";
+
+/** Parses and builds `buffer` into a deck. A deck over a safety limit is refused with the limit that tripped. */
+export async function loadDeck(buffer: ArrayBuffer): Promise<Deck> {
+  const lib = await import("@aiden0z/pptx-renderer");
+  try {
+    const files = await lib.parseZip(buffer, lib.RECOMMENDED_ZIP_LIMITS);
+    return lib.buildPresentation(files);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith(LIMIT_PREFIX)) {
+      throw new Error(`deck refused: it exceeds a size limit for untrusted files (${error.message.slice(LIMIT_PREFIX.length)})`);
+    }
+    throw error;
+  }
 }
 
+/** Plain text of every slide, in order, as the renderer draws it (master and layout text included when shown). */
+export async function deckTexts(deck: Deck): Promise<string[]> {
+  const lib = await import("@aiden0z/pptx-renderer");
+  const parts: string[][] = deck.slides.map(() => []);
+  for (const entry of lib.buildTextIndex(deck)) {
+    parts[entry.slideIndex]?.push(entry.text);
+  }
+  return parts.map((lines) => lines.join("\n"));
+}
+
+function absoluteUrl(url: string): string {
+  return new URL(url, window.location.href).href;
+}
+
+/** Where a slide link points: a slide (0-based index) or an external URL. */
+export type LinkTarget = { slideIndex?: number; url?: string };
+
+/** A link activation that does nothing. Thumbnails and print use it, so those surfaces never navigate. */
+export function ignoreLink(_target: LinkTarget): void {}
+
+/** One slide drawn into a container. Dispose removes it and releases its charts and blob URLs. */
 export interface DeckSlide {
-  index: number;
-  blocks: DeckBlock[];
-  /** Raw image bytes. The type comes from the extension; empty when unknown, which browsers sniff for rasters. */
-  images: Blob[];
-  aspect: number;
+  readonly element: HTMLElement;
+  readonly ready: Promise<void>;
+  dispose(): void;
 }
 
-function xmlDoc(text: string): Document {
-  return new DOMParser().parseFromString(text, "application/xml");
+export interface DeckRenderer {
+  readonly slideWidth: number;
+  readonly slideHeight: number;
+  readonly slideCount: number;
+  /**
+   * Draws slide `index` at `width` CSS px into `container`, sized the way the
+   * library sizes a thumbnail. Link activations go to `onNavigate`; nothing here
+   * opens a link, so the caller decides what a click does.
+   */
+  renderSlide(index: number, container: HTMLElement, width: number, onNavigate: (target: LinkTarget) => void): DeckSlide | null;
 }
 
-/** Resolve a rels Target (e.g. "../media/image1.png") against its base dir. */
-function resolveTarget(baseDir: string, target: string): string {
-  const parts = `${baseDir}/${target}`.split("/");
-  const out: string[] = [];
-  for (const p of parts) {
-    if (p === "..") out.pop();
-    else if (p !== ".") out.push(p);
-  }
-  return out.join("/");
-}
-
-/** Parses the deck in `buf` in slide order. Throws when the package has no slides. */
-export async function parsePptx(buf: ArrayBuffer): Promise<DeckSlide[]> {
-  const zip = await JSZip.loadAsync(buf);
-
-  const presXml = await zip.file("ppt/presentation.xml")?.async("string");
-  if (!presXml) throw new Error("not a readable .pptx (missing presentation.xml)");
-  const pres = xmlDoc(presXml);
-
-  let aspect = 16 / 9;
-  const sz = pres.getElementsByTagName("p:sldSz")[0];
-  if (sz) {
-    const cx = parseFloat(sz.getAttribute("cx") || "0");
-    const cy = parseFloat(sz.getAttribute("cy") || "0");
-    if (cx > 0 && cy > 0) aspect = cx / cy;
-  }
-
-  const relsXml = await zip.file("ppt/_rels/presentation.xml.rels")?.async("string");
-  const rels = relsXml ? xmlDoc(relsXml) : null;
-  const idToTarget = new Map<string, string>();
-  if (rels) {
-    const r = rels.getElementsByTagName("Relationship");
-    for (let i = 0; i < r.length; i++) {
-      const id = r[i].getAttribute("Id") || "";
-      const target = r[i].getAttribute("Target") || "";
-      if (id && target) idToTarget.set(id, target.startsWith("ppt/") ? target : `ppt/${target}`);
-    }
-  }
-
-  const order: string[] = [];
-  const sldIds = pres.getElementsByTagName("p:sldId");
-  for (let i = 0; i < sldIds.length; i++) {
-    const rid = sldIds[i].getAttribute("r:id") || "";
-    const target = idToTarget.get(rid);
-    if (target) order.push(target);
-  }
-  if (order.length === 0) throw new Error("no slides found in deck");
-
-  const parsed: DeckSlide[] = [];
-  for (let si = 0; si < order.length; si++) {
-    const slidePath = order[si];
-    const slideXml = await zip.file(slidePath)?.async("string");
-    if (!slideXml) continue;
-    const doc = xmlDoc(slideXml);
-    const blocks: DeckBlock[] = [];
-    const paras = doc.getElementsByTagName("a:p");
-    for (let pi = 0; pi < paras.length; pi++) {
-      const runs = paras[pi].getElementsByTagName("a:t");
-      let text = "";
-      for (let ti = 0; ti < runs.length; ti++) text += runs[ti].textContent ?? "";
-      text = text.trim();
-      if (text) blocks.push({ text });
-    }
-
-    const images: Blob[] = [];
-    const baseDir = slidePath.slice(0, slidePath.lastIndexOf("/"));
-    const relName = slidePath.slice(slidePath.lastIndexOf("/") + 1);
-    const slideRels = await zip.file(`${baseDir}/_rels/${relName}.rels`)?.async("string");
-    if (slideRels) {
-      const rd = xmlDoc(slideRels);
-      const rr = rd.getElementsByTagName("Relationship");
-      for (let i = 0; i < rr.length; i++) {
-        const type = rr[i].getAttribute("Type") || "";
-        const target = rr[i].getAttribute("Target") || "";
-        if (!type.endsWith("/image") || !target) continue;
-        const resolved = target.startsWith("..") ? resolveTarget(baseDir, target) : `${baseDir}/${target}`;
-        const file = zip.file(resolved);
-        if (!file) continue;
-        const bytes = await file.async("arraybuffer");
-        images.push(new Blob([bytes], { type: imageMimeForPath(resolved) ?? "" }));
+/**
+ * A renderer for `deck`. Each slide is drawn with the library's standalone
+ * renderSlide, so its link clicks reach `onNavigate` with the exact target.
+ */
+export async function createDeckRenderer(deck: Deck): Promise<DeckRenderer> {
+  const lib = await import("@aiden0z/pptx-renderer");
+  const pdfjs = { moduleUrl: absoluteUrl(pdfModuleUrl), workerUrl: absoluteUrl(pdfWorkerUrl) };
+  return {
+    slideWidth: deck.width,
+    slideHeight: deck.height,
+    slideCount: deck.slides.length,
+    renderSlide(index, container, width, onNavigate) {
+      const slide = deck.slides[index];
+      if (!slide) return null;
+      // Same wrapper the library builds for a thumbnail: the slide is laid out at its intrinsic size, then scaled.
+      const scale = width / deck.width;
+      const frame = document.createElement("div");
+      frame.dataset.slideIndex = String(index);
+      frame.dataset.pptxThumbnail = "true";
+      frame.style.cssText = `width: ${deck.width * scale}px; height: ${deck.height * scale}px; overflow: hidden; position: relative; background: #fff; contain: layout paint style;`;
+      container.appendChild(frame);
+      const handle = lib.renderSlide(deck, slide, { externalMedia: "block", pdfjs, onNavigate });
+      if (scale !== 1) {
+        handle.element.style.transform = `scale(${scale})`;
+        handle.element.style.transformOrigin = "top left";
       }
-    }
-    parsed.push({ index: si + 1, blocks, images, aspect });
-  }
-  return parsed;
+      frame.appendChild(handle.element);
+      let disposed = false;
+      return {
+        element: frame,
+        ready: handle.ready,
+        dispose() {
+          if (disposed) return;
+          disposed = true;
+          handle.dispose();
+          frame.remove();
+        },
+      };
+    },
+  };
 }

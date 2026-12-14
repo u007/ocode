@@ -1182,6 +1182,15 @@ type OcodeConfig struct {
 	// property of the machine, not of a model/provider profile, so switching
 	// profiles must never silently publish or un-publish the instance.
 	AutoShareOnStart bool
+	// MCPAccessEnabled lets an outside AI tool reach this app through
+	// `ocode mcp serve` (read, message, approve sessions). Default ON: an absent
+	// key means enabled, and only an explicit false turns it off. Read fresh
+	// from disk by MCPAccessEnabled() on every call, so a toggle applies
+	// without a restart.
+	//
+	// Deliberately NOT part of ProfileDelta: it is a machine-level access
+	// setting, so switching profiles must never silently open or close it.
+	MCPAccessEnabled bool
 	// ProfileDebug toggles verbose profile debugging to the log tab, emitting
 	// the active profile and its effective overrides (model, provider, creds,
 	// mcp, etc.) when a session is built or the profile switches. Default
@@ -1735,6 +1744,7 @@ type ocodeConfigFile struct {
 	CommunicationStyleEnabled  *bool                       `json:"communication_style_enabled,omitempty"`
 	PreferenceMemoryEnabled    *bool                       `json:"preference_memory_enabled,omitempty"`
 	AutoShareOnStart           *bool                       `json:"auto_share_on_start,omitempty"`
+	MCPAccessEnabled           *bool                       `json:"mcp_access_enabled,omitempty"`
 	ProfileDebug               *bool                       `json:"profile_debug,omitempty"`
 	TerminalScrollbackLines    *int                        `json:"terminal_scrollback_lines,omitempty"`
 	TerminalFontFamily         string                      `json:"terminal_font_family,omitempty"`
@@ -1844,6 +1854,7 @@ func defaultOcodeConfig() OcodeConfig {
 		MemoryEnabled:             true,
 		SuggestedResponsesEnabled: true,
 		CommunicationStyleEnabled: true,
+		MCPAccessEnabled:          true,
 		PreferenceMemoryEnabled:   false,
 		SmallModelEnabled:         true,
 		RecapModelEnabled:         false,
@@ -2577,6 +2588,13 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 			cfg.CommunicationStyleEnabled = *file.CommunicationStyleEnabled
 		}
 		delete(raw, "communication_style_enabled")
+	}
+
+	if _, ok := raw["mcp_access_enabled"]; ok {
+		if file.MCPAccessEnabled != nil {
+			cfg.MCPAccessEnabled = *file.MCPAccessEnabled
+		}
+		delete(raw, "mcp_access_enabled")
 	}
 
 	if _, ok := raw["preference_memory_enabled"]; ok {
@@ -3495,6 +3513,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	payload["communication_style_enabled"] = cfg.CommunicationStyleEnabled
 	payload["preference_memory_enabled"] = cfg.PreferenceMemoryEnabled
 	payload["auto_share_on_start"] = cfg.AutoShareOnStart
+	payload["mcp_access_enabled"] = cfg.MCPAccessEnabled
 	payload["profile_debug"] = cfg.ProfileDebug
 	payload["terminal_scrollback_lines"] = NormalizeTerminalScrollbackLines(cfg.TerminalScrollbackLines)
 	if cfg.TerminalFontFamily != "" {
@@ -3553,7 +3572,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 		// Canonical keys are set either by the Extra loop (preserving raw
 		// on-disk values that failed normalization) or overridden afterward
 		// by the canonical setters below when a valid normalized value exists.
-		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" {
+		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" || k == "mcp_access_enabled" {
 			continue
 		}
 		payload[k] = v
@@ -5665,6 +5684,36 @@ func SaveAutoShareOnStart(enabled bool) error {
 		c.AutoShareOnStart = enabled
 		return nil
 	})
+}
+
+// SaveMCPAccessEnabled persists the `ocode mcp serve` access toggle. Targeted
+// load-modify-write under the config lock, so it never clobbers other keys.
+func SaveMCPAccessEnabled(enabled bool) error {
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.MCPAccessEnabled = enabled
+		return nil
+	})
+}
+
+// MCPAccessOffMessage is the refusal both enforcement points (`ocode mcp serve`
+// and the server's peer tool host) return while the Settings toggle is off.
+const MCPAccessOffMessage = "MCP access is turned off in ocode Settings"
+
+// MCPAccessEnabled reports whether outside tools may reach this app through
+// `ocode mcp serve` and the peer socket tool host. It reads the global
+// ocodeconfig.json fresh on every call. An absent file or key means enabled.
+// A file that cannot be read or parsed (including a non-boolean value) returns
+// the error, and callers must refuse: this never reports enabled on error.
+func MCPAccessEnabled() (bool, error) {
+	path, err := getGlobalOcodeConfigPath()
+	if err != nil {
+		return false, err
+	}
+	cfg := defaultOcodeConfig()
+	if err := loadOcodeConfigFile(path, &cfg); err != nil {
+		return false, err
+	}
+	return cfg.MCPAccessEnabled, nil
 }
 
 // SaveOcodePluginsConfig persists the opt-in builtin tool gates.
