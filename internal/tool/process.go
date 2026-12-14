@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/u007/ocode/internal/hooks"
+	"github.com/u007/ocode/internal/profileenv"
 	"github.com/u007/ocode/internal/shell/sandbox"
 )
 
@@ -480,6 +481,7 @@ func (r *ProcessRegistry) startBackground(command, displayCommand, dir, sessionI
 	p.mu.Lock()
 	// After the hook block, so it appends to whatever env the hooks set.
 	withSessionEnv(cmd, sessionID)
+	profileenv.Apply(cmd)
 	p.cmd = cmd
 	p.mu.Unlock()
 

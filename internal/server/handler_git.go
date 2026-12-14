@@ -53,7 +53,7 @@ func gitRunInDirRaw(dir string, args ...string) (string, error) {
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = gitexec.Env()
+		cmd.Env = gitexec.Env(dir)
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		b, cmdErr := cmd.Output()
@@ -295,7 +295,7 @@ func gitStatusForDir(dir string) (GitStatus, error) {
 		// LC_ALL=C: the repo-ness probe below classifies git's stderr text, so
 		// the language must not vary with the user's locale. Same reasoning (and
 		// the same withoutLCAll helper) as the conflict operation-state probe.
-		cmd.Env = append(withoutLCAll(gitexec.Env()), probeCLocale)
+		cmd.Env = append(withoutLCAll(gitexec.Env(dir)), probeCLocale)
 		out, err := cmd.Output()
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("git status for %s timed out after %s", dir, gitStatusTimeout)

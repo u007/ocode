@@ -137,6 +137,10 @@ type Result struct {
 // machinery Run uses internally; it's exposed for callers (notably the
 // TUI agent loop) that need to register the cmd with a process supervisor
 // before running it.
+//
+// When dir is set and DirEnv is installed, the entries DirEnv returns for dir are
+// appended to the inherited environment. Every one-shot shell command (the
+// `!` path, shell.Run) goes through here, so per-project settings reach them.
 func Build(ctx context.Context, command string, dir string) *exec.Cmd {
 	var c *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -150,12 +154,23 @@ func Build(ctx context.Context, command string, dir string) *exec.Cmd {
 	}
 	if dir != "" {
 		c.Dir = dir
+		if DirEnv != nil {
+			if extra := DirEnv(dir); len(extra) > 0 {
+				c.Env = append(os.Environ(), extra...)
+			}
+		}
 	}
 	if runtime.GOOS != "windows" {
 		setProcGroup(c)
 	}
 	return c
 }
+
+// DirEnv returns extra KEY=VALUE entries for a command run in dir. It is nil
+// unless a package installs it: internal/profileenv sets it in init to apply
+// the bound profile's identity. It lives here, not as an import of profileenv,
+// because profileenv imports config, which imports shell.
+var DirEnv func(dir string) []string
 
 // Run executes command (passed to `bash -c` on Unix or `cmd /C` on Windows)
 // with the given working directory and the package's DefaultTimeout. The

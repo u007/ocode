@@ -292,7 +292,7 @@ func gitRunInDirTimeoutRaw(ctx context.Context, dir string, args ...string) (str
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(dir)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, cmdErr := cmd.Output()

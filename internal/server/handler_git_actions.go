@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/gitexec"
+	"github.com/u007/ocode/internal/profileenv"
 	"github.com/u007/ocode/internal/remote"
 )
 
@@ -235,12 +237,13 @@ func runGitNetwork(ctx context.Context, dir string, args ...string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	sshCommand := nonInteractiveSSHCommand(os.Getenv("GIT_SSH_COMMAND"))
+	// The bound profile's key (profileenv.SSHCommand) wins over the inherited command.
+	sshCommand := nonInteractiveSSHCommand(cmp.Or(profileenv.SSHCommand(dir), os.Getenv("GIT_SSH_COMMAND")))
 	// gitexec.Env (not os.Environ) keeps the pull from taking git's OPTIONAL
 	// index lock, so ocode's own git traffic cannot make the user's `git add`
 	// fail with "index.lock: File exists". Only optional locks are skipped;
 	// the index write a merge/rebase needs is mandatory and still taken.
-	cmd.Env = append(gitexec.Env(),
+	cmd.Env = append(gitexec.Env(dir),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_EDITOR=true",
 		"GIT_SEQUENCE_EDITOR=true",

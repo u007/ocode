@@ -144,7 +144,7 @@ func probeWorktreeParent(path string) (string, bool) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gitBinary, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	cmd.Dir = path
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(path)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

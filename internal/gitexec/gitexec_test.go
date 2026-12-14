@@ -17,7 +17,7 @@ func TestEnvSetsOptionalLocksOff(t *testing.T) {
 
 	var lockEntries []string
 	sawKept := false
-	for _, kv := range Env() {
+	for _, kv := range Env("") {
 		if strings.HasPrefix(kv, "GIT_OPTIONAL_LOCKS=") {
 			lockEntries = append(lockEntries, kv)
 		}

@@ -23,7 +23,7 @@ import (
 func gitRun(workDir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = workDir
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(workDir)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err

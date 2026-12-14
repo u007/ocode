@@ -180,7 +180,7 @@ func gitOperationStateForDir(ctx context.Context, dir string) (*GitOperation, er
 func gitOperationStateGitDir(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, gitBinary, "rev-parse", "--absolute-git-dir")
 	cmd.Dir = dir
-	cmd.Env = append(withoutLCAll(gitexec.Env()), probeCLocale)
+	cmd.Env = append(withoutLCAll(gitexec.Env(dir)), probeCLocale)
 
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -209,7 +209,7 @@ func gitRunInDirLiteral(dir string, args ...string) (string, error) {
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = append(gitexec.Env(), "GIT_LITERAL_PATHSPECS=1")
+		cmd.Env = append(gitexec.Env(dir), "GIT_LITERAL_PATHSPECS=1")
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		b, cmdErr := cmd.Output()
@@ -786,11 +786,11 @@ func gitOperationCommand(kind, action string) ([]string, bool) {
 // the HTTP call blocks forever rather than failing. GIT_LITERAL_PATHSPECS
 // keeps git from reading any argument as pathspec magic, and
 // gitexec.Env supplies GIT_OPTIONAL_LOCKS=0.
-func gitOperationEnv() []string {
+func gitOperationEnv(dir string) []string {
 	// Drop inherited values so exactly one of each reaches the child; duplicate
 	// entries leave the effective value to OS-specific resolution.
-	base := make([]string, 0, len(gitexec.Env())+5)
-	for _, kv := range gitexec.Env() {
+	base := make([]string, 0, len(gitexec.Env(dir))+5)
+	for _, kv := range gitexec.Env(dir) {
 		switch {
 		case strings.HasPrefix(kv, "GIT_EDITOR="),
 			strings.HasPrefix(kv, "GIT_SEQUENCE_EDITOR="),
@@ -831,7 +831,7 @@ func runGitOperation(ctx context.Context, dir string, args ...string) (string, e
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = gitOperationEnv()
+		cmd.Env = gitOperationEnv(dir)
 		b, cmdErr := cmd.CombinedOutput()
 		out = strings.TrimSpace(string(b))
 		return gitexec.WithOutput(cmdErr, out, "")

@@ -79,7 +79,7 @@ func hasUnstagedChangesAt(root, path string) bool {
 	// GIT_OPTIONAL_LOCKS=0: this probe runs while reading context files, and a
 	// plain `git diff` refreshes the index (taking .git/index.lock) as a side
 	// effect.
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(root)
 	// Exit code 0 = no diff, 1 = diff found, other = error
 	return cmd.Run() != nil
 }

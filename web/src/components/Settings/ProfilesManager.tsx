@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react"
 import ConfirmDialog from "../common/ConfirmDialog"
 import { Input } from "@/components/ui/input"
+import { Button } from "@/components/ui/button"
 import { getActiveWindowId } from "../ProfileSwitcher"
 import { authedFetch } from "@/api/client"
 
 type Profile = { name: string; displayName: string; overrideCount: number; credentialCount: number }
 type Cred = { provider: string; label: string; masked: string; kind: string }
+type Identity = { git_name: string; git_email: string; git_ssh_key: string; claude_config_dir: string }
 
 // NOTE: this list must stay in sync with auth.Providers (internal/auth/providers.go),
 // which the server serializes via GET /api/profiles/{name}/auth. It is currently
@@ -26,6 +28,8 @@ export default function ProfilesManager() {
   const [creds, setCreds] = useState<Cred[]>([])
   const [credProvider, setCredProvider] = useState<string>("openai")
   const [credKey, setCredKey] = useState("")
+  // Null until loaded: the form stays hidden so a failed GET can never save blanks over the stored values.
+  const [identity, setIdentity] = useState<Identity | null>(null)
   // Destructive and irreversible (credentials live in auth.profiles.json), so
   // both actions are gated by a rendered confirm. Native `confirm()` silently
   // returns false in the Wails/WKWebView desktop webview, which made them
@@ -57,7 +61,7 @@ export default function ProfilesManager() {
   const loadDetail = async (name: string) => {
     if (expanded === name) { setExpanded(null); return }
     setExpanded(name)
-    setEff(null); setCreds([])
+    setEff(null); setCreds([]); setIdentity(null)
     try {
       const [eRes, cRes] = await Promise.all([
         authedFetch(`/api/profiles/${encodeURIComponent(name)}/effective`).then(r=>r.json()),
@@ -65,7 +69,20 @@ export default function ProfilesManager() {
       ])
       setEff(eRes)
       setCreds(cRes.credentials || [])
+      const iRes = await authedFetch(`/api/profiles/${encodeURIComponent(name)}/identity`)
+      if (!iRes.ok) { setError(await iRes.text() || `Failed to load the account for "${name}"`); return }
+      const d = await iRes.json()
+      setIdentity({ git_name: d.git_name ?? "", git_email: d.git_email ?? "", git_ssh_key: d.git_ssh_key ?? "", claude_config_dir: d.claude_config_dir ?? "" })
     } catch {}
+  }
+  // Empty strings clear the stored values on the server. Refreshes the list
+  // afterwards so the override counts reflect the saved identity.
+  const saveIdentity = async (name: string) => {
+    if (!identity) return
+    setError(null)
+    const res = await authedFetch(`/api/profiles/${encodeURIComponent(name)}/identity`, { method:"PUT", headers:{"Content-Type":"application/json"}, body: JSON.stringify(identity) })
+    if (!res.ok) { const t = await res.text(); setError(t || `Failed to save the account for "${name}"`); return }
+    await refresh()
   }
 
   const create = async () => {
@@ -188,6 +205,35 @@ export default function ProfilesManager() {
             </div>
             {expanded===p.name && (
               <div className="border-t border-border p-3 space-y-4 bg-card/30">
+                {/* Git & Claude Code account */}
+                {identity && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Git &amp; Claude Code account</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1 text-xs">
+                        <span>Git user name</span>
+                        <Input className="h-8 text-xs" value={identity.git_name} onChange={e=>setIdentity({ ...identity, git_name: e.target.value })} />
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span>Git email</span>
+                        <Input className="h-8 text-xs" value={identity.git_email} onChange={e=>setIdentity({ ...identity, git_email: e.target.value })} />
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span>SSH private key path</span>
+                        <Input className="h-8 text-xs" placeholder="~/.ssh/id_ed25519_work" value={identity.git_ssh_key} onChange={e=>setIdentity({ ...identity, git_ssh_key: e.target.value })} />
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span>Claude Code config folder</span>
+                        <Input className="h-8 text-xs" placeholder="~/.claude-work" value={identity.claude_config_dir} onChange={e=>setIdentity({ ...identity, claude_config_dir: e.target.value })} />
+                      </label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{"Sign in once: CLAUDE_CONFIG_DIR=<folder> claude, then /login"}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground">Applies to projects bound to this profile. Empty clears a field.</p>
+                      <Button size="sm" onClick={()=>saveIdentity(p.name)} className="h-8 text-xs shrink-0">Save account</Button>
+                    </div>
+                  </div>
+                )}
                 {/* Credentials */}
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">API keys for this profile (stored in auth.profiles.json, never in auth.json)</div>

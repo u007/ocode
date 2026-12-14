@@ -23,6 +23,13 @@ const profile = {
 
 const credential = { provider: "openai", label: "OpenAI", masked: "sk-…1234", kind: "apiKey" };
 
+const identity = {
+  git_name: "Ada Work",
+  git_email: "ada@work.example.com",
+  git_ssh_key: "~/.ssh/id_ed25519_work",
+  claude_config_dir: "~/.claude-work",
+};
+
 /** Route authedFetch by method+url so each test only asserts what it cares about. */
 function routeFetch(overrides: Record<string, { ok?: boolean; body?: unknown }> = {}) {
   authedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -39,6 +46,9 @@ function routeFetch(overrides: Record<string, { ok?: boolean; body?: unknown }> 
     }
     // Detail routes first: they all START with "GET /api/profiles", so a
     // list-first router would shadow them and silently yield no credentials.
+    if (key === "GET /api/profiles/work/identity") {
+      return { ok: true, status: 200, text: async () => JSON.stringify(identity), json: async () => identity };
+    }
     if (key.includes("/effective")) {
       return { ok: true, status: 200, text: async () => "{}", json: async () => ({}) };
     }
@@ -161,6 +171,43 @@ describe("ProfilesManager provider key removal", () => {
 
     expect(jsonCalls("DELETE")).toHaveLength(0);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("ProfilesManager git & Claude Code account", () => {
+  it("loads the saved account into the form when a profile is expanded", async () => {
+    await renderManager();
+    await expandProfile();
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Git user name")).toHaveValue("Ada Work"),
+    );
+    expect(screen.getByLabelText("Git email")).toHaveValue("ada@work.example.com");
+    expect(screen.getByLabelText("SSH private key path")).toHaveValue("~/.ssh/id_ed25519_work");
+    expect(screen.getByLabelText("Claude Code config folder")).toHaveValue("~/.claude-work");
+    expect(screen.getByText("Sign in once: CLAUDE_CONFIG_DIR=<folder> claude, then /login")).toBeDefined();
+  });
+
+  it("saves the account with a PUT and refreshes the profile list", async () => {
+    await renderManager();
+    await expandProfile();
+    const input = await screen.findByLabelText("Git email");
+    await waitFor(() => expect(input).toHaveValue("ada@work.example.com"));
+    const listCallsBefore = authedFetch.mock.calls.filter((call) => call[0] === "/api/profiles").length;
+
+    fireEvent.change(input, { target: { value: "ada@new.example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save account" }));
+
+    await waitFor(() =>
+      expect(jsonCalls("PUT")[0][0]).toBe("/api/profiles/work/identity"),
+    );
+    expect(JSON.parse((jsonCalls("PUT")[0][1] as RequestInit).body as string)).toEqual({
+      ...identity,
+      git_email: "ada@new.example.com",
+    });
+    await waitFor(() =>
+      expect(authedFetch.mock.calls.filter((call) => call[0] === "/api/profiles").length).toBeGreaterThan(listCallsBefore),
+    );
   });
 });
 

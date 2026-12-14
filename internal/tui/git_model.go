@@ -504,7 +504,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	err := gitexec.WithLockRetry(func() error {
 		cmd := exec.CommandContext(ctx, gitBinary, args...)
 		cmd.Dir = dir
-		cmd.Env = gitexec.Env()
+		cmd.Env = gitexec.Env(dir)
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		b, cmdErr := cmd.Output()
@@ -749,7 +749,7 @@ func (m *gitModel) cmdNetworkOp(op string, args ...string) tea.Cmd {
 		// A pull merges or rebases, which writes the index, so the child must
 		// not take the OPTIONAL index lock ocode's own probes are designed to
 		// avoid (CLAUDE.md: gitexec.Env for every lock-capable git call).
-		cmd.Env = gitexec.Env()
+		cmd.Env = gitexec.Env(workDir)
 		// CombinedOutput captures both stdout and stderr; git reports
 		// network/auth failures on stderr, so Output() alone would surface
 		// only "exit status 128" and lose the actionable message.

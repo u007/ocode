@@ -172,7 +172,7 @@ func gitDiffRawInDir(dir string, args ...string) (string, error) {
 	}
 	// Read-only probe, but `git diff` refreshes the index as a side effect, so
 	// it gets the same optional-lock opt-out as the status probes.
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(dir)
 	out, err := cmd.Output()
 	return strings.TrimRight(string(out), "\n"), err
 }
@@ -223,7 +223,7 @@ func gitApplyInDir(dir string, opts []string, patch string) error {
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = gitexec.Env()
+		cmd.Env = gitexec.Env(dir)
 		cmd.Stdin = strings.NewReader(patch)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%v:\n%s", err, strings.TrimSpace(string(out)))

@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/u007/ocode/internal/gitexec"
 )
 
 // WorktreeManager creates and destroys a dedicated git worktree for the pipeline run.
@@ -32,6 +34,7 @@ func (w *WorktreeManager) Setup(runID string) (string, error) {
 	dest := filepath.Join(w.repoRoot, ".worktrees", "orchestrator-"+runID)
 	cmd := exec.Command("git", "worktree", "add", "--detach", dest, "HEAD")
 	cmd.Dir = w.repoRoot
+	cmd.Env = gitexec.Env(w.repoRoot)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("git worktree add failed: %w\n%s", err, out)
 	}
@@ -48,6 +51,7 @@ func (w *WorktreeManager) Teardown(preserve bool) error {
 	if !preserve {
 		cmd := exec.Command("git", "worktree", "remove", "--force", w.path)
 		cmd.Dir = w.repoRoot
+		cmd.Env = gitexec.Env(w.repoRoot)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			// Best-effort remove the directory if git command fails
 			_ = os.RemoveAll(w.path)

@@ -24,6 +24,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/profileenv"
 	"github.com/u007/ocode/internal/projects"
 	"github.com/u007/ocode/internal/remote"
 )
@@ -537,6 +538,7 @@ func terminalEnv(base []string) []string {
 // torn down so no process, pty fd, or goroutine survives.
 func (h *Handler) startTerminalShell(terminalID, project string, cmd *exec.Cmd) (*terminalSession, error) {
 	cmd.Env = terminalEnv(os.Environ())
+	profileenv.Apply(cmd) // remote ssh/wsl commands have no Dir, so this is a no-op for them
 
 	ptmx, err := pty.Start(cmd)
 	if err != nil {

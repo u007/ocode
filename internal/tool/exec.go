@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/u007/ocode/internal/changes"
+	"github.com/u007/ocode/internal/profileenv"
 	"github.com/u007/ocode/internal/shell/sandbox"
 	"github.com/u007/ocode/internal/snapshot"
 )
@@ -254,6 +255,7 @@ func (t BashTool) ExecuteStreamCtx(ctx context.Context, args json.RawMessage, em
 	// that OpenCodeSessionID may resolve never reaches the env (TODO.md: peer
 	// control follow-ups). Set after the sandbox wrap so it is not dropped.
 	withSessionEnv(cmd, ExplicitSessionIDFromContext(ctx))
+	profileenv.Apply(cmd)
 	if t.Procs != nil {
 		// exec's default Cancel SIGKILLs only the leader, the instant ctx is
 		// done. That orphans the group before the stop branch below can freeze

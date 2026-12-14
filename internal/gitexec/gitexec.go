@@ -35,6 +35,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/u007/ocode/internal/profileenv"
 )
 
 // optionalLocksOff is the environment entry that stops git performing optional
@@ -42,9 +44,11 @@ import (
 // `--no-optional-locks` flag (see git(1)).
 const optionalLocksOff = "GIT_OPTIONAL_LOCKS=0"
 
-// Env returns the environment for an ocode-spawned git command: the current
-// process environment plus GIT_OPTIONAL_LOCKS=0, with any inherited
-// GIT_OPTIONAL_LOCKS dropped so ocode's children are deterministic.
+// Env returns the environment for an ocode-spawned git command run in dir: the
+// current process environment plus GIT_OPTIONAL_LOCKS=0, with any inherited
+// GIT_OPTIONAL_LOCKS dropped so ocode's children are deterministic. Entries of
+// the config profile bound to dir's project (author identity, SSH key, see
+// profileenv.For) follow, so they override inherited values.
 //
 // This is safe for mutating commands as well as read-only probes: only
 // *optional* locks are skipped, so `git add`, `commit`, `stash` and
@@ -52,7 +56,7 @@ const optionalLocksOff = "GIT_OPTIONAL_LOCKS=0"
 // the index is genuinely locked (verified against git 2.54: with
 // GIT_OPTIONAL_LOCKS=0 and a pre-existing .git/index.lock, `git add` still
 // exits 128).
-func Env() []string {
+func Env(dir string) []string {
 	env := os.Environ()
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
@@ -61,7 +65,8 @@ func Env() []string {
 		}
 		out = append(out, kv)
 	}
-	return append(out, optionalLocksOff)
+	out = append(out, optionalLocksOff)
+	return append(out, profileenv.For(dir)...)
 }
 
 // WithOutput folds git's explanation of a failure into err so callers see more

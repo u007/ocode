@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -316,6 +317,54 @@ func (h *Handler) handleGetProfileEffective(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// handleGetProfileIdentity returns the profile's git and Claude Code identity.
+func (h *Handler) handleGetProfileIdentity(w http.ResponseWriter, r *http.Request) {
+	delta, ok := config.GetProfile(r.PathValue("name"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "profile not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, delta.Identity())
+}
+
+// handleSetProfileIdentity replaces the identity fields; an empty string clears
+// a field. Newline, carriage return and NUL are refused: the values become env
+// entries and an ssh command line.
+func (h *Handler) handleSetProfileIdentity(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, ok := config.GetProfile(name); !ok {
+		writeError(w, http.StatusNotFound, "profile not found")
+		return
+	}
+	var id config.ProfileIdentity
+	if err := readBodyJSON(r, &id); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	id.GitName = strings.TrimSpace(id.GitName)
+	id.GitEmail = strings.TrimSpace(id.GitEmail)
+	id.GitSSHKey = strings.TrimSpace(id.GitSSHKey)
+	id.ClaudeConfigDir = strings.TrimSpace(id.ClaudeConfigDir)
+	for _, v := range []string{id.GitName, id.GitEmail, id.GitSSHKey, id.ClaudeConfigDir} {
+		if strings.ContainsAny(v, "\r\n\x00") {
+			writeError(w, http.StatusBadRequest, "identity values must not contain newline or NUL")
+			return
+		}
+	}
+	if err := config.SetProfileIdentity(name, id); err != nil {
+		if errors.Is(err, config.ErrProfileNotFound) {
+			writeError(w, http.StatusNotFound, "profile not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if h.bus != nil {
+		h.bus.Publish("profile.changed", "", "", map[string]string{"action": "identity_set", "name": name})
+	}
+	writeJSON(w, http.StatusOK, id)
+}
+
 func (h *Handler) handleGetProfileAuth(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, ok := config.GetProfile(name); !ok {
@@ -522,6 +571,26 @@ func (h *Handler) handleResetProfileField(w http.ResponseWriter, r *http.Request
 	case normalized == "tui":
 		if delta.TUI != nil {
 			delta.TUI = nil
+			changed = true
+		}
+	case normalized == "git_name":
+		if delta.GitName != "" {
+			delta.GitName = ""
+			changed = true
+		}
+	case normalized == "git_email":
+		if delta.GitEmail != "" {
+			delta.GitEmail = ""
+			changed = true
+		}
+	case normalized == "git_ssh_key":
+		if delta.GitSSHKey != "" {
+			delta.GitSSHKey = ""
+			changed = true
+		}
+	case normalized == "claude_config_dir":
+		if delta.ClaudeConfigDir != "" {
+			delta.ClaudeConfigDir = ""
 			changed = true
 		}
 	case strings.HasPrefix(normalized, "provider."):

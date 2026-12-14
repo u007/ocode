@@ -401,7 +401,7 @@ func TestGitOperationStateProbePinsOneCLocale(t *testing.T) {
 	t.Setenv("LC_ALL", "fr_FR.UTF-8")
 	t.Setenv("LANG", "fr_FR.UTF-8")
 
-	env := append(withoutLCAll(gitexec.Env()), probeCLocale)
+	env := append(withoutLCAll(gitexec.Env("")), probeCLocale)
 	count := 0
 	for _, kv := range env {
 		if !strings.HasPrefix(kv, "LC_ALL=") {

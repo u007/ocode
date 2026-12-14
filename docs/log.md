@@ -1,5 +1,9 @@
 # Directory Update Log
 
+## 2026-12-14
+
+* **Creation**: New concept page: per-profile git identity (git_name, git_email, git_ssh_key) and claude_config_dir, resolved from the directory's project binding and applied as env vars at each git, shell and Claude Code spawn site; covers the verified paths and the uncovered remote, hook, MCP/LSP and open-shell cases ([concepts/profile-git-identity-claude-account.md](/concepts/profile-git-identity-claude-account.md))
+
 ## 2026-12-13
 
 * **Update**: Remote projects: velo installs on host connect (CLI and web/desktop), not on enable; install failure is non-fatal; sidebar shows restart hint on old-server 404, Settings shows raw error ([concepts/velo-project-snapshots.md](/concepts/velo-project-snapshots.md))

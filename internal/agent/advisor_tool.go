@@ -16,6 +16,7 @@ import (
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/discovery"
+	"github.com/u007/ocode/internal/profileenv"
 	"github.com/u007/ocode/internal/tool"
 )
 
@@ -583,6 +584,7 @@ func executeClaudeCodeAdvisor(parent context.Context, modelName, prompt, workDir
 	// PATH comes from the user's login shell so the node-based CLI can find its
 	// own runtime from a Finder/Dock-launched desktop .app (bare launchd PATH).
 	cmd.Env = withLoginShellPath(cleanEnvForTerminal())
+	profileenv.Apply(cmd)
 
 	// Redirect stdin to /dev/null to avoid the 3s timeout warning
 	devNull, err := os.Open(os.DevNull)

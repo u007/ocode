@@ -146,7 +146,7 @@ the pair (`project`, path) must agree or a relative path resolves against the
 wrong directory.
 
 Host-side `~` expansion belongs to the `host == ""` branch only
-(`handler_terminal.go:226`, `:728`) — expanding on the host side is a
+(`handler_terminal.go:227`, `:728`) — expanding on the host side is a
 cross-machine path bug.
 
 ### Remote file operations (`/api/fs/*?host=…`, download, paste-upload)
@@ -300,7 +300,7 @@ Remote chat runs **on the host** (`ocode serve --remote`) — never locally.
 - The active profile is authoritative **only** when the local proxy stamps
   `X-Ocode-Active-Profile` + `X-Ocode-Profile-Authoritative: 1`
   (`injectProxiedActiveProfile`, `handler_remote_proxy.go:187`).
-  `applyProxiedActiveProfile` (`handler_profiles.go:218`) consumes it. A bare
+  `applyProxiedActiveProfile` (`handler_profiles.go:219`) consumes it. A bare
   client-supplied profile header is **ignored** — no forge. Nothing is persisted
   on the remote.
 - `BuildSyncPayload` (`sync.go:57`) ships `auth.profiles.json` + `opencode.json`

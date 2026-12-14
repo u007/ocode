@@ -7678,3 +7678,14 @@ From the 10-finding `/code-review` pass. The advisor-review fix below is reverte
 
 - [ ] `curl -o <permission file>` is not treated as a self-escalation write (only `-c` is).
 - [ ] `$VAR` paths (`$HOME/...`) are not expanded by the escalation write check.
+
+## Open: per-profile git identity is local-only (2026-12-14)
+
+- [ ] Remote (SSH/WSL) projects do not get the bound profile's identity (`git_name`, `git_email`, `git_ssh_key`, `claude_config_dir`). Remote git, terminal and chat run on the host, where `internal/profileenv` is never applied. Local projects are covered. Wire `profileenv.For` into the remote path (`remoteGitCommand`, the `ocode serve --remote` host's bash/terminal/claude spawns) to close this.
+
+## Open: per-profile identity gaps (2026-12-14)
+
+- [ ] `hooks.runHook` gets no project dir, so a hook's `git commit` does not use the bound profile's identity.
+- [ ] MCP and LSP child processes do not get the identity env.
+- [ ] Changing a profile's `claude_config_dir` breaks `--resume` for existing Claude Code chats (the stored session lives under the old folder). Start a new chat; a fix would store the folder with the session id.
+- [ ] ocode's Claude plugin/skill listing reads its own `CLAUDE_CONFIG_DIR`, not the profile's.

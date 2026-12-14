@@ -15,6 +15,7 @@ import (
 
 	"github.com/u007/ocode/internal/changes"
 	"github.com/u007/ocode/internal/crashguard"
+	"github.com/u007/ocode/internal/profileenv"
 )
 
 // ClaudeCodeSessionMetadataKey is the session-metadata key holding the Claude
@@ -345,6 +346,7 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 	// project dir after every command, so a `cd` cannot drift the cwd that ocode
 	// judges commands against.
 	cmd.Env = append(withLoginShellPath(cleanEnvForTerminal()), "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1")
+	profileenv.Apply(cmd)
 	// Start in its own process group where the platform supports it so Stop can
 	// kill the whole tree.
 	configureClaudeCodeCommand(cmd)

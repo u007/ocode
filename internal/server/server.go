@@ -922,6 +922,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/profiles/{name}/effective", s.authMiddleware(s.handler.handleGetProfileEffective))
 	s.mux.HandleFunc("DELETE /api/profiles/{name}", s.authMiddleware(s.handler.handleDeleteProfile))
 	s.mux.HandleFunc("POST /api/profiles/{name}/rename", s.authMiddleware(s.handler.handleRenameProfile))
+	s.mux.HandleFunc("GET /api/profiles/{name}/identity", s.authMiddleware(s.handler.handleGetProfileIdentity))
+	s.mux.HandleFunc("PUT /api/profiles/{name}/identity", s.authMiddleware(s.handler.handleSetProfileIdentity))
 	s.mux.HandleFunc("GET /api/profiles/{name}/auth", s.authMiddleware(s.handler.handleGetProfileAuth))
 	s.mux.HandleFunc("PUT /api/profiles/{name}/auth/{provider}", s.authMiddleware(s.handler.handleSetProfileAuth))
 	s.mux.HandleFunc("DELETE /api/profiles/{name}/auth/{provider}", s.authMiddleware(s.handler.handleDeleteProfileAuth))

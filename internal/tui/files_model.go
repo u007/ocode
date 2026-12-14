@@ -1873,7 +1873,7 @@ func (m *filesModel) refreshGitStatus() {
 	// .git/index.lock) as a side effect, and this badge refresh runs on a UI
 	// ticker — it must not contend with the user's own git commands.
 	cmd := exec.Command("git", "-C", m.workDir, "status", "--short")
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(m.workDir)
 	out, err := cmd.Output()
 	if err != nil {
 		m.statusMsg = "git status failed: " + err.Error()
@@ -1920,7 +1920,7 @@ func autoRefreshFilesGitStatusCmd(workDir string) tea.Cmd {
 		// Same optional-lock opt-out as refreshGitStatus: this is a background
 		// ticker, not a user action.
 		cmd := exec.Command("git", "-C", workDir, "status", "--short")
-		cmd.Env = gitexec.Env()
+		cmd.Env = gitexec.Env(workDir)
 		out, err := cmd.Output()
 		if err != nil {
 			return filesGitStatusUpdateMsg{gitStatus: map[string]string{}}

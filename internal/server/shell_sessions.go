@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/u007/ocode/internal/profileenv"
 	shellpkg "github.com/u007/ocode/internal/shell"
 )
 
@@ -132,6 +133,7 @@ func (r *shellSessionRegistry) sessionForLocked(entry *shellSessionEntry, key, w
 	}
 	sess, err := r.newSession(shellpkg.SessionOptions{
 		Dir:     workDir,
+		Env:     profileenv.For(workDir),
 		Timeout: shellpkg.DefaultTimeout,
 	})
 	if err != nil {

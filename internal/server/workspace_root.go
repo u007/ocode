@@ -221,7 +221,7 @@ func workspaceTopLevel(dir string) (string, bool) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gitBinary, "rev-parse", "--show-toplevel")
 	cmd.Dir = dir
-	cmd.Env = gitexec.Env()
+	cmd.Env = gitexec.Env(dir)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

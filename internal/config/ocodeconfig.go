@@ -34,34 +34,54 @@ var profileNameRe = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 // ProfileDelta is a sparse overlay for OcodeConfig and Config-level fields.
 // Only present fields override the base; absent fields inherit.
 type ProfileDelta struct {
-	DisplayName             *string                    `json:"display_name,omitempty"`
-	Model                   *string                    `json:"model,omitempty"`
-	Provider                map[string]interface{}     `json:"provider,omitempty"`
-	MCP                     map[string]MCPConfig       `json:"mcp,omitempty"`
-	Permission              map[string]interface{}     `json:"permission,omitempty"`
-	SmallModel              *string                    `json:"small_model,omitempty"`
-	SmallModelEnabled       *bool                      `json:"small_model_enabled,omitempty"`
-	RecapModel              *string                    `json:"recap_model,omitempty"`
-	RecapModelEnabled       *bool                      `json:"recap_model_enabled,omitempty"`
-	ExplorerModel           *string                    `json:"explorer_model,omitempty"`
-	ExplorerModelEnabled    *bool                      `json:"explorer_model_enabled,omitempty"`
-	ContextModel            *string                    `json:"context_model,omitempty"`
-	ContextModelEnabled     *bool                      `json:"context_model_enabled,omitempty"`
-	SpeechSummaryModel      *string                    `json:"speech_summary_model,omitempty"`
-	SpeechSummaryEnabled    *bool                      `json:"speech_summary_enabled,omitempty"`
-	Editor                  *string                    `json:"editor,omitempty"`
-	EditorMode              *string                    `json:"editor_mode,omitempty"`
-	IDEMode                 *string                    `json:"ide_mode,omitempty"`
-	MaxSteps                *int                       `json:"max_steps,omitempty"`
-	MaxImageDim             *int                       `json:"image_max_dim,omitempty"`
-	MemoryEnabled           *bool                      `json:"memory_enabled,omitempty"`
-	DocPromptEnabled        *bool                      `json:"doc_prompt_enabled,omitempty"`
-	TerminalShell           *string                    `json:"terminal_shell,omitempty"`
-	TerminalFontFamily      *string                    `json:"terminal_font_family,omitempty"`
-	TerminalFontSize        *int                       `json:"terminal_font_size,omitempty"`
-	TerminalScrollbackLines *int                       `json:"terminal_scrollback_lines,omitempty"`
-	TUI                     *TUIConfig                 `json:"tui,omitempty"`
-	Extra                   map[string]json.RawMessage `json:"-"`
+	DisplayName             *string                `json:"display_name,omitempty"`
+	Model                   *string                `json:"model,omitempty"`
+	Provider                map[string]interface{} `json:"provider,omitempty"`
+	MCP                     map[string]MCPConfig   `json:"mcp,omitempty"`
+	Permission              map[string]interface{} `json:"permission,omitempty"`
+	SmallModel              *string                `json:"small_model,omitempty"`
+	SmallModelEnabled       *bool                  `json:"small_model_enabled,omitempty"`
+	RecapModel              *string                `json:"recap_model,omitempty"`
+	RecapModelEnabled       *bool                  `json:"recap_model_enabled,omitempty"`
+	ExplorerModel           *string                `json:"explorer_model,omitempty"`
+	ExplorerModelEnabled    *bool                  `json:"explorer_model_enabled,omitempty"`
+	ContextModel            *string                `json:"context_model,omitempty"`
+	ContextModelEnabled     *bool                  `json:"context_model_enabled,omitempty"`
+	SpeechSummaryModel      *string                `json:"speech_summary_model,omitempty"`
+	SpeechSummaryEnabled    *bool                  `json:"speech_summary_enabled,omitempty"`
+	Editor                  *string                `json:"editor,omitempty"`
+	EditorMode              *string                `json:"editor_mode,omitempty"`
+	IDEMode                 *string                `json:"ide_mode,omitempty"`
+	MaxSteps                *int                   `json:"max_steps,omitempty"`
+	MaxImageDim             *int                   `json:"image_max_dim,omitempty"`
+	MemoryEnabled           *bool                  `json:"memory_enabled,omitempty"`
+	DocPromptEnabled        *bool                  `json:"doc_prompt_enabled,omitempty"`
+	TerminalShell           *string                `json:"terminal_shell,omitempty"`
+	TerminalFontFamily      *string                `json:"terminal_font_family,omitempty"`
+	TerminalFontSize        *int                   `json:"terminal_font_size,omitempty"`
+	TerminalScrollbackLines *int                   `json:"terminal_scrollback_lines,omitempty"`
+	TUI                     *TUIConfig             `json:"tui,omitempty"`
+	// Identity fields: "" means unset. Applied by internal/profileenv to local
+	// processes run inside a project bound to this profile.
+	GitName         string                     `json:"git_name,omitempty"`
+	GitEmail        string                     `json:"git_email,omitempty"`
+	GitSSHKey       string                     `json:"git_ssh_key,omitempty"`
+	ClaudeConfigDir string                     `json:"claude_config_dir,omitempty"`
+	Extra           map[string]json.RawMessage `json:"-"`
+}
+
+// ProfileIdentity is a profile's git and Claude Code identity. An empty field is
+// unset. It is also the wire form of PUT/GET /api/profiles/{name}/identity.
+type ProfileIdentity struct {
+	GitName         string `json:"git_name"`
+	GitEmail        string `json:"git_email"`
+	GitSSHKey       string `json:"git_ssh_key"`
+	ClaudeConfigDir string `json:"claude_config_dir"`
+}
+
+// Identity returns the profile's identity fields.
+func (d ProfileDelta) Identity() ProfileIdentity {
+	return ProfileIdentity{GitName: d.GitName, GitEmail: d.GitEmail, GitSSHKey: d.GitSSHKey, ClaudeConfigDir: d.ClaudeConfigDir}
 }
 
 func ValidateProfileName(name string) error {
@@ -153,6 +173,11 @@ func ProfileOverrideCount(delta ProfileDelta) int {
 	}
 	if delta.TUI != nil {
 		n++
+	}
+	for _, v := range []string{delta.GitName, delta.GitEmail, delta.GitSSHKey, delta.ClaudeConfigDir} {
+		if v != "" {
+			n++
+		}
 	}
 	return n
 }
@@ -3611,6 +3636,28 @@ func SaveProfile(name string, delta ProfileDelta) error {
 		if cfg.Profiles == nil {
 			cfg.Profiles = make(map[string]ProfileDelta)
 		}
+		cfg.Profiles[name] = delta
+		return nil
+	})
+}
+
+// ErrProfileNotFound is returned by SetProfileIdentity for an unknown profile.
+var ErrProfileNotFound = errors.New("profile not found")
+
+// SetProfileIdentity replaces only the four identity fields of an existing
+// profile, under the config lock, so a concurrent save of another field is not
+// clobbered by a stale whole-delta copy.
+func SetProfileIdentity(name string, id ProfileIdentity) error {
+	if err := ValidateProfileName(name); err != nil {
+		return err
+	}
+	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
+		delta, ok := cfg.Profiles[name]
+		if !ok {
+			return ErrProfileNotFound
+		}
+		delta.GitName, delta.GitEmail = id.GitName, id.GitEmail
+		delta.GitSSHKey, delta.ClaudeConfigDir = id.GitSSHKey, id.ClaudeConfigDir
 		cfg.Profiles[name] = delta
 		return nil
 	})
