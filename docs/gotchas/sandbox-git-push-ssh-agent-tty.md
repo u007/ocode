@@ -34,7 +34,7 @@ timestamp: 2026-12-12T06:20:44Z
 
 - **(b) Launch context env**: desktop `.app` (launchd), RC bridge, or web server processes may be launched WITHOUT `SSH_AUTH_SOCK` in their environment. `buildBashCmd`
   `internal/tool/bash_build.go:104` never scrubs env (the foreground call at
-  `exec.go:248` and the background call, `StartBackgroundDisplayDir` at `process.go:425`, leaves `cmd.Env` unset; only the background plugin-hook env merge over `os.Environ()` in `startBackground`, `process.go:473-477`, sets it), so if the PARENT lacks `SSH_AUTH_SOCK` the sandboxed ssh sees no agent. Diagnose by checking `SSH_AUTH_SOCK` inside the failing ocode process, not just the interactive terminal.
+  `exec.go:249` and the background call, `StartBackgroundDisplayDir` at `process.go:426`, leaves `cmd.Env` unset; only the background plugin-hook env merge over `os.Environ()` in `startBackground`, `process.go:474-478`, sets it), so if the PARENT lacks `SSH_AUTH_SOCK` the sandboxed ssh sees no agent. Diagnose by checking `SSH_AUTH_SOCK` inside the failing ocode process, not just the interactive terminal.
 
 **5. User-facing fixes**: `ssh-add --apple-use-keychain ~/.ssh/<key>` in the user's own terminal before the session (agent socket IS reachable from the sandbox — verified); use a passphrase-free default key; or run the push via the unsandboxed `!` shell path (interactive PTY terminal and web `!shell` run unsandboxed per
 `CLAUDE.md`).

@@ -42,14 +42,14 @@ Two independent timeouts and a retry budget, all in the `compact` section of `oc
 
 Storage and runtime are deliberately two-stage:
 
-- **Persist (`applyCompactConfig`, `internal/config/ocodeconfig.go:2969`)** — copies an explicitly-present value verbatim, **including `0`**. An explicit `0` round-trips as `0`; it is never silently rewritten on disk.
+- **Persist (`applyCompactConfig`, `internal/config/ocodeconfig.go:2994`)** — copies an explicitly-present value verbatim, **including `0`**. An explicit `0` round-trips as `0`; it is never silently rewritten on disk.
 - **Resolve (`resolveCompactRuntime`, `internal/agent/agent.go:2784`)** — the only place that normalizes: `summary_first_token_timeout_seconds <= 0` → **300** (`agent.go:2833-2834`), `summary_timeout_seconds <= 0` → **600** (`agent.go:2829-2830`).
 
 So the semantics of an explicit `0` **for the two timeouts** are *"use the runtime default"* (300 / 600), **not** "disable this timeout". Config cannot turn either timeout off; the `idle <= 0` plain-context branch inside `inactivityContextWithParent` is defense-in-depth unreachable through normal config resolution. Absent key → default 300; no migration.
 
 `summary_max_retries` is the third knob and behaves differently:
 
-- **Default `1`** comes from `defaultCompactConfig` (`internal/config/ocodeconfig.go:1757`); `LoadOcodeConfig` starts from `defaultOcodeConfig()` (`ocodeconfig.go:1794`, `Compact: defaultCompactConfig()` at `:1776`) and overlays the file, so an absent key → `1`.
+- **Default `1`** comes from `defaultCompactConfig` (`internal/config/ocodeconfig.go:1782`); `LoadOcodeConfig` starts from `defaultOcodeConfig()` (`ocodeconfig.go:1819`, `Compact: defaultCompactConfig()` at `:1776`) and overlays the file, so an absent key → `1`.
 - `resolveCompactRuntime` only clamps **negatives** to `0` (`agent.go:2748-2717`) — there is no `<= 0 → default` normalization — so an explicit `0` really means **no retries**.
 - Semantics live entirely in `runSummaryCall` (`internal/agent/compact.go:891`), which the batched (`runSummary`) and inline (`runInlineSummary`) paths both call; `runSummary` (`compact.go:859`) only caps `max_tokens` and delegates to it. `maxAttempts := maxRetries + 1` (`compact.go:896`), and **one additional attempt is reserved for a malformed (template-violating) summary** even when `maxRetries` is `0` (`compact.go:899-900` — the extra attempt is only taken when a malformed summary was already recorded). Backoff between attempts is `attempt × 500 ms` (`compact.go:905`).
 - A malformed summary that survives all attempts is returned as a **degraded success** (`compact.go:948-952`) — the batch and the pass succeed and the transcript shrinks, so (relevant to §5) a degraded success does **not** arm the stop-after-failure latch.

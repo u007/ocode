@@ -91,7 +91,7 @@ Route is registered in `internal/server/server.go:461` behind `s.authMiddleware`
 (`handler_git_ignore_test.go:293`) drives the **real mux**.
 
 Path containment (`../evil.txt` → 400, never a write outside the repo) is enforced by
-`resolveRepoPath` (`internal/server/handler_git_actions.go:59`); remote mirrors it with
+`resolveRepoPath` (`internal/server/handler_git_actions.go:61`); remote mirrors it with
 `remoteAbsJoin`/`remoteRelCheck`. Regression: `TestGitIgnoreRejectsPathOutsideRepo`
 (`handler_git_ignore_test.go:142`).
 

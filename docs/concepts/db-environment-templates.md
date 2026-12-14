@@ -421,8 +421,8 @@ shape. A legacy entry never overrides a connection that already holds a sealed U
 The connection's own `EnvTemplate` is **authoritative** and is never
 overwritten (`db_connections.go:266` `reconcileDBEnvTemplates`):
 
-- **On load** (`ocodeconfig.go:2763` `reconcileDBEnvTemplates`): the map from
-  `Extra` (`dbEnvTemplates(cfg.Extra)`, `ocodeconfig.go:2759`) fills an
+- **On load** (`ocodeconfig.go:2788` `reconcileDBEnvTemplates`): the map from
+  `Extra` (`dbEnvTemplates(cfg.Extra)`, `ocodeconfig.go:2784`) fills an
   **empty** `EnvTemplate` only. An entry applies only when all three hold: (a)
   the connection has no `EncryptedURL`, (b) its own `EnvTemplate` is empty, and
   (c) the entry's fingerprint matches. A legacy entry (`dbEnvTemplateLegacy`, a
@@ -438,12 +438,12 @@ overwritten (`db_connections.go:266` `reconcileDBEnvTemplates`):
   under the name of a literal connection is stale (its connection was deleted)
   and is ignored. A malformed map is logged and left on disk, and a save never
   deletes it because it failed to parse.
-- **On save** (`ocodeconfig.go:3383` `dbEnvTemplatesCanonical`): the canonical
+- **On save** (`ocodeconfig.go:3408` `dbEnvTemplatesCanonical`): the canonical
   map is rebuilt from the connections (`dbConnectionTemplates`,
   `db_connections.go:427`) and written AFTER the `Extra` loop
-  (`ocodeconfig.go:3527`), so the canonical value always wins over any stale
-  `Extra` copy (`ocodeconfig.go:3536` comment; the write itself is at `:3538-3543`).
-- When no template connection remains (`ocodeconfig.go:3552` `delete`): the key
+  (`ocodeconfig.go:3552`), so the canonical value always wins over any stale
+  `Extra` copy (`ocodeconfig.go:3561` comment; the write itself is at `:3538-3543`).
+- When no template connection remains (`ocodeconfig.go:3577` `delete`): the key
   is removed entirely, so a stale map cannot resurrect a deleted connection.
 
 The two copies never drift: the separate key is derived from the connections at
@@ -490,9 +490,9 @@ and a legacy value applies whatever the driver (`TestLegacyDBEnvTemplateAppliesR
 ### Regression: mutation-verified (`scripts/mutcheck_dbenv.py`)
 
 A mutation-testing script (`scripts/mutcheck_dbenv.py`) verifies the mechanism by
-temporarily removing the canonical map assignment (`ocodeconfig.go:3383`) and
+temporarily removing the canonical map assignment (`ocodeconfig.go:3408`) and
 confirming the regression tests fail; removing the `reconcileDBEnvTemplates` call
-(`ocodeconfig.go:2763`) also fails the repair tests. Both mutations are verified to
+(`ocodeconfig.go:2788`) also fails the repair tests. Both mutations are verified to
 compile before it counts: the script compile-checks each mutant, so a mutant that only breaks the build is never counted as caught.
 
 
@@ -520,14 +520,14 @@ field (`db_connections.go:136`) does not survive by itself.
 
 ### Reconciliation (`internal/config/db_connections.go:214` `reconcileDBEnvFiles`)
 
-- **On load** (`ocodeconfig.go:2764` `dbEnvFiles`, `ocodeconfig.go:2768`
+- **On load** (`ocodeconfig.go:2789` `dbEnvFiles`, `ocodeconfig.go:2793`
   `reconcileDBEnvFiles`): the map from `Extra` is applied to the `"db"`
   connections, with the same rule as the sidecar. The map fills an **empty**
   `EnvFile` only, and only when the stored fingerprint matches the connection as
   it is now (driver, env template and sealed URL). A connection whose `env_file`
   was stripped by an older binary is restored here. A map entry for a connection
   that was deleted or re-created under the same name does not apply.
-- **On save** (`ocodeconfig.go:3386` `dbEnvFilesCanonical`):
+- **On save** (`ocodeconfig.go:3411` `dbEnvFilesCanonical`):
   the canonical map is rebuilt from the connections (`dbConnectionEnvFiles`,
   `db_connections.go:233`) and written after the `Extra` loop, so the canonical
   value wins over a stale copy.

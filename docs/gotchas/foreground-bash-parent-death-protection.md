@@ -26,7 +26,7 @@ In the promotion case the command is already `cmd.Start()`ed — the process is 
 
 ### The orphan risk
 
-Before this fix, `WrapWithParentMonitor` was only applied to commands started via `run_in_background: true` (the background branch, `params.RunInBackground` at `exec.go:171`). Foreground commands were started raw:
+Before this fix, `WrapWithParentMonitor` was only applied to commands started via `run_in_background: true` (the background branch, `params.RunInBackground` at `exec.go:172`). Foreground commands were started raw:
 
 ```go
 // BEFORE — no parent-death protection for foreground commands

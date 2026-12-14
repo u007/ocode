@@ -129,6 +129,6 @@ Rules for anything in `internal/server`:
 
 ## Shutdown: a bounded HTTP drain
 
-`Server.Shutdown` (`internal/server/server.go:2642`) stops accepting connections and drains in-flight HTTP requests under its own bound, `httpShutdownDrain` (`server.go:2811`, 2 s). The drain context is the caller's context with that timeout applied (`server.go:2692`). If the drain does not finish, Shutdown logs it and calls `hs.Close()` on the connections still open (`server.go:2694`).
+`Server.Shutdown` (`internal/server/server.go:2644`) stops accepting connections and drains in-flight HTTP requests under its own bound, `httpShutdownDrain` (`server.go:2835`, 2 s). The drain context is the caller's context with that timeout applied (`server.go:2694`). If the drain does not finish, Shutdown logs it and calls `hs.Close()` on the connections still open (`server.go:2696`).
 
 The separate bound exists because an open `/api/events` stream never ends on its own: the EventBus has no close path. Without the 2 s bound, that stream held the drain for the whole shutdown budget, and Ctrl-C took about 10 s. `Close` ends those streams by cancelling each request context, and the SSE handler returns on that.

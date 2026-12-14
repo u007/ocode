@@ -51,7 +51,7 @@ Source sections (counted against `maxSources`):
 7. `Fetch target:` (`Domain:` / `Path:`) for webfetch.
 
 Defaults: `MaxContextBytes` 4096 / `MaxContextSources` 2 /
-`MaxContextLinesPerSource` 80 (`internal/config/ocodeconfig.go:1922-1922`);
+`MaxContextLinesPerSource` 80 (`internal/config/ocodeconfig.go:1947-1947`);
 the TypeSafe state builder uses 2048/3/40 unless overridden
 (`internal/agent/permission_typesafe.go:657`). When nothing is collected the
 function returns `"(no context available)"`.
@@ -120,7 +120,7 @@ Nine side-task sites route through it:
 | Recap | `recapClient` | `agent.go:3269` |
 | Auto-continue judge | `autoContinueJudgeClient` | `agent.go:3304` |
 | Session title | `titleClients` | `title.go:157` |
-| Advisor | `AdvisorTool.ExecuteCtx` | `advisor_tool.go:290` |
+| Advisor | `AdvisorTool.ExecuteCtx` | `advisor_tool.go:291` |
 | Doc maintenance | `docMaintenanceClient` | `doc_maintenance.go:228` |
 | Memory maintenance | `memoryMaintenanceClient` | `memory_maintenance.go:205` |
 | Task contract | `TaskTool.verifierClient` | `task_contract.go:98` |

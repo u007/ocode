@@ -14,6 +14,8 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
+	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/paths"
 	"github.com/u007/ocode/internal/projects"
 )
 
@@ -161,6 +163,106 @@ func TestTerminalWSSpawnsShellInRequestedProject(t *testing.T) {
 		if strings.Contains(seen.String(), want) {
 			return
 		}
+	}
+}
+
+// A web terminal tab of a project bound to a config profile runs with that
+// profile's git identity and SSH key. The tab is opened the way the web client
+// opens it: project_path is the project root and cwd is a folder inside it, here
+// a linked worktree, so the shell's Dir is the worktree and profileenv.Apply has
+// to resolve the binding from there.
+func TestTerminalWSAppliesBoundProfileIdentityInWorktree(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("OCODE_PROFILE", "")
+	// git log on a tty starts a pager that swallows the next typed line.
+	t.Setenv("GIT_PAGER", "cat")
+	requirePTY(t)
+	home := t.TempDir()
+	setHomeTree(t, home)
+
+	if err := config.SaveProfile("work", config.ProfileDelta{
+		GitName:   "Ada Work",
+		GitEmail:  "ada@work.example",
+		GitSSHKey: "~/.ssh/id_work",
+	}); err != nil {
+		t.Fatalf("save profile: %v", err)
+	}
+	dataDir, err := paths.GlobalDataDir()
+	if err != nil {
+		t.Fatalf("resolve data dir: %v", err)
+	}
+	// profileenv reads <GlobalDataDir>/projects.json directly, so the handler's
+	// store must live at that path for the binding to be seen.
+	store, err := projects.NewStoreAt(filepath.Join(dataDir, "projects.json"))
+	if err != nil {
+		t.Fatalf("projects.NewStoreAt: %v", err)
+	}
+
+	root := t.TempDir()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(root, "init", "-q")
+	git(root, "-c", "user.name=Seed", "-c", "user.email=seed@example.com", "commit", "-q", "--allow-empty", "-m", "root")
+	worktree := filepath.Join(root, ".worktrees", "feat")
+	git(root, "worktree", "add", "-q", "-b", "feat", worktree)
+
+	if err := store.Add(root); err != nil {
+		t.Fatalf("register project: %v", err)
+	}
+	projectPath := store.List()[0].Path
+	if err := store.SetProfileRef(projects.ProjectRef{Path: projectPath}, "work"); err != nil {
+		t.Fatalf("bind profile: %v", err)
+	}
+
+	h, _, wsURL := terminalTestHandler(t)
+	h.projects = store
+	conn, _ := dialTerminalWithQuery(t, wsURL, "term-profile-worktree",
+		"project_path="+url.QueryEscape(projectPath)+"&cwd="+url.QueryEscape(worktree))
+
+	for _, line := range []string{
+		"git commit -q --allow-empty -m profile-check",
+		"git log -1 --format=%an/%ae/%cn/%ce",
+		`printf 'SSHCMD=%s\n' "$GIT_SSH_COMMAND"`,
+		`printf 'PWD=%s\n' "$(pwd -P)"`,
+	} {
+		if err := conn.WriteMessage(websocket.BinaryMessage, []byte(line+"\n")); err != nil {
+			t.Fatalf("write %q: %v", line, err)
+		}
+	}
+	realWorktree, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		t.Fatalf("resolve worktree: %v", err)
+	}
+	wants := []string{
+		"PWD=" + realWorktree + "\r\n",
+		"Ada Work/ada@work.example/Ada Work/ada@work.example\r\n",
+		"SSHCMD=ssh -i '" + filepath.Join(home, ".ssh", "id_work") + "' -o IdentitiesOnly=yes\r\n",
+	}
+	allSeen := func(got string) bool {
+		for _, w := range wants {
+			if !strings.Contains(got, w) {
+				return false
+			}
+		}
+		return true
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	var seen strings.Builder
+	for !allSeen(seen.String()) {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatalf("SetReadDeadline failed: %v", err)
+		}
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read failed before seeing all markers (got %q): %v", seen.String(), err)
+		}
+		seen.Write(data)
 	}
 }
 

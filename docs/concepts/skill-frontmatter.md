@@ -48,7 +48,7 @@ The field is `Skill.SkipAdvisor` (`internal/skill/loader.go:45-49`), populated a
 - done checkpoint — `advisorDoneCheckpoint`, `internal/agent/advisor_checkpoint.go:321-323`.
 - before-commit gate — `advisorCommitHold`, `internal/agent/advisor_checkpoint.go:384`. While the flag is set, the gate neither asks the judge nor holds the commit.
 
-`"plan"` and `"done"` are now two independent, valid trigger names: `config.NormalizeAdvisorCheckpoints` (`internal/config/ocodeconfig.go:893`) canonicalizes `"plan"` (case-insensitive, lowercased) and keeps `"done"` instead of collapsing the former into the latter (see [Advisor gate judge](advisor-gate-judge.md)). A session pinning `["plan","done"]` gets both an ungated first-write review and the Jev-gated completion/commit review, and a skill's `skip_advisor` suppresses both.
+`"plan"` and `"done"` are now two independent, valid trigger names: `config.NormalizeAdvisorCheckpoints` (`internal/config/ocodeconfig.go:918`) canonicalizes `"plan"` (case-insensitive, lowercased) and keeps `"done"` instead of collapsing the former into the latter (see [Advisor gate judge](advisor-gate-judge.md)). A session pinning `["plan","done"]` gets both an ungated first-write review and the Jev-gated completion/commit review, and a skill's `skip_advisor` suppresses both.
 
 The advisor **tool** itself is not removed or re-described. The field is the loop's contract — the turn is not advisor-gated; the model-facing "do not call the advisor tool" instruction lives in the skill's own body. `git-commit-push` does both: its frontmatter declares `skip_advisor: true` and its body states "Do NOT call the advisor tool — this skill runs with advisor checkpoints suppressed."
 

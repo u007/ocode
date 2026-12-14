@@ -115,7 +115,7 @@ still reads as "no", so the refusing direction is preserved.
 
 ### POST /api/git/push (`HandleGitPush`)
 
-`gitPushRequest` (`internal/server/handler_git_actions.go:265`) gained `remote`,
+`gitPushRequest` (`internal/server/handler_git_actions.go:268`) gained `remote`,
 `branch`, `delete` and `set_upstream`; `force` keeps its `--force-with-lease` meaning.
 Empty fields preserve the plain `git push` (`gitPushArgs`, `:280`).
 

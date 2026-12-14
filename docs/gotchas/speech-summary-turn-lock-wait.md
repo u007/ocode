@@ -36,7 +36,7 @@ side task into a stall for unrelated code:
    short-lived map lock, never a work lock"
    (`internal/server/agent_session.go:47-54`). `SaveOcodeSpeechSummary` does a
    cross-process read-modify-write bounded at ~5s on a contended lock file
-   (`lockOcodeConfig`, `internal/config/ocodeconfig.go:3146-3155`). Holding
+   (`lockOcodeConfig`, `internal/config/ocodeconfig.go:3171-3180`). Holding
    `h.mu` across it stalls every other session's send, the run-state polls and
    the config endpoints — the original "session doesn't run while another
    session is running" bug class.

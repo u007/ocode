@@ -34,7 +34,7 @@ The **outbound-network guardrail** (`internal/agent/network_guard_typesafe.go`, 
 There is **no `permissions.*` key and no `AutoPermissionConfig` field for this guardrail.** It runs when its judge slot resolves to a keyed decision client:
 
 - `checkNetworkGuardCtx` (`network_guard_typesafe.go`) asks `networkGuardJudgeClient()`, which is `resolveDecider(slotNetworkGuard)` (`internal/agent/decider.go:143`, slot at `decider.go:21`).
-- The model comes from `network_guard.judge_model` in `ocodeconfig.json` (the `NetworkGuard` field, `internal/config/ocodeconfig.go:1674`). A blank value falls back to `defaultJudgeModel`, which is `typesafe/jev-latest` (`decider.go:39`).
+- The model comes from `network_guard.judge_model` in `ocodeconfig.json` (the `NetworkGuard` field, `internal/config/ocodeconfig.go:1699`). A blank value falls back to `defaultJudgeModel`, which is `typesafe/jev-latest` (`decider.go:39`).
 - A nil client means the judge is absent. The call goes through with no judge call and no per-call log line. There is no fallback to another backend: decision backends are reached only through the `Decider` seam.
 - The prompt-catalog entry `network_guard` (`internal/agent/prompt_catalog.go`, kind judge) is a kill switch. When `config.PromptDisabled("network_guard")` is true, `checkNetworkGuardCtx` returns not-applicable before any judge call. The same entry can replace the rubric through `config.ApplyPromptOverride("network_guard", …)`. The concern suffix and the relaxed-secrets clause are still appended after an override.
 - Judge usage is billed with `a.RecordSideUsage(…, deciderLabel(client))`.

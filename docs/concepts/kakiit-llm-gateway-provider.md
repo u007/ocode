@@ -49,7 +49,7 @@ live end-to-end call has been made yet** (the gateway is not deployed — see
   `https://hub.mercstudio.com/api/llm` (`internal/agent/client_kakiit.go:25`).
   `KakiitBaseURL()` (`client_kakiit.go:233-241`) resolves:
   `KAKIIT_BASE_URL` env > `kakiit_base_url` (ocodeconfig.json,
-  `internal/config/ocodeconfig.go:1283-1288`) > default.
+  `internal/config/ocodeconfig.go:1308-1313`) > default.
 - **The two base-URL paths disagree on where the auth.json per-credential
   override sits — deliberately.**
   - *Chat* (`NewClientWithProfile`, `client.go:4922-4930`): the standard
@@ -90,7 +90,7 @@ merges the live `kakiit/` ids into the picker list
   the picker never blocks on the gateway; `PreloadKakiitModels()`
   (`models_registry_kakiit.go:283-285`, via `crashguard.Go`) warms it at TUI
   Init (`internal/tui/model.go:3154`) and server Serve
-  (`internal/server/server.go:2570`).
+  (`internal/server/server.go:2572`).
 - **Failure behaviour is split by cause:**
   - *Fetch failure / malformed body / empty list* → nil list + one debug line;
     the picker section is simply empty (`TestKakiitFetchFailureYieldsEmptyListAndDebugLineNotStaleFallback`).
@@ -276,12 +276,12 @@ commit `8ab8d978` touched, in the order that matters:
 3. **`keyOptionalProviders` non-membership** (`client.go:4548-4553`): decide
    keyless-allowed vs typed refusal; kakiit is refused (see Setup).
 4. **Preload sites**: TUI `Init` (`internal/tui/model.go:3154`) and server
-   `Serve` (`internal/server/server.go:2570`) call `PreloadKakiitModels()`.
+   `Serve` (`internal/server/server.go:2572`) call `PreloadKakiitModels()`.
 5. **Registry branches**: `providerModelsFromRegistry` /
    `allProviderModelsFromRegistry` (`internal/agent/models_registry.go:1412`,
    `:1267`) — live-only here, snapshot-fallback for models.dev providers.
 6. **Optional env/config overrides**: `KakiitBaseURL()` +
-   `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1289`) and
+   `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1314`) and
    the `NewClientWithProfile` override branch (`client.go:4922-4930`).
 
 Tests live in `internal/agent/{client_kakiit_test.go,

@@ -25,7 +25,7 @@ Every modifying tool backs up *before* mutating:
 - Patch tool — `internal/tool/patch.go:464` calls `snapshot.Backup` before applying.
 - Claude Code's Edit, Write and NotebookEdit are run by the CLI, which writes first, so ocode does not back them up before the write in the usual way. The raw bytes of the target are captured when the tool_use streams, and the undo is recorded after the write (`recordClaudeCodeFileEdit`, `internal/agent/claude_code_changes.go:231`, which calls `Store.BackupPreImage`, `internal/snapshot/snapshot.go:381`, then `Store.RegisterVerifiedWrite`). The undo is recorded only when the disk holds exactly the content the tool result reports; an edit that does not verify gets no snapshot. It is undone from the Changes tab, not through `undo_file_change`, because ocode's tools are not sent to the CLI. Details: [changes tab, Claude Code edits and writes](changes-tab.md#claude-code-edits-and-writes).
 - Formatter — `internal/tool/formatter.go:149` backs up before formatting.
-- Config write-back — `internal/config/ocodeconfig.go:3569` (the package-level `snapshot.Backup`, `internal/snapshot/snapshot.go:341`).
+- Config write-back — `internal/config/ocodeconfig.go:3594` (the package-level `snapshot.Backup`, `internal/snapshot/snapshot.go:341`).
 
 ## Undo
 - `internal/tool/undo.go` exposes **`undo_file_change`** (name `undo_file_change`). Pass the original `tool_call_id` of a write/edit/multi_edit/multi_file_edit/replace_lines/delete; it restores all affected files to their pre-edit state via `Store.UndoByToolCallID`.

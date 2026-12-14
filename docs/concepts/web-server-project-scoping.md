@@ -46,7 +46,7 @@ the working directory of a session's work. The rules:
   (falling back to `os.Getwd()` only if `h.workDir` is itself empty, which in
   practice it never is once `NewHandler`/`SetWorkDir` have run).
   The same applies to a local terminal's relative `cwd` query parameter: it is joined onto the
-  project root (`internal/server/handler_terminal.go:282-292`), never passed to
+  project root (`internal/server/handler_terminal.go:283-293`), never passed to
   `filepath.Abs`, which would resolve it through `os.Getwd`.
 - The TUI itself is unaffected by any of this: it drives `internal/agent`
   directly with `m.workDir` and only touches `internal/server` for RC bridge

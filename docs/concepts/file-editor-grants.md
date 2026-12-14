@@ -71,9 +71,9 @@ form's whole-list PUT (see [the gotcha](../gotchas/sidebar-extra-dirs-whole-list
   (`sameExtraRoot`, `handler_config.go:2184`, built on `tool.NormalizeRootPath`),
   inside the locked write, so a root another writer saved under another spelling is
   not stored twice. The write is `config.AddExtraAllowedPathGlobal`
-  (`ocodeconfig.go:5428`).
+  (`ocodeconfig.go:5475`).
 - `DELETE /api/config/ocode/paths/extra?path=…` is `HandleRemoveExtraDir`
-  (`handler_config.go:2156`). `config.RemoveExtraAllowedPath` (`ocodeconfig.go:5443`)
+  (`handler_config.go:2156`). `config.RemoveExtraAllowedPath` (`ocodeconfig.go:5490`)
   removes every entry for the same root (normalized, as above) from the **project**
   `.ocode/settings.json` first, then from the **global** config. Both are needed:
   `LoadOcodeConfig` merges the project file into the runtime list, so a root removed
