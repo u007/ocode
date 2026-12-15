@@ -13,12 +13,19 @@ import (
 	"github.com/u007/ocode/internal/crashguard"
 )
 
+// telegramAPIEndpoint is the Bot API URL format. Tests point it at an httptest
+// server.
+var telegramAPIEndpoint = tgbotapi.APIEndpoint
+
 type TelegramProvider struct {
 	acc    Account
 	bot    *tgbotapi.BotAPI
 	cancel context.CancelFunc
 	status string
-	mu     sync.Mutex
+	// stopped guards StopReceivingUpdates, which closes a channel and would
+	// panic on a second call.
+	stopped bool
+	mu      sync.Mutex
 }
 
 func NewTelegramProvider(acc Account) *TelegramProvider {
@@ -29,15 +36,19 @@ func (p *TelegramProvider) Name() string { return "telegram" }
 
 func (p *TelegramProvider) Start(ctx context.Context, acc Account, store *Store, onInbound InboundHandler) error {
 	p.acc = acc
-	bot, err := tgbotapi.NewBotAPI(strings.TrimSpace(acc.Credentials))
+	bot, err := tgbotapi.NewBotAPIWithAPIEndpoint(strings.TrimSpace(acc.Credentials), telegramAPIEndpoint)
 	if err != nil {
 		return err
 	}
 	p.bot = bot
 	p.mu.Lock()
+	p.stopped = false
 	p.status = "connected"
 	p.mu.Unlock()
-	cctx, cancel := context.WithCancel(ctx)
+	// ctx is the start request's context and ends when that call returns.
+	// Polling must outlive it, so the poll loop runs on its own lifetime that
+	// Stop cancels.
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	p.cancel = cancel
 	crashguard.Go(func() {
 		u := tgbotapi.NewUpdate(0)
@@ -47,7 +58,11 @@ func (p *TelegramProvider) Start(ctx context.Context, acc Account, store *Store,
 			select {
 			case <-cctx.Done():
 				return
-			case upd := <-updates:
+			case upd, ok := <-updates:
+				// Closed by StopReceivingUpdates: nothing more to read.
+				if !ok {
+					return
+				}
 				if upd.Message == nil {
 					continue
 				}
@@ -83,16 +98,20 @@ func (p *TelegramProvider) Start(ctx context.Context, acc Account, store *Store,
 	return nil
 }
 
+// Stop ends the update poll. StopReceivingUpdates is what stops the library's
+// GetUpdatesChan goroutine, so it must run; the goroutine exits after its
+// current long-poll request returns (up to the 30s poll timeout).
 func (p *TelegramProvider) Stop() {
-	if p.bot != nil {
+	p.mu.Lock()
+	if p.bot != nil && !p.stopped {
+		p.stopped = true
 		p.bot.StopReceivingUpdates()
 	}
+	p.status = "disconnected"
+	p.mu.Unlock()
 	if p.cancel != nil {
 		p.cancel()
 	}
-	p.mu.Lock()
-	p.status = "disconnected"
-	p.mu.Unlock()
 }
 
 func (p *TelegramProvider) Send(ctx context.Context, chatID, text string) (string, error) {

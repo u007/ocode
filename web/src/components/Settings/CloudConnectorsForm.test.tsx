@@ -21,7 +21,8 @@ vi.mock("../../lib/externalLinks", async (importOriginal) => {
  * Settings → Cloud connectors is the only surface that starts the
  * kakiit-brokered OAuth handoff, so these tests pin the wiring that a green
  * handler suite cannot: the CTA's visibility by hub status, sorted provider
- * rows with a real status badge, the browse action, and the destructive
+ * rows with a real status badge, the absence of any browse action (file
+ * browsing lives in the Files tree), and the destructive
  * disconnect behind a rendered confirm that says the revoke is GLOBAL.
  *
  * Native confirm() silently returns false in the Wails/WKWebView desktop
@@ -66,7 +67,6 @@ let register: ReturnType<typeof vi.fn>;
 let start: ReturnType<typeof vi.fn>;
 let refresh: ReturnType<typeof vi.fn>;
 let disconnect: ReturnType<typeof vi.fn>;
-let browse: ReturnType<typeof vi.fn>;
 let removeLocal: ReturnType<typeof vi.fn>;
 const originals: Record<string, unknown> = {};
 
@@ -74,7 +74,6 @@ beforeEach(() => {
   cleanup();
   for (const key of HUB_METHODS) originals[key] = (api as any)[key];
   originals.listCloudConnectors = (api as any).listCloudConnectors;
-  originals.browseCloudConnector = (api as any).browseCloudConnector;
   originals.removeCloudConnector = (api as any).removeCloudConnector;
 
   listHub = vi.fn(async () => HUB_CONNECTIONS);
@@ -83,7 +82,6 @@ beforeEach(() => {
   start = vi.fn(async () => ({ auth_url: "https://example.test/auth" }));
   refresh = vi.fn(async () => ({ ok: true }));
   disconnect = vi.fn(async () => ({ ok: true }));
-  browse = vi.fn(async () => []);
   removeLocal = vi.fn(async () => ({ ok: true }));
 
   Object.assign(api, {
@@ -93,7 +91,6 @@ beforeEach(() => {
     refreshHubCloudToken: refresh,
     disconnectHubCloud: disconnect,
     listCloudConnectors: listLocal,
-    browseCloudConnector: browse,
     removeCloudConnector: removeLocal,
   });
   vi.spyOn(window, "open").mockImplementation(() => null);
@@ -112,7 +109,7 @@ function rowFor(provider: string): HTMLElement {
 }
 
 describe("CloudConnectorsForm — kakiit CTA by hub status", () => {
-  it("shows the Connect via kakiit CTA and 'Not logged in' when disconnected", async () => {
+  it("shows the Connect Dropbox CTA and 'Not logged in' when disconnected", async () => {
     listHub.mockResolvedValueOnce([]);
     listLocal.mockResolvedValueOnce([]);
     render(<CloudConnectorsForm project={PROJECT} host={HOST} />);
@@ -120,7 +117,7 @@ describe("CloudConnectorsForm — kakiit CTA by hub status", () => {
     await waitFor(() => expect(listHub).toHaveBeenCalledWith(PROJECT, HOST));
     expect(screen.getByText(/not logged in to kakiit/i)).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /connect via kakiit/i }),
+      screen.getByRole("button", { name: /connect dropbox/i }),
     ).toBeTruthy();
   });
 
@@ -132,7 +129,7 @@ describe("CloudConnectorsForm — kakiit CTA by hub status", () => {
     await waitFor(() => expect(listHub).toHaveBeenCalledWith(PROJECT, HOST));
     expect(screen.getByText(/local only/i)).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: /connect via kakiit/i }),
+      screen.queryByRole("button", { name: /connect dropbox/i }),
     ).toBeNull();
   });
 
@@ -169,16 +166,12 @@ describe("CloudConnectorsForm — provider rows", () => {
     expect(screen.queryByText(/^None\.$/)).toBeNull();
   });
 
-  it("browses a hub connection by its connection id, threading host", async () => {
+  it("has no browse control; browsing lives in the Files tree", async () => {
     render(<CloudConnectorsForm project={PROJECT} host={HOST} />);
     await waitFor(() => expect(listHub).toHaveBeenCalled());
 
-    fireEvent.click(
-      within(rowFor("dropbox")).getByRole("button", { name: /browse/i }),
-    );
-    await waitFor(() =>
-      expect(browse).toHaveBeenCalledWith("cx-dropbox", "", HOST),
-    );
+    expect(screen.queryByRole("button", { name: /browse/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /download/i })).toBeNull();
   });
 });
 
@@ -226,7 +219,7 @@ describe("CloudConnectorsForm — hub start wiring", () => {
     await waitFor(() => expect(listHub).toHaveBeenCalledWith(PROJECT, HOST));
 
     fireEvent.click(
-      screen.getByRole("button", { name: /connect via kakiit/i }),
+      screen.getByRole("button", { name: /connect dropbox/i }),
     );
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
 
@@ -301,7 +294,7 @@ describe("CloudConnectorsForm — kakiit return flow", () => {
     await waitFor(() => expect(listHub).toHaveBeenCalled());
 
     fireEvent.click(
-      screen.getByRole("button", { name: /connect via kakiit/i }),
+      screen.getByRole("button", { name: /connect dropbox/i }),
     );
     await waitFor(() =>
       expect(openExternalURL).toHaveBeenCalledWith("https://example.test/auth"),
@@ -316,7 +309,7 @@ describe("CloudConnectorsForm — kakiit return flow", () => {
     await waitFor(() => expect(listHub).toHaveBeenCalledTimes(1));
 
     fireEvent.click(
-      screen.getByRole("button", { name: /connect via kakiit/i }),
+      screen.getByRole("button", { name: /connect dropbox/i }),
     );
     await waitFor(() => expect(openExternalURL).toHaveBeenCalled());
     expect(listHub).toHaveBeenCalledTimes(1);

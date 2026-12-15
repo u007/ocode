@@ -12,7 +12,7 @@ tags:
   - settings-ui
   - encryption
   - remote-ssh
-timestamp: 2026-11-17T15:30:00Z
+timestamp: 2026-12-14T23:49:39Z
 ---
 # Central Cloud Connectors via kakiit Token Brokerage (design)
 
@@ -52,8 +52,8 @@ These came from explicit user answers during brainstorming, then an advisor cour
 
 ### ocode (`/Users/james/www/ocode`)
 
-- OAuth is local today: `web/src/components/Settings/CloudConnectorsForm.tsx:86-105` → `api.startCloudOAuth` (`web/src/api/client.ts:5240-5241`) → `window.open(auth_url)`.
-- Start handler `internal/server/handler_cloudconnect_oauth.go:95-160`; callback `:162-241` builds `SecretBundle{ClientID, ClientSecret, AccessKey: accessToken, RefreshToken}` and calls `mgr.Register`. `oauthEndpoints` at `:71-82` maps only `gdrive`/`onedrive`/`dropbox`; note the existing bug that the UI default `"google-drive"` is not a key there.
+- OAuth is local today: `handleLocalOAuth` (`web/src/components/Settings/CloudConnectorsForm.tsx:376`) → `api.startCloudOAuth` (`web/src/api/client.ts:5740`, called at `CloudConnectorsForm.tsx:383`) → `window.open(auth_url)`. The header **Connect Dropbox** button runs the kakiit flow instead (`handleConnect`, `:273`).
+- Start handler `internal/server/handler_cloudconnect_oauth.go:95-166`; callback `:168-247` builds `SecretBundle{ClientID, ClientSecret, AccessKey: accessToken, RefreshToken}` and calls `mgr.Register`. `oauthEndpoints` at `:71-82` maps `google-drive`, `onedrive` and `dropbox`. The Google Drive start also sends `access_type=offline` and `prompt=consent` (`:158-163`), so Google issues a refresh token on every consent.
 - Routes: `internal/server/server.go:335,342-343`.
 - Persistence: `internal/cloudconnect/manager.go:34-50` and `:127-151` — keychain service `ocode-cloud`, account `_all`, one JSON blob keyed by connector id; fallback encrypted file `<projectRoot>/.ocode/cloudconnect-secrets.enc` with `ENCv1` Argon2id+AES-GCM. Master password comes from `OCODE_CLOUD_MASTER_PASSWORD` (`internal/server/handler.go:791`); when empty the store is in-memory only.
 - Metadata file: `internal/config/storage_connectors.go:17-41` — `StorageConnectorsFile{Settings map[string]ConnectorSettings}` keyed by connector id, currently **plaintext**; `ConnectorSettings.ProjectSlug` at `:20`.
@@ -61,7 +61,7 @@ These came from explicit user answers during brainstorming, then an advisor cour
 - Provider refresh is local: `gdrive.go:59-95`, `onedrive.go:57-95`, `gcs.go:54-91`, `dropbox.go:57-89`; `s3.go` uses static HMAC keys and has no OAuth.
 - Reusable hub pieces: sync base URL `internal/sync/sync.go:79-95` (`OCODE_SYNC_URL`, else `https://hub.mercstudio.com`); sync token at `<GlobalDataDir>/sync/token` (`sync.go:144-150`); `HubClient` with Bearer at `internal/artifacts/hubclient.go:20-84`; handler helpers `internal/server/handler_sync.go:60-77` and `internal/server/artifact_hub.go:144-153`.
 - UI primitives present: `web/src/components/ui/` has `badge`, `button`, `command`, `context-menu`, `dialog`, `scoped-dialog`, `input`, `popover`, `progress`, `scroll-area`, `select`, `separator`, `tabs`, `tooltip`. No `card.tsx`, `label.tsx`, or `switch.tsx`. shadcn is configured in `web/components.json`; `lucide-react` is in `web/package.json`.
-- Tests: Go coverage exists for manager/persist/providers/config and a register+list handler test (`internal/server/handler_cloudconnect_test.go:13`). **Zero** tests for the OAuth start/callback handlers and **zero** web tests for `CloudConnectorsForm` or the cloud API methods.
+- Tests: Go coverage exists for manager/persist/providers/config and a register+list handler test (`internal/server/handler_cloudconnect_test.go:13`). The OAuth start has one Google Drive test (`internal/server/handler_cloudconnect_oauth_test.go:13`); the callback has none. The web has `CloudConnectorsForm.test.tsx`, `CloudFileTree.test.tsx` and `client.cloud.test.ts`.
 
 ### kakiit (`/Users/james/www/kakiit`)
 
@@ -138,7 +138,7 @@ This removes the `OCODE_CLOUD_MASTER_PASSWORD` dependency for the new path. Add 
 
 Replace each provider's local token refresh (`gdrive.go:59-95`, `onedrive.go:57-95`, `gcs.go:54-91`, `dropbox.go:57-89`) with a `TokenSource` call:
 
-- Hub mode: call kakiit `POST /token/refresh` with `connection_id`. It returns a valid access token, refreshing at the provider only when needed. Write the token + expiry to the local file, then retry the provider request once.
+- Hub mode: call kakiit `POST /token/refresh` with `connection_id`. It returns a valid access token, refreshing at the provider only when needed. Write the token + expiry to the local file. As built, the refresh runs before the provider call, inside the cloud file routes (`ensureHubConnection`, `internal/server/handler_cloudconnect_kakiit.go`), and a failed provider call is not retried. Single-flight is not built yet (see the Known gaps in `docs/concepts/cloud-connector-files-tab.md`).
 - Local mode: keep the current refresh logic against the provider, reading credentials from the encrypted envelope.
 - S3 and service-account GCS stay local-only and keep static keys in the envelope.
 
@@ -153,12 +153,12 @@ If kakiit is unreachable or has no token, surface an explicit error. Do not sile
 
 ## 6. End-to-end handoff
 
-1. User picks a provider in Settings and clicks **Connect via kakiit**. Web calls ocode `POST /api/cloud/oauth/kakiit/start?project=…&host=…` with `{provider, code_challenge, state}`.
+1. User clicks **Connect Dropbox** in Settings. As built, the header button hard-codes provider `dropbox`; no other provider starts from it. Web calls ocode `POST /api/cloud/oauth/kakiit/start?project=…&host=…` with `{provider, code_challenge, state}`.
 2. ocode validates the project, then calls kakiit `POST /api/ocode/cloud/oauth/start` with the sync Bearer. kakiit derives the redirect URI from the registered callback, starts provider OAuth, returns `auth_url`.
 3. Web opens `auth_url` in a popup. The provider redirects to kakiit; kakiit exchanges the code, stores tokens, then redirects the popup to the fixed ocode callback with a one-time code and `state`.
 4. ocode's fixed callback route verifies `client_state` (project + host + nonce), calls kakiit `POST /oauth/redeem` with the one-time code, `client_state`, and its in-memory PKCE verifier, writes the encrypted local file, and returns a small HTML page that closes the popup.
 5. A central connection is usable from **any** project: when a project has no local file yet, ocode calls kakiit `GET /connections` to discover the central connection, then `POST /token/refresh` to fetch a valid access token, and writes it to that project's file. This is what makes one central kakiit connection work across projects while each project keeps its own saved copy.
-6. Browse/read/write use the access token directly against the provider. If it has expired, the step 5.4 refresh runs and the request is retried once.
+6. Browse/read/metadata/write/upload/delete use the access token directly against the provider. As built, each of those routes refreshes an expired or unregistered hub connection first (`ensureHubConnection`, server-side), so the client does no refresh and a save after expiry refreshes too. The handlers do not retry a failed call. The Files-tab behaviour, the 409 and 502 rules, and the known gaps are in `docs/concepts/cloud-connector-files-tab.md`.
 
 Security invariants: redirect URI is server-registered (fixed host + path), never client-supplied; PKCE on both hops; the PKCE verifier stays in ocode memory keyed by `client_state` with a short TTL; the callback carries no Bearer and derives `userId` from the sealed attempt; one-time codes are single-use with a ~60 s TTL and bound to `userId`, `connection_id`, and `client_state`; `/token/refresh` checks ownership and revocation; refresh is single-flight; no bearer, refresh token, or access token in logs, SSE frames, transcript, or error strings; sync Bearer only in the Authorization header; tokens in URLs are one-time codes only and are useless without the verifier.
 
@@ -166,13 +166,13 @@ Security invariants: redirect URI is server-registered (fixed host + path), neve
 
 Rewrite `web/src/components/Settings/CloudConnectorsForm.tsx` in place, matching the dominant Settings pattern (raw Tailwind + `Button`/`Input`, semantic tokens like `border-border` / `text-muted-foreground`) while using the primitives that already exist.
 
-- Header: central connector status (`Connected` / `Not logged in to kakiit` / `Local only`) with a primary **Connect via kakiit** button.
+- Header: central connector status (`Connected` / `Not logged in to kakiit` / `Local only`) with a primary **Connect Dropbox** button (as built, it starts only the `dropbox` provider).
 - One row per provider: lucide provider icon, provider label, `Badge` status (`Active`, `Expired`, `Local-only`, `Not connected`), root path, expiry. Sort by provider name.
-- Row actions: Browse, Refresh, Disconnect; destructive Remove behind the existing confirm pattern.
+- Row actions: Refresh, Disconnect; destructive Remove behind the existing confirm pattern. Browse is not a Settings action: as built, it lives in the Files tab (`docs/concepts/cloud-connector-files-tab.md`).
 - Collapsible **Advanced — local-only connection** section retaining the current fields for the legacy fallback.
 - Empty state with an icon and one line of copy instead of `None.`.
 - Use `Badge`, `Separator`, `Select`, `Tooltip`, and `Button` variants; labeled inputs; no `card.tsx` (it does not exist) and no new npm dependency.
-- Add `web/src/components/Settings/CloudConnectorsForm.test.tsx` — this surface has no tests today. Cover connect CTA visibility by status, sorted provider rows, status badges, browse action, and confirm-on-remove.
+- Add `web/src/components/Settings/CloudConnectorsForm.test.tsx` — this surface has no tests today. Cover connect CTA visibility by status, sorted provider rows, status badges, the absence of any browse control, and confirm-on-remove.
 
 ## 8. Test strategy
 

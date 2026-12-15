@@ -35,20 +35,27 @@ export function tabIncludedInContext(tab: { includeInContext?: boolean }): boole
 /** The subset of editor tabs that belong to the active project. With no active
  *  project (boot, before the project list resolves) every tab is returned so
  *  persisted tabs aren't briefly hidden. */
-export function visibleEditorTabs<T extends { projectRoot?: string; projectHost?: string }>(
+/** A local cloud connector's tab has no project: its connector is global, so the
+ *  tab stays visible under every project. A kakiit hub file carries the project
+ *  it was opened from and filters like any project tab. */
+function isLocalCloudTab(t: { path?: string; projectRoot?: string }): boolean {
+  return !!t.path?.startsWith("cloud://") && !t.projectRoot;
+}
+
+export function visibleEditorTabs<T extends { path?: string; projectRoot?: string; projectHost?: string }>(
   tabs: T[],
   activeProject: { path?: string; host?: string } | null | undefined,
 ): T[] {
   if (!activeProject?.path) return tabs;
   const key = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
-  return tabs.filter((t) => editorTabProjectKey(t) === key);
+  return tabs.filter((t) => isLocalCloudTab(t) || editorTabProjectKey(t) === key);
 }
 
 /** As `visibleEditorTabs`, plus tabs under a folder the user granted to the
  *  editor. A granted file's tab is rooted at the granted folder, so the project
  *  filter alone hides it and the Files tab shows "No file open". Grants carry
  *  no host, so the match is on the root only. */
-export function visibleEditorTabsWithGrants<T extends { projectRoot?: string; projectHost?: string }>(
+export function visibleEditorTabsWithGrants<T extends { path?: string; projectRoot?: string; projectHost?: string }>(
   tabs: T[],
   activeProject: { path?: string; host?: string } | null | undefined,
   grantedRoots: ReadonlySet<string>,
@@ -57,7 +64,7 @@ export function visibleEditorTabsWithGrants<T extends { projectRoot?: string; pr
   const key = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
   // intentional: grants are server-global by design, so a granted root matches
   // tabs from any project or host that shares it.
-  return tabs.filter((t) => editorTabProjectKey(t) === key || grantedRoots.has(t.projectRoot ?? ""));
+  return tabs.filter((t) => isLocalCloudTab(t) || editorTabProjectKey(t) === key || grantedRoots.has(t.projectRoot ?? ""));
 }
 
 /** Whether a tab's include-in-chat checkbox is hidden. A tab of another project

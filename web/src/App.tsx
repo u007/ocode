@@ -2073,8 +2073,10 @@ function HomeApp() {
                       }}
                     />
                     <CloudFileTree
-                      onOpenFile={(path, connectorId) => {
-                        void openFileAndShow(`cloud://${connectorId}/${path}`);
+                      projectPath={projectState.activeProject?.path}
+                      projectHost={projectState.activeProject?.host}
+                      onOpenFile={({ connectorId, path, project, host }) => {
+                        void openFileAndShow(`cloud://${connectorId}/${path}`, project, undefined, undefined, false, host);
                       }}
                     />
                   </div>

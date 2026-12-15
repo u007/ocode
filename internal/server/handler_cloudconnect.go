@@ -117,13 +117,18 @@ func (h *Handler) handleCloudConnectors(w http.ResponseWriter, r *http.Request) 
 // handleCloudConnectBrowse lists entries at a path for a connector.
 // GET /api/cloud/browse?id=...&path=...
 func (h *Handler) handleCloudConnectBrowse(w http.ResponseWriter, r *http.Request) {
-	mgr := h.cloudManager(h.cloudLegacyProjectRoot(r))
+	root := h.cloudLegacyProjectRoot(r)
+	mgr := h.cloudManager(root)
 	if mgr == nil {
 		http.Error(w, "cloud connectors not initialized", http.StatusServiceUnavailable)
 		return
 	}
 	id := r.URL.Query().Get("id")
 	path := r.URL.Query().Get("path")
+	if err := h.ensureHubConnection(r.Context(), root, id); err != nil {
+		writeHubError(w, err)
+		return
+	}
 	entries, err := mgr.Browse(r.Context(), id, path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -135,13 +140,18 @@ func (h *Handler) handleCloudConnectBrowse(w http.ResponseWriter, r *http.Reques
 // handleCloudConnectRead downloads a file's content.
 // GET /api/cloud/read?id=...&path=...
 func (h *Handler) handleCloudConnectRead(w http.ResponseWriter, r *http.Request) {
-	mgr := h.cloudManager(h.cloudLegacyProjectRoot(r))
+	root := h.cloudLegacyProjectRoot(r)
+	mgr := h.cloudManager(root)
 	if mgr == nil {
 		http.Error(w, "cloud connectors not initialized", http.StatusServiceUnavailable)
 		return
 	}
 	id := r.URL.Query().Get("id")
 	path := r.URL.Query().Get("path")
+	if err := h.ensureHubConnection(r.Context(), root, id); err != nil {
+		writeHubError(w, err)
+		return
+	}
 	rc, err := mgr.Read(r.Context(), id, path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -165,13 +175,18 @@ func (h *Handler) handleCloudConnectRead(w http.ResponseWriter, r *http.Request)
 // handleCloudConnectMetadata returns metadata for a single entry.
 // GET /api/cloud/metadata?id=...&path=...
 func (h *Handler) handleCloudConnectMetadata(w http.ResponseWriter, r *http.Request) {
-	mgr := h.cloudManager(h.cloudLegacyProjectRoot(r))
+	root := h.cloudLegacyProjectRoot(r)
+	mgr := h.cloudManager(root)
 	if mgr == nil {
 		http.Error(w, "cloud connectors not initialized", http.StatusServiceUnavailable)
 		return
 	}
 	id := r.URL.Query().Get("id")
 	path := r.URL.Query().Get("path")
+	if err := h.ensureHubConnection(r.Context(), root, id); err != nil {
+		writeHubError(w, err)
+		return
+	}
 	e, err := mgr.Metadata(r.Context(), id, path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -187,7 +202,8 @@ func (h *Handler) handleCloudConnectWrite(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	mgr := h.cloudManager(h.cloudLegacyProjectRoot(r))
+	root := h.cloudLegacyProjectRoot(r)
+	mgr := h.cloudManager(root)
 	if mgr == nil {
 		http.Error(w, "cloud connectors not initialized", http.StatusServiceUnavailable)
 		return
@@ -206,6 +222,10 @@ func (h *Handler) handleCloudConnectWrite(w http.ResponseWriter, r *http.Request
 		http.Error(w, "connector_id and path required", http.StatusBadRequest)
 		return
 	}
+	if err := h.ensureHubConnection(r.Context(), root, in.ConnectorID); err != nil {
+		writeHubError(w, err)
+		return
+	}
 	if err := mgr.Write(r.Context(), in.ConnectorID, in.Path, strings.NewReader(in.Content), int64(len(in.Content))); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -220,7 +240,8 @@ func (h *Handler) handleCloudConnectUpload(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	mgr := h.cloudManager(h.cloudLegacyProjectRoot(r))
+	root := h.cloudLegacyProjectRoot(r)
+	mgr := h.cloudManager(root)
 	if mgr == nil {
 		http.Error(w, "cloud connectors not initialized", http.StatusServiceUnavailable)
 		return
@@ -234,6 +255,10 @@ func (h *Handler) handleCloudConnectUpload(w http.ResponseWriter, r *http.Reques
 	path := r.FormValue("path")
 	if id == "" || path == "" {
 		http.Error(w, "connector_id and path required", http.StatusBadRequest)
+		return
+	}
+	if err := h.ensureHubConnection(r.Context(), root, id); err != nil {
+		writeHubError(w, err)
 		return
 	}
 	file, _, err := r.FormFile("file")
@@ -262,7 +287,8 @@ func (h *Handler) handleCloudConnectDelete(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	mgr := h.cloudManager(h.cloudLegacyProjectRoot(r))
+	root := h.cloudLegacyProjectRoot(r)
+	mgr := h.cloudManager(root)
 	if mgr == nil {
 		http.Error(w, "cloud connectors not initialized", http.StatusServiceUnavailable)
 		return
@@ -271,6 +297,10 @@ func (h *Handler) handleCloudConnectDelete(w http.ResponseWriter, r *http.Reques
 	path := r.URL.Query().Get("path")
 	if id == "" || path == "" {
 		http.Error(w, "connector_id and path required", http.StatusBadRequest)
+		return
+	}
+	if err := h.ensureHubConnection(r.Context(), root, id); err != nil {
+		writeHubError(w, err)
 		return
 	}
 	if err := mgr.Delete(r.Context(), id, path); err != nil {

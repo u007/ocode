@@ -435,7 +435,7 @@ func (h *Handler) handleKakiitConnections(w http.ResponseWriter, r *http.Request
 	// to a stale local token when the hub is unreachable.
 	client, err := newHubCloudClient()
 	if err != nil {
-		http.Error(w, "hub unavailable: "+err.Error(), http.StatusBadGateway)
+		writeHubError(w, hubUnavailable(err))
 		return
 	}
 	conns, err := client.ListConnections(r.Context())
@@ -454,6 +454,7 @@ func (h *Handler) handleKakiitConnections(w http.ResponseWriter, r *http.Request
 		return
 	}
 	views := make([]hubConnectionView, 0, len(conns))
+	changed := false
 	for _, c := range conns {
 		access, expires, err := client.RefreshToken(r.Context(), c.ConnectionID)
 		if err != nil {
@@ -470,6 +471,12 @@ func (h *Handler) handleKakiitConnections(w http.ResponseWriter, r *http.Request
 		}
 		h.registerHubToken(root, c.Provider, c.ConnectionID, access, expires)
 		views = append(views, hubConnectionView{c.Provider, c.ConnectionID, c.RootPath, f.Central.Connections[c.Provider].ExpiresAt})
+		changed = true
+	}
+	// An empty hub listing has nothing to record: do not create the settings file.
+	if !changed {
+		writeJSON(w, http.StatusOK, views)
+		return
 	}
 	f.Central.ConnectorID = "kakiit"
 	f.Central.Mode = "hub"
@@ -482,6 +489,43 @@ func (h *Handler) handleKakiitConnections(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, views)
+}
+
+// hubRouteRefreshTimeout bounds the hub call a cloud file route makes to
+// refresh an expired connection. A var so a test can shorten it.
+var hubRouteRefreshTimeout = 15 * time.Second
+
+// hubHTTPError is a kakiit failure with the status and message its HTTP caller
+// should answer with. The refresh endpoint and the cloud file routes share it,
+// so the status and the wording live in one place.
+type hubHTTPError struct {
+	status  int
+	message string
+	err     error
+}
+
+func (e *hubHTTPError) Error() string { return e.message }
+func (e *hubHTTPError) Unwrap() error { return e.err }
+
+// writeHubError answers a kakiit failure with its status. An error that did not
+// come through hubHTTPError is answered as a 500.
+func writeHubError(w http.ResponseWriter, err error) {
+	var he *hubHTTPError
+	if errors.As(err, &he) {
+		http.Error(w, he.message, he.status)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusInternalServerError)
+}
+
+// hubUnavailable maps a hub client construction failure. A machine with no sync
+// token is not logged in: 409, which contacts nothing and does not sign the user
+// out (401 and 403 do). The sync endpoint answers the same way.
+func hubUnavailable(err error) error {
+	if errors.Is(err, cloudhub.ErrNoSyncToken) {
+		return &hubHTTPError{status: http.StatusConflict, message: "not logged in to kakiit", err: err}
+	}
+	return &hubHTTPError{status: http.StatusBadGateway, message: "hub unavailable: " + err.Error(), err: err}
 }
 
 // handleKakiitTokenRefresh refreshes a central connection for this project.
@@ -506,40 +550,51 @@ func (h *Handler) handleKakiitTokenRefresh(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "connection_id required", http.StatusBadRequest)
 		return
 	}
+	access, expires, err := h.refreshHubConnection(r.Context(), root, in.ConnectionID)
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"access_token": access,
+		"expires_at":   expires.UTC().Format(time.RFC3339),
+	})
+}
+
+// refreshHubConnection is the one kakiit token refresh. It asks the hub for a new
+// access token, persists it in the project's v2 settings, and registers it in the
+// project's manager. The refresh endpoint and the cloud file routes both call it.
+// It takes no Handler lock, and the caller bounds ctx.
+func (h *Handler) refreshHubConnection(ctx context.Context, root, connectionID string) (string, time.Time, error) {
 	client, err := newHubCloudClient()
 	if err != nil {
-		http.Error(w, "hub unavailable: "+err.Error(), http.StatusBadGateway)
-		return
+		return "", time.Time{}, hubUnavailable(err)
 	}
 	f, err := loadHubV2File(root)
 	if err != nil {
-		http.Error(w, "load connector settings: "+err.Error(), http.StatusInternalServerError)
-		return
+		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: "load connector settings: " + err.Error(), err: err}
 	}
 	key, _, err := resolveHubKey()
 	if err != nil {
-		http.Error(w, "resolve connector key: "+err.Error(), http.StatusInternalServerError)
-		return
+		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: "resolve connector key: " + err.Error(), err: err}
 	}
-	access, expires, err := client.RefreshToken(r.Context(), in.ConnectionID)
+	access, expires, err := client.RefreshToken(ctx, connectionID)
 	if err != nil {
 		// A revoked central connection (404/410) invalidates every project's
 		// cached copy; clear this project's copy so the next list starts fresh.
 		var hubErr *cloudhub.HubError
 		if errors.As(err, &hubErr) && (hubErr.StatusCode == 404 || hubErr.StatusCode == 410) {
-			h.clearHubConnection(root, in.ConnectionID, key)
+			h.clearHubConnection(root, connectionID, key)
 		}
-		http.Error(w, "hub token refresh failed: "+err.Error(), http.StatusBadGateway)
-		return
+		return "", time.Time{}, &hubHTTPError{status: http.StatusBadGateway, message: "hub token refresh failed: " + err.Error(), err: err}
 	}
 	creds, err := hubCredentials(f, key)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: err.Error(), err: err}
 	}
 	refreshedProvider := ""
 	for provider, meta := range f.Central.Connections {
-		if meta.ConnectionID == in.ConnectionID {
+		if meta.ConnectionID == connectionID {
 			creds[provider] = cloudconnect.Credentials{AccessToken: access, ExpiresAt: expires}
 			meta.ExpiresAt = expires.UTC().Format(time.RFC3339)
 			f.Central.Connections[provider] = meta
@@ -547,28 +602,54 @@ func (h *Handler) handleKakiitTokenRefresh(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err := sealHubCredentials(f, creds, key); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: err.Error(), err: err}
 	}
 	if err := config.SaveV2(root, f); err != nil {
-		http.Error(w, "save connector settings: "+err.Error(), http.StatusInternalServerError)
-		return
+		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: "save connector settings: " + err.Error(), err: err}
 	}
 	if refreshedProvider != "" {
 		if mgr := h.cloudManager(root); mgr != nil {
 			_ = mgr.RegisterTransient(
-				cloudconnect.Config{ID: in.ConnectionID, Provider: refreshedProvider},
-				cloudconnect.SecretBundle{
-					AccessToken:          access,
-					AccessTokenExpiresAt: expires,
-				},
+				cloudconnect.Config{ID: connectionID, Provider: refreshedProvider},
+				cloudconnect.SecretBundle{AccessToken: access, AccessTokenExpiresAt: expires},
 			)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"access_token": access,
-		"expires_at":   expires.UTC().Format(time.RFC3339),
-	})
+	return access, expires, nil
+}
+
+// ensureHubConnection makes a kakiit connection usable for a cloud file route. A
+// connection this process has not registered, or whose token has expired, is
+// refreshed from the project's settings first. A connector the project does not
+// hold (a local one, or a stale id) is left alone; the route reports it. The
+// refresh is bounded by hubRouteRefreshTimeout.
+func (h *Handler) ensureHubConnection(ctx context.Context, root, connectorID string) error {
+	if root == "" || connectorID == "" {
+		return nil
+	}
+	// LoadV2, not loadHubV2File: a file route must not migrate a v1 file.
+	f, err := config.LoadV2(root)
+	if err != nil {
+		return nil
+	}
+	known := false
+	var expires time.Time
+	for _, meta := range f.Central.Connections {
+		if meta.ConnectionID == connectorID {
+			known = true
+			expires, _ = time.Parse(time.RFC3339, meta.ExpiresAt)
+		}
+	}
+	if !known {
+		return nil
+	}
+	if _, registered := h.cloudManager(root).Get(connectorID); registered && time.Now().Before(expires) {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, hubRouteRefreshTimeout)
+	defer cancel()
+	_, _, err = h.refreshHubConnection(rctx, root, connectorID)
+	return err
 }
 
 // clearHubConnection removes one revoked central connection from a project's

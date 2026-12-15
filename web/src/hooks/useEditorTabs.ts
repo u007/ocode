@@ -92,6 +92,25 @@ export interface UseEditorTabsResult {
  * not fetch /api/files/content for them (that would re-download the whole
  * binary just to compare a hash nothing uses).
  */
+/** Decodes a cloud file's bytes as UTF-8, or returns null when they are not text.
+ *  `fatal` makes invalid UTF-8 throw instead of becoming U+FFFD, which would
+ *  silently change the bytes on save. `ignoreBOM` keeps a leading BOM in the text
+ *  so the save writes it back. */
+function decodeCloudText(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Cloud tabs have no disk copy the file endpoint can serve. Re-reading one
+ *  through /api/files/content would replace its bytes with whatever that
+ *  endpoint returns, so every refresh path skips them. */
+function isCloudPath(path: string): boolean {
+  return path.startsWith("cloud://");
+}
+
 function isPreviewOnlyPath(path: string): boolean {
   return previewOnlyKindForPath(path) !== null || isLegacyOfficePath(path);
 }
@@ -168,8 +187,12 @@ export function useEditorTabs(): UseEditorTabsResult {
       const connectorId = slash === -1 ? rest : rest.slice(0, slash);
       const cloudPath = slash === -1 ? "" : rest.slice(slash + 1);
       try {
-        const text = await api.readCloudConnector(connectorId, cloudPath);
-        const content = typeof text === "string" ? text : JSON.stringify(text);
+        // projectRoot is set only for a kakiit hub file; a local file passes none.
+        // Bytes, not text: a binary file read as text and saved back is corrupted.
+        const res = await api.downloadCloudConnector(connectorId, cloudPath, host, projectRoot || undefined);
+        const decoded = isPreviewOnlyPath(path) ? null : decodeCloudText(new Uint8Array(await res.arrayBuffer()));
+        const isBinary = decoded === null;
+        const content = decoded ?? "";
         setEditorTabs((prev) =>
           prev.some((t) => t.id === id)
             ? prev
@@ -182,7 +205,7 @@ export function useEditorTabs(): UseEditorTabsResult {
                   projectHost: host,
                   content,
                   originalContent: content,
-                  isBinary: false,
+                  isBinary,
                   isDirty: false,
                   diffVersion: 0,
                   externalChange: false,
@@ -653,8 +676,15 @@ export function useEditorTabs(): UseEditorTabsResult {
         const slash = rest.indexOf("/");
         const connectorId = slash === -1 ? rest : rest.slice(0, slash);
         const cloudPath = slash === -1 ? "" : rest.slice(slash + 1);
+        // A binary cloud file was never loaded as text: saving its empty buffer
+        // would overwrite the file. Refuse, including a tab restored as binary.
+        if (tab.isBinary || isPreviewOnlyPath(tab.path)) {
+          const message = "Binary cloud files cannot be saved from the editor; download them instead";
+          setSaveError(message);
+          throw new Error(message);
+        }
         try {
-          await api.writeCloudConnector(connectorId, cloudPath, tab.content);
+          await api.writeCloudConnector(connectorId, cloudPath, tab.content, tab.projectHost, tab.projectRoot || undefined);
           setSaveError(null);
           setEditorTabs((prev) =>
             prev.map((t) =>
@@ -752,7 +782,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     async (id: string) => {
       const tab = editorTabsRef.current.find((t) => t.id === id);
       if (!tab) return;
-      if (isPreviewOnlyPath(tab.path)) return;
+      if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
         clearEditorDraft(id);
@@ -833,7 +863,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     let cancelled = false;
 
     const checkOne = async (tab: EditorTab) => {
-      if (isPreviewOnlyPath(tab.path)) return;
+      if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
         if (cancelled) return;
@@ -908,7 +938,7 @@ export function useEditorTabs(): UseEditorTabsResult {
       if (document.hidden) return;
       const tab = editorTabsRef.current.find((t) => t.id === activeEditorTabId);
       if (!tab) return;
-      if (isPreviewOnlyPath(tab.path)) return;
+      if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
         if (cancelled) return;

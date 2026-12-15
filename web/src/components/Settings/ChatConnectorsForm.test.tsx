@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ChatConnectorsForm from "./ChatConnectorsForm";
 import { api, authHeaders } from "../../api/client";
 
@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -198,5 +199,150 @@ describe("ChatConnectorsForm — add and test", () => {
     fireEvent.click(screen.getByRole("button", { name: /test/i }));
 
     await waitFor(() => expect(screen.getByText(/bad token/)).toBeTruthy());
+  });
+});
+
+describe("ChatConnectorsForm — WhatsApp QR pairing", () => {
+  it("polls every 3s while an account awaits its QR, then stops once paired", async () => {
+    vi.useFakeTimers();
+    let status = "awaiting_qr:CODE-1";
+    let listCalls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: any) => {
+      const url = String(input);
+      const method = (init && init.method) || "GET";
+      if (url === "/api/messaging/accounts" && method === "GET") {
+        listCalls++;
+        return {
+          ok: true,
+          json: async () => [{ id: "wa-1", provider: "whatsapp", label: "wa", status: status.startsWith("awaiting_qr") ? "awaiting_qr" : status }],
+        };
+      }
+      if (url === "/api/messaging/accounts/wa-1/qr" && method === "GET") {
+        return { ok: true, json: async () => ({ status, qr: "data:image/png;base64,QR" }) };
+      }
+      throw new Error(`ChatConnectorsForm.test: unexpected fetch to ${url} ${method}`);
+    });
+
+    render(<ChatConnectorsForm />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listCalls).toBe(1);
+    expect(screen.getByAltText("WhatsApp QR")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(listCalls).toBe(2);
+
+    // The device pairs out of band; the next poll sees it connected.
+    status = "connected";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(listCalls).toBe(3);
+    expect(screen.queryByAltText("WhatsApp QR")).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(listCalls).toBe(3);
+  });
+
+  it("logs a failed QR fetch instead of swallowing it", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: any) => {
+      const url = String(input);
+      const method = (init && init.method) || "GET";
+      if (url === "/api/messaging/accounts" && method === "GET") {
+        return {
+          ok: true,
+          json: async () => [{ id: "wa-1", provider: "whatsapp", label: "wa", status: "awaiting_qr" }],
+        };
+      }
+      if (url === "/api/messaging/accounts/wa-1/qr") {
+        throw new Error("network down");
+      }
+      throw new Error(`ChatConnectorsForm.test: unexpected fetch to ${url} ${method}`);
+    });
+
+    render(<ChatConnectorsForm />);
+
+    await waitFor(() =>
+      expect(errSpy).toHaveBeenCalledWith("fetch WhatsApp QR failed", expect.any(Error)),
+    );
+  });
+});
+
+describe("ChatConnectorsForm — account list load", () => {
+  it("logs and shows a non-OK account list response instead of ignoring it", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/messaging/accounts") {
+        return { ok: false, status: 500, text: async () => "store unavailable" };
+      }
+      throw new Error(`ChatConnectorsForm.test: unexpected fetch to ${url}`);
+    });
+
+    render(<ChatConnectorsForm />);
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("store unavailable"));
+    expect(errSpy).toHaveBeenCalledWith("load messaging accounts failed", expect.any(Error));
+  });
+
+  it("skips a poll tick while the previous account refresh is still running", async () => {
+    vi.useFakeTimers();
+    let listCalls = 0;
+    let releaseHungList: () => void = () => {};
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: any) => {
+      const url = String(input);
+      const method = (init && init.method) || "GET";
+      if (url === "/api/messaging/accounts" && method === "GET") {
+        listCalls++;
+        if (listCalls === 2) {
+          // The second refresh hangs until the test releases it.
+          await new Promise<void>((resolve) => {
+            releaseHungList = resolve;
+          });
+        }
+        return {
+          ok: true,
+          json: async () => [{ id: "wa-1", provider: "whatsapp", label: "wa", status: "awaiting_qr" }],
+        };
+      }
+      if (url === "/api/messaging/accounts/wa-1/qr" && method === "GET") {
+        return { ok: true, json: async () => ({ status: "awaiting_qr:CODE-1", qr: "data:image/png;base64,QR" }) };
+      }
+      throw new Error(`ChatConnectorsForm.test: unexpected fetch to ${url} ${method}`);
+    });
+
+    render(<ChatConnectorsForm />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listCalls).toBe(1);
+
+    // Tick 1 starts and hangs.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(listCalls).toBe(2);
+
+    // Tick 2 lands while tick 1 is still pending: it must be skipped.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(listCalls).toBe(2);
+
+    // Once the hung refresh completes, polling resumes.
+    await act(async () => {
+      releaseHungList();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(listCalls).toBe(3);
   });
 });

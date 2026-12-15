@@ -209,3 +209,20 @@ describe("bucketContextPaths", () => {
     expect(out["/proj"]).toEqual(["/grant/ok.md"]);
   });
 });
+
+describe("local cloud tabs", () => {
+  // A local connector lives in the default manager, so its tab has no project.
+  const localCloud = { id: "editor-cloud://gdrive-main/notes.md", path: "cloud://gdrive-main/notes.md" };
+  // A kakiit hub file belongs to the project it was opened from.
+  const hubCloud = { id: "editor-/other::cloud://9f3a/a.md", path: "cloud://9f3a/a.md", projectRoot: "/other" };
+
+  it("stays visible under an active project", () => {
+    expect(visibleEditorTabs([localCloud, local, otherLocal], { path: "/proj" })).toEqual([localCloud, local]);
+    expect(visibleEditorTabsWithGrants([localCloud, otherLocal], { path: "/proj" }, new Set())).toEqual([localCloud]);
+  });
+
+  it("keeps a hub cloud tab with its own project, hidden from another", () => {
+    expect(visibleEditorTabsWithGrants([hubCloud], { path: "/proj" }, new Set())).toEqual([]);
+    expect(visibleEditorTabsWithGrants([hubCloud], { path: "/other" }, new Set())).toEqual([hubCloud]);
+  });
+});

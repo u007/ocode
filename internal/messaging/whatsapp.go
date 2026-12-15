@@ -36,6 +36,19 @@ func NewWhatsAppProvider(acc Account, dataDir string) *WhatsAppProvider {
 func (p *WhatsAppProvider) Name() string { return "whatsapp" }
 
 func (p *WhatsAppProvider) Start(ctx context.Context, acc Account, store *Store, onInbound InboundHandler) error {
+	// ctx is the caller's request context, which ends as soon as the start
+	// call returns. whatsmeow disconnects the client and closes the QR channel
+	// when the ctx it was given ends, so the provider runs on its own lifetime
+	// and Stop cancels it.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	p.cancel = cancel
+	started := false
+	defer func() {
+		if !started {
+			cancel()
+		}
+	}()
+
 	p.acc = acc
 	dir := filepath.Join(p.dataDir, "whatsapp", acc.ID)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -94,21 +107,17 @@ func (p *WhatsAppProvider) Start(ctx context.Context, acc Account, store *Store,
 		if err := client.Connect(); err != nil {
 			return err
 		}
-		crashguard.Go(func() {
-			for evt := range qrChan {
-				p.mu.Lock()
-				if evt.Event == "code" {
-					p.qr = evt.Code
-					p.status = "awaiting_qr"
-				} else {
-					p.status = evt.Event
-				}
-				p.mu.Unlock()
-			}
-		})
+		// Set before the reader starts: a channel that ends at once (timeout)
+		// must not be overwritten by a status write made after it.
 		p.mu.Lock()
 		p.status = "awaiting_qr"
 		p.mu.Unlock()
+		crashguard.Go(func() {
+			for evt := range qrChan {
+				p.applyQREvent(evt.Event, evt.Code)
+			}
+		})
+		started = true
 		return nil
 	}
 
@@ -118,7 +127,28 @@ func (p *WhatsAppProvider) Start(ctx context.Context, acc Account, store *Store,
 	p.mu.Lock()
 	p.status = "connected"
 	p.mu.Unlock()
+	started = true
 	return nil
+}
+
+// applyQREvent folds one pairing-channel event into the provider state. A
+// "code" event is a fresh QR to show. Any other event makes the code on screen
+// stale, so it is cleared: "success" means the device is paired and connected,
+// and anything else (timeout, error) is reported as the status itself.
+func (p *WhatsAppProvider) applyQREvent(event, code string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if event == whatsmeow.QRChannelEventCode {
+		p.qr = code
+		p.status = "awaiting_qr"
+		return
+	}
+	p.qr = ""
+	if event == "success" {
+		p.status = "connected"
+		return
+	}
+	p.status = event
 }
 
 func (p *WhatsAppProvider) Stop() {

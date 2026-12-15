@@ -1,5 +1,14 @@
 # Directory Update Log
 
+## 2026-12-15
+
+* **Update**: Start and stop of one account are serialised by a per-account lock (Manager.accountLock) held across the stop-old, start-new, store-write sequence; test TestStartAccountSerialisesOverlappingStarts. Manager and ChatConnectorsForm line anchors re-derived after the working-tree edits. ([concepts/messaging-connectors.md](/concepts/messaging-connectors.md))
+* **Update**: Current-state anchors re-derived; oauthEndpoints google-drive fix and Google offline access recorded; Connect Dropbox as built; test coverage line corrected; hub refresh in 5.4 and step 6 now describes the server-side refresh as built, with single-flight marked not built; timestamp bumped. ([superpowers/specs/2026-11-17-cloud-connector-kakiit-design.md](/superpowers/specs/2026-11-17-cloud-connector-kakiit-design.md))
+* **Update**: Hub token refresh moved server-side into the cloud file routes (ensureHubConnection before browse, read, metadata, write, upload, delete); client ensureFreshToken removed. Not-logged-in kakiit answers 409 and the hub list reads as empty. Binary and preview-only cloud tabs refuse save. Cloud tabs are never re-read by poll, focus or reload. Empty hub listing writes no settings file. Google Drive start requests offline access and consent. Known gaps: no single-flight refresh, silent project fallback, Edit anyway on binary tabs. ([concepts/cloud-connector-files-tab.md](/concepts/cloud-connector-files-tab.md))
+* **Update**: Button is Connect Dropbox, Browse moved to Files tab, expired-token refresh as built ([superpowers/specs/2026-11-17-cloud-connector-kakiit-design.md](/superpowers/specs/2026-11-17-cloud-connector-kakiit-design.md))
+* **Creation**: Cloud browsing in the Files tab, hub-only ?project= rule, google-drive provider id ([concepts/cloud-connector-files-tab.md](/concepts/cloud-connector-files-tab.md))
+* **Update**: WhatsApp/Telegram survive the start request; restart replaces provider; QR cleared, polled and hidden from account list ([concepts/messaging-connectors.md](/concepts/messaging-connectors.md))
+
 ## 2026-12-14
 
 * **Creation**: Documented the Meta Model API provider connector: provider id meta, base URL https://api.meta.ai/v1, MODEL_API_KEY auth, Responses API routing for muse-spark/muse-ember, and the Zen-vs-Meta payload split (isZenProvider-scoped workarounds) ([concepts/meta-model-api-provider.md](/concepts/meta-model-api-provider.md))

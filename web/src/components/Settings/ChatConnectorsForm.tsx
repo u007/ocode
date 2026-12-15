@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { api, apiPath, authHeaders } from "../../api/client";
@@ -31,22 +31,60 @@ export default function ChatConnectorsForm() {
   const [syncTarget, setSyncTarget] = useState("");
   const [recent, setRecent] = useState<any[]>([]);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // True while a QR poll tick's account refresh is in flight; a tick that
+  // fires meanwhile is skipped rather than stacking another request.
+  const pollInFlight = useRef(false);
+
+  const isAwaitingQR = (a: Account) => String(a.status || "").startsWith("awaiting_qr");
+  const awaitingQR = accounts.some(isAwaitingQR);
 
   const load = async () => {
-    const res = await fetch(apiPath("/api/messaging/accounts"), { headers: authHeaders() });
-    if (res.ok) {
-      const accs = await res.json();
+    try {
+      const res = await fetch(apiPath("/api/messaging/accounts"), { headers: authHeaders() });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(body || `HTTP ${res.status}`);
+      }
+      const accs: Account[] = await res.json();
       setAccounts(accs);
+      setLoadError(null);
+      // Drop QR images for accounts that are no longer waiting to be paired.
+      const waiting = new Set(accs.filter(isAwaitingQR).map((a) => a.id));
+      setQrMap((m) => Object.fromEntries(Object.entries(m).filter(([id]) => waiting.has(id))));
       for (const a of accs) {
-        if (String(a.status || "").startsWith("awaiting_qr")) {
+        if (isAwaitingQR(a)) {
           fetch(apiPath(`/api/messaging/accounts/${a.id}/qr`), { headers: authHeaders() })
             .then((r) => r.json())
-            .then((d) => { if (d.qr) setQrMap((m) => ({ ...m, [a.id]: d.qr })); })
-            .catch(() => {});
+            .then((d) => {
+              if (d.qr && String(d.status || "").startsWith("awaiting_qr")) {
+                setQrMap((m) => ({ ...m, [a.id]: d.qr }));
+              }
+            })
+            .catch((err) => console.error("fetch WhatsApp QR failed", err));
         }
       }
+    } catch (err) {
+      // Keep the last known account list; say why it is stale.
+      console.error("load messaging accounts failed", err);
+      setLoadError(err instanceof Error ? err.message : String(err));
     }
   };
+
+  // The pairing code rotates roughly every 20s and pairing completes outside
+  // this form, so re-read the account list while any account awaits its QR.
+  // The interval stops once none does.
+  useEffect(() => {
+    if (!awaitingQR) return;
+    const timer = setInterval(() => {
+      if (pollInFlight.current) return;
+      pollInFlight.current = true;
+      void load().finally(() => {
+        pollInFlight.current = false;
+      });
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [awaitingQR]);
 
   useEffect(() => {
     load();
@@ -146,6 +184,11 @@ export default function ChatConnectorsForm() {
       {addError && (
         <div role="alert" className="rounded border border-destructive/50 bg-destructive/10 p-3 text-sm">
           Add failed: {addError}
+        </div>
+      )}
+      {loadError && (
+        <div role="alert" className="rounded border border-destructive/50 bg-destructive/10 p-3 text-sm">
+          Could not load accounts: {loadError}
         </div>
       )}
       {recent.length > 0 && (

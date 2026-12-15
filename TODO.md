@@ -7689,3 +7689,10 @@ From the 10-finding `/code-review` pass. The advisor-review fix below is reverte
 - [ ] MCP and LSP child processes do not get the identity env.
 - [ ] Changing a profile's `claude_config_dir` breaks `--resume` for existing Claude Code chats (the stored session lives under the old folder). Start a new chat; a fix would store the folder with the session id.
 - [ ] ocode's Claude plugin/skill listing reads its own `CLAUDE_CONFIG_DIR`, not the profile's.
+
+## Cloud connectors follow-ups (2026-12-15)
+- [ ] `cloudLegacyProjectRoot` silently falls back to the default manager for a disallowed `project`.
+- [ ] `FileTree.tsx` built-in cloud nodes are dead (wrong JSON shapes, no `id`); remove.
+- [ ] Cloud browsing in the Files tab not yet verified against a live Dropbox connection.
+- [ ] A binary cloud tab still offers "Edit anyway", which opens an empty editor (save is refused).
+- [ ] Cloud hub token refresh has no per-connection single-flight (kakiit spec 5.4); parallel file calls each call kakiit.

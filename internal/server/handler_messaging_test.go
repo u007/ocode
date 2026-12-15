@@ -51,6 +51,22 @@ func TestMessagingAccountsCRUD(t *testing.T) {
 	}
 }
 
+func TestListedMessagingStatusHidesPairingCode(t *testing.T) {
+	cases := map[string]string{
+		"awaiting_qr:2@abc,def": "awaiting_qr",
+		"awaiting_qr":           "awaiting_qr",
+		"connected":             "connected",
+		"timeout":               "timeout",
+		"disconnected":          "disconnected",
+		"":                      "",
+	}
+	for in, want := range cases {
+		if got := listedMessagingStatus(in); got != want {
+			t.Errorf("listedMessagingStatus(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestMessagingAccountTest covers the account-test endpoint's not-found,
 // unsupported-provider and uninitialised responses.
 func TestMessagingAccountTest(t *testing.T) {

@@ -7,7 +7,12 @@ import { useEditorTabs } from "./useEditorTabs";
 import { __resetDraftGuardForTests, draftPersistenceBlocked } from "../lib/editorDraftGuard";
 
 vi.mock("../api/client", () => ({
-  api: { saveFileContent: vi.fn(), checkFileAccess: vi.fn(), readCloudConnector: vi.fn() },
+  api: {
+    saveFileContent: vi.fn(),
+    checkFileAccess: vi.fn(),
+    downloadCloudConnector: vi.fn(),
+    writeCloudConnector: vi.fn(async () => undefined),
+  },
   apiPath: (p: string) => p,
   authHeaders: () => ({}),
 }));
@@ -246,12 +251,97 @@ describe("useEditorTabs", () => {
   });
 
   it("opens cloud files without adding them to the chat context", async () => {
-    (api.readCloudConnector as Mock).mockResolvedValue("hello");
+    (api.downloadCloudConnector as Mock).mockResolvedValue(new Response("hello"));
     const { result } = renderHook(() => useEditorTabs());
     await act(async () => {
       await result.current.handleOpenFile("cloud://conn/notes.md");
     });
     expect(result.current.editorTabs[0].includeInContext).toBe(false);
+  });
+
+  describe("cloud file bytes", () => {
+    it("opens text intact: CRLF and a UTF-8 BOM survive the open", async () => {
+      const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("héllo\r\n")]);
+      (api.downloadCloudConnector as Mock).mockResolvedValue(new Response(bytes));
+      const { result } = renderHook(() => useEditorTabs());
+      await act(async () => {
+        await result.current.handleOpenFile("cloud://conn/notes.txt");
+      });
+      const tab = result.current.editorTabs[0];
+      expect(tab.isBinary).toBe(false);
+      expect(tab.content).toBe("﻿héllo\r\n");
+    });
+
+    it("opens bytes that are not UTF-8 as binary with no content, and refuses to save them", async () => {
+      (api.downloadCloudConnector as Mock).mockResolvedValue(
+        new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])),
+      );
+      const { result } = renderHook(() => useEditorTabs());
+      await act(async () => {
+        await result.current.handleOpenFile("cloud://conn/photo.bin");
+      });
+      const tab = result.current.editorTabs[0];
+      expect(tab.isBinary).toBe(true);
+      expect(tab.content).toBe("");
+
+      await act(async () => {
+        await expect(result.current.saveEditorTab(tab.id)).rejects.toThrow(/binary/i);
+      });
+      expect(api.writeCloudConnector).not.toHaveBeenCalled();
+    });
+
+    it("never re-reads a cloud tab through the file endpoint, so bytes cannot come back as text", async () => {
+      (api.downloadCloudConnector as Mock).mockResolvedValue(new Response(new Uint8Array([0xff, 0xd8])));
+      const { result } = renderHook(() => useEditorTabs());
+      await act(async () => {
+        await result.current.handleOpenFile("cloud://conn/photo.bin");
+      });
+      // Let the focus re-check and the poll run; both would fetch the disk copy.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const fileReads = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/api/files/content"));
+      expect(fileReads).toEqual([]);
+      expect(result.current.editorTabs.find((t) => t.path === "cloud://conn/photo.bin")?.content).toBe("");
+    });
+
+    it("treats a preview-only format as binary even when its bytes decode as text", async () => {
+      (api.downloadCloudConnector as Mock).mockResolvedValue(
+        new Response(new TextEncoder().encode("%PDF-1.4 plain text")),
+      );
+      const { result } = renderHook(() => useEditorTabs());
+      await act(async () => {
+        await result.current.handleOpenFile("cloud://conn/report.pdf");
+      });
+      const tab = result.current.editorTabs[0];
+      expect(tab.isBinary).toBe(true);
+      expect(tab.content).toBe("");
+    });
+
+    it("routes a hub file's read and save with its project and host; a local file gets no project", async () => {
+      (api.downloadCloudConnector as Mock).mockResolvedValue(new Response("hi"));
+      const { result } = renderHook(() => useEditorTabs());
+      await act(async () => {
+        await result.current.handleOpenFile("cloud://9f3a/a.md", "/proj", "user@box");
+      });
+      expect(api.downloadCloudConnector).toHaveBeenCalledWith("9f3a", "a.md", "user@box", "/proj");
+      const hub = result.current.editorTabs.find((t) => t.path === "cloud://9f3a/a.md");
+      await act(async () => {
+        await result.current.saveEditorTab(hub!.id);
+      });
+      expect(api.writeCloudConnector).toHaveBeenCalledWith("9f3a", "a.md", "hi", "user@box", "/proj");
+
+      (api.downloadCloudConnector as Mock).mockResolvedValue(new Response("local"));
+      await act(async () => {
+        await result.current.handleOpenFile("cloud://gdrive-main/notes.md");
+      });
+      expect(api.downloadCloudConnector).toHaveBeenLastCalledWith("gdrive-main", "notes.md", undefined, undefined);
+      const local = result.current.editorTabs.find((t) => t.path === "cloud://gdrive-main/notes.md");
+      await act(async () => {
+        await result.current.saveEditorTab(local!.id);
+      });
+      expect(api.writeCloudConnector).toHaveBeenLastCalledWith("gdrive-main", "notes.md", "local", undefined, undefined);
+    });
   });
 
   it("rapid concurrent opens of the same file create exactly one tab", async () => {

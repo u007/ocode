@@ -39,7 +39,7 @@ func (h *Handler) handleMessagingAccounts(w http.ResponseWriter, r *http.Request
 				"id":       a.ID,
 				"provider": a.Provider,
 				"label":    a.Label,
-				"status":   mgr.Status(a.ID),
+				"status":   listedMessagingStatus(mgr.Status(a.ID)),
 				"error":    a.Error,
 			})
 		}
@@ -85,6 +85,16 @@ func (h *Handler) handleMessagingAccounts(w http.ResponseWriter, r *http.Request
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// listedMessagingStatus is the account-list status. The WhatsApp pairing code
+// rides on the status as "awaiting_qr:<code>"; only the /qr endpoint returns it,
+// so the list gets the bare "awaiting_qr".
+func listedMessagingStatus(status string) string {
+	if strings.HasPrefix(status, "awaiting_qr:") {
+		return "awaiting_qr"
+	}
+	return status
 }
 
 func (h *Handler) handleMessagingAccountAction(w http.ResponseWriter, r *http.Request) {

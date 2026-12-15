@@ -16,7 +16,7 @@ tags:
   - settings
   - security
   - sync
-timestamp: 2026-11-22T18:19:10Z
+timestamp: 2026-12-14T23:49:39Z
 ---
 Experimental subsystem that links ocode to chat platforms: accounts are configured once,
 inbound messages are persisted to SQLite, and both the agent and the web UI can read,
@@ -24,7 +24,7 @@ search and send. Three providers share one interface — Telegram, WhatsApp and 
 Messenger.
 
 It is **server-mode only**. `messaging.DefaultManager` is set at server boot
-(`internal/server/handler.go:824`); a TUI or headless process never sets it, so every
+(`internal/server/handler.go:862`); a TUI or headless process never sets it, so every
 `chat_*` tool fails with `chat connectors not initialized` outside the web/desktop
 server.
 
@@ -42,22 +42,34 @@ connector subsystem.
 | `TelegramProvider` / `WhatsAppProvider` / `MessengerProvider` | One implementation per platform |
 | `Account` / `Chat` / `Message` | Wire + persistence records (`internal/messaging/types.go`) |
 
-- `NewManager(store, dataDir)` keeps `map[accountID]Platform`; `StartAccount` constructs
-  the provider by `Account.Provider` (`internal/messaging/manager.go:35-44`, where
+- `NewManager(store, dataDir)` keeps `map[accountID]Platform`. `StartAccount` builds the
+  provider through `newProvider` (`internal/messaging/manager.go:42-56`, where
   `ProviderFacebook` and `ProviderMessenger` both build a `MessengerProvider`), starts
-  it, and records it in the map.
+  it, and records it in the map. `newPlatform` (`manager.go:29-31`) is a test hook that
+  replaces the provider switch.
+- `StartAccount` **replaces a running provider**. A provider already in the map for that
+  account is removed and `Stop`ped before the new one starts (`manager.go:89-95`). This
+  stops two WhatsApp clients sharing one `session.db`, and a second Messenger provider
+  failing to register its page. The stop touches only the old provider, not the account row.
+- **Start and stop of one account are serialised.** `StartAccount` and `StopAccount` both
+  hold a per-account mutex (`Manager.accountLock`, `acctLocks`, `manager.go:59-71`) across the
+  whole stop-old, start-new, store-write sequence. `Manager.mu` only guards the provider map
+  and is never held across a provider `Start`. Without the account lock, two overlapping starts
+  both find no provider, both start one, and both live clients stay running. A stop that ran
+  during an in-flight start would return early, and the start would then store a live client.
+  Test: `TestStartAccountSerialisesOverlappingStarts` (`internal/messaging/manager_test.go`).
 - The inbound callback is wired in `StartAccount`: every provider message is written with
   `store.AddMessage` before being forwarded to `Manager.OnInbound`.
 - `Send` requires a live provider, sends, then persists the outbound message with
   `Direction: "out"` and `SenderID: "me"` so the transcript is symmetric.
 - `StopAccount` removes the provider and flips the stored status to `disconnected`;
   `DeleteAccount` additionally deletes that account's chats and messages.
-- A single `DefaultManager` (`internal/messaging/manager.go:133-134`) is the tool-facing
+- A single `DefaultManager` (`internal/messaging/manager.go:187-188`) is the tool-facing
   entry point.
 
 ## Storage and SQLite schema
 
-`Store` opens `<GlobalDataDir>/messaging.sqlite` (`internal/server/handler.go:818`),
+`Store` opens `<GlobalDataDir>/messaging.sqlite` (`internal/server/handler.go:856`),
 creating the parent directory with mode `0700` and chmodding the database file to
 `0600`. The driver is `modernc.org/sqlite` (pure Go).
 
@@ -86,19 +98,26 @@ creating the parent directory with mode `0700` and chmodding the database file t
 | Provider | Implementation | Behaviour |
 |----------|----------------|-----------|
 | Telegram | `go-telegram-bot-api/v5` (`internal/messaging/telegram.go`) | Credentials are the bot token. Starts a long-poll `GetUpdates` loop under `crashguard.Go`; each update upserts the chat and emits an inbound `Message`. Sends via `SendMessage`. Media is only flagged (`media_url = "photo"`), not downloaded. |
-| WhatsApp | `whatsmeow` (`internal/messaging/whatsapp.go`) | Per-account `whatsmeow` SQLite session at `<dataDir>/whatsapp/<accountID>/session.db` (directory `0700`). Uses the first device; an unpaired device runs `GetQRChannel`, sets status `awaiting_qr` and stores the QR code on the provider. Text is read from `GetConversation()` only. |
+| WhatsApp | `whatsmeow` (`internal/messaging/whatsapp.go`) | Per-account `whatsmeow` SQLite session at `<dataDir>/whatsapp/<accountID>/session.db` (directory `0700`). Uses the first device. An unpaired device runs `GetQRChannel` and sets status `awaiting_qr`; each pairing event goes through `applyQREvent` (`whatsapp.go:138-152`). A `code` event stores the QR and keeps `awaiting_qr`. Any other event clears the stored QR, so a stale code is never shown: `success` sets `connected`, and anything else (such as `timeout`) becomes the status itself. Text is read from `GetConversation()`, falling back to `GetExtendedTextMessage()`. |
 | Facebook Messenger | Graph API v18.0 (`internal/messaging/messenger.go`) | Credentials are a JSON blob `{page_token, verify_token, app_secret}`; a bare non-JSON string is treated as the page token (`parseMessengerCreds`, `internal/messaging/messenger.go:29`). `Start` requires a page token, resolves page id/name via `GET /me`, registers the provider by page id and verify token, and sets status `connected`. There is **no polling loop** — inbound arrives over the webhook. `Send` POSTs `/me/messages`. |
 
 Telegram and WhatsApp run their event loop in `crashguard.Go`, so a panic is recovered
 with ocode's crash guard rather than killing the server. Messenger has no loop; its
 webhook handler dispatches each inbound through `crashguard.Go`.
 
+**Provider lifetime.** Telegram and WhatsApp `Start` run on
+`context.WithCancel(context.WithoutCancel(ctx))` of the start request's context
+(`whatsapp.go:43`; `TelegramProvider.Start` in `telegram.go`). The request context ends
+when the start call returns, so a provider loop that used it directly would stop as soon
+as the request finished: WhatsApp pairing and Telegram polling both died that way. `Stop`
+cancels the provider's own context, which is what ends its lifetime.
+
 Known provider limitations in this first cut:
-- The WhatsApp QR is captured on the provider and exposed as a base64 data URL by
-  `GET /api/messaging/accounts/{id}/qr`; the settings form fetches it on each load for
-  accounts whose status starts with `awaiting_qr`.
-- WhatsApp extended text messages (non-`conversation` payloads) arrive with empty text,
-  and media is not downloaded for any provider.
+- The WhatsApp QR is held on the provider and exposed as a base64 data URL by
+  `GET /api/messaging/accounts/{id}/qr`; the settings form re-reads it while an account is
+  awaiting pairing (see Settings UI).
+- WhatsApp text comes only from `conversation` and `extendedTextMessage` payloads; other
+  payloads arrive with empty text, and media is not downloaded for any provider.
 - Telegram chat titles fall back `Title → FirstName → chat id`; WhatsApp groups are
   stored as type `dm` (the provider does not classify them).
 - Messenger chats are stored as type `dm` with the sender id as both id and title, and
@@ -106,14 +125,14 @@ Known provider limitations in this first cut:
 
 ## Facebook Messenger webhook
 
-Route: **`/api/messaging/messenger/webhook`** (`internal/server/server.go:339`), a thin
+Route: **`/api/messaging/messenger/webhook`** (`internal/server/server.go:340`), a thin
 `Handler.handleMessengerWebhook` wrapper around `messaging.HandleMessengerWebhook`
 (`internal/messaging/messenger.go:311`).
 
 - **It is the one messaging route NOT behind `authMiddleware`.** Meta calls it
   unauthenticated; the `hub.verify_token` (GET) and the app-secret signature (POST) are
   its only gates. Every other `/api/messaging/*` route is wrapped in `authMiddleware`
-  (`internal/server/server.go:329-337`).
+  (`internal/server/server.go:330-338`).
 - **GET = subscription verification.** With `hub.mode=subscribe` it looks up the
   `hub.verify_token` in the live-provider registry and echoes `hub.challenge` on a match;
   anything else is `403`. Because the lookup is against *registered* providers, the
@@ -155,7 +174,7 @@ Meta requires a publicly reachable **HTTPS** URL for the webhook. The Tailscale 
 mount ocode exposes is **artifact-only**: `artifactTailscalePath` is `"p"` and
 `newArtifactTailscaleShare` pins `upstreamPath` to `/p`, so `--set-path /p` forwards only
 `/p/*` artifact routes to the local server (`internal/server/tailscale_share.go:35`,
-`:137-142`). It is not a general reverse proxy and cannot reach
+`:141-142`). It is not a general reverse proxy and cannot reach
 `/api/messaging/messenger/webhook`. Put the connector behind your own HTTPS reverse proxy
 (or a dedicated funnel for the API origin) and point the Meta app's webhook subscription
 at that URL.
@@ -185,18 +204,18 @@ Five builtins registered in `internal/tool/tool.go:239-243` (`internal/tool/mess
 ## HTTP API
 
 Managing routes are registered in `Server.registerRoutes()` behind `authMiddleware`
-(`internal/server/server.go:329-337`); handlers live in
+(`internal/server/server.go:330-338`); handlers live in
 `internal/server/handler_messaging.go`. Every handler returns 503 when messaging was not
 initialized at boot. The Messenger webhook is the exception (unauthenticated, see above).
 
 | Method + path | Purpose |
 |---------------|---------|
-| `GET /api/messaging/accounts` | list accounts — **never includes credentials** |
+| `GET /api/messaging/accounts` | list accounts — **never includes credentials**; an `awaiting_qr` status carries no pairing code (see Security) |
 | `POST /api/messaging/accounts` | create `{provider, label, credentials}`; id = `<provider>-<unixnano>` |
 | `DELETE /api/messaging/accounts/{id}` | stop + delete account, chats and messages |
 | `POST /api/messaging/accounts/{id}/start` | start the provider |
 | `POST /api/messaging/accounts/{id}/stop` | stop the provider |
-| `GET /api/messaging/accounts/{id}/qr` | current WhatsApp QR as `{qr}` (base64 data URL) |
+| `GET /api/messaging/accounts/{id}/qr` | `{status, qr}`: `qr` is the current WhatsApp QR as a base64 PNG data URL (empty when there is no code); `status` is the raw provider status, which carries the code as `awaiting_qr:<code>` |
 | `GET /api/messaging/chats?account_id=` | list chats, newest activity first |
 | `GET /api/messaging/messages?account_id=&chat_id=` | recent messages |
 | `GET /api/messaging/search?q=&account_id=` | FTS search |
@@ -205,10 +224,10 @@ initialized at boot. The Messenger webhook is the exception (unauthenticated, se
 | `POST /api/messaging/sync` | `{url?, dir}` → push (`dir != "pull"`) or pull; an omitted `url` resolves from `sync_url`; `{cursor, status}` on push |
 | `GET/POST /api/messaging/messenger/webhook` | **unauthenticated** Meta verification + event delivery |
 
-`handleMessagingSync` (`internal/server/handler_messaging.go:301`) decodes `{url?, dir}`
+`handleMessagingSync` (`internal/server/handler_messaging.go:311`) decodes `{url?, dir}`
 and treats anything other than `dir == "pull"` as a push. **An omitted `url` is resolved
 server-side from the configured sync server** (`_, in.URL = h.syncURLConfig()`,
-`internal/server/handler_messaging.go:315`): the configured `sync_url`, else
+`internal/server/handler_messaging.go:325`): the configured `sync_url`, else
 `OCODE_SYNC_URL`, else `https://hub.mercstudio.com`. `h.syncURLConfig()`
 (`internal/server/handler_sync.go:111-118`) reads `cfg.Ocode.SyncURL` under `h.mu`, and
 `HandleGetSyncURLConfig` uses the same helper, so the messaging push and
@@ -219,21 +238,21 @@ A caller-supplied invalid URL is **400** `invalid sync url`; a sync error is ret
 **502 Bad Gateway** with the error text as the body.
 
 Note: `?limit` on `GET /api/messaging/messages` is honoured (default 50; a non-positive or
-unparseable value is 400 `invalid limit`, `internal/server/handler_messaging.go:214-221`).
+unparseable value is 400 `invalid limit`, `internal/server/handler_messaging.go:228`).
 
 ## Credential check: `POST /api/messaging/accounts/{id}/test`
 
-`handleMessagingAccountTest` (`internal/server/handler_messaging.go:142`) checks a stored
+`handleMessagingAccountTest` (`internal/server/handler_messaging.go:152`) checks a stored
 account's credentials and returns. It persists nothing: no store write, no provider start,
 no status change.
 
 - **Telegram only.** Any other provider is `400 test not supported for this provider`. An
   unknown account id is `404`; messaging not initialized is `503`.
-- **The check** is `messaging.ValidateBotToken` (`internal/messaging/telegram.go:143`), which
+- **The check** is `messaging.ValidateBotToken` (`internal/messaging/telegram.go`), which
   calls the Telegram API with a 10 s client timeout.
 - **The answer is always HTTP 200**: `{"ok": true}`, or `{"ok": false, "error": "<message>"}`.
   The message is one of three fixed strings, chosen by `telegramTokenCheckMessage`
-  (`internal/server/handler_messaging.go:176`):
+  (`internal/server/handler_messaging.go:186`):
 
   | Error from the check | `error` returned |
   |----------------------|------------------|
@@ -297,39 +316,47 @@ target because it omits `url`, but a direct API caller that supplies one is hono
 ## Settings UI
 
 `web/src/components/Settings/ChatConnectorsForm.tsx` is rendered for the
-`chat-connectors` tab (`web/src/components/Settings/SettingsPanel.tsx:207-208`) and is a
+`chat-connectors` tab (`web/src/components/Settings/SettingsPanel.tsx:210-211`) and is a
 **global** surface (no project host binding, unlike the connectors form). It lists
 accounts with live status, offers Start / Stop / Remove per row, renders the WhatsApp QR
 when one is available, and an add form choosing Telegram (bot token), WhatsApp (QR
 pairing) or Messenger. It only ever renders id, provider, label, status and error,
 because that is all the GET returns. For Messenger it shows the webhook URL and the
 constraints inline: "must be publicly reachable; Meta requires HTTPS. App secret is
-required." (`web/src/components/Settings/ChatConnectorsForm.tsx:205`).
+required." (`web/src/components/Settings/ChatConnectorsForm.tsx:248`).
 
 The form supplies its own `p-6 max-w-2xl` frame
-(`web/src/components/Settings/ChatConnectorsForm.tsx:139`), as do
+(`web/src/components/Settings/ChatConnectorsForm.tsx:177`), as do
 `ConnectorsForm` and `CloudConnectorsForm`: the settings content pane is
 `min-h-0 min-w-0 flex-1 overflow-y-auto` with **no padding**
-(`web/src/components/Settings/SettingsPanel.tsx:515`), so each form adds its own.
+(`web/src/components/Settings/SettingsPanel.tsx:520`), so each form adds its own.
 
 Two sync-facing behaviours live here:
 
 - **`messaging_message` SSE consumer**
-  (`web/src/components/Settings/ChatConnectorsForm.tsx:65`): on mount it subscribes with
+  (`web/src/components/Settings/ChatConnectorsForm.tsx:103-106`): on mount it subscribes with
   `eventBus.on("messaging_message", …)` and prepends `env.data` to a `recent` list capped
   at 20, rendered above the account list as "Recent inbound messages"
   (`account_id / chat_id: text`). The subscription is torn down on unmount
   (`return () => off()`). Because the event is not replayable and the form only exists
   while the settings tab is open, messages that arrive while the tab is closed are not
   shown — they are still persisted, so the tools and HTTP reads see them.
-- **Sync push button** (`web/src/components/Settings/ChatConnectorsForm.tsx:213-215`): a
+- **Sync push button** (`web/src/components/Settings/ChatConnectorsForm.tsx:255-258`): a
   **Sync push** button that `POST`s `{dir: "push"}` — **no `url`** — to
   `/api/messaging/sync`, and raises `alert("Sync failed: " + body)` on any non-2xx
   response. The target is not editable: on mount the form calls `api.getSyncURLConfig()`
   and renders the resolved URL read-only beside the button ("Syncs via <resolved_url>.
   Set it in Backend → Sync server.",
-  `web/src/components/Settings/ChatConnectorsForm.tsx:217`). There is **no pull
+  `web/src/components/Settings/ChatConnectorsForm.tsx:260`). There is **no pull
   button**; `dir: "pull"` is only reachable by calling the endpoint directly.
+
+**WhatsApp pairing refresh.** While any account is `awaiting_qr`, the form re-reads the
+account list every 3 s and stops once none is (`ChatConnectorsForm.tsx:79-86`). The pairing
+code is replaced over time and pairing finishes outside this form, so a single load can show
+neither a current code nor a completed pairing. Each load drops QR images for accounts that
+are no longer waiting, then fetches `/qr` for every waiting account and keeps the image only
+if that response's `status` still starts with `awaiting_qr`. A failed `/qr` fetch is logged
+with `console.error`, not swallowed.
 
 ## Security
 
@@ -352,11 +379,16 @@ Two sync-facing behaviours live here:
   `verify_token`.
 - **Account deletion does not scrub the WhatsApp session directory**, which retains the
   device credentials used to pair.
+- **The WhatsApp pairing code stays out of the account list.** `listedMessagingStatus`
+  (`internal/server/handler_messaging.go:93-98`) reduces `awaiting_qr:<code>` to a bare
+  `awaiting_qr` in `GET /api/messaging/accounts`. `GET .../qr` is the one route that returns
+  the code, both as the PNG and inside `status`, so anyone who can call it can read a live
+  pairing code. It stays behind `authMiddleware` (`server.go:332`).
 
 ## Inbound event bus
 
 At boot the server wires `msgMgr.OnInbound` to publish a non-session-scoped event
-(`internal/server/handler.go:906`):
+(`internal/server/handler.go:953-955`):
 
 ```go
 h.bus.Publish("messaging_message", "", "", m)
@@ -379,7 +411,7 @@ h.bus.Publish("messaging_message", "", "", m)
   exposes push but not pull.
 - The sync cursor is a coarse unix-second timestamp in two global scopes, `"push"` and
   `"pull"`; per-account scopes are not used.
-- WhatsApp extended text and all media downloads are unimplemented; Messenger ignores
+- WhatsApp non-text payloads and all media downloads are unimplemented; Messenger ignores
   attachments, quick replies and postbacks.
 - Messenger has **no outbound webhook for delivery/read events** and no Graph API
   health check; `connected` only means the page-info lookup succeeded.
@@ -393,7 +425,11 @@ h.bus.Publish("messaging_message", "", "", m)
 - `internal/messaging/store_test.go` — round-trip, multi-account isolation, dedupe on
   re-deliver, FTS search, and `TestStoreExportAndCursor` (export advances the cursor,
   `SetCursor`/`GetCursor` round-trip, `ImportMessages` is idempotent).
-- `internal/messaging/manager_test.go` — `Manager.Send` against a fake provider.
+- `internal/messaging/manager_test.go` — `Manager.Send` against a fake provider;
+  `TestStartAccountStopsReplacedProviderFirst` (restarting an account stops the old provider first).
+- `internal/messaging/whatsapp_test.go` — `TestWhatsAppQRTransitions`,
+  `TestWhatsAppQRClearedOnNonCodeEvent` and `TestWhatsAppStatusWithoutQR` cover the
+  `applyQREvent` state changes and the status string.
 - `internal/messaging/messenger_test.go` — GET verification (correct token echoes the
   challenge, wrong token 403) and POST signature handling (unsigned/`deadbeef` rejected,
   valid HMAC accepted).
@@ -404,6 +440,9 @@ h.bus.Publish("messaging_message", "", "", m)
   the stub received `/api/messaging/sync`. Without the resolution branch the handler
   returns 400 `invalid sync url`.
 - `internal/server/handler_messaging_test.go` — `TestMessagingAccountTest` and
-  `TestTelegramTokenCheckMessage` cover the credential check.
+  `TestTelegramTokenCheckMessage` cover the credential check;
+  `TestListedMessagingStatusHidesPairingCode` covers the account-list status.
 - `web/src/components/Settings/ChatConnectorsForm.test.tsx` — no URL input; the resolved
-  URL is rendered; the push body is exactly `{dir:"push"}`.
+  URL is rendered; the push body is exactly `{dir:"push"}`; the "WhatsApp QR pairing" block checks the 3 s poll
+  (it runs while an account awaits its QR and stops once paired) and that a failed QR fetch is logged.
+- Pairing is verified by these unit tests only. It has not been run against a real WhatsApp phone.

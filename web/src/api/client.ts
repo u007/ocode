@@ -1394,6 +1394,37 @@ function hubQuery(project: string, host?: string): string {
   return `project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`;
 }
 
+/**
+ * A cloud connector route with its query. `project` is added ONLY for kakiit
+ * hub connections (their tokens are registered in that project's manager); a
+ * local connector omits it and uses the default manager. Host routing is the
+ * caller's `host` argument, as for every other fetchJSON call.
+ */
+function cloudRoute(route: string, params: Record<string, string>, project?: string): string {
+  const q = new URLSearchParams(params);
+  if (project) q.set("project", project);
+  const query = q.toString();
+  return query ? `${route}?${query}` : route;
+}
+
+/**
+ * Raw cloud call for the two bodies fetchJSON cannot take: file bytes (read and
+ * download) and multipart upload. fetchJSON always sets a JSON Content-Type and
+ * rejects non-JSON bodies. Host routing mirrors fetchJSON's prefix.
+ */
+async function cloudRawFetch(path: string, init: RequestInit, host?: string): Promise<Response> {
+  const res = await fetch(apiPath(host ? `${remoteApiBase(host)}${path}` : path), {
+    ...init,
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    reportAuthFailure(res.status);
+    const message = (await res.text().catch(() => "")).trim();
+    throw new ApiError(message || res.statusText, res.status);
+  }
+  return res;
+}
+
 /** `/api/upstash/boxes/{id}[/action]?account=` for the box row actions. */
 function upstashBoxPath(boxId: string, action: "pause" | "resume" | "", accountId: string): string {
   const base = `/api/upstash/boxes/${encodeURIComponent(boxId)}`;
@@ -5685,31 +5716,43 @@ export const api = {
     fetchJSON<any>("/api/cloud/connectors", { method: "POST", body: JSON.stringify(payload) }, host),
   removeCloudConnector: (id: string, host?: string) =>
     fetchJSON<any>(`/api/cloud/connectors?id=${encodeURIComponent(id)}`, { method: "DELETE" }, host),
-  browseCloudConnector: (id: string, path: string, host?: string) =>
-    fetchJSON<any>(`/api/cloud/browse?id=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`, undefined, host),
-  readCloudConnector: (id: string, path: string, host?: string) =>
-    fetchJSON<any>(`/api/cloud/read?id=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`, undefined, host),
+  // File routes take `project` ONLY for kakiit hub connections (see cloudRoute).
+  browseCloudConnector: (id: string, path: string, host?: string, project?: string) =>
+    fetchJSON<any>(cloudRoute("/api/cloud/browse", { id, path }, project), undefined, host),
+  // Raw bytes, never JSON-parsed: a file's content is not JSON in general.
+  downloadCloudConnector: (id: string, path: string, host?: string, project?: string): Promise<Response> =>
+    cloudRawFetch(cloudRoute("/api/cloud/read", { id, path }, project), {}, host),
   cloudConnectorMetadata: (id: string, path: string, host?: string) =>
     fetchJSON<any>(`/api/cloud/metadata?id=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`, undefined, host),
-  writeCloudConnector: (id: string, path: string, content: string, host?: string) =>
-    fetchJSON<any>("/api/cloud/write", { method: "POST", body: JSON.stringify({ connector_id: id, path, content }) }, host),
-  uploadCloudConnector: (id: string, path: string, file: File, host?: string) => {
+  writeCloudConnector: (id: string, path: string, content: string, host?: string, project?: string) =>
+    fetchJSON<any>(cloudRoute("/api/cloud/write", {}, project), { method: "POST", body: JSON.stringify({ connector_id: id, path, content }) }, host),
+  // Multipart through cloudRawFetch: no JSON Content-Type, so the browser sets
+  // the multipart boundary.
+  uploadCloudConnector: async (id: string, path: string, file: File, host?: string, project?: string): Promise<void> => {
     const form = new FormData();
     form.append("connector_id", id);
     form.append("path", path);
     form.append("file", file);
-    return fetchJSON<any>("/api/cloud/upload", { method: "POST", body: form }, host);
+    await cloudRawFetch(cloudRoute("/api/cloud/upload", {}, project), { method: "POST", body: form }, host);
   },
-  deleteCloudConnector: (id: string, path: string, host?: string) =>
-    fetchJSON<any>(`/api/cloud/delete?connector_id=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`, { method: "DELETE" }, host),
+  deleteCloudConnector: (id: string, path: string, host?: string, project?: string) =>
+    fetchJSON<any>(cloudRoute("/api/cloud/delete", { connector_id: id, path }, project), { method: "DELETE" }, host),
   startCloudOAuth: (payload: any, host?: string) =>
     fetchJSON<any>("/api/cloud/oauth/start", { method: "POST", body: JSON.stringify(payload) }, host),
   // ── Central cloud connectors via kakiit ──
   // `project` is validated server-side against allowedProjectRoots(); `host`
   // routes remote projects to the server that owns them. Both are threaded
   // into every call — dropping either routes token work to the wrong machine.
+  // A machine not logged in to kakiit answers 409 (it contacts no server). That is
+  // an empty list, not a failure: the tree shows no hub rows and Settings shows
+  // "Not logged in". Other conflicts still reject.
   listHubCloudConnections: (project: string, host?: string) =>
-    fetchJSON<any>(`/api/cloud/connections?${hubQuery(project, host)}`, undefined, host),
+    fetchJSON<any>(`/api/cloud/connections?${hubQuery(project, host)}`, undefined, host).catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 409 && /not logged in to kakiit/.test(err.message)) {
+        return [];
+      }
+      throw err;
+    }),
   registerHubCloudCallback: (
     project: string,
     installID: string,

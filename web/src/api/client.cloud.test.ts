@@ -141,3 +141,103 @@ describe("hub cloud connector client", () => {
     );
   });
 });
+
+describe("cloud connector file routes", () => {
+  let fetchSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    window.history.replaceState(null, "", "/");
+    fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+  });
+
+  it("sends project only when given (hub), never for a local connector", async () => {
+    fetchSpy.mockResolvedValue(jsonResponse([]));
+    const { api } = await import("./client");
+
+    await api.browseCloudConnector("abc123", "", undefined, "/work/app");
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "/api/cloud/browse?id=abc123&path=&project=%2Fwork%2Fapp",
+    );
+
+    fetchSpy.mockClear();
+    fetchSpy.mockResolvedValue(jsonResponse([]));
+    await api.browseCloudConnector("gdrive-main", "");
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "/api/cloud/browse?id=gdrive-main&path=",
+    );
+  });
+
+  it("downloads the file's bytes untouched, not parsed as JSON", async () => {
+    const bytes = new Uint8Array([0xff, 0xd8, 0x00, 0x7b]);
+    fetchSpy.mockResolvedValue(
+      new Response(bytes, {
+        status: 200,
+        headers: { "Content-Type": "application/octet-stream" },
+      }),
+    );
+    const { api } = await import("./client");
+
+    const res = await api.downloadCloudConnector("cx1", "docs/a.bin", "user@box", "/work/app");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "/api/remote/user%40box/api/cloud/read?id=cx1&path=docs%2Fa.bin&project=%2Fwork%2Fapp",
+    );
+  });
+
+  it("treats a not-logged-in kakiit answer as an empty hub list, not a failure", async () => {
+    fetchSpy.mockResolvedValue(
+      new Response("not logged in to kakiit\n", {
+        status: 409,
+        headers: { "Content-Type": "text/plain" },
+      }),
+    );
+    const { api } = await import("./client");
+
+    await expect(api.listHubCloudConnections("/work/app")).resolves.toEqual([]);
+  });
+
+  it("still rejects any other conflict from the hub list", async () => {
+    fetchSpy.mockResolvedValue(
+      new Response("project not allowed\n", {
+        status: 409,
+        headers: { "Content-Type": "text/plain" },
+      }),
+    );
+    const { api } = await import("./client");
+
+    await expect(api.listHubCloudConnections("/work/app")).rejects.toThrow(/project not allowed/);
+  });
+
+  it("uploads multipart with project in the query and no JSON content type", async () => {
+    fetchSpy.mockResolvedValue(jsonResponse({ status: "ok" }));
+    const { api } = await import("./client");
+    const file = new File(["hi"], "a.txt", { type: "text/plain" });
+
+    await api.uploadCloudConnector("cx1", "a.txt", file, undefined, "/work/app");
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "/api/cloud/upload?project=%2Fwork%2Fapp",
+    );
+    const init = fetchSpy.mock.calls[0][1] as RequestInit;
+    expect(init.body).toBeInstanceOf(FormData);
+    expect(new Headers(init.headers).has("Content-Type")).toBe(false);
+  });
+
+  it("writes and deletes with project in the query only for hub connections", async () => {
+    fetchSpy.mockResolvedValue(jsonResponse({ status: "ok" }));
+    const { api } = await import("./client");
+
+    await api.writeCloudConnector("cx1", "a.md", "body", "user@box", "/work/app");
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "/api/remote/user%40box/api/cloud/write?project=%2Fwork%2Fapp",
+    );
+
+    fetchSpy.mockClear();
+    fetchSpy.mockResolvedValue(jsonResponse({ status: "ok" }));
+    await api.deleteCloudConnector("gdrive-main", "a.md");
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "/api/cloud/delete?connector_id=gdrive-main&path=a.md",
+    );
+  });
+});

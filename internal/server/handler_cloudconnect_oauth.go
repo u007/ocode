@@ -70,7 +70,7 @@ func challengeFor(verifier string) string {
 
 func oauthEndpoints(provider string) (string, string, error) {
 	switch provider {
-	case "gdrive":
+	case "google-drive":
 		return "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token", nil
 	case "onedrive":
 		return "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "https://login.microsoftonline.com/common/oauth2/v2.0/token", nil
@@ -83,7 +83,7 @@ func oauthEndpoints(provider string) (string, string, error) {
 
 func oauthScopes(provider string) string {
 	switch provider {
-	case "gdrive":
+	case "google-drive":
 		return "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
 	case "onedrive":
 		return "Files.ReadWrite Files.ReadWrite.All offline_access"
@@ -154,6 +154,12 @@ func (h *Handler) handleCloudConnectOAuthStart(w http.ResponseWriter, r *http.Re
 	}
 	if in.Provider == "dropbox" {
 		q.Set("token_access_type", "offline")
+	}
+	if in.Provider == "google-drive" {
+		// Google issues a refresh token only for offline access, and prompt=consent
+		// makes it issue one on every consent, not just the first.
+		q.Set("access_type", "offline")
+		q.Set("prompt", "consent")
 	}
 	u.RawQuery = q.Encode()
 	writeJSON(w, http.StatusOK, map[string]string{"auth_url": u.String(), "state": state})

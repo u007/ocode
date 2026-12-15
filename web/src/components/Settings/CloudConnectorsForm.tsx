@@ -7,8 +7,6 @@ import {
   Cloud,
   CloudOff,
   Database,
-  ExternalLink,
-  FolderOpen,
   HardDrive,
   Link2,
   Loader2,
@@ -17,6 +15,7 @@ import {
   Unplug,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { providerLabel } from "../../lib/cloudProviderLabel";
 import { openExternalURL } from "../../lib/externalLinks";
 import ConfirmDialog from "../common/ConfirmDialog";
 import { Badge } from "../ui/badge";
@@ -50,13 +49,6 @@ interface LegacyConnector {
   root_path?: string;
 }
 
-interface CloudEntry {
-  id: string;
-  name: string;
-  path: string;
-  is_dir: boolean;
-}
-
 type ProviderStatus = "active" | "expired" | "local-only" | "not-connected";
 type HubStatus = "connected" | "not-logged-in" | "local-only";
 
@@ -71,14 +63,6 @@ interface ProviderRow {
 
 const HUB_CONNECTOR_ID = "kakiit";
 const CONNECT_PROVIDERS = ["dropbox", "google-drive", "onedrive", "gcs", "s3"];
-
-const PROVIDER_LABELS: Record<string, string> = {
-  dropbox: "Dropbox",
-  "google-drive": "Google Drive",
-  onedrive: "OneDrive",
-  gcs: "Google Cloud Storage",
-  s3: "S3",
-};
 
 const STATUS_BADGES: Record<
   ProviderStatus,
@@ -97,13 +81,6 @@ const STATUS_BADGES: Record<
     icon: CloudOff,
   },
 };
-
-function providerLabel(provider: string): string {
-  return (
-    PROVIDER_LABELS[provider] ??
-    provider.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
-  );
-}
 
 function ProviderIcon({ provider }: { provider: string }) {
   if (provider === "gcs") return <Database className="h-4 w-4" />;
@@ -202,10 +179,6 @@ export default function CloudConnectorsForm({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
-
-  const [browseRow, setBrowseRow] = useState<ProviderRow | null>(null);
-  const [browsePath, setBrowsePath] = useState("");
-  const [entries, setEntries] = useState<CloudEntry[]>([]);
 
   const [disconnectTarget, setDisconnectTarget] = useState<ProviderRow | null>(
     null,
@@ -352,19 +325,6 @@ export default function CloudConnectorsForm({
     }
   };
 
-  const handleBrowse = async (row: ProviderRow, path = "") => {
-    const id = row.connectionID ?? row.localID;
-    if (!id) return;
-    setBrowseRow(row);
-    setBrowsePath(path);
-    try {
-      const res: any = await api.browseCloudConnector(id, path, host);
-      setEntries(Array.isArray(res) ? res : (res?.entries ?? []));
-    } catch (e: any) {
-      setError(e?.message || "failed to browse");
-    }
-  };
-
   const confirmDisconnect = async () => {
     const row = disconnectTarget;
     if (!row?.connectionID) return;
@@ -379,10 +339,6 @@ export default function CloudConnectorsForm({
     if (!connector) return;
     await api.removeCloudConnector(connector.id, host);
     setRemoveTarget(null);
-    if (browseRow?.localID === connector.id) {
-      setBrowseRow(null);
-      setEntries([]);
-    }
     await load();
   };
 
@@ -467,7 +423,7 @@ export default function CloudConnectorsForm({
               ) : (
                 <Link2 className="h-3 w-3" aria-hidden="true" />
               )}
-              Connect via kakiit
+              Connect Dropbox
             </Button>
           )}
         </header>
@@ -501,8 +457,7 @@ export default function CloudConnectorsForm({
             >
               <CloudOff className="h-8 w-8" aria-hidden="true" />
               <p className="text-sm">
-                No cloud connections yet. Connect a provider via kakiit to get
-                started.
+                No cloud connections yet. Connect Dropbox to get started.
               </p>
             </div>
           ) : (
@@ -534,20 +489,6 @@ export default function CloudConnectorsForm({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Browse ${providerLabel(row.provider)}`}
-                          onClick={() => handleBrowse(row)}
-                        >
-                          <FolderOpen className="h-3 w-3" aria-hidden="true" />
-                          Browse
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Browse this connection</TooltipContent>
-                    </Tooltip>
                     {row.connectionID && (
                       <>
                         <Tooltip>
@@ -610,82 +551,6 @@ export default function CloudConnectorsForm({
             </ul>
           )}
         </section>
-
-        {browseRow && (
-          <section className="space-y-2 rounded-md border border-border p-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <FolderOpen
-                  className="h-4 w-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                Browsing {providerLabel(browseRow.provider)}
-                {browsePath ? ` / ${browsePath}` : ""}
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setBrowseRow(null);
-                  setEntries([]);
-                }}
-              >
-                Close
-              </Button>
-            </div>
-            <ul className="space-y-1">
-              {entries.map((entry) => (
-                <li
-                  key={entry.id}
-                  className="flex items-center justify-between text-sm"
-                >
-                  <span className="flex items-center gap-2">
-                    {entry.is_dir ? (
-                      <FolderOpen
-                        className="h-3 w-3 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Cloud
-                        className="h-3 w-3 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {entry.name}
-                  </span>
-                  {entry.is_dir ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => handleBrowse(browseRow, entry.path)}
-                    >
-                      Open
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        window.open(
-                          `/api/cloud/read?id=${encodeURIComponent(browseRow.connectionID ?? browseRow.localID ?? "")}&path=${encodeURIComponent(entry.path)}`,
-                          "_blank",
-                        )
-                      }
-                    >
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      Download
-                    </Button>
-                  )}
-                </li>
-              ))}
-              {entries.length === 0 && (
-                <li className="text-sm text-muted-foreground">
-                  This folder is empty.
-                </li>
-              )}
-            </ul>
-          </section>
-        )}
 
         <section className="space-y-3">
           <Button
