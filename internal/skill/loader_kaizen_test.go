@@ -22,6 +22,8 @@ func TestModelMatchesTuned(t *testing.T) {
 		{"openrouter free variant", "openrouter/tencent/hy3:free", "tencent/hy3", true},
 		{"openrouter nitro variant", "openrouter/tencent/hy3:nitro", "tencent/hy3", true},
 		{"bare id with free variant", "tencent/hy3:free", "tencent/hy3", true},
+		{"meta free variant", "meta/muse-ember-1.1:free", "muse-ember-1.1", true},
+		{"meta ember other version", "meta/muse-ember-1.0:free", "muse-ember-1.1", false},
 		{"opencode free suffix", "opencode/deepseek-v4-flash-free", "deepseek-v4-flash", true},
 		{"free suffix other provider", "deepseek/deepseek-v4-flash-free", "deepseek-v4-flash", true},
 		{"free suffix no slash boundary", "xdeepseek-v4-flash-free", "deepseek-v4-flash", false},
