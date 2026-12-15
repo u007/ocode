@@ -263,3 +263,40 @@ func TestGitIgnoreFiles(t *testing.T) {
 		t.Fatalf("GitIgnoreFiles(relative XDG) first = %q, want fallback %q", got[0], filepath.Join(home, ".config", "git", "ignore"))
 	}
 }
+
+// setHomeTree isolates HOME and its platform equivalents under one temp
+// home, mirroring the helper of the same name in internal/agent and
+// internal/config so every platform resolves paths identically.
+func setHomeTree(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+}
+
+func TestClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	setHomeTree(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	got, err := ClaudeConfigDir()
+	if err != nil {
+		t.Fatalf("ClaudeConfigDir: %v", err)
+	}
+	if want := filepath.Join(home, ".claude"); got != want {
+		t.Fatalf("default = %q, want %q", got, want)
+	}
+
+	custom := filepath.Join(t.TempDir(), "cfg")
+	t.Setenv("CLAUDE_CONFIG_DIR", custom)
+	got, err = ClaudeConfigDir()
+	if err != nil {
+		t.Fatalf("ClaudeConfigDir with override: %v", err)
+	}
+	if got != custom {
+		t.Fatalf("override = %q, want %q", got, custom)
+	}
+}

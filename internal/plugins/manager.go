@@ -18,6 +18,7 @@ import (
 
 	"github.com/u007/ocode/internal/bundled"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/paths"
 )
 
 // looksLikeCommitSHA returns true if ref looks like a full (40-char) or
@@ -176,7 +177,7 @@ func Remove(pluginDir string) error {
 	}
 	// Claude Code-installed plugins are listed alongside ocode's but belong to
 	// Claude Code's store; uninstall them from Claude Code instead.
-	if configDir := claudeConfigDir(); configDir != "" {
+	if configDir, err := paths.ClaudeConfigDir(); err == nil {
 		if cp, err := filepath.Abs(filepath.Join(configDir, "plugins")); err == nil && isSubpath(cp, abs) {
 			return fmt.Errorf("%q was installed by Claude Code; remove it there (/plugin uninstall in Claude Code)", pluginDir)
 		}

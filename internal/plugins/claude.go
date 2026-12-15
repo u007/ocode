@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/u007/ocode/internal/bundled"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/paths"
 )
 
 // Claude Code plugin support.
@@ -138,19 +140,6 @@ func pluginSkillDirs(dir string, raw json.RawMessage) []string {
 	return dirs
 }
 
-// claudeConfigDir is Claude Code's config dir: $CLAUDE_CONFIG_DIR, else
-// ~/.claude.
-func claudeConfigDir() string {
-	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
-		return d
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".claude")
-}
-
 // claudeInstalledEntry is one install record in installed_plugins.json.
 type claudeInstalledEntry struct {
 	ID          string `json:"id"`
@@ -248,8 +237,9 @@ type claudeCodePlugin struct {
 // projectRoot, with Claude Code's enabled state. Project/local-scoped
 // installs count only for the project they were installed in.
 func claudeCodePlugins(projectRoot string) []claudeCodePlugin {
-	configDir := claudeConfigDir()
-	if configDir == "" {
+	configDir, err := paths.ClaudeConfigDir()
+	if err != nil {
+		slog.Error("claude plugins: resolve config dir", "err", err)
 		return nil
 	}
 	pluginsRoot := filepath.Join(configDir, "plugins")

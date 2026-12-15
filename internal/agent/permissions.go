@@ -2470,6 +2470,18 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		}}
 	}
 
+	// Claude Code auto-memory guard (mode-independent, same pattern as the
+	// velo guard above): ocode injects <claudeConfigDir>/projects/<enc>/
+	// memory/MEMORY.md into the prompt read-only, so a silent write there
+	// would steer future turns. The bash route is covered by
+	// isPermissionConfigTarget via escalationWriteTarget.
+	if target := pm.claudeMemoryWriteTarget(toolName, args); target != "" {
+		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (claude memory write): tool=%s path=%s", toolName, target))
+		return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
+			ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: "tool." + toolName + ".claude_memory",
+		}}
+	}
+
 	if pm.mode == PermissionModeYOLO {
 		pm.emitDebug("perm", fmt.Sprintf("Decide ALLOW (yolo): tool=%s", toolName))
 		return PermissionDecision{Level: PermissionAllow}
@@ -4595,7 +4607,41 @@ func isPermissionConfigTarget(resolved string) bool {
 	if filepath.Clean(resolved) != "" && base == "settings.json" && dirBase == ".claude" {
 		return true
 	}
+	// Claude Code's per-project auto-memory dir is read-only for ocode:
+	// PromptFragment injects its MEMORY.md index into the prompt, so a
+	// silent rewrite would also steer future turns. Any write under
+	// <claudeConfigDir>/projects/<enc>/memory asks instead.
+	if isClaudeCodeMemoryTarget(resolved) {
+		return true
+	}
 	return false
+}
+
+// isClaudeCodeMemoryTarget reports whether resolved is inside Claude Code's
+// per-project memory tree (<claudeConfigDir>/projects/<enc>/memory/...),
+// which ocode injects read-only. Matching on the path shape (not the
+// encoded segment) keeps the guard encoder-independent.
+func isClaudeCodeMemoryTarget(resolved string) bool {
+	cfgDir, err := paths.ClaudeConfigDir()
+	if err != nil || cfgDir == "" {
+		return false
+	}
+	// Canonicalize BOTH sides the same way (symlinks, e.g. /var ->
+	// /private/var on macOS), or the Rel below escapes whenever exactly
+	// one side was resolved — the write-tool route resolves its target,
+	// the bash route passes a raw path.
+	if canonical, ok := resolveForScopeCheck(cfgDir); ok {
+		cfgDir = canonical
+	}
+	if canonical, ok := resolveForScopeCheck(resolved); ok {
+		resolved = canonical
+	}
+	rel, err := filepath.Rel(cfgDir, resolved)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	return len(parts) >= 3 && parts[0] == "projects" && parts[2] == "memory"
 }
 
 // veloConfigToolNames are the write-capable tools whose target can be the
@@ -4644,6 +4690,36 @@ func (pm *PermissionManager) veloConfigWriteTarget(toolName string, args json.Ra
 			continue
 		}
 		if resolved == cfgResolved || (runtime.GOOS == "windows" && strings.EqualFold(resolved, cfgResolved)) {
+			return resolved
+		}
+	}
+	return ""
+}
+
+// claudeMemoryWriteTarget returns the resolved target when a write-capable
+// tool call would write inside Claude Code's per-project memory tree, or "".
+// It mirrors veloConfigWriteTarget: every path the call names is resolved
+// through the same helpers (tilde/line-ref normalization, symlink-aware
+// scope resolution) so no spelling slips past.
+func (pm *PermissionManager) claudeMemoryWriteTarget(toolName string, args json.RawMessage) string {
+	if !veloConfigToolNames[toolName] {
+		return ""
+	}
+	paths, ok := loginStateToolPaths(toolName, args)
+	if !ok {
+		return ""
+	}
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		target := tool.StripLineRef(resolvePath(p, pm.effectiveWorkDir()))
+		resolved, ok := resolveForScopeCheck(target)
+		if !ok {
+			continue
+		}
+		if isClaudeCodeMemoryTarget(resolved) {
 			return resolved
 		}
 	}

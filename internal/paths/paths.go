@@ -92,6 +92,19 @@ func ProjectSlug(wd string) string {
 	return hex.EncodeToString(hash[:])[:12]
 }
 
+// ClaudeConfigDir returns Claude Code's config dir: $CLAUDE_CONFIG_DIR when
+// set, else ~/.claude.
+func ClaudeConfigDir() (string, error) {
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return d, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home dir: %w", err)
+	}
+	return filepath.Join(home, ".claude"), nil
+}
+
 // gitToplevel resolves the git repository root for wd, memoized. Returns wd
 // unchanged when wd is not inside a git work tree.
 func gitToplevel(wd string) string {
