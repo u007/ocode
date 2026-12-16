@@ -17,6 +17,8 @@ const projectApi = vi.hoisted(() => ({
   deleteGroup: vi.fn(),
   removeRemoteProject: vi.fn(),
   duplicateProjectAsRemote: vi.fn(),
+  addProject: vi.fn(),
+  addRemoteProject: vi.fn(),
   getTabs: vi.fn(),
   setTabs: vi.fn(),
 }));
@@ -38,6 +40,8 @@ vi.mock("../api/client", () => ({
     deleteGroup: projectApi.deleteGroup,
     removeRemoteProject: projectApi.removeRemoteProject,
     duplicateProjectAsRemote: projectApi.duplicateProjectAsRemote,
+    addProject: projectApi.addProject,
+    addRemoteProject: projectApi.addRemoteProject,
     getTabs: projectApi.getTabs,
     setTabs: projectApi.setTabs,
   },
@@ -102,6 +106,8 @@ beforeEach(() => {
   projectApi.getTabs.mockReset().mockResolvedValue({ projects: {} });
   projectApi.setTabs.mockReset().mockResolvedValue({ status: "ok" });
   projectApi.duplicateProjectAsRemote.mockReset().mockResolvedValue(undefined);
+  projectApi.addProject.mockReset().mockResolvedValue({ status: "ok" });
+  projectApi.addRemoteProject.mockReset().mockResolvedValue({ status: "ok" });
   offlineFake.loadCachedProjects.mockReset().mockResolvedValue([]);
   busHandlers.clear();
   window.localStorage.clear();
@@ -2144,5 +2150,43 @@ describe("projectStore session preview tab", () => {
         (t) => t.id === "sess-p",
       )?.previewOpen,
     ).toBe(true);
+  });
+});
+
+describe("projectStore openProjectPath", () => {
+  it("registers a remote project with its host and port, and selects the row matched by host and path", async () => {
+    const localSamePath = { ...testProjectA, path: "/home/u/app", name: "local" };
+    const remoteRow = { ...testRemoteProject, path: "/home/u/app", name: "app" };
+    projectApi.listProjects.mockResolvedValue([localSamePath, remoteRow]);
+    const { result } = setup();
+    await act(async () => {
+      await result.current.openProjectPath("/home/u/app", "dev@example.com", 2222);
+    });
+    expect(projectApi.addRemoteProject).toHaveBeenCalledWith("dev@example.com", "/home/u/app", 2222);
+    expect(projectApi.addProject).not.toHaveBeenCalled();
+    expect(result.current.state.activeProject?.host).toBe("dev@example.com");
+    expect(result.current.state.activeProject?.path).toBe("/home/u/app");
+  });
+
+  it("refuses a remote open when no saved row matches the host and path", async () => {
+    projectApi.listProjects.mockResolvedValue([{ ...testProjectA, path: "/home/u/app" }]);
+    const { result } = setup();
+    await act(async () => {
+      await expect(
+        result.current.openProjectPath("/home/u/app", "dev@example.com"),
+      ).rejects.toThrow("project not found after registering /home/u/app on dev@example.com");
+    });
+    expect(result.current.state.activeProject?.host).toBeUndefined();
+  });
+
+  it("keeps the local behaviour when no host is given", async () => {
+    projectApi.listProjects.mockResolvedValue([testProjectA]);
+    const { result } = setup();
+    await act(async () => {
+      await result.current.openProjectPath("/proj-a");
+    });
+    expect(projectApi.addProject).toHaveBeenCalledWith("/proj-a");
+    expect(projectApi.addRemoteProject).not.toHaveBeenCalled();
+    expect(result.current.state.activeProject?.path).toBe("/proj-a");
   });
 });

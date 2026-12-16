@@ -165,12 +165,14 @@ func resolvePath(p string) string {
 	return p
 }
 
-// rejectRemoteWorktree answers 501 for a remote host and reports whether the
-// request may go on. Worktrees are local-only for now: resolving a remote
-// request to this machine's repo would list or mutate the wrong checkout.
+// rejectRemoteWorktree answers 501 for a request carrying ?host= and reports
+// whether the request may go on. Remote (SSH/WSL) projects are served by the
+// host itself: the browser calls /api/remote/<host>/api/git/worktree* and the
+// host's own handlers run there with no ?host=. A ?host= request reaching this
+// machine would resolve to this machine's repo, so it is refused.
 func rejectRemoteWorktree(w http.ResponseWriter, r *http.Request) bool {
 	if hostParam(r) != "" {
-		writeError(w, http.StatusNotImplemented, "worktrees are only available for local projects")
+		writeError(w, http.StatusNotImplemented, "remote projects are served by the host through the proxy, not ?host=")
 		return false
 	}
 	return true

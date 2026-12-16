@@ -20,15 +20,29 @@ beforeAll(() => {
 // fetch/poll/refresh behaviour. Here it is a controllable snapshot so this
 // file pins the StatusBar integration: which checkout is named, and — just as
 // importantly — that no chip appears when the checkout is unknown.
-const ws = vi.hoisted(() => ({ worktrees: null as unknown }));
+const ws = vi.hoisted(() => ({
+  worktrees: null as unknown,
+  /** Every (project, host) the chip asked for, in render order. */
+  calls: [] as Array<{ project: string; host?: string }>,
+  /** The session's host (undefined = local) and its saved project path. */
+  host: undefined as string | undefined,
+  savedPath: null as string | null,
+}));
 
 vi.mock("../../lib/sessionWorkspace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/sessionWorkspace")>();
   return {
     ...actual,
-    useSessionWorkspace: () => ({ worktrees: ws.worktrees, state: "ready" as const }),
+    useSessionWorkspace: (project: string, host?: string) => {
+      ws.calls.push({ project, host });
+      return { worktrees: ws.worktrees, state: "ready" as const };
+    },
   };
 });
+
+vi.mock("../../hooks/useSessionHost", () => ({
+  resolveSessionHost: () => ws.host,
+}));
 
 const state: {
   spendingUSD: number;
@@ -46,7 +60,7 @@ const state: {
 
 vi.mock("../../stores/projectStore", () => ({
   findTabForSession: () => undefined,
-  findProjectPathForTab: () => undefined,
+  findProjectPathForTab: () => ws.savedPath ?? undefined,
   useProjectState: () => ({ state: {}, activeTabId: "session-1" }),
 }));
 vi.mock("../../stores/chatStore", () => ({
@@ -102,6 +116,9 @@ const LINKED = {
 describe("StatusBar workspace chip", () => {
   beforeEach(() => {
     ws.worktrees = [MAIN, LINKED];
+    ws.calls = [];
+    ws.host = undefined;
+    ws.savedPath = null;
     state.spendingUSD = 0;
     state.slice = { isStreaming: false, error: null, live: [], tuiStatus: null, turnActive: false };
   });
@@ -132,6 +149,31 @@ describe("StatusBar workspace chip", () => {
   it("renders no chip when the cwd is not a listed checkout", () => {
     state.slice.tuiStatus = { cwd: "/somewhere/else" };
     render(<StatusBar />);
+    expect(screen.queryByTestId("statusbar-workspace")).toBeNull();
+  });
+
+  it("keys a local session's checkout read on its cwd, with no host", () => {
+    state.slice.tuiStatus = { cwd: "/repo/.worktrees/feat-x" };
+    render(<StatusBar />);
+    expect(ws.calls[ws.calls.length - 1]).toEqual({ project: "/repo/.worktrees/feat-x", host: undefined });
+  });
+
+  it("reads a remote session's checkouts through its host, keyed on the saved project path", () => {
+    ws.host = "devbox";
+    ws.savedPath = "~/app";
+    state.slice.tuiStatus = { cwd: "/repo/.worktrees/feat-x" };
+    render(<StatusBar />);
+    expect(ws.calls[ws.calls.length - 1]).toEqual({ project: "~/app", host: "devbox" });
+    // cwd is still what the chip matches on, so the remote checkout is named.
+    expect(screen.getByTestId("statusbar-workspace").textContent).toBe("wt: feat/x ↑2");
+  });
+
+  it("keeps a remote session's read idle when its cwd is empty", () => {
+    ws.host = "devbox";
+    ws.savedPath = "~/app";
+    state.slice.tuiStatus = { cwd: "" };
+    render(<StatusBar />);
+    expect(ws.calls[ws.calls.length - 1]).toEqual({ project: "", host: "devbox" });
     expect(screen.queryByTestId("statusbar-workspace")).toBeNull();
   });
 });

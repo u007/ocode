@@ -31,6 +31,27 @@ describe("buildProjectSidebarOrder", () => {
     expect(items[0].worktrees).toBeUndefined();
   });
 
+  it("nests a remote worktree under the saved project on the same host, by the path before /.worktrees/", () => {
+    // The server does not derive worktree_of for a remote row, so the parent
+    // comes from the checkout path itself.
+    const main = { ...project("~/app", ""), host: "devbox", name: "app" };
+    const wt = { ...project("~/app/.worktrees/feat/x", ""), host: "devbox", name: "devbox:~/app/.worktrees/feat/x" };
+    const items = buildProjectSidebarOrder([main, wt], []);
+    expect(items).toHaveLength(1);
+    expect(items[0].data).toBe(main);
+    expect(items[0].worktrees).toEqual([wt]);
+  });
+
+  it("does not nest a remote worktree under a project with the same path on another host or locally", () => {
+    const otherHost = { ...project("~/app", ""), host: "other", name: "other" };
+    const local = project("/repo", "");
+    const remoteWt = { ...project("~/app/.worktrees/x", ""), host: "devbox", name: "devbox:~/app/.worktrees/x" };
+    const localWt = { ...project("/repo/.worktrees/y", ""), host: "devbox", name: "devbox:/repo/.worktrees/y" };
+    const items = buildProjectSidebarOrder([otherHost, local, remoteWt, localWt], []);
+    expect(items.map((i) => i.data)).toEqual([otherHost, local, remoteWt, localWt]);
+    expect(items.every((i) => i.worktrees === undefined)).toBe(true);
+  });
+
   it("orders groups by group order while preserving persisted order within each group", () => {
     // Raw store order interleaves the two groups (backend List() sorts by a
     // global order/AddedAt, not by group). The canonical order must regroup.
@@ -1588,5 +1609,21 @@ describe("ProjectSidebar Velo menu", () => {
         "Could not update Velo: Restart the host to enable Velo",
       ),
     );
+  });
+});
+
+describe("ProjectSidebar remote worktree tree", () => {
+  it("nests a remote checkout under its saved project and labels it by its checkout path", () => {
+    stateFake.projects = [
+      { ...project("~/app", ""), host: "devbox", name: "app" },
+      { ...project("~/app/.worktrees/feat/x", ""), host: "devbox", name: "devbox:~/app/.worktrees/feat/x" },
+    ];
+    stateFake.groups = [];
+    stateFake.activeProject = null;
+    stateFake.tabsByProject = {};
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    const tree = screen.getByRole("group", { name: "app checkouts" });
+    expect(within(tree).getByText("feat/x")).toBeDefined();
+    expect(within(tree).queryByText("devbox:~/app/.worktrees/feat/x")).toBeNull();
   });
 });

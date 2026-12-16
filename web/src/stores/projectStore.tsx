@@ -497,9 +497,9 @@ function projectReducer(
       const available = new Set(action.available.map(checkoutPathKey));
       let changed = false;
       const next = list.map((tab) => {
-        // Worktree discovery is local-only (api.gitWorktrees never takes a
-        // host), so this listing can only speak for the local machine: a
-        // remote project sharing this path keeps its own tabs untouched.
+        // This availability list is fed by local discovery only, so it can
+        // speak for the local machine alone: a remote project sharing this
+        // path keeps its own tabs untouched.
         if (tab.host) return tab;
         // A legacy or main-checkout tab resolves through `projectPath`, which is
         // the saved root; only a named linked checkout can be missing.
@@ -1017,8 +1017,8 @@ interface ProjectContextType {
   ) => Promise<void>;
   /** Mark tabs of `projectPath` whose named checkout is absent from `available`
    *  as disabled, and clear the flag once it reappears. `worktreePath` itself is
-   *  never changed, so a missing checkout is never retargeted. Worktree
-   *  discovery is local-only, so only local tabs are marked; a remote project
+   *  never changed, so a missing checkout is never retargeted. The list comes
+   *  from local discovery, so only local tabs are marked; a remote project
    *  sharing the path keeps its tabs untouched. */
   applyWorktreeAvailability: (projectPath: string, available: string[]) => void;
   /** Open (or focus) a session tab, bound to `projectPath` when given (for a
@@ -1034,10 +1034,11 @@ interface ProjectContextType {
   ) => void;
   closeSessionTab: (sessionId: string) => void;
   addProject: (path: string) => Promise<void>;
-  /** Register a local path as a project (idempotent on the server) and make it
-   *  the active one. Unlike addProject it rejects on failure, so the caller can
-   *  show why the checkout did not open. */
-  openProjectPath: (path: string) => Promise<void>;
+  /** Register `path` as a project (on `host` with its SSH `port` when given,
+   *  local otherwise; idempotent on the server) and make it the active one.
+   *  Unlike addProject it rejects on failure, so the caller can show why the
+   *  checkout did not open. */
+  openProjectPath: (path: string, host?: string, port?: number) => Promise<void>;
   addRemoteProject: (
     host: string,
     path: string,
@@ -1736,12 +1737,25 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   );
 
   const openProjectPath = useCallback(
-    async (path: string) => {
-      await api.addProject(path);
-      const fresh = await api.listProjects();
+    async (path: string, host?: string, port?: number) => {
       // The server stores the cleaned path; compare with separators and
       // trailing slashes normalised so git's spelling still matches.
       const norm = (v: string) => v.replace(/\\/g, "/").replace(/\/+$/, "");
+      if (host) {
+        // The port is part of the saved identity: the server rebuilds the
+        // canonical host from it, so it must travel with the path.
+        await api.addRemoteProject(host, path, port);
+        const fresh = await api.listProjects();
+        const match = fresh.find((p) => p.host === host && norm(p.path) === norm(path));
+        if (!match) {
+          throw new Error(`project not found after registering ${path} on ${host}`);
+        }
+        dispatch({ type: "SET_PROJECTS", projects: fresh });
+        await selectProject(match);
+        return;
+      }
+      await api.addProject(path);
+      const fresh = await api.listProjects();
       const match = fresh.find((p) => norm(p.path) === norm(path) && !p.host);
       if (!match) {
         throw new Error(`project not found after registering ${path}`);

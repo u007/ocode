@@ -422,6 +422,7 @@ function HomeApp() {
 
   const activeProjectPath = projectState.activeProject?.path ?? "";
   const activeProjectHost = projectState.activeProject?.host;
+  const activeProjectPort = projectState.activeProject?.remote_port;
   const loadingStates = useTabLoadingStore();
   const handleTabLoadingEvent = useCallback((event: LoadRequestEvent, owner?: symbol) => {
     emitTabLoadEvent(event, owner);
@@ -2197,7 +2198,7 @@ function HomeApp() {
                     active={activeView === "git"}
                     loadingKey={gitLoadingKey}
                     onLoadingEvent={handleTabLoadingEvent}
-                    onOpenWorktree={openProjectPath}
+                    onOpenWorktree={(path) => openProjectPath(path, activeProjectHost, activeProjectPort)}
                   />
                   <TabLoadingOverlay
                     active={gitLoading?.phase === "initial"}

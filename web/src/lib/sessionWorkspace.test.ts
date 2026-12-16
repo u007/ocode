@@ -6,6 +6,7 @@ import {
   describeSessionWorkspace,
   useSessionWorkspace,
 } from "./sessionWorkspace";
+import { __resetRemoteReadGatesForTests } from "./remoteHostGate";
 
 // ── Worktree fixture ────────────────────────────────────────────────────────
 // Defaults describe a healthy linked checkout; each test overrides only the
@@ -180,16 +181,24 @@ const busFake = vi.hoisted(() => {
 });
 
 const apiFake = vi.hoisted(() => ({
-  calls: [] as Array<{ project?: string }>,
+  calls: [] as Array<{ project?: string; host?: string }>,
   list: [] as unknown[],
   failNext: false,
+  /** When set, the next read rejects with this value (e.g. a TypeError for an
+   *  unreachable host) instead of the generic failure. */
+  nextError: null as unknown,
 }));
 
 vi.mock("./eventBus", () => ({ eventBus: { on: busFake.on } }));
 vi.mock("../api/client", () => ({
   api: {
-    gitWorktrees: (project?: string) => {
-      apiFake.calls.push({ project });
+    gitWorktrees: (project?: string, opts?: { host?: string }) => {
+      apiFake.calls.push({ project, host: opts?.host });
+      if (apiFake.nextError) {
+        const err = apiFake.nextError;
+        apiFake.nextError = null;
+        return Promise.reject(err);
+      }
       if (apiFake.failNext) {
         apiFake.failNext = false;
         return Promise.reject(new Error("git worktrees unavailable"));
@@ -204,13 +213,16 @@ describe("useSessionWorkspace", () => {
     apiFake.calls.length = 0;
     apiFake.list = [main(), wt()];
     apiFake.failNext = false;
+    apiFake.nextError = null;
     busFake.clear();
     __resetSessionWorkspaceForTests();
+    __resetRemoteReadGatesForTests();
   });
 
   afterEach(() => {
     cleanup();
     __resetSessionWorkspaceForTests();
+    __resetRemoteReadGatesForTests();
   });
 
   it("loads the project's checkouts once and reports ready", async () => {
@@ -252,10 +264,43 @@ describe("useSessionWorkspace", () => {
     await waitFor(() => expect(apiFake.calls).toHaveLength(2));
   });
 
-  it("never fetches for a remote project and reports unavailable", () => {
+  it("reads a remote project's checkouts through its host, by the saved path", async () => {
     const { result } = renderHook(() => useSessionWorkspace("~/www/app", "me@host"));
-    expect(result.current.state).toBe("unavailable");
-    expect(result.current.worktrees).toBeNull();
-    expect(apiFake.calls).toHaveLength(0);
+    await waitFor(() => expect(result.current.state).toBe("ready"));
+    expect(result.current.worktrees).toHaveLength(2);
+    expect(apiFake.calls).toEqual([{ project: "~/www/app", host: "me@host" }]);
+  });
+
+  it("does not refresh a remote entry from a git_status push", async () => {
+    const { result } = renderHook(() => useSessionWorkspace("~/www/app", "me@host"));
+    await waitFor(() => expect(result.current.state).toBe("ready"));
+
+    act(() => {
+      busFake.emit("git_status", { project: "~/www/app", data: {} });
+    });
+    expect(apiFake.calls).toHaveLength(1);
+  });
+
+  it("skips a remote read while the host is in its retry window, then frees the slot", async () => {
+    apiFake.nextError = new TypeError("Failed to fetch");
+    const first = renderHook(() => useSessionWorkspace("~/www/app", "me@host"));
+    await waitFor(() => expect(first.result.current.state).toBe("error"));
+    expect(apiFake.calls).toHaveLength(1);
+    first.unmount();
+
+    // Remount inside the window: the host is not asked again.
+    const second = renderHook(() => useSessionWorkspace("~/www/app", "me@host"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(apiFake.calls).toHaveLength(1);
+    second.unmount();
+
+    // The skipped read must not have left the entry marked in flight: once the
+    // window is cleared, the next mount reads again.
+    __resetRemoteReadGatesForTests();
+    const third = renderHook(() => useSessionWorkspace("~/www/app", "me@host"));
+    await waitFor(() => expect(third.result.current.state).toBe("ready"));
+    expect(apiFake.calls).toHaveLength(2);
   });
 });

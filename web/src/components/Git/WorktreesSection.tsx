@@ -6,6 +6,11 @@ import ConfirmDialog from "@/components/common/ConfirmDialog";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { isHostConnecting } from "@/lib/remoteHostGate";
+
+/** How long the list waits before asking again while the host is still
+ *  connecting (the local server answers 503 `remote-connecting`). */
+const CONNECTING_RETRY_MS = 2000;
 
 interface Props {
   projectPath: string | undefined;
@@ -24,6 +29,28 @@ function errorMessage(err: unknown): string {
 
 function shortHead(head: string): string {
   return head.slice(0, 7);
+}
+
+/**
+ * The saved project spelling for a checkout the host reported by ABSOLUTE
+ * path. A remote project is usually saved as "~/app", and opening the main
+ * checkout must find that saved row instead of adding a duplicate. The
+ * conversion is only made when the open project's own checkout (`currentPath`,
+ * the list's is_current entry) ends with the saved path's tail ("/app"); that
+ * gives the host's home, and a path under it becomes "~" + the rest. Anything
+ * else is returned unchanged.
+ */
+export function savedPathForWorktree(
+  absPath: string,
+  projectPath: string,
+  currentPath: string | undefined,
+): string {
+  if (!projectPath.startsWith("~/") || !currentPath) return absPath;
+  const tail = projectPath.slice(1);
+  if (!currentPath.endsWith(tail)) return absPath;
+  const home = currentPath.slice(0, currentPath.length - tail.length);
+  if (home === "" || !absPath.startsWith(`${home}/`)) return absPath;
+  return `~${absPath.slice(home.length)}`;
 }
 
 /**
@@ -92,8 +119,11 @@ function worktreeStateTitle(wt: GitWorktree): string {
  * create and remove. The parent keys this component by project path, so
  * switching projects discards the old list instead of showing it.
  *
- * Local projects only. A remote project shows a notice and never fetches,
- * because the server would otherwise resolve the request to this machine.
+ * A remote project (`projectHost` set) runs the same calls through its host:
+ * the proxy hands them to the host's own server, which answers with absolute
+ * paths. Opening a checkout converts that path back to the saved spelling
+ * (see savedPathForWorktree). A list read that finds the host still connecting
+ * keeps showing Loading and asks again; any other failure offers a Retry.
  */
 export default function WorktreesSection({
   projectPath,
@@ -117,39 +147,63 @@ export default function WorktreesSection({
   // Set only after git refuses a plain remove (409): the dialog then offers
   // Force delete, which passes --force and discards uncommitted changes.
   const [removeForce, setRemoveForce] = useState(false);
+  // Bumped by Retry and by the connecting poll to run the list read again.
+  const [loadTick, setLoadTick] = useState(0);
 
-  const isRemote = Boolean(projectHost);
   // Loaded even while collapsed: the header uses the result to flag checkouts
   // that no chat session is rooted at, which is the "we forgot a worktree"
   // signal and is useless if it only appears after the user expands the
   // section. The fetch is one request (the server probes each checkout under
   // its own timeout), not one per row.
-  const shouldLoad = !isRemote && Boolean(projectPath);
+  const shouldLoad = Boolean(projectPath);
 
   useEffect(() => {
     if (!shouldLoad || !projectPath) return;
     let cancelled = false;
-    api.gitWorktrees(projectPath).then(
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    api.gitWorktrees(projectPath, { host: projectHost }).then(
       (list) => {
         if (cancelled) return;
         setWorktrees(list);
         setLoadError(null);
       },
       (err: unknown) => {
+        if (cancelled) return;
+        if (isHostConnecting(err)) {
+          // Still connecting in the background: not a failure, so keep Loading
+          // and ask again shortly.
+          retryTimer = setTimeout(() => setLoadTick((t) => t + 1), CONNECTING_RETRY_MS);
+          return;
+        }
         console.error("Failed to list worktrees:", err);
-        if (!cancelled) setLoadError(errorMessage(err));
+        setLoadError(errorMessage(err));
       },
     );
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
-  }, [shouldLoad, projectPath]);
+  }, [shouldLoad, projectPath, projectHost, loadTick]);
+
+  const retryLoad = () => {
+    setLoadError(null);
+    setLoadTick((t) => t + 1);
+  };
 
   const openWorktree = async (wt: GitWorktree, open: (path: string) => Promise<void>) => {
     setOpError(null);
     setOpeningPath(wt.path);
     try {
-      await open(wt.path);
+      // A remote host reports absolute paths; the saved project may be "~/app".
+      const openPath =
+        projectHost && projectPath
+          ? savedPathForWorktree(
+              wt.path,
+              projectPath,
+              worktrees?.find((w) => w.is_current)?.path,
+            )
+          : wt.path;
+      await open(openPath);
     } catch (err) {
       console.error("Failed to open worktree:", wt.path, err);
       setOpError(`Could not open ${wt.path}: ${errorMessage(err)}`);
@@ -164,7 +218,7 @@ export default function WorktreesSection({
     setCreateBusy(true);
     setCreateError(null);
     try {
-      const list = await api.gitWorktreeCreate(name, projectPath);
+      const list = await api.gitWorktreeCreate(name, projectPath, projectHost);
       setWorktrees(list);
       setLoadError(null);
       setBranchInput("");
@@ -180,7 +234,7 @@ export default function WorktreesSection({
   const confirmRemove = async () => {
     if (!pendingRemove || !projectPath) return;
     try {
-      const list = await api.gitWorktreeRemove(pendingRemove.path, removeForce, projectPath);
+      const list = await api.gitWorktreeRemove(pendingRemove.path, removeForce, projectPath, projectHost);
       setWorktrees(list);
       setPendingRemove(null);
       setRemoveForce(false);
@@ -243,20 +297,18 @@ export default function WorktreesSection({
             )}
           </span>
         </button>
-        {!isRemote && (
-          <button
-            onClick={() => {
-              setCreateError(null);
-              setCreateOpen(true);
-            }}
-            disabled={!projectPath}
-            title="Create a worktree for a branch"
-            className="flex items-center gap-0.5 text-[10px] normal-case text-purple-400 hover:text-purple-300 hover:underline disabled:opacity-40 disabled:no-underline"
-          >
-            <Plus className="w-3 h-3" />
-            New
-          </button>
-        )}
+        <button
+          onClick={() => {
+            setCreateError(null);
+            setCreateOpen(true);
+          }}
+          disabled={!projectPath}
+          title="Create a worktree for a branch"
+          className="flex items-center gap-0.5 text-[10px] normal-case text-purple-400 hover:text-purple-300 hover:underline disabled:opacity-40 disabled:no-underline"
+        >
+          <Plus className="w-3 h-3" />
+          New
+        </button>
       </div>
 
       {expanded && (
@@ -264,13 +316,16 @@ export default function WorktreesSection({
         // caps it with a max-height), so the list must contribute its natural
         // height instead of flexing to a share of it.
         <div className="min-h-0 overflow-y-auto overscroll-contain divide-y divide-border/60">
-          {isRemote ? (
-            <div className="px-3 py-2 text-xs text-muted-foreground/70 italic">
-              Worktrees are available for local projects only.
-            </div>
-          ) : loadError ? (
-            <div role="alert" className="px-3 py-2 text-xs text-red-400 break-words">
-              Could not list worktrees: {loadError}
+          {loadError ? (
+            <div role="alert" className="px-3 py-2 text-xs text-red-400 break-words flex items-center gap-2">
+              <span className="min-w-0">Could not list worktrees: {loadError}</span>
+              <button
+                type="button"
+                onClick={retryLoad}
+                className="shrink-0 text-purple-400 hover:text-purple-300 hover:underline"
+              >
+                Retry
+              </button>
             </div>
           ) : worktrees === null ? (
             <div className="px-3 py-2 text-xs text-muted-foreground/70 italic">Loading…</div>

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/u007/ocode/internal/gitexec"
+	"github.com/u007/ocode/internal/projects"
 )
 
 // GitDiffFile represents a single file's diff in the working tree.
@@ -132,8 +133,8 @@ func (h *Handler) gitProjectDir(r *http.Request) (string, bool) {
 // machine and local git/fs mutations must never target it (see
 // allowedProjectRoots and docs/gotchas/remote-project-path-trust-boundary.md).
 // On the host that owns the path, the project is registered as a local entry,
-// so the tilde-expansion fallback in resolveRegisteredProjectRoot still works
-// there.
+// so the caller passes the expanded absolute path (mutationProjectDir expands a
+// leading "~" before it gets here).
 func (h *Handler) isRegisteredProjectRoot(p string) bool {
 	if h.projects == nil {
 		return false
@@ -164,7 +165,14 @@ func (h *Handler) isRegisteredProjectRoot(p string) bool {
 // directory would land outside the project.
 func (h *Handler) mutationProjectDir(r *http.Request) (string, bool) {
 	dir := h.workDir
-	if p := r.URL.Query().Get("project"); p != "" && p != h.workDir {
+	// A remote project is saved as "~/app" and the proxied request carries that
+	// spelling, while the host registered the expanded path. Expand it here,
+	// before the checks below, which all still have to pass.
+	p, err := projects.ExpandHome(r.URL.Query().Get("project"))
+	if err != nil {
+		return "", false
+	}
+	if p != "" && p != h.workDir {
 		if h.isRegisteredProjectRoot(p) {
 			return p, true
 		}

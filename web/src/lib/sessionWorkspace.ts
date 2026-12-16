@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { GitWorktree } from "../api/types";
 import { eventBus } from "./eventBus";
+import { isHostUnreachable, withRemoteRead } from "./remoteHostGate";
 
 /**
  * sessionWorkspace — the checkout the CURRENT chat session is rooted in.
@@ -9,16 +10,19 @@ import { eventBus } from "./eventBus";
  * This answers exactly one question — "is this chat on main, or in a
  * worktree?" — and is deliberately built only from state the server can
  * derive (`GET /api/git/worktrees`). It never guesses: a request that has not
- * answered yet, a project that is not a repository, or a remote project (the
- * worktree endpoints are local-only) all yield NO chip rather than a default
- * of "main".
+ * answered yet, or a project that is not a repository, yields NO chip rather
+ * than a default of "main".
+ *
+ * A remote project is read through its host (`api.gitWorktrees(project,
+ * { host })`, which the proxy routes to the host's own server). Those reads run
+ * under `withRemoteRead`, so an unreachable host is not asked on every tick.
  *
  * One module-level entry per `host\0project` is shared by every mount, so the
  * status bar's re-render churn (once per streamed token) costs one request:
- * an initial fetch, a 60s poll while mounted, and an instant refresh on a
- * `git_status` bus event for the same project. A failed fetch keeps the last
- * known list — losing the only signal about where work is happening because of
- * one transient error is worse than a slightly stale label.
+ * an initial fetch, a 60s poll while mounted, and — for a local project only —
+ * an instant refresh on a `git_status` bus event for the same project. A failed
+ * fetch keeps the last known list — losing the only signal about where work is
+ * happening because of one transient error is worse than a slightly stale label.
  */
 
 export const WORKSPACE_POLL_MS = 60_000;
@@ -192,20 +196,37 @@ function stopTimer(entry: Entry): void {
   }
 }
 
-async function refresh(entry: Entry): Promise<void> {
-  if (entry.inFlight || entry.host) return;
-  entry.inFlight = true;
+/** One read of the checkout list. Never throws. Resolves false only when the
+ *  host did not answer (see isHostUnreachable), so a remote read opens its
+ *  retry window; any other failure counts as the host answering. */
+async function readWorktrees(entry: Entry): Promise<boolean> {
   try {
-    const list = await api.gitWorktrees(entry.project);
+    const list = await api.gitWorktrees(entry.project, { host: entry.host });
     entry.snapshot = {
       worktrees: Array.isArray(list) ? list : [],
       state: "ready",
     };
+    return true;
   } catch (err) {
     // Keep the last known list: a transient failure must not erase the
     // session's only statement about where it is working.
     console.error("Failed to read worktrees for session workspace:", entry.project, err);
     entry.snapshot = { worktrees: entry.snapshot.worktrees, state: "error" };
+    return !isHostUnreachable(err);
+  }
+}
+
+async function refresh(entry: Entry): Promise<void> {
+  if (entry.inFlight) return;
+  entry.inFlight = true;
+  try {
+    // A skipped remote read (the host is in its retry window) leaves the
+    // snapshot as it was; the slot is released in finally either way.
+    if (entry.host) {
+      await withRemoteRead(entry.host, entry.project, () => readWorktrees(entry));
+    } else {
+      await readWorktrees(entry);
+    }
   } finally {
     entry.inFlight = false;
     notify(entry);
@@ -216,8 +237,9 @@ function ensureBus(): void {
   if (offGitStatus) return;
   offGitStatus = eventBus.on("git_status", (env) => {
     for (const entry of entries.values()) {
-      // Remote entries never fetch (the endpoint is local-only), and the
-      // envelope carries no host, so only an exact project match refreshes.
+      // The envelope carries no host, and the same path can exist on two
+      // machines, so a remote entry is left to its own poll and only a local
+      // entry with an exact project match refreshes on the push.
       if (entry.host) continue;
       if (!env.project || env.project !== entry.project) continue;
       void refresh(entry);
@@ -240,11 +262,7 @@ function subscribeEntry(
       key,
       project,
       host,
-      snapshot: idle
-        ? NO_WORKSPACE
-        : host
-          ? { worktrees: null, state: "unavailable" }
-          : { worktrees: null, state: "loading" },
+      snapshot: idle ? NO_WORKSPACE : { worktrees: null, state: "loading" },
       inFlight: false,
       timer: null,
       listeners: new Set(),
@@ -253,7 +271,7 @@ function subscribeEntry(
   }
   entry.listeners.add(listener);
 
-  if (entry.listeners.size === 1 && !host && project !== "") {
+  if (entry.listeners.size === 1 && project !== "") {
     void refresh(entry);
     entry.timer = setInterval(() => void refresh(entry), WORKSPACE_POLL_MS);
     ensureBus();
@@ -267,8 +285,9 @@ function subscribeEntry(
 
 /**
  * `useSessionWorkspace(project, host)` — the derived checkout state for the
- * session whose project root is `project`. `host` (a remote project) reports
- * `unavailable` and never fetches: worktrees are a local-only endpoint.
+ * session whose project root is `project`. `host` (a remote project) reads the
+ * checkouts through that host; `project` must then be the SAVED project path,
+ * since the proxy only admits saved paths.
  */
 export function useSessionWorkspace(project: string, host?: string): WorkspaceSnapshot {
   const subscribe = useCallback(

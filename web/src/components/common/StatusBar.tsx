@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useChatSelector, getSessionSlice } from "../../stores/chatStore";
-import { useProjectState } from "../../stores/projectStore";
+import { findProjectPathForTab, useProjectState } from "../../stores/projectStore";
 import { resolveSessionHost } from "../../hooks/useSessionHost";
 import {
   describeSessionWorkspace,
@@ -231,12 +231,17 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   const sessionId = snap?.session_id || "";
   const cwd = snap?.cwd || "";
   // The checkout this chat is rooted in — main or a linked worktree. The host
-  // is resolved per session: worktrees are a local-only endpoint, so a remote
-  // project reports no chip instead of this machine's answer.
+  // is resolved per session, so a remote session's checkouts come from its own
+  // host. The proxy admits only SAVED project paths, while `cwd` is the host's
+  // absolute path, so a remote read is keyed on the saved project path and
+  // `cwd` only matches the answer. An empty cwd keeps the read idle.
   const workspaceHost = resolveSessionHost(projectState, snap?.session_id, {
     fallbackToActive: true,
   });
-  const workspace = useSessionWorkspace(cwd, workspaceHost);
+  const savedProjectPath =
+    findProjectPathForTab(projectState, sessionId) ?? projectState.activeProject?.path ?? "";
+  const workspaceProject = workspaceHost ? (cwd ? savedProjectPath : "") : cwd;
+  const workspace = useSessionWorkspace(workspaceProject, workspaceHost);
   const workspaceChip = describeSessionWorkspace(cwd, workspace.worktrees);
   const ctxCur = snap?.context_current_tokens ?? 0;
   const ctxMax = snap?.context_max_tokens ?? 0;

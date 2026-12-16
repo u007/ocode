@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitWorktree } from "@/api/types";
 import { ApiError } from "@/api/client";
-import WorktreesSection from "./WorktreesSection";
+import WorktreesSection, { savedPathForWorktree } from "./WorktreesSection";
 
 const mocks = vi.hoisted(() => ({
   gitWorktrees: vi.fn(),
@@ -67,7 +67,7 @@ describe("WorktreesSection", () => {
       { ...linked, path: "/proj/.worktrees/feature/y", branch: "feature/y", owner_session_count: 0 },
     ]);
     renderSection({ expanded: false });
-    await waitFor(() => expect(mocks.gitWorktrees).toHaveBeenCalledWith("/proj"));
+    await waitFor(() => expect(mocks.gitWorktrees).toHaveBeenCalledWith("/proj", { host: undefined }));
 
     const flag = await screen.findByTestId("worktrees-unused-flag");
     expect(flag.textContent).toContain("2 no session");
@@ -100,7 +100,7 @@ describe("WorktreesSection", () => {
   it("lists checkouts with main and open markers", async () => {
     renderSection();
     await screen.findByText("feature/x");
-    expect(mocks.gitWorktrees).toHaveBeenCalledWith("/proj");
+    expect(mocks.gitWorktrees).toHaveBeenCalledWith("/proj", { host: undefined });
     expect(screen.getAllByText("main").length).toBeGreaterThan(0);
     expect(screen.getByText("open")).toBeTruthy();
     expect(screen.getByText("(2)")).toBeTruthy();
@@ -145,10 +145,94 @@ describe("WorktreesSection", () => {
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
   });
 
-  it("does not fetch and shows a notice for a remote project", async () => {
-    renderSection({ projectHost: "devbox" });
-    expect(await screen.findByText(/local projects only/)).toBeTruthy();
-    expect(mocks.gitWorktrees).not.toHaveBeenCalled();
+  it("lists a remote project's checkouts through its host, by the saved path", async () => {
+    renderSection({ projectPath: "~/app", projectHost: "devbox" });
+    await screen.findByText("feature/x");
+    expect(mocks.gitWorktrees).toHaveBeenCalledWith("~/app", { host: "devbox" });
+    expect(screen.queryByText(/local projects only/)).toBeNull();
+  });
+
+  it("creates and removes a remote project's checkouts through its host", async () => {
+    mocks.gitWorktreeCreate.mockResolvedValue([main, linked]);
+    mocks.gitWorktreeRemove.mockResolvedValue([main]);
+    renderSection({ projectPath: "~/app", projectHost: "devbox" });
+    await screen.findByText("feature/x");
+
+    fireEvent.click(screen.getByRole("button", { name: /New/ }));
+    fireEvent.change(screen.getByLabelText("Branch name"), { target: { value: "feat" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(mocks.gitWorktreeCreate).toHaveBeenCalledWith("feat", "~/app", "devbox"));
+
+    fireEvent.click(screen.getByRole("button", { name: `Remove worktree ${linked.path}` }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(mocks.gitWorktreeRemove).toHaveBeenCalledWith(linked.path, false, "~/app", "devbox"),
+    );
+  });
+
+  it("opens a remote checkout under the saved ~ spelling", async () => {
+    mocks.gitWorktrees.mockResolvedValue([
+      { ...main, path: "/home/u/app", is_current: true },
+      { ...linked, path: "/home/u/app/.worktrees/feature/x", is_current: false },
+    ]);
+    const props = renderSection({ projectPath: "~/app", projectHost: "devbox" });
+    const row = (await screen.findByText("feature/x")).closest("div.group") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(props.onOpenWorktree).toHaveBeenCalledWith("~/app/.worktrees/feature/x"));
+  });
+
+  it("opens a remote main checkout as the saved project when open from a worktree", async () => {
+    mocks.gitWorktrees.mockResolvedValue([
+      { ...main, path: "/home/u/app", is_current: false },
+      { ...linked, path: "/home/u/app/.worktrees/feature/x", is_current: true },
+    ]);
+    const props = renderSection({ projectPath: "~/app/.worktrees/feature/x", projectHost: "devbox" });
+    await screen.findByText("feature/x");
+    const mainRow = screen.getByText("/home/u/app").closest("div.group") as HTMLElement;
+    fireEvent.click(within(mainRow).getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(props.onOpenWorktree).toHaveBeenCalledWith("~/app"));
+  });
+
+  it("keeps Loading and asks again while the host is still connecting", async () => {
+    mocks.gitWorktrees
+      .mockRejectedValueOnce(new ApiError("connecting", 503, { stage: "remote-connecting" }))
+      .mockResolvedValueOnce([main, linked]);
+    renderSection({ projectPath: "~/app", projectHost: "devbox" });
+
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(await screen.findByText("feature/x", {}, { timeout: 4000 })).toBeTruthy();
+    expect(mocks.gitWorktrees).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stops the connecting retry on unmount", async () => {
+    mocks.gitWorktrees.mockRejectedValue(new ApiError("connecting", 503, { stage: "remote-connecting" }));
+    const { unmount } = render(
+      <WorktreesSection
+        projectPath="~/app"
+        projectHost="devbox"
+        expanded
+        onToggle={vi.fn()}
+        className=""
+      />,
+    );
+    await waitFor(() => expect(mocks.gitWorktrees).toHaveBeenCalledTimes(1));
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(mocks.gitWorktrees).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Retry after a load error and reloads on click", async () => {
+    mocks.gitWorktrees
+      .mockRejectedValueOnce(new Error("ssh timed out"))
+      .mockResolvedValueOnce([main, linked]);
+    renderSection({ projectPath: "~/app", projectHost: "devbox" });
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("feature/x")).toBeTruthy();
+    expect(mocks.gitWorktrees).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows a load error inside the section", async () => {
@@ -169,7 +253,7 @@ describe("WorktreesSection", () => {
     fireEvent.change(input, { target: { value: "  new  " } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
-    await waitFor(() => expect(mocks.gitWorktreeCreate).toHaveBeenCalledWith("new", "/proj"));
+    await waitFor(() => expect(mocks.gitWorktreeCreate).toHaveBeenCalledWith("new", "/proj", undefined));
     expect(await screen.findByText("(3)")).toBeTruthy();
   });
 
@@ -194,7 +278,7 @@ describe("WorktreesSection", () => {
     fireEvent.click(screen.getByRole("button", { name: `Remove worktree ${linked.path}` }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 
-    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenCalledWith(linked.path, false, "/proj"));
+    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenCalledWith(linked.path, false, "/proj", undefined));
     expect(await screen.findByText("(1)")).toBeTruthy();
   });
 
@@ -223,7 +307,7 @@ describe("WorktreesSection", () => {
     expect(await screen.findByText(/modified or untracked files/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Force delete" }));
 
-    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenLastCalledWith(linked.path, true, "/proj"));
+    await waitFor(() => expect(mocks.gitWorktreeRemove).toHaveBeenLastCalledWith(linked.path, true, "/proj", undefined));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(await screen.findByText("(1)")).toBeTruthy();
   });
@@ -316,5 +400,35 @@ describe("WorktreesSection", () => {
     expect(screen.queryByText(/changed/)).toBeNull();
     expect(screen.queryByText(/contained/)).toBeNull();
     expect(screen.queryByText(/↑/)).toBeNull();
+  });
+});
+
+describe("savedPathForWorktree", () => {
+  it("turns the host's absolute main path into the saved ~ spelling", () => {
+    expect(savedPathForWorktree("/home/u/app", "~/app/.worktrees/feat", "/home/u/app/.worktrees/feat")).toBe("~/app");
+  });
+
+  it("keeps a checkout under the host's home as a ~ path", () => {
+    expect(savedPathForWorktree("/home/u/app/.worktrees/x", "~/app", "/home/u/app")).toBe("~/app/.worktrees/x");
+  });
+
+  it("does not treat a sibling that shares the home prefix as under home", () => {
+    expect(savedPathForWorktree("/home/uu/app", "~/app", "/home/u/app")).toBe("/home/uu/app");
+  });
+
+  it("returns the absolute path when the saved project is not a ~ path", () => {
+    expect(savedPathForWorktree("/srv/app", "/srv/app", "/srv/app")).toBe("/srv/app");
+  });
+
+  it("returns the absolute path when the current checkout does not match the saved tail", () => {
+    expect(savedPathForWorktree("/home/u/app", "~/app", "/elsewhere/other")).toBe("/home/u/app");
+  });
+
+  it("returns the absolute path when there is no current checkout to anchor on", () => {
+    expect(savedPathForWorktree("/home/u/app", "~/app", undefined)).toBe("/home/u/app");
+  });
+
+  it("returns the absolute path when it is outside the host's home", () => {
+    expect(savedPathForWorktree("/srv/other", "~/app", "/home/u/app")).toBe("/srv/other");
   });
 });

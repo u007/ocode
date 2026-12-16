@@ -279,6 +279,135 @@ func TestGitWorktreeMutationsRejectUnregisteredProject(t *testing.T) {
 	}
 }
 
+// A remote project is saved as "~/app", so the proxied request carries that
+// spelling while the host registered the expanded path. Create and remove must
+// expand it and still pass the registered-project check; an unregistered
+// "~/other" stays refused.
+func TestGitWorktreeMutationsAcceptTildeProject(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve home: %v", err)
+	}
+	setHomeTree(t, home)
+	app := filepath.Join(home, "app")
+	other := filepath.Join(home, "other")
+	for _, dir := range []string{app, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		initGitRepo(t, dir)
+		writeFile(t, filepath.Join(dir, "tracked.txt"), "one\n")
+		run(t, dir, "git", "add", "-A")
+		run(t, dir, "git", "commit", "-m", "init")
+	}
+	h := workspaceRootTestHandler(t, app)
+	query := "?project=" + url.QueryEscape("~/app")
+	want := filepath.Join(app, ".worktrees", "feature", "x")
+
+	rec := worktreePost(t, h, "/api/git/worktree"+query, gitWorktreeCreateRequest{Branch: "feature/x"}, h.HandleGitWorktreeCreate)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create via ~/app: status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(want, "tracked.txt")); err != nil {
+		t.Fatalf("worktree checkout missing: %v", err)
+	}
+
+	rec = worktreePost(t, h, "/api/git/worktree/remove"+query, gitWorktreeRemoveRequest{Path: want}, h.HandleGitWorktreeRemove)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove via ~/app: status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Errorf("removed checkout still on disk: %v", err)
+	}
+
+	unregistered := url.QueryEscape("~/other")
+	rec = worktreePost(t, h, "/api/git/worktree?project="+unregistered, gitWorktreeCreateRequest{Branch: "sneaky"}, h.HandleGitWorktreeCreate)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("create via unregistered ~/other: status = %d, want 400 (body %s)", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(other, ".worktrees")); !os.IsNotExist(err) {
+		t.Errorf("rejected create touched the unregistered repo: %v", err)
+	}
+}
+
+// The full path a remote project takes: the browser's request enters this
+// server's proxy with the saved "~/app" spelling, and the host's own handlers
+// register the project, create the checkout, serve it once opened as its own
+// saved project, and remove it.
+func TestGitWorktreeThroughRemoteProxy(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve home: %v", err)
+	}
+	setHomeTree(t, home)
+	app := filepath.Join(home, "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	initGitRepo(t, app)
+	writeFile(t, filepath.Join(app, "tracked.txt"), "one\n")
+	run(t, app, "git", "add", "-A")
+	run(t, app, "git", "commit", "-m", "init")
+
+	remoteSide := workspaceRootTestHandler(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/projects", remoteSide.HandleAddProject)
+	mux.HandleFunc("GET /api/git/worktrees", remoteSide.HandleGitWorktreeList)
+	mux.HandleFunc("POST /api/git/worktree", remoteSide.HandleGitWorktreeCreate)
+	mux.HandleFunc("POST /api/git/worktree/remove", remoteSide.HandleGitWorktreeRemove)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	const host = "user@devbox"
+	ws := &fakeTestWorkspace{apiURL: srv.URL, token: "tok"}
+	local := newTestProxyHandler(t, host, "~/app", ws)
+	injectProxy(t, local.remoteHosts, host, ws)
+
+	call := func(method, rest, project string, body any) (int, []GitWorktree) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		r := httptest.NewRequest(method, "/api/remote/"+url.PathEscape(host)+"/api/"+rest+"?project="+url.QueryEscape(project), bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		setPathValues(r, map[string]string{"host": host, "rest": rest})
+		rec := httptest.NewRecorder()
+		local.HandleRemoteProxy(rec, r)
+		var list []GitWorktree
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+				t.Fatalf("decode %s: %v (%s)", rest, err, rec.Body.String())
+			}
+		}
+		return rec.Code, list
+	}
+
+	code, list := call("POST", "git/worktree", "~/app", gitWorktreeCreateRequest{Branch: "feature/x"})
+	checkout := filepath.Join(app, ".worktrees", "feature", "x")
+	if code != http.StatusOK || len(list) != 2 || list[1].Path != checkout || !list[0].IsCurrent {
+		t.Fatalf("create through proxy: status %d, list %+v", code, list)
+	}
+
+	// The checkout is admitted only once it is saved for that host.
+	const saved = "~/app/.worktrees/feature/x"
+	if code, _ := call("GET", "git/worktrees", saved, nil); code != http.StatusForbidden {
+		t.Fatalf("unsaved checkout: status %d, want 403", code)
+	}
+	if err := local.projects.AddRemote(host, saved); err != nil {
+		t.Fatalf("save checkout: %v", err)
+	}
+	code, list = call("GET", "git/worktrees", saved, nil)
+	if code != http.StatusOK || len(list) != 2 || !list[1].IsCurrent {
+		t.Fatalf("list from opened checkout: status %d, list %+v", code, list)
+	}
+
+	code, list = call("POST", "git/worktree/remove", "~/app", gitWorktreeRemoveRequest{Path: checkout})
+	if code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("remove through proxy: status %d, list %+v", code, list)
+	}
+}
+
 func TestGitWorktreeCreateRefusesWhenMainIsBare(t *testing.T) {
 	// A bare clone with one linked checkout: the bare entry is skipped by the
 	// parser, so the first listed checkout is not the main one. Create must

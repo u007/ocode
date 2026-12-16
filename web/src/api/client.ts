@@ -2872,36 +2872,58 @@ export const api = {
       body: JSON.stringify({ index }),
     }),
 
-  /** Checkouts of the project's repository, main first. Local projects only.
+  /** Checkouts of the project's repository, main first. `host` set routes the
+   *  call through /api/remote/<host> to that host's own server (the host runs
+   *  the local handlers); `?host=` is never sent.
    *  `limit`/`offset` page the list; omit both for the server's default page. */
   gitWorktrees: (
     project?: string,
-    opts: { limit?: number; offset?: number } = {},
+    opts: { limit?: number; offset?: number; host?: string } = {},
   ) => {
     const extra: Record<string, string> = {};
     if (opts.limit !== undefined) extra.limit = String(opts.limit);
     if (opts.offset !== undefined) extra.offset = String(opts.offset);
     return fetchJSON<GitWorktree[]>(
       `/api/git/worktrees${projQuery(project, undefined, extra)}`,
+      undefined,
+      opts.host,
+      project,
     );
   },
 
   /** Check out `branch` into .worktrees/<branch>: an existing local branch is
-   *  reused, otherwise a new branch is created from HEAD. Returns the list. */
-  gitWorktreeCreate: (branch: string, project?: string) =>
-    fetchJSON<GitWorktree[]>(`/api/git/worktree${projQuery(project)}`, {
-      method: "POST",
-      body: JSON.stringify({ branch }),
-    }),
+   *  reused, otherwise a new branch is created from HEAD. Returns the list.
+   *  `host` routes through the remote proxy, as for gitWorktrees. */
+  gitWorktreeCreate: (branch: string, project?: string, host?: string) =>
+    fetchJSON<GitWorktree[]>(
+      `/api/git/worktree${projQuery(project)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ branch }),
+      },
+      host,
+      project,
+    ),
 
   /** Remove one linked worktree. Git refuses a dirty or locked checkout
    *  (409); the message carries git's reason. `force` passes --force, which
-   *  discards uncommitted and untracked changes. Returns the refreshed list. */
-  gitWorktreeRemove: (path: string, force: boolean, project?: string) =>
-    fetchJSON<GitWorktree[]>(`/api/git/worktree/remove${projQuery(project)}`, {
-      method: "POST",
-      body: JSON.stringify({ path, force }),
-    }),
+   *  discards uncommitted and untracked changes. Returns the refreshed list.
+   *  `host` routes through the remote proxy, as for gitWorktrees. */
+  gitWorktreeRemove: (
+    path: string,
+    force: boolean,
+    project?: string,
+    host?: string,
+  ) =>
+    fetchJSON<GitWorktree[]>(
+      `/api/git/worktree/remove${projQuery(project)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ path, force }),
+      },
+      host,
+      project,
+    ),
   gitCommit: (
     message: string,
     paths: string[],

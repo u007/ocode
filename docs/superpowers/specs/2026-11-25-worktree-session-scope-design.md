@@ -11,19 +11,21 @@ tags:
   - web
   - server
   - design-spec
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-16T03:41:07Z
 status: approved
 ---
 # Cross-Worktree Session Scope
 
 **Status:** Approved design, 2026-11-25.
-**Anchor convention:** every `file:line` citation is as-of 2026-11-25. Re-derive each anchor by symbol before relying on it; line numbers drift when code above a citation changes.
+**Anchor convention:** every `file:line` citation is as-of 2026-12-16 (re-derived by symbol). Re-derive each anchor by symbol before relying on it; line numbers drift when code above a citation changes.
 
 ## 1. Goal
 
 A saved local project should browse and resume sessions from **every** Git worktree of its repository, without losing checkout identity (which checkout a session actually ran in) and without unexpectedly switching the active project.
 
 **Non-goals:** no remote (SSH/WSL) worktrees, no selector-driven mutation of `projects.json`, and no merged session list across checkouts.
+
+> **Superseded 2026-12-16 (the remote clause only):** remote (SSH/WSL) worktrees are now supported. The browser sends the worktree calls to `/api/remote/<host>/api/git/worktree*` with `?project=`, and the host's own server runs them, so owner sessions and derived state stay on the host. The local resolver still skips remote entries. The other two non-goals stand. See `docs/concepts/git-worktrees.md` § Remote projects.
 
 ## 2. Problem
 
@@ -69,30 +71,30 @@ Operational rules:
 |---|---|---|
 | Project session list | `internal/server/handler_projects.go:199` | The query path resolves to the checkout root; the list is read for that root, so a worktree returns its own sessions by slug. |
 | Local Git reads | `internal/server/handler_git.go:121` (`gitProjectDir`) | Read endpoints resolve `?project=` through the resolver. |
-| Git mutations | `internal/server/handler_git.go:174` (`mutationProjectDir`) | A linked worktree is a valid mutation anchor only as an **exact** checkout root; a sub-path keeps the narrower saved-root anchor. |
-| File roots | `internal/server/handler_files.go:824`, `:1993` | A validated linked worktree is its own browsable root, checked before the saved root so a directory inside `worktrees/` anchors to the worktree. |
-| Chat binding | `internal/server/server.go:3632` (`ChatRequest.ProjectPath`) | A new chat binds its session to the resolved checkout. |
-| Session rows | `internal/server/server.go:3669` (`SessionInfo.ProjectPath`) | Optional `project_path` on each row tells the client which checkout a session was listed for. |
+| Git mutations | `internal/server/handler_git.go:166` (`mutationProjectDir`) | A linked worktree is a valid mutation anchor only as an **exact** checkout root; a sub-path keeps the narrower saved-root anchor. |
+| File roots | `internal/server/handler_files.go:907`, `:2082` | A validated linked worktree is its own browsable root, checked before the saved root so a directory inside `worktrees/` anchors to the worktree. |
+| Chat binding | `internal/server/server.go:3780` (`ChatRequest.ProjectPath`) | A new chat binds its session to the resolved checkout. |
+| Session rows | `internal/server/server.go:3817` (`SessionInfo.ProjectPath`) | Optional `project_path` on each row tells the client which checkout a session was listed for. |
 
-Routes: `GET /api/git/worktrees` (`internal/server/server.go:472`) and `GET /api/projects/sessions` (`:851`), both behind `authMiddleware`.
+Routes: `GET /api/git/worktrees` (`internal/server/server.go:474`) and `GET /api/projects/sessions` (`:893`), both behind `authMiddleware`.
 
-Worktree discovery parses `git worktree list --porcelain`, marks the main checkout first and sorts by path, and pages the result through `worktreePageParams` (`internal/server/handler_git_worktrees.go:197`). The client `gitWorktrees(project, {limit, offset})` mirrors it.
+Worktree discovery parses `git worktree list --porcelain`, marks the main checkout first and sorts by path, and pages the result through `worktreePageParams` (`internal/server/handler_git_worktrees.go:199`). The client `gitWorktrees(project, {limit, offset})` mirrors it.
 
 ## 5. Web
 
 ### Tabs
 
 - `tabs.Tab` carries `WorktreePath string \`json:"worktree_path,omitempty"\`` (`internal/tabs/tabs.go:47`). Empty means the owning project root, so tabs written before the field existed keep working; `TestHandleTabsLegacyWithoutWorktreePath` and `TestHandleTabsWorktreePathRoundTrip` pin both sides (`internal/server/handler_tabs_worktree_test.go`).
-- The client `Tab` mirrors it as `worktreePath?` plus `worktreeMissing?` (`web/src/stores/projectStore.tsx:31`). A missing checkout keeps `worktreePath` so a reappearing checkout recovers; the tab renders disabled meanwhile.
+- The client `Tab` mirrors it as `worktreePath?` plus `worktreeMissing?` (`web/src/stores/projectStore.tsx:52`). A missing checkout keeps `worktreePath` so a reappearing checkout recovers; the tab renders disabled meanwhile.
 - `tabRoot(tab)` (`web/src/lib/tabRoot.ts:9`) is the single helper for session-scoped roots: `tab.worktreePath || tab.projectPath`. It never falls back the other way—a tab naming a missing checkout stays bound to it.
 
 ### Sessions dialog
 
-`SessionDialog` keeps its per-project list and gains a shadcn `WorktreeSelect` (`web/src/components/Worktrees/WorktreeSelect.tsx:40`) fed by the shared `useProjectWorktrees` hook. The default selection is the active chat's checkout, else the project path; a new chat inherits the selected checkout. The store keeps one `checkoutSessions` cache entry per checkout, each with its own request generation, so one checkout's spinner or failure never covers another's (`web/src/stores/projectStore.tsx:96`).
+`SessionDialog` keeps its per-project list and gains a shadcn `WorktreeSelect` (`web/src/components/Worktrees/WorktreeSelect.tsx:40`) fed by the shared `useProjectWorktrees` hook. The default selection is the active chat's checkout, else the project path; a new chat inherits the selected checkout. The store keeps one `checkoutSessions` cache entry per checkout, each with its own request generation, so one checkout's spinner or failure never covers another's (`web/src/stores/projectStore.tsx:126`).
 
 ### Sidebar
 
-`ProjectSidebar` renders a worktree sub-tree under a project (`ProjectWorktreeTree`, `web/src/components/Layout/ProjectSidebar.tsx:446`) and lists every Git worktree of the project. Selecting a row keeps the existing register-and-activate whole-project switch—`POST /api/projects` then select—rather than binding a tab.
+`ProjectSidebar` renders a worktree sub-tree under a project (`ProjectWorktreeTree`, `web/src/components/Layout/ProjectSidebar.tsx:502`) and lists every Git worktree of the project. Selecting a row keeps the existing register-and-activate whole-project switch—`POST /api/projects` then select—rather than binding a tab.
 
 ### Git panel
 
@@ -100,7 +102,7 @@ Worktree discovery parses `git worktree list --porcelain`, marks the main checko
 
 ### Files panel
 
-`FileTree` extends its existing root selector (`FileTree` `root` prop, `web/src/components/Files/FileTree.tsx:184`) with the worktree roots. The selection affects only the Files panel.
+`FileTree` extends its existing root selector (`FileTree` `root` prop, `web/src/components/Files/FileTree.tsx:185`) with the worktree roots. The selection affects only the Files panel.
 
 ### Worktree discovery
 
@@ -113,7 +115,7 @@ Worktree discovery parses `git worktree list --porcelain`, marks the main checko
 - **Empty `worktree_path` means `projectPath`.** Never the reverse.
 - **A missing checkout is disabled, never retargeted.** Silently landing a session in the wrong checkout would put reads and writes in a tree the user did not open.
 - **Git and Files selectors are independent.** Neither panel's selection changes the other, nor the active project.
-- **Remote projects are unchanged.** No remote worktrees; the resolver skips remote entries.
+- **Remote projects.** The local resolver skips remote entries, because a remote path belongs to another machine. Remote checkouts are reached only through their host (superseded note in §1).
 - **No merged session list.** Each checkout keeps its own slug-keyed sessions.
 
 ## 7. Validation

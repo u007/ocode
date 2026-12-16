@@ -119,6 +119,38 @@ type ProjectSidebarItem = {
 
 const normProjectPath = (v: string) => v.replace(/\\/g, "/").replace(/\/+$/, "");
 
+/** The directory ocode creates worktree checkouts in, under the main checkout. */
+const WORKTREE_DIR_MARK = "/.worktrees/";
+
+/** Identity of a saved project for the worktree maps: host + normalised path,
+ *  so a local and a remote project that share a path never mix. */
+const worktreeKey = (host: string | undefined, path: string) =>
+  `${host ?? ""}\u0000${normProjectPath(path)}`;
+
+/** The saved project a linked worktree belongs under, as a normalised path, or
+ *  null. A local row carries the server-derived `worktree_of`. A remote row
+ *  never does (the server must not dial a host to list projects), so its
+ *  parent is the path before "/.worktrees/". */
+function worktreeParentPath(project: Project): string | null {
+  if (project.host) {
+    const path = normProjectPath(project.path);
+    const at = path.indexOf(WORKTREE_DIR_MARK);
+    return at > 0 ? path.slice(0, at) : null;
+  }
+  return project.worktree_of ? normProjectPath(project.worktree_of) : null;
+}
+
+/** The tree label for a checkout. A remote row still carrying the server's
+ *  default `${host}:${path}` name shows the part after "/.worktrees/" instead. */
+function worktreeRowLabel(w: Project): string {
+  if (w.host && w.name === `${w.host}:${w.path}`) {
+    const path = normProjectPath(w.path);
+    const at = path.indexOf(WORKTREE_DIR_MARK);
+    if (at >= 0) return path.slice(at + WORKTREE_DIR_MARK.length);
+  }
+  return w.name;
+}
+
 /**
  * Single source of truth for the project-sidebar list. Both the expanded list
  * and the collapsed rail render from this, so a project can never appear in one
@@ -135,15 +167,20 @@ export function buildProjectSidebarOrder(
   // Keep the input order within each group. It is the persisted project order
   // used by the expanded sidebar and must not be replaced with a name sort.
   const sortedGroups = [...groups].sort((a, b) => a.order - b.order);
-  // A linked worktree whose main checkout is also saved belongs under that
-  // project, not in the list. Without a saved parent it stays top-level.
-  const localPaths = new Set(projects.filter((p) => !p.host).map((p) => normProjectPath(p.path)));
+  // A linked worktree whose main checkout is also saved (on the same host)
+  // belongs under that project, not in the list. Without a saved parent it
+  // stays top-level.
+  const savedKeys = new Set(projects.map((p) => worktreeKey(p.host, p.path)));
   const worktreesByParent: Record<string, Project[]> = {};
   const topLevel: Project[] = [];
   for (const project of projects) {
-    const parent = project.host || !project.worktree_of ? "" : normProjectPath(project.worktree_of);
-    if (parent && parent !== normProjectPath(project.path) && localPaths.has(parent)) {
-      (worktreesByParent[parent] ??= []).push(project);
+    const parent = worktreeParentPath(project);
+    if (
+      parent &&
+      parent !== normProjectPath(project.path) &&
+      savedKeys.has(worktreeKey(project.host, parent))
+    ) {
+      (worktreesByParent[worktreeKey(project.host, parent)] ??= []).push(project);
     } else {
       topLevel.push(project);
     }
@@ -151,7 +188,7 @@ export function buildProjectSidebarOrder(
   const withWorktrees = (project: Project): ProjectSidebarItem => ({
     type: "project",
     data: project,
-    worktrees: project.host ? undefined : worktreesByParent[normProjectPath(project.path)],
+    worktrees: worktreesByParent[worktreeKey(project.host, project.path)],
   });
   const projectsByGroup: Record<string, Project[]> = {};
   for (const project of topLevel) {
@@ -465,7 +502,7 @@ interface ProjectWorktreeTreeProps {
 function ProjectWorktreeTree({ project, worktrees, isActive, onSelect }: ProjectWorktreeTreeProps) {
   const rows: { key: string; label: string; target: Project }[] = [
     { key: project.path, label: "original", target: project },
-    ...worktrees.map((w) => ({ key: w.path, label: w.name, target: w })),
+    ...worktrees.map((w) => ({ key: w.path, label: worktreeRowLabel(w), target: w })),
   ];
   return (
     <div className="ml-4 border-l border-border/60 pl-1.5" role="group" aria-label={`${project.name} checkouts`}>

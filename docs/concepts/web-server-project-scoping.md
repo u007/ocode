@@ -8,7 +8,7 @@ tags:
   - project
   - remote
   - terminal
-timestamp: 2026-12-04T09:48:44Z
+timestamp: 2026-12-16T03:41:07Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -67,8 +67,12 @@ and closed at shutdown; the proxy builder is
 `internal/desktop/proxy.go` also uses. Terminal pty's are therefore children of
 the **host's** server, not the local one: a remote project's shell survives a
 laptop sleep or a desktop restart (24 h detach TTL in `--remote` mode; 2 h
-in plain web mode; none in the desktop app). The Files tab, git, `!` commands, and port forwards keep their existing
-per-request ssh/wsl.exe paths — they are not proxied.
+in plain web mode; none in the desktop app). Git worktree calls are the one git exception: `/api/git/worktrees`,
+`/api/git/worktree` and `/api/git/worktree/remove` are proxied with `?project=`
+(never `?host=`), and the host's own handlers answer them, so owner sessions and
+derived state stay on the host. See `docs/concepts/git-worktrees.md`, "Remote
+projects". The Files tab, the other git endpoints, `!` commands, and port forwards
+keep their existing per-request ssh/wsl.exe paths — they are not proxied.
 
 **Embedded browser.** A remote project's browser tab fetches its origin from the
 host, not from this machine. `GET /api/browse/config?host=<remote>`
@@ -142,10 +146,12 @@ are specified in `docs/concepts/remote-persistent-sessions-terminals.md`.
 
 Rules:
 
-- **Only saved project hosts may be proxied.** `{host}` must be the `Host` of
-  at least one saved project (the same trust boundary `remoteWorkFor`
-  enforces); a non-matching host is rejected before any connect, and the route
-  never consults the local `allowedProjectRoots` path allowlist.
+- **Only saved project hosts may be proxied, and a project path must be saved on
+  that host.** `{host}` must be the `Host` of at least one saved project. When
+  the request carries a project path, the `(host, path)` pair must match a saved
+  project exactly (`remoteProjectEntry`, `handler_remote_proxy.go:76-79`). A
+  non-matching request is refused before any connect, and the route never
+  consults the local `allowedProjectRoots` path allowlist.
 - **Remote file tree admits any path inside a saved project root.** Expanding a
   folder requests `?path=<projectRoot>/<dir>`, so `remoteFileTree` admits the
   longest registered root containing the path (`remoteTreeRoot`, exact or
@@ -158,9 +164,11 @@ Rules:
   subprotocol (`remote.InjectAuth` + `ModifyResponse`); any new Upgrade-capable
   proxy path must preserve this or it breaks the handshake and leaks the token.
 - **`~` is expanded only by the server owning that `$HOME`**
-  (`projects.ExpandHome`, called from `Store.Add`, `HandleAddProject`, and
-  `HandleChat`). A remote project's saved path stays verbatim locally and is
-  expanded by its host; a local `~/…` project is expanded locally.
+  (`projects.ExpandHome`, called from `Store.Add`, `HandleAddProject`,
+  `HandleChat`, the git mutation gate `mutationProjectDir` at
+  `handler_git.go:171`, and the workspace resolver, among others). A remote
+  project's saved path stays verbatim locally and is expanded by its host; a
+  local `~/…` project is expanded locally.
 - **A remote failure blocks the turn** (502 `{error, stage:
   "remote-connect"}`); never fall back to running a remote project's agent
   locally.
@@ -262,7 +270,7 @@ moves another window's page. Rules recorded only here:
   migrated: that old key was bare-path only.
 
 ### Editor file-access grants (see `docs/concepts/file-editor-grants.md`)
-The editor/preview opens files outside the active project via an in-memory grant (internal/server/handler_file_grants.go), kept separate from extra_allowed_paths; a grant never widens the agent's allowed roots or gives the agent write access. A checked granted text file reaches the chat only as an `@path` reference that the LLM reads through the normal permission prompt, and granted images are excluded ([file-editor-grants.md](../concepts/file-editor-grants.md)). resolveEditorFilePath (scopeEditorRoots, handler_files.go:1077) uses it; the DB browser (scopeProjectRoots) excludes grants (handler_db.go:46). See file-editor-grants.md for the LFI-shaped hole (handler_files.go:1007) and verified anchors.
+The editor/preview opens files outside the active project via an in-memory grant (internal/server/handler_file_grants.go), kept separate from extra_allowed_paths; a grant never widens the agent's allowed roots or gives the agent write access. A checked granted text file reaches the chat only as an `@path` reference that the LLM reads through the normal permission prompt, and granted images are excluded ([file-editor-grants.md](../concepts/file-editor-grants.md)). resolveEditorFilePath (scopeEditorRoots, handler_files.go:1082) uses it; the DB browser (`dbRoots`, handler_db.go:60) excludes grants. See file-editor-grants.md for the LFI-shaped hole (handler_files.go:1078) and verified anchors.
 
 ## Skill directory reveal (web/desktop)
 
