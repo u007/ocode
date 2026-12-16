@@ -1,7 +1,7 @@
 ---
 type: Design
 title: Central Cloud Connectors via kakiit Token Brokerage (design)
-description: Design for making kakiit the central cloud-storage connector that brokers OAuth and refresh tokens, while ocode keeps the live connection encrypted in the per-project .ocode/storage-connectors.json and calls providers directly. Covers the two-repo change (kakiit hub endpoints plus the ocode client), a fixed-redirect PKCE handoff, passwordless key management, a staged provider rollout, project and remote-host scoping, the legacy local-OAuth fallback, Settings UI beautification, and the test and verification matrix.
+description: Design for kakiit as the central cloud-storage token broker; ocode keeps the encrypted access token in `<GlobalDataDir>/cloud-connectors/<id>/storage-connectors.json` and calls providers directly.
 tags:
   - design-spec
   - cloud-connectors
@@ -12,7 +12,7 @@ tags:
   - settings-ui
   - encryption
   - remote-ssh
-timestamp: 2026-12-14T23:49:39Z
+timestamp: 2026-12-16T03:51:57Z
 ---
 # Central Cloud Connectors via kakiit Token Brokerage (design)
 
@@ -22,7 +22,7 @@ timestamp: 2026-12-14T23:49:39Z
 
 ## 1. Goal
 
-Replace per-project cloud-connector identities with one **central kakiit connector**. kakiit owns the OAuth application credentials, runs the provider OAuth flow, and refreshes tokens. ocode stores the resulting **access token only**, encrypted, in the project's `.ocode/storage-connectors.json`, and talks directly to the provider for browse/read/write. The Settings surface is simultaneously beautified.
+Replace per-project cloud-connector identities with one **central kakiit connector**. kakiit owns the OAuth application credentials, runs the provider OAuth flow, and refreshes tokens. ocode stores the resulting **access token only**, encrypted, in the project's connectors file under the global data dir (`<GlobalDataDir>/cloud-connectors/<id>/storage-connectors.json`), and talks directly to the provider for browse/read/write. The Settings surface is simultaneously beautified.
 
 Success looks like:
 
@@ -39,7 +39,7 @@ These came from explicit user answers during brainstorming, then an advisor cour
 |---|----------|
 | 1 | Scope is **both** the UI beautification and the kakiit rewire. |
 | 2 | kakiit **issues and refreshes** tokens. It is a token custodian, not a stateless issuer. App credentials stay only in kakiit. |
-| 3 | The local per-project file remains the connection store: `<projectRoot>/.ocode/storage-connectors.json`. |
+| 3 | The local per-project file remains the connection store: `<GlobalDataDir>/cloud-connectors/<id>/storage-connectors.json`, where `<id>` hashes the exact project root (not the git toplevel). |
 | 4 | The local file holds **access token + expiry + opaque `connection_id` only**. No refresh token, no client secret. |
 | 5 | Credentials are **encrypted** in that JSON. The key needs **no user password**. |
 | 6 | Handoff uses a **fixed, pre-registered redirect callback** — never a client-supplied URL. PKCE is mandatory on both hops. |
@@ -55,8 +55,8 @@ These came from explicit user answers during brainstorming, then an advisor cour
 - OAuth is local today: `handleLocalOAuth` (`web/src/components/Settings/CloudConnectorsForm.tsx:376`) → `api.startCloudOAuth` (`web/src/api/client.ts:5740`, called at `CloudConnectorsForm.tsx:383`) → `window.open(auth_url)`. The header **Connect Dropbox** button runs the kakiit flow instead (`handleConnect`, `:273`).
 - Start handler `internal/server/handler_cloudconnect_oauth.go:95-166`; callback `:168-247` builds `SecretBundle{ClientID, ClientSecret, AccessKey: accessToken, RefreshToken}` and calls `mgr.Register`. `oauthEndpoints` at `:71-82` maps `google-drive`, `onedrive` and `dropbox`. The Google Drive start also sends `access_type=offline` and `prompt=consent` (`:158-163`), so Google issues a refresh token on every consent.
 - Routes: `internal/server/server.go:335,342-343`.
-- Persistence: `internal/cloudconnect/manager.go:34-50` and `:127-151` — keychain service `ocode-cloud`, account `_all`, one JSON blob keyed by connector id; fallback encrypted file `<projectRoot>/.ocode/cloudconnect-secrets.enc` with `ENCv1` Argon2id+AES-GCM. Master password comes from `OCODE_CLOUD_MASTER_PASSWORD` (`internal/server/handler.go:791`); when empty the store is in-memory only.
-- Metadata file: `internal/config/storage_connectors.go:17-41` — `StorageConnectorsFile{Settings map[string]ConnectorSettings}` keyed by connector id, currently **plaintext**; `ConnectorSettings.ProjectSlug` at `:20`.
+- Persistence: `internal/cloudconnect/manager.go:34-50` and `:127-151` — keychain service `ocode-cloud`, account `_all`, one JSON blob keyed by connector id; fallback encrypted file `<GlobalDataDir>/cloud-connectors/<id>/cloudconnect-secrets.enc` with `ENCv1` Argon2id+AES-GCM. Master password comes from `OCODE_CLOUD_MASTER_PASSWORD` (`internal/server/handler.go:791`); when empty the store is in-memory only.
+- Metadata file: `internal/config/storage_connectors.go` — `StorageConnectorsFile{Settings map[string]ConnectorSettings}` keyed by connector id, currently **plaintext**; `ConnectorSettings.ProjectSlug`. Live path from `liveCloudFilePath` (keyed by `projectRootKey`): `<GlobalDataDir>/cloud-connectors/<id>/`, not `<projectRoot>/.ocode/`.
 - Manager is built once at startup with `projectRoot = defaultWorkDir` from `os.Getwd()` (`internal/server/handler.go:735,752,791`). Every cloud handler uses `h.cloudManager()` with no project or host param (`internal/server/handler_cloudconnect.go:14-19,25-243`).
 - Provider refresh is local: `gdrive.go:59-95`, `onedrive.go:57-95`, `gcs.go:54-91`, `dropbox.go:57-89`; `s3.go` uses static HMAC keys and has no OAuth.
 - Reusable hub pieces: sync base URL `internal/sync/sync.go:79-95` (`OCODE_SYNC_URL`, else `https://hub.mercstudio.com`); sync token at `<GlobalDataDir>/sync/token` (`sync.go:144-150`); `HubClient` with Bearer at `internal/artifacts/hubclient.go:20-84`; handler helpers `internal/server/handler_sync.go:60-77` and `internal/server/artifact_hub.go:144-153`.

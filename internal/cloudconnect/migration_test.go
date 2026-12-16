@@ -2,6 +2,7 @@ package cloudconnect
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +100,9 @@ func TestMigrateV1ToV2KeepsLegacyFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsPath := filepath.Join(root, ".ocode", "cloudconnect-secrets.enc")
+	if err := os.MkdirAll(filepath.Dir(secretsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(secretsPath, []byte(fileEnc), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -162,19 +166,21 @@ func TestMigrateV1ToV2KeepsLegacyFields(t *testing.T) {
 		t.Fatal("expected refresh token inside the local credentials envelope")
 	}
 
-	// Neither legacy source was touched.
+	// The keychain blob was only read.
 	if got := store.data[store.key("ocode-cloud", "_all")]; got != beforeBlob {
 		t.Fatal("legacy keychain blob was modified")
 	}
 	if store.sets != 0 || store.deletes != 0 {
 		t.Fatalf("legacy store was written: sets=%d deletes=%d", store.sets, store.deletes)
 	}
-	afterFile, err := os.ReadFile(secretsPath)
+	// The secrets file was relocated, not rewritten: its bytes are unchanged at
+	// the live global path.
+	afterFile, err := os.ReadFile(config.CloudSecretsPath(root))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("relocated cloudconnect-secrets.enc: %v", err)
 	}
 	if string(afterFile) != string(beforeFile) {
-		t.Fatal("legacy cloudconnect-secrets.enc was modified")
+		t.Fatal("cloudconnect-secrets.enc bytes changed when relocated")
 	}
 }
 
@@ -250,14 +256,84 @@ func TestMigrateV1ToV2CorruptSecretsAborts(t *testing.T) {
 		cloudDataDir, resolveCloudKey, newLegacySecretStore, migrateMasterPassword = oldDir, oldKey, oldStore, oldPW
 	}()
 
-	v1Path := filepath.Join(root, ".ocode", "storage-connectors.json")
-	before, _ := os.ReadFile(v1Path)
+	v1Path := config.StorageConnectorsPath(root)
+	before, err := os.ReadFile(v1Path)
+	if err != nil {
+		t.Fatalf("read v1 file: %v", err)
+	}
 	if err := MigrateV1ToV2(root); err == nil {
 		t.Fatal("expected an error for a corrupt secrets file")
 	}
-	after, _ := os.ReadFile(v1Path)
+	after, err := os.ReadFile(v1Path)
+	if err != nil {
+		t.Fatalf("read v1 file after failed migration: %v", err)
+	}
 	if string(after) != string(before) {
 		t.Fatal("v1 file was overwritten despite the migration error")
+	}
+}
+
+// TestMigrateV1ToV2AfterLoadV2MovedLegacyFile pins the upgrade path for a
+// project whose v1 file is still only at the legacy <root>/.ocode location. The
+// first LoadV2 relocates it (and so refuses it as v1); MigrateV1ToV2 must then
+// accept the relocated file and leave a v2 file that LoadV2 returns.
+func TestMigrateV1ToV2AfterLoadV2MovedLegacyFile(t *testing.T) {
+	root := t.TempDir()
+	dataDir := t.TempDir()
+	const password = "pw"
+	v1 := &config.StorageConnectorsFile{
+		Version: "v1",
+		Settings: map[string]config.ConnectorSettings{
+			"dropbox-main": {Provider: "dropbox", RootPath: "/Apps/ocode", MaxCacheBytes: 777},
+		},
+	}
+	legacy := config.LegacyStorageConnectorsPath(root)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(v1, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	key := fixedKey()
+	oldDir, oldKey, oldStore, oldPW := cloudDataDir, resolveCloudKey, newLegacySecretStore, migrateMasterPassword
+	cloudDataDir = func() (string, error) { return dataDir, nil }
+	resolveCloudKey = func() ([]byte, bool, error) { return key, true, nil }
+	newLegacySecretStore = func(string, string) keychain.Store {
+		return &memorySecretStore{data: map[string]string{}} // Get -> ErrNotFound
+	}
+	migrateMasterPassword = func() string { return password }
+	defer func() {
+		cloudDataDir, resolveCloudKey, newLegacySecretStore, migrateMasterPassword = oldDir, oldKey, oldStore, oldPW
+	}()
+
+	if _, err := config.LoadV2(root); !errors.Is(err, config.ErrV2MigrationRequired) {
+		t.Fatalf("LoadV2 error = %v, want ErrV2MigrationRequired", err)
+	}
+	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LoadV2 did not relocate the legacy file: %v", err)
+	}
+
+	if err := MigrateV1ToV2(root); err != nil {
+		t.Fatalf("MigrateV1ToV2 after the relocation: %v", err)
+	}
+	got, err := config.LoadV2(root)
+	if err != nil {
+		t.Fatalf("LoadV2 after migration: %v", err)
+	}
+	if got.Version != "v2" || got.Central.Mode != "local" {
+		t.Fatalf("LoadV2 = version %q mode %q, want v2/local", got.Version, got.Central.Mode)
+	}
+	conn, ok := got.Central.Connections["dropbox"]
+	if !ok {
+		t.Fatalf("dropbox connection missing after migration: %+v", got.Central.Connections)
+	}
+	if conn.RootPath != "/Apps/ocode" || conn.MaxCacheBytes != 777 {
+		t.Fatalf("v1 metadata not preserved: %+v", conn)
 	}
 }
 

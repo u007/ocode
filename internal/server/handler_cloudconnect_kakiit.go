@@ -142,6 +142,60 @@ func loadHubV2File(root string) (*config.StorageConnectorsFileV2, error) {
 	return f, err
 }
 
+// updateHubV2 is the one read-modify-write of a project's v2 connectors file for
+// the kakiit handlers. It runs config.UpdateV2, which reads the live file under
+// the connectors lock, and hands mutate that file with its decrypted credentials.
+// The credentials are sealed again after mutate returns.
+//
+// mutate runs under the lock, so every hub call and resolveHubKey must finish
+// before this is called. mutate applies only the caller's own change to the
+// fresh file. As loadHubV2File does, a v1 file is migrated once and the update
+// retried once.
+//
+// Errors come back as *hubHTTPError (500) with the wording each handler always
+// used: "load connector settings: " for a read or migration failure, the raw
+// message for a credentials failure, and "save connector settings: " for a write
+// failure.
+func updateHubV2(root string, key []byte, mutate func(f *config.StorageConnectorsFileV2, creds map[string]cloudconnect.Credentials) error) error {
+	// stage records how far the attempt got, so a failure gets the right wording.
+	stage := "load"
+	attempt := func() error {
+		stage = "load"
+		return config.UpdateV2(root, func(f *config.StorageConnectorsFileV2) error {
+			stage = "mutate"
+			creds, err := hubCredentials(f, key)
+			if err != nil {
+				return err
+			}
+			if err := mutate(f, creds); err != nil {
+				return err
+			}
+			if err := sealHubCredentials(f, creds, key); err != nil {
+				return err
+			}
+			stage = "save"
+			return nil
+		})
+	}
+	err := attempt()
+	if errors.Is(err, config.ErrV2MigrationRequired) {
+		if migrateErr := cloudconnect.MigrateV1ToV2(root); migrateErr != nil {
+			return &hubHTTPError{status: http.StatusInternalServerError, message: "load connector settings: migrate v1 connectors: " + migrateErr.Error(), err: migrateErr}
+		}
+		err = attempt()
+	}
+	switch {
+	case err == nil:
+		return nil
+	case stage == "mutate":
+		return &hubHTTPError{status: http.StatusInternalServerError, message: err.Error(), err: err}
+	case stage == "save":
+		return &hubHTTPError{status: http.StatusInternalServerError, message: "save connector settings: " + err.Error(), err: err}
+	default:
+		return &hubHTTPError{status: http.StatusInternalServerError, message: "load connector settings: " + err.Error(), err: err}
+	}
+}
+
 func hubCredentials(f *config.StorageConnectorsFileV2, key []byte) (map[string]cloudconnect.Credentials, error) {
 	creds := map[string]cloudconnect.Credentials{}
 	if f.CredentialsEnvelope == "" {
@@ -339,47 +393,35 @@ func (h *Handler) handleKakiitReturn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "resolve connector key: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	f, err := loadHubV2File(root)
-	if err != nil {
-		http.Error(w, "load connector settings: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	creds, err := hubCredentials(f, key)
+	err = updateHubV2(root, key, func(f *config.StorageConnectorsFileV2, creds map[string]cloudconnect.Credentials) error {
+		// Hub mode: access token + expiry ONLY — no refresh token, no client secret.
+		creds[flow.provider] = cloudconnect.Credentials{AccessToken: bundle.AccessToken, ExpiresAt: bundle.ExpiresAt}
+		f.Central.ConnectorID = "kakiit"
+		f.Central.Mode = "hub"
+		f.Central.Connections[flow.provider] = config.ConnectionMeta{
+			Provider:     flow.provider,
+			ConnectionID: bundle.ConnectionID,
+			ExpiresAt:    bundle.ExpiresAt.UTC().Format(time.RFC3339),
+			Status:       "active",
+		}
+		return nil
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	// Hub mode: access token + expiry ONLY — no refresh token, no client secret.
-	creds[flow.provider] = cloudconnect.Credentials{AccessToken: bundle.AccessToken, ExpiresAt: bundle.ExpiresAt}
-	if f.Central.Connections == nil {
-		f.Central.Connections = map[string]config.ConnectionMeta{}
-	}
-	f.Central.ConnectorID = "kakiit"
-	f.Central.Mode = "hub"
-	f.Central.Connections[flow.provider] = config.ConnectionMeta{
-		Provider:     flow.provider,
-		ConnectionID: bundle.ConnectionID,
-		ExpiresAt:    bundle.ExpiresAt.UTC().Format(time.RFC3339),
-		Status:       "active",
-	}
-	if err := sealHubCredentials(f, creds, key); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := config.SaveV2(root, f); err != nil {
-		http.Error(w, "save connector settings: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	// Register the cached access token with this root's manager so browse/read
 	// work immediately. It carries no refresh token; expiry forces /refresh.
 	if mgr := h.cloudManager(root); mgr != nil {
-		_ = mgr.RegisterTransient(
+		if err := mgr.RegisterTransient(
 			cloudconnect.Config{ID: bundle.ConnectionID, Provider: flow.provider},
 			cloudconnect.SecretBundle{
 				AccessToken:          bundle.AccessToken,
 				AccessTokenExpiresAt: bundle.ExpiresAt,
 			},
-		)
+		); err != nil {
+			log.Printf("cloud connectors: register transient hub token for %s: %v", flow.provider, err)
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(kakiitClosePopupHTML))
@@ -448,44 +490,56 @@ func (h *Handler) handleKakiitConnections(w http.ResponseWriter, r *http.Request
 		http.Error(w, "resolve connector key: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	creds, err := hubCredentials(f, key)
-	if err != nil {
+	if _, err := hubCredentials(f, key); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Every hub call happens here, before the connectors lock is taken.
+	type fetchedConnection struct {
+		meta    config.ConnectionMeta
+		access  string
+		expires time.Time
+	}
+	fetched := make([]fetchedConnection, 0, len(conns))
 	views := make([]hubConnectionView, 0, len(conns))
-	changed := false
 	for _, c := range conns {
 		access, expires, err := client.RefreshToken(r.Context(), c.ConnectionID)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("hub token refresh for %s failed: %v", c.Provider, err), http.StatusBadGateway)
 			return
 		}
-		creds[c.Provider] = cloudconnect.Credentials{AccessToken: access, ExpiresAt: expires}
-		f.Central.Connections[c.Provider] = config.ConnectionMeta{
+		meta := config.ConnectionMeta{
 			Provider:     c.Provider,
 			ConnectionID: c.ConnectionID,
 			RootPath:     c.RootPath,
 			ExpiresAt:    expires.UTC().Format(time.RFC3339),
 			Status:       "active",
 		}
+		fetched = append(fetched, fetchedConnection{meta: meta, access: access, expires: expires})
 		h.registerHubToken(root, c.Provider, c.ConnectionID, access, expires)
-		views = append(views, hubConnectionView{c.Provider, c.ConnectionID, c.RootPath, f.Central.Connections[c.Provider].ExpiresAt})
-		changed = true
+		views = append(views, hubConnectionView{c.Provider, c.ConnectionID, c.RootPath, meta.ExpiresAt})
 	}
 	// An empty hub listing has nothing to record: do not create the settings file.
-	if !changed {
+	if len(fetched) == 0 {
 		writeJSON(w, http.StatusOK, views)
 		return
 	}
-	f.Central.ConnectorID = "kakiit"
-	f.Central.Mode = "hub"
-	if err := sealHubCredentials(f, creds, key); err != nil {
+	err = updateHubV2(root, key, func(f *config.StorageConnectorsFileV2, creds map[string]cloudconnect.Credentials) error {
+		for _, d := range fetched {
+			// Another request may have added this provider since the first load.
+			// Keep its entry rather than overwrite it with this one.
+			if _, exists := f.Central.Connections[d.meta.Provider]; exists {
+				continue
+			}
+			creds[d.meta.Provider] = cloudconnect.Credentials{AccessToken: d.access, ExpiresAt: d.expires}
+			f.Central.Connections[d.meta.Provider] = d.meta
+		}
+		f.Central.ConnectorID = "kakiit"
+		f.Central.Mode = "hub"
+		return nil
+	})
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := config.SaveV2(root, f); err != nil {
-		http.Error(w, "save connector settings: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, views)
@@ -570,8 +624,9 @@ func (h *Handler) refreshHubConnection(ctx context.Context, root, connectionID s
 	if err != nil {
 		return "", time.Time{}, hubUnavailable(err)
 	}
-	f, err := loadHubV2File(root)
-	if err != nil {
+	// Read once so an unreadable or v1 file is answered before the hub rotates
+	// anything. The write below re-reads the file under the lock.
+	if _, err := loadHubV2File(root); err != nil {
 		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: "load connector settings: " + err.Error(), err: err}
 	}
 	key, _, err := resolveHubKey()
@@ -584,35 +639,39 @@ func (h *Handler) refreshHubConnection(ctx context.Context, root, connectionID s
 		// cached copy; clear this project's copy so the next list starts fresh.
 		var hubErr *cloudhub.HubError
 		if errors.As(err, &hubErr) && (hubErr.StatusCode == 404 || hubErr.StatusCode == 410) {
-			h.clearHubConnection(root, connectionID, key)
+			if clearErr := h.clearHubConnection(root, connectionID, key); clearErr != nil {
+				log.Printf("cloud connectors: clear revoked hub connection %s in %s: %v", connectionID, root, clearErr)
+			}
 		}
 		return "", time.Time{}, &hubHTTPError{status: http.StatusBadGateway, message: "hub token refresh failed: " + err.Error(), err: err}
 	}
-	creds, err := hubCredentials(f, key)
-	if err != nil {
-		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: err.Error(), err: err}
-	}
+	// Only the connection with this ConnectionID in the FRESH file is updated: one
+	// removed while the hub call was in flight is not resurrected, and one
+	// replaced with a new ConnectionID is not overwritten.
 	refreshedProvider := ""
-	for provider, meta := range f.Central.Connections {
-		if meta.ConnectionID == connectionID {
-			creds[provider] = cloudconnect.Credentials{AccessToken: access, ExpiresAt: expires}
-			meta.ExpiresAt = expires.UTC().Format(time.RFC3339)
-			f.Central.Connections[provider] = meta
-			refreshedProvider = provider
+	err = updateHubV2(root, key, func(f *config.StorageConnectorsFileV2, creds map[string]cloudconnect.Credentials) error {
+		refreshedProvider = ""
+		for provider, meta := range f.Central.Connections {
+			if meta.ConnectionID == connectionID {
+				creds[provider] = cloudconnect.Credentials{AccessToken: access, ExpiresAt: expires}
+				meta.ExpiresAt = expires.UTC().Format(time.RFC3339)
+				f.Central.Connections[provider] = meta
+				refreshedProvider = provider
+			}
 		}
-	}
-	if err := sealHubCredentials(f, creds, key); err != nil {
-		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: err.Error(), err: err}
-	}
-	if err := config.SaveV2(root, f); err != nil {
-		return "", time.Time{}, &hubHTTPError{status: http.StatusInternalServerError, message: "save connector settings: " + err.Error(), err: err}
+		return nil
+	})
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	if refreshedProvider != "" {
 		if mgr := h.cloudManager(root); mgr != nil {
-			_ = mgr.RegisterTransient(
+			if err := mgr.RegisterTransient(
 				cloudconnect.Config{ID: connectionID, Provider: refreshedProvider},
 				cloudconnect.SecretBundle{AccessToken: access, AccessTokenExpiresAt: expires},
-			)
+			); err != nil {
+				log.Printf("cloud connectors: register refreshed hub token for %s: %v", refreshedProvider, err)
+			}
 		}
 	}
 	return access, expires, nil
@@ -630,6 +689,7 @@ func (h *Handler) ensureHubConnection(ctx context.Context, root, connectorID str
 	// LoadV2, not loadHubV2File: a file route must not migrate a v1 file.
 	f, err := config.LoadV2(root)
 	if err != nil {
+		log.Printf("cloud connectors: read connectors before hub refresh in %s: %v", root, err)
 		return nil
 	}
 	known := false
@@ -652,29 +712,21 @@ func (h *Handler) ensureHubConnection(ctx context.Context, root, connectorID str
 	return err
 }
 
-// clearHubConnection removes one revoked central connection from a project's
-// v2 file. A failure is best-effort and intentionally silent: the hub already
-// refused the token, so keeping a stale cached copy is never an acceptable
-// fallback and the caller is already returning the hub's explicit error.
-func (h *Handler) clearHubConnection(root, connectionID string, key []byte) {
-	f, err := loadHubV2File(root)
-	if err != nil {
-		return
-	}
-	creds, err := hubCredentials(f, key)
-	if err != nil {
-		return
-	}
-	for provider, meta := range f.Central.Connections {
-		if meta.ConnectionID == connectionID {
-			delete(creds, provider)
-			delete(f.Central.Connections, provider)
+// clearHubConnection removes one connection the hub has revoked from a project's
+// v2 file, together with its cached credentials. The hub already refused the
+// token, so keeping a stale cached copy is never an acceptable fallback. It
+// returns the v2 update's error and leaves the caller to decide: the refresh path
+// logs it and returns the hub's error, and the disconnect handler reports it.
+func (h *Handler) clearHubConnection(root, connectionID string, key []byte) error {
+	return updateHubV2(root, key, func(f *config.StorageConnectorsFileV2, creds map[string]cloudconnect.Credentials) error {
+		for provider, meta := range f.Central.Connections {
+			if meta.ConnectionID == connectionID {
+				delete(creds, provider)
+				delete(f.Central.Connections, provider)
+			}
 		}
-	}
-	if err := sealHubCredentials(f, creds, key); err != nil {
-		return
-	}
-	_ = config.SaveV2(root, f)
+		return nil
+	})
 }
 
 // handleKakiitDisconnect revokes a central connection globally.
@@ -698,12 +750,28 @@ func (h *Handler) handleKakiitDisconnect(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "hub unavailable: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	// The key is resolved before the hub call: if it fails, the hub is never told
+	// to revoke anything and nothing local changes.
+	key, _, err := resolveHubKey()
+	if err != nil {
+		http.Error(w, "resolve connector key: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if err := client.Disconnect(r.Context(), connectionID); err != nil {
 		http.Error(w, "hub disconnect failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	// The hub has revoked the connection, so the local copy is cleared whatever
+	// happens next. Only this connection leaves the v2 file; the in-memory copy
+	// is dropped with RemoveTransient, which touches no disk or keychain.
+	clearErr := h.clearHubConnection(root, connectionID, key)
 	if mgr := h.cloudManager(root); mgr != nil {
-		mgr.Remove(connectionID)
+		mgr.RemoveTransient(connectionID)
+	}
+	if clearErr != nil {
+		log.Printf("cloud connectors: clear disconnected hub connection %s in %s: %v", connectionID, root, clearErr)
+		http.Error(w, "hub disconnected the account but the local copy could not be cleared: "+clearErr.Error(), http.StatusInternalServerError)
+		return
 	}
 	// Other projects' cached copies intentionally stay on disk: each goes stale
 	// and is cleared on its next refresh (see handleKakiitTokenRefresh).

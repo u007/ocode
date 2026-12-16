@@ -7,7 +7,7 @@ tags:
   - storage
   - paths
   - sessions
-timestamp: 2026-12-05T12:00:00Z
+timestamp: 2026-12-16T03:51:57Z
 ---
 # Data Storage Layout
 
@@ -82,3 +82,21 @@ project list groups a linked worktree under its main checkout; storage is unaffe
 resolution (set via `/cd`, `--dir`, or `session.SetWorkDir`); `os.Getwd()` is not — `/cd`
 can change the project root without changing the process CWD on every
 caller.
+
+The cloud connector files are the one exception to the `{slug}` rule. The connectors
+file lives at `cloud-connectors/{id}/storage-connectors.json` under the global data dir,
+and the encrypted secrets file beside it is `cloud-connectors/{id}/cloudconnect-secrets.enc`
+(`internal/config/storage_connectors.go`, `liveCloudFilePath`). An empty project root keeps
+both files unscoped at the data-dir root. The `{id}` is the first 12 hex characters of the SHA-256 of the exact project root
+(trimmed, cleaned, symlinks resolved; lower-cased on Windows). It is not keyed by the
+git toplevel because `{slug}` would make sibling projects in one repository
+(`/repo/apps/a`, `/repo/apps/b`) share and overwrite one set of connections. A project
+that is its own toplevel gets the same id as its slug. There is no fallback to a
+repository-wide file. Renaming or moving a project folder changes `{id}`, so its
+connections are not found. A legacy `<project>/.ocode/storage-connectors.json` and
+`<project>/.ocode/cloudconnect-secrets.enc` move to the new paths on first read or save.
+If a different live file already exists, the live one wins and the old bytes are kept
+beside it as `<stem>.legacy-<hash><ext>`; the old copy is removed only after its bytes are
+synced to disk. Migration and saves hold a cross-process lock on `<live file>.lock`, and
+writes are atomic and fsynced. A save whose migration fails returns an error and writes
+nothing.

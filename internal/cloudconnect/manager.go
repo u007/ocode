@@ -3,8 +3,10 @@ package cloudconnect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,17 +60,31 @@ func NewManager(dataDir, projectRoot, masterPassword string) *Manager {
 	return m
 }
 
+// secretsPath is the live cloudconnect-secrets.enc location. A project's file
+// lives in the global cloud-connectors directory (config.CloudSecretsPath); an
+// unscoped manager keeps dataDir/cloudconnect-secrets.enc.
 func (m *Manager) secretsPath() string {
-	base := m.dataDir
 	if m.projectRoot != "" {
-		base = filepath.Join(m.projectRoot, ".ocode")
+		return config.CloudSecretsPath(m.projectRoot)
 	}
-	return filepath.Join(base, "cloudconnect-secrets.enc")
+	return filepath.Join(m.dataDir, "cloudconnect-secrets.enc")
+}
+
+// secretsReadPath is secretsPath after config has moved a legacy
+// <root>/.ocode copy into place.
+func (m *Manager) secretsReadPath() string {
+	if m.projectRoot != "" {
+		return config.CloudSecretsReadPath(m.projectRoot)
+	}
+	return m.secretsPath()
 }
 
 func (m *Manager) load() {
 	// Load metadata from storage_connectors.json.
 	cfg, err := config.LoadStorageConnectors(m.projectRoot)
+	if err != nil {
+		log.Printf("cloudconnect: load connector metadata: %v", err)
+	}
 	if err == nil && cfg != nil {
 		for id, s := range cfg.Settings {
 			m.configs[id] = Config{
@@ -85,24 +101,41 @@ func (m *Manager) load() {
 	if m.keychainStore != nil {
 		// keychain stores one JSON blob per connector under service ocode-cloud
 		// We store the whole map under account "_all" for simplicity.
-		if v, err := m.keychainStore.Get("ocode-cloud", "_all"); err == nil {
+		v, err := m.keychainStore.Get("ocode-cloud", "_all")
+		switch {
+		case err == nil:
 			var m2 map[string]SecretBundle
 			if json.Unmarshal([]byte(v), &m2) == nil {
 				m.secrets = m2
 				loaded = true
+			} else {
+				log.Printf("cloudconnect: keychain secrets blob is not valid JSON; falling back to the secrets file")
 			}
+		case errors.Is(err, keychain.ErrNotFound):
+			// benign: this machine keeps its secrets in the file
+		default:
+			log.Printf("cloudconnect: read keychain secrets: %v", err)
 		}
 	}
 	if !loaded && m.masterPassword != "" {
-		data, err := os.ReadFile(m.secretsPath())
-		if err == nil {
+		data, err := os.ReadFile(m.secretsReadPath())
+		switch {
+		case err == nil:
 			plain, err := encryption.DecryptJSON(string(data), m.masterPassword)
-			if err == nil {
-				var m2 map[string]SecretBundle
-				if json.Unmarshal(plain, &m2) == nil {
-					m.secrets = m2
-				}
+			if err != nil {
+				log.Printf("cloudconnect: decrypt secrets file %s: %v", m.secretsReadPath(), err)
+				break
 			}
+			var m2 map[string]SecretBundle
+			if err := json.Unmarshal(plain, &m2); err != nil {
+				log.Printf("cloudconnect: parse secrets file %s: %v", m.secretsReadPath(), err)
+				break
+			}
+			m.secrets = m2
+		case errors.Is(err, os.ErrNotExist):
+			// benign: no secrets file yet
+		default:
+			log.Printf("cloudconnect: read secrets file %s: %v", m.secretsReadPath(), err)
 		}
 	}
 	// Instantiate connectors for configs that have secrets (or need none).
@@ -139,9 +172,11 @@ func (m *Manager) saveSecrets() error {
 	}
 	// Primary: OS keychain (when available).
 	if m.keychainStore != nil {
-		if err := m.keychainStore.Set("ocode-cloud", "_all", string(data)); err == nil {
+		err := m.keychainStore.Set("ocode-cloud", "_all", string(data))
+		if err == nil {
 			return nil
 		}
+		log.Printf("cloudconnect: write keychain secrets, falling back to the secrets file: %v", err)
 	}
 	// Fallback: encrypted file (requires master password).
 	if m.masterPassword == "" {
@@ -150,6 +185,10 @@ func (m *Manager) saveSecrets() error {
 	enc, err := encryption.EncryptJSON(data, m.masterPassword)
 	if err != nil {
 		return err
+	}
+	if m.projectRoot != "" {
+		// Locked, durable save with the legacy migration (config owns the path).
+		return config.SaveCloudSecrets(m.projectRoot, []byte(enc))
 	}
 	path := m.secretsPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -205,6 +244,19 @@ func (m *Manager) Remove(id string) error {
 		_ = m.keychainStore.Delete("ocode-cloud", "_all")
 	}
 	return m.saveSecrets()
+}
+
+// RemoveTransient is the counterpart of RegisterTransient: it drops a hub
+// connection from memory only. It writes neither the v1 metadata file nor the
+// keychain, because a hub connection's authoritative copy is the project's v2
+// file. Remove would rewrite the v1 file over that copy and replace the shared
+// keychain "_all" blob from this manager's possibly stale view.
+func (m *Manager) RemoveTransient(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.connectors, id)
+	delete(m.configs, id)
+	delete(m.secrets, id)
 }
 
 // List returns metadata for all connectors.

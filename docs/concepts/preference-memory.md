@@ -4,7 +4,7 @@ title: Preference memory (opt-in standing preferences written to CLAUDE.md)
 description: Opt-in preference_memory_enabled fragment that lets the primary agent record durable user-stated preferences into a CLAUDE.md target. Covers targets, cache rules, the Pulse and helper exclusions, known limits and one open sandbox decision.
 resource: internal/agent/preference_memory.go
 tags: [agent, prompt, config, web, memory]
-timestamp: 2026-12-08T16:34:38Z
+timestamp: 2026-12-16T03:51:57Z
 status: active
 ---
 
@@ -26,7 +26,7 @@ Preference memory is opt-in and OFF by default (`preference_memory_enabled`, set
 
 1. Project and Folder CLAUDE.md edits take effect after commit when the file is git-tracked and has unstaged edits, because `readContextFileAt` (`internal/agent/context.go`) loads the HEAD copy. Global edits take effect in the next session.
 2. `claude-code/*` main-model sessions build the fragment, but `claude_code_client.go` forwards only the latest user text, so those models never see it.
-3. **Open decision, not decided:** writes to `~/.claude/CLAUDE.md` are not in the "Ask in all modes" self-escalation list. That list (`docs/concepts/sandbox-permission-mode.md`, the permission-defining files bullet) covers only `.ocode/settings.json`, `.claude/settings.json`, `storage-connectors.json` and config gating files. In yolo or auto-judge mode these writes may not prompt.
+3. **Open decision, not decided:** writes to `~/.claude/CLAUDE.md` are not in the "Ask in all modes" self-escalation list. That list (`docs/concepts/sandbox-permission-mode.md`, the permission-defining files bullet) covers only `.ocode/settings.json`, `.claude/settings.json` and config gating files. The cloud connector store has its own ask in every mode (`isCloudConnectorPath`), which is separate from that list. In yolo or auto-judge mode these writes may not prompt.
 4. `~/.claude` is a sandbox writable root (`docs/concepts/sandbox-permission-mode.md`, writable-roots paragraph).
 5. Memory overlap: the `ocode-mem` memory skill (loaded by default) tells the model to save "user preferences" to `user.md`. With this toggle on, a standing behaviour rule goes ONLY to the CLAUDE.md targets, and the memory notes keep their own role. Never save the same preference to both. The rule is the sentence beginning "Standing behaviour rules go only to these CLAUDE.md targets" in the `preferenceMemoryPromptContent` const (`internal/agent/preference_memory.go`).
 6. Follow-ups are tracked in `TODO.md` under "Open: preference memory follow-ups (2026-12-09)": the `claude-code/*` gap (item 2 above) and the open always-ask decision for the global file (item 3 above).

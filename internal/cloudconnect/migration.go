@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -29,40 +30,30 @@ var (
 	migrateMasterPassword = func() string { return os.Getenv("OCODE_CLOUD_MASTER_PASSWORD") }
 )
 
-// legacyConfigPath mirrors config's v1 connectorsFilePath so the migration can
-// refuse a project with no legacy file instead of writing an empty v2 file.
-func legacyConfigPath(projectRoot string) (string, error) {
+// secretsFilePath is the ENCv1 cloudconnect-secrets.enc location. A project's
+// file is read from its live global path, after config has moved a legacy
+// <root>/.ocode copy there. An unscoped migration reads dataDir's file.
+func secretsFilePath(projectRoot, dataDir string) string {
 	if projectRoot != "" {
-		return filepath.Join(projectRoot, ".ocode", "storage-connectors.json"), nil
+		return config.CloudSecretsReadPath(projectRoot)
 	}
-	dir, err := paths.GlobalDataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "storage-connectors.json"), nil
-}
-
-// legacySecretsPath mirrors Manager.secretsPath for the legacy ENCv1 file.
-func legacySecretsPath(projectRoot, dataDir string) string {
-	base := dataDir
-	if projectRoot != "" {
-		base = filepath.Join(projectRoot, ".ocode")
-	}
-	return filepath.Join(base, "cloudconnect-secrets.enc")
+	return filepath.Join(dataDir, "cloudconnect-secrets.enc")
 }
 
 // MigrateV1ToV2 folds a project's legacy v1 metadata and secrets into a v2
-// local-mode file. It is additive and non-destructive: both the keychain "_all"
-// blob and cloudconnect-secrets.enc are read only, never deleted or rewritten.
-// The old refresh tokens are kept solely in the local credentials envelope;
-// no old secret is transferred to kakiit.
+// local-mode file. The keychain "_all" blob is only read. The v1 connectors file
+// and cloudconnect-secrets.enc are relocated to their live paths by config's
+// migration, and their bytes are never rewritten here: the migration aborts
+// before any write if the secrets file does not decrypt. The old refresh tokens
+// are kept solely in the local credentials envelope; no old secret is
+// transferred to kakiit.
 func MigrateV1ToV2(projectRoot string) error {
-	path, err := legacyConfigPath(projectRoot)
-	if err != nil {
-		return fmt.Errorf("cloudconnect: legacy config path: %w", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("cloudconnect: no legacy v1 config to migrate: %w", err)
+	// The v1 file is at the live path, or still at the legacy path until
+	// LoadStorageConnectors below moves it. Error only when neither exists.
+	_, liveErr := os.Stat(config.StorageConnectorsPath(projectRoot))
+	_, legacyErr := os.Stat(config.LegacyStorageConnectorsPath(projectRoot))
+	if liveErr != nil && legacyErr != nil {
+		return fmt.Errorf("cloudconnect: no legacy v1 config to migrate: %w", liveErr)
 	}
 	v1, err := config.LoadStorageConnectors(projectRoot)
 	if err != nil {
@@ -85,7 +76,7 @@ func MigrateV1ToV2(projectRoot string) error {
 	// Fallback source first: the ENCv1 file. A missing file is benign, but a
 	// corrupt file or wrong master password must abort — silently migrating an
 	// empty envelope over v1 would lose the only copy of those secrets.
-	raw, err := os.ReadFile(legacySecretsPath(projectRoot, dataDir))
+	raw, err := os.ReadFile(secretsFilePath(projectRoot, dataDir))
 	switch {
 	case err == nil:
 		plain, err := encryption.DecryptJSON(string(raw), password)
@@ -169,8 +160,14 @@ func MigrateV1ToV2(projectRoot string) error {
 		},
 		CredentialsEnvelope: envelope,
 	}
-	if err := config.SaveV2(projectRoot, v2); err != nil {
+	// SaveV2IfNotV2 re-checks the on-disk version under the connectors lock, so
+	// a slow migration cannot overwrite a v2 file another process wrote meanwhile.
+	written, err := config.SaveV2IfNotV2(projectRoot, v2)
+	if err != nil {
 		return fmt.Errorf("cloudconnect: save v2 config: %w", err)
+	}
+	if !written {
+		log.Printf("cloudconnect: v1-to-v2 migration left the connectors file in place: it is already v2")
 	}
 	return nil
 }

@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +69,7 @@ func TestKakiitConnectionsNotLoggedInAnswers409AndWritesNothing(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "not logged in to kakiit") {
 		t.Fatalf("body = %q, want the not-logged-in message", w.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(root, ".ocode", "storage-connectors.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(config.StorageConnectorsPath(root)); !os.IsNotExist(err) {
 		t.Fatalf("settings file written on a not-logged-in answer: stat err = %v", err)
 	}
 }
@@ -87,7 +86,7 @@ func TestKakiitConnectionsEmptyHubWritesNoFile(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(root, ".ocode", "storage-connectors.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(config.StorageConnectorsPath(root)); !os.IsNotExist(err) {
 		t.Fatalf("empty hub listing created the settings file: stat err = %v", err)
 	}
 }
@@ -188,5 +187,126 @@ func TestCloudRouteRefreshIsBoundedByDeadline(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("refresh took %v, want it bounded by the route deadline", elapsed)
+	}
+}
+
+// hookHubClient runs hook inside RefreshToken. That is the window in which
+// another writer can change the connectors file: the handler has read the file
+// and has not written it yet.
+type hookHubClient struct {
+	fakeHubClient
+	hook func()
+}
+
+func (c *hookHubClient) RefreshToken(ctx context.Context, connectionID string) (string, time.Time, error) {
+	if c.hook != nil {
+		c.hook()
+	}
+	return c.fakeHubClient.RefreshToken(ctx, connectionID)
+}
+
+// installHookHub makes the hook client the handler's hub client for one test.
+func installHookHub(t *testing.T, hook func(), token string, expires time.Time) {
+	t.Helper()
+	hc := &hookHubClient{hook: hook}
+	hc.refreshToken = token
+	hc.refreshExp = expires
+	old := newHubCloudClient
+	newHubCloudClient = func() (hubClient, error) { return hc, nil }
+	t.Cleanup(func() { newHubCloudClient = old })
+}
+
+// A connection another request saves while RefreshToken is in flight must
+// survive the refresh, and the refreshed token must still be written.
+func TestKakiitRefreshKeepsConnectionSavedWhileRefreshInFlight(t *testing.T) {
+	root := t.TempDir()
+	h, _ := newKakiitTestHandler(t, root)
+	seedHubConnection(t, root, "dropbox", "conn-dropbox", time.Now().Add(-time.Minute))
+	installHookHub(t, func() {
+		if err := config.UpdateV2(root, func(f *config.StorageConnectorsFileV2) error {
+			f.Central.Connections["google-drive"] = config.ConnectionMeta{
+				Provider: "google-drive", ConnectionID: "conn-drive", Status: "active",
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("concurrent connector save: %v", err)
+		}
+	}, "new-access", time.Now().Add(time.Hour))
+
+	access, _, err := h.refreshHubConnection(context.Background(), root, "conn-dropbox")
+	if err != nil {
+		t.Fatalf("refreshHubConnection: %v", err)
+	}
+	if access != "new-access" {
+		t.Fatalf("access = %q, want new-access", access)
+	}
+	got, err := config.LoadV2(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Central.Connections["google-drive"].ConnectionID != "conn-drive" {
+		t.Fatalf("google-drive saved during the refresh was lost: %+v", got.Central.Connections)
+	}
+	if got.Central.Connections["dropbox"].ConnectionID != "conn-dropbox" {
+		t.Fatalf("dropbox connection = %+v, want conn-dropbox", got.Central.Connections["dropbox"])
+	}
+	if kakiitReadAccess(t, root, "dropbox") != "new-access" {
+		t.Fatal("refreshed dropbox token was not written")
+	}
+}
+
+// A connection removed while RefreshToken is in flight must not be resurrected
+// by the refresh's write.
+func TestKakiitRefreshDoesNotResurrectConnectionRemovedWhileRefreshInFlight(t *testing.T) {
+	root := t.TempDir()
+	h, _ := newKakiitTestHandler(t, root)
+	seedHubConnection(t, root, "dropbox", "conn-dropbox", time.Now().Add(-time.Minute))
+	installHookHub(t, func() {
+		if err := config.UpdateV2(root, func(f *config.StorageConnectorsFileV2) error {
+			delete(f.Central.Connections, "dropbox")
+			return nil
+		}); err != nil {
+			t.Errorf("concurrent connector removal: %v", err)
+		}
+	}, "new-access", time.Now().Add(time.Hour))
+
+	if _, _, err := h.refreshHubConnection(context.Background(), root, "conn-dropbox"); err != nil {
+		t.Fatalf("refreshHubConnection: %v", err)
+	}
+	got, err := config.LoadV2(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta, ok := got.Central.Connections["dropbox"]; ok {
+		t.Fatalf("dropbox removed while the refresh was in flight was resurrected: %+v", meta)
+	}
+}
+
+// A connection replaced with a new ConnectionID while RefreshToken is in flight
+// must not be overwritten by the refresh, which matches on the old ID.
+func TestKakiitRefreshDoesNotOverwriteReplacedConnection(t *testing.T) {
+	root := t.TempDir()
+	h, _ := newKakiitTestHandler(t, root)
+	seedHubConnection(t, root, "dropbox", "conn-dropbox", time.Now().Add(-time.Minute))
+	installHookHub(t, func() {
+		if err := config.UpdateV2(root, func(f *config.StorageConnectorsFileV2) error {
+			f.Central.Connections["dropbox"] = config.ConnectionMeta{
+				Provider: "dropbox", ConnectionID: "conn-dropbox-2", Status: "active",
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("concurrent connector replace: %v", err)
+		}
+	}, "new-access", time.Now().Add(time.Hour))
+
+	if _, _, err := h.refreshHubConnection(context.Background(), root, "conn-dropbox"); err != nil {
+		t.Fatalf("refreshHubConnection: %v", err)
+	}
+	got, err := config.LoadV2(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := got.Central.Connections["dropbox"].ConnectionID; id != "conn-dropbox-2" {
+		t.Fatalf("dropbox ConnectionID = %q, want the replacement conn-dropbox-2", id)
 	}
 }

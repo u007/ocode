@@ -270,7 +270,7 @@ func TestKakiitReturnRejectsMismatchedClientState(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(rootB, ".ocode", "storage-connectors.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(config.StorageConnectorsPath(rootB)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a v2 file was written for the mismatched project: %v", err)
 	}
 }
@@ -296,7 +296,7 @@ func TestKakiitReturnRejectsStateNamingAnotherProjectEvenWithMatchingFlow(t *tes
 	if fake.redeemState != "" {
 		t.Fatal("redeem was called for a state bound to another project")
 	}
-	if _, err := os.Stat(filepath.Join(rootB, ".ocode", "storage-connectors.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(config.StorageConnectorsPath(rootB)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a v2 file was written for the wrong project: %v", err)
 	}
 }
@@ -439,6 +439,122 @@ func TestKakiitDisconnectClearsOtherProjectCopy(t *testing.T) {
 	}
 	if _, ok := f.Central.Connections["dropbox"]; ok {
 		t.Fatal("revoked connection still listed in rootB's v2 file")
+	}
+}
+
+// kakiitSeedTwoHubConnections writes one project with two hub connections, each
+// with its own cached access token, the way the hub flow leaves a project.
+func kakiitSeedTwoHubConnections(t *testing.T, root string) string {
+	t.Helper()
+	driveExpires := time.Now().Add(time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	f := &config.StorageConnectorsFileV2{
+		Version: "v2",
+		Central: config.CentralConnector{
+			ConnectorID: "kakiit",
+			Mode:        "hub",
+			Connections: map[string]config.ConnectionMeta{
+				"dropbox": {
+					Provider:     "dropbox",
+					ConnectionID: "cid-dropbox",
+					ExpiresAt:    time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					Status:       "active",
+				},
+				"google-drive": {
+					Provider:     "google-drive",
+					ConnectionID: "cid-drive",
+					ExpiresAt:    driveExpires,
+					Status:       "active",
+				},
+			},
+		},
+	}
+	if err := sealHubCredentials(f, map[string]cloudconnect.Credentials{
+		"dropbox":      {AccessToken: "access-dropbox", ExpiresAt: time.Now().Add(time.Hour)},
+		"google-drive": {AccessToken: "access-drive", ExpiresAt: time.Now().Add(time.Hour)},
+	}, kakiitTestKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveV2(root, f); err != nil {
+		t.Fatal(err)
+	}
+	return driveExpires
+}
+
+func TestKakiitDisconnectKeepsOtherHubConnections(t *testing.T) {
+	root := t.TempDir()
+	h, fake := newKakiitTestHandler(t, root)
+	driveExpires := kakiitSeedTwoHubConnections(t, root)
+	// The manager knows both connections the way a running process does: transiently.
+	h.registerHubToken(root, "dropbox", "cid-dropbox", "access-dropbox", time.Now().Add(time.Hour))
+	h.registerHubToken(root, "google-drive", "cid-drive", "access-drive", time.Now().Add(time.Hour))
+
+	r := httptest.NewRequest(http.MethodDelete, "/api/cloud/oauth/kakiit/disconnect?project="+url.QueryEscape(root)+"&connection_id=cid-dropbox", nil)
+	w := httptest.NewRecorder()
+	h.handleKakiitDisconnect(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disconnect status = %d: %s", w.Code, w.Body.String())
+	}
+	if fake.disconnectedID != "cid-dropbox" {
+		t.Fatalf("hub disconnected %q, want cid-dropbox", fake.disconnectedID)
+	}
+
+	// A v1 rewrite of the project file would make LoadV2 demand a migration.
+	f, err := config.LoadV2(root)
+	if err != nil {
+		t.Fatalf("LoadV2 after disconnect: %v", err)
+	}
+	if _, ok := f.Central.Connections["dropbox"]; ok {
+		t.Fatal("disconnected dropbox connection is still in the v2 file")
+	}
+	if got := kakiitReadAccess(t, root, "dropbox"); got != "" {
+		t.Fatalf("dropbox credentials survived the disconnect: %q", got)
+	}
+	drive, ok := f.Central.Connections["google-drive"]
+	if !ok || drive.ConnectionID != "cid-drive" || drive.ExpiresAt != driveExpires {
+		t.Fatalf("google-drive connection changed: present=%v meta=%+v", ok, drive)
+	}
+	if got := kakiitReadAccess(t, root, "google-drive"); got != "access-drive" {
+		t.Fatalf("google-drive access token = %q, want access-drive", got)
+	}
+
+	mgr := h.cloudManager(root)
+	if _, ok := mgr.Get("cid-dropbox"); ok {
+		t.Fatal("manager still returns the disconnected connection")
+	}
+	if _, ok := mgr.Get("cid-drive"); !ok {
+		t.Fatal("manager lost the google-drive connection")
+	}
+}
+
+func TestKakiitDisconnectKeyFailureLeavesHubUntouched(t *testing.T) {
+	root := t.TempDir()
+	h, fake := newKakiitTestHandler(t, root)
+	kakiitSeedTwoHubConnections(t, root)
+	oldKey := resolveHubKey
+	resolveHubKey = func() ([]byte, bool, error) { return nil, false, errors.New("keychain locked") }
+	t.Cleanup(func() { resolveHubKey = oldKey })
+
+	r := httptest.NewRequest(http.MethodDelete, "/api/cloud/oauth/kakiit/disconnect?project="+url.QueryEscape(root)+"&connection_id=cid-dropbox", nil)
+	w := httptest.NewRecorder()
+	h.handleKakiitDisconnect(w, r)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("disconnect status = %d, want 500: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "resolve connector key: keychain locked") {
+		t.Fatalf("body = %q, want the key failure", w.Body.String())
+	}
+	if fake.disconnectedID != "" {
+		t.Fatalf("hub Disconnect was called for %q after a key failure", fake.disconnectedID)
+	}
+	f, err := config.LoadV2(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta, ok := f.Central.Connections["dropbox"]; !ok || meta.ConnectionID != "cid-dropbox" {
+		t.Fatalf("dropbox connection changed after a key failure: present=%v meta=%+v", ok, meta)
+	}
+	if got := kakiitReadAccess(t, root, "dropbox"); got != "access-dropbox" {
+		t.Fatalf("dropbox access token = %q after a key failure, want access-dropbox", got)
 	}
 }
 

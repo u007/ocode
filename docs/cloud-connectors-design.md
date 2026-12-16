@@ -32,7 +32,7 @@ Providers: Google Drive (OAuth 2), OneDrive (Microsoft Graph OAuth), GCS (servic
 
 Phase 1 — Connector framework + settings model + Drive + S3 (read-only browse/open):
 - Go: connector interface (ListRoot, ListDir, ReadFile, DownloadToCache, GetMetadata).
-- Go: settings loader/saver (new `.ocode/storage-connectors.json` per project; global defaults in `~/.config/opencode/storage-connectors.json`). NEVER in ocodeconfig.json.
+- Go: settings loader/saver (per project at `<GlobalDataDir>/cloud-connectors/<id>/storage-connectors.json`, where `<id>` hashes the exact project root; an empty root uses the unscoped file at `<GlobalDataDir>/storage-connectors.json`). NEVER in ocodeconfig.json.
 - Go: OAuth token storage: OS keychain (darwin Keychain / linux secret-service / windows credential manager) for refresh/access tokens; non-secret metadata (provider id, root/folder, project link) in JSON settings file.
 - Web: Settings → Connectors panel (add/edit/remove per provider, global vs project toggle).
 - Web: Files tab shows cloud trees as separate virtual root nodes (`gdrive://...`, `s3://bucket/...`) — does NOT merge with local paths.
@@ -46,6 +46,6 @@ Phase 3 — Write/upload/delete + conflict handling:
 - Security: new connector-related bash commands added to sandbox ask list; `auth.json` pattern reused for token reference only (actual tokens in keychain); `.env.example` updated with optional `GDRIVE_CLIENT_ID`, `S3_BUCKET` references (not secrets).
 
 ## Cache management (user addition — 2026-10-08)
-- Max caching size: configurable (default e.g. 500MB), stored in per-project `.ocode/storage-connectors.json` as `max_cache_bytes` and globally.
+- Max caching size: configurable (default e.g. 500MB), stored in the per-project connectors file (`<GlobalDataDir>/cloud-connectors/<id>/storage-connectors.json`) as `max_cache_bytes` and globally.
 - Current cache size: computed at session start / on settings change by scanning download cache directory (`~/.local/share/opencode/project/<slug>/cloud_cache/` or similar); displayed in Settings → Connectors panel and optionally in files-tab status line.
 - Clear cache button: settings UI button that deletes all cached files (not settings, not credentials); confirms with user dialog; updates displayed size to 0; safe even mid-session (downloads will re-fetch on next open).

@@ -2262,8 +2262,9 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		// are readable globally and config/.env live in writable roots — so the
 		// permission layer must. Reroutes to the auto-permission judge when auto
 		// is on, else a human prompt (sandbox never disables auto). Ordinary
-		// shared/project writes under the data dir auto-allow; only auth.json
-		// and the browser login-state tree inside it stay Ask.
+		// shared/project writes under the data dir auto-allow; only auth.json,
+		// the browser login-state tree and the cloud connector store (reads
+		// included) stay Ask.
 		if pm.mode == PermissionModeSandbox {
 			// Per-constituent sandbox gate. The blanket OS-wrapped auto-allow
 			// below is reached before the compound parser at the tail of this
@@ -2479,6 +2480,17 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (claude memory write): tool=%s path=%s", toolName, target))
 		return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
 			ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: "tool." + toolName + ".claude_memory",
+		}}
+	}
+
+	// Cloud-connector guard (mode-independent, beside the velo guard): the
+	// cloud-connectors directory holds OAuth tokens and static storage keys, so a
+	// write there asks in every mode, yolo included. The bash route is covered by
+	// isPermissionConfigTarget via escalationWriteTarget.
+	if target := pm.writeToolTargetMatching(toolName, args, isCloudConnectorPath); target != "" {
+		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (cloud connector write): tool=%s path=%s", toolName, target))
+		return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
+			ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: "tool." + toolName + ".cloud_connectors",
 		}}
 	}
 
@@ -3120,11 +3132,12 @@ func (pm *PermissionManager) AllowedRootsClassified() []sandbox.RootSpec {
 	// project/{slug}/ state) and config dir (~/.config/opencode): the data dir
 	// is classified WRITABLE so sandboxed bash has full access to the opencode
 	// shared dir and per-project state (project/** — sessions, snapshots,
-	// md-summaries, memory). auth.json and the browser login-state tree
-	// (browse/login-states) live here too; the permission-layer
-	// Ask gate (sandboxSensitivePath flags any auth.json read/write) is one
+	// md-summaries, memory). auth.json, the browser login-state tree
+	// (browse/login-states) and the cloud connector store (cloud-connectors/,
+	// storage-connectors.json, cloudconnect-secrets.enc) live here too; the
+	// permission-layer Ask gate (sandboxSensitivePath flags them) is one
 	// layer, but a command that builds its path dynamically could evade a
-	// static scanner, so auth.json is ALSO marked non-writable here — NewRootSet
+	// static scanner, so they are ALSO marked non-writable here — NewRootSet
 	// honors a non-writable spec nested inside a writable one as a carve-out,
 	// expanding the data dir into its other entries so the OS boundary itself
 	// blocks the write regardless of Ask-gate detection. The config dir stays
@@ -3144,6 +3157,18 @@ func (pm *PermissionManager) AllowedRootsClassified() []sandbox.RootSpec {
 			_ = os.MkdirAll(lsDir, 0o700)
 			add(lsDir, false)
 		}
+		// The cloud connector store (OAuth tokens, static storage keys) is the
+		// same class: its directory and the two unscoped files at the data dir
+		// root are carved out as non-writable. The directory is created first,
+		// for the same NewRootSet reason as the login-state tree.
+		if ccDir, err := config.CloudConnectorsDir(); err == nil {
+			if err := os.MkdirAll(ccDir, 0o700); err != nil {
+				pm.emitDebug("perm", fmt.Sprintf("create cloud connector dir %s: %v", ccDir, err))
+			}
+			add(ccDir, false)
+		}
+		add(filepath.Join(dataDir, "storage-connectors.json"), false)
+		add(filepath.Join(dataDir, "cloudconnect-secrets.enc"), false)
 	}
 	if configDir, err := paths.GlobalConfigDir(); err == nil {
 		add(configDir, false)
@@ -4168,6 +4193,8 @@ func pathUnderSensitiveDir(clean, dir string) bool {
 // disables auto, Decision 9) when the command statically touches:
 //
 //   - ocode's auth.json (read or write) — the agent never legitimately needs it
+//   - the cloud connector store (cloud-connectors/, storage-connectors.json,
+//     cloudconnect-secrets.enc), read or write — OAuth tokens and static keys
 //   - ocode's global config dir (WRITE only) — guards the agent
 //     silently self-granting a permission rule by rewriting its own config
 //   - secret material (isSecretMaterialPath: ~/.ssh, .env and friends, keys,
@@ -4180,7 +4207,8 @@ func pathUnderSensitiveDir(clean, dir string) bool {
 //
 // Ordinary writes under the shared data dir (~/.local/share/opencode,
 // including project/**) are NOT sensitive and auto-allow in sandbox; only
-// auth.json and the browser login-state tree inside it stay Ask.
+// auth.json, the browser login-state tree and the cloud connector store
+// (cloud-connectors/, storage-connectors.json, cloudconnect-secrets.enc) stay Ask.
 //
 // It returns nil when no sensitive target is statically found, letting the
 // caller auto-allow. Static extraction can't see a read hidden inside an
@@ -4405,8 +4433,8 @@ func sandboxSensitivePathRelaxed(resolved string, write, secretsRelaxed bool) bo
 	// (config writes guard self-granting a permission rule). The shared data
 	// dir (~/.local/share/opencode, including project/**) is intentionally NOT
 	// sensitive: sandboxed bash has full OS-level access there, and only
-	// auth.json and the browser login-state tree inside it stay protected via
-	// the rules below.
+	// auth.json, the browser login-state tree and the cloud connector store
+	// stay protected via the rules below.
 	if write {
 		if cfgDir, err := paths.GlobalConfigDir(); err == nil && pathUnderRoot(clean, cfgDir) {
 			return true
@@ -4418,6 +4446,13 @@ func sandboxSensitivePathRelaxed(resolved string, write, secretsRelaxed bool) bo
 	// (internal/auth.ProfileAuthPath) — same sensitivity class as auth.json,
 	// just a different basename.
 	if base := filepath.Base(clean); base == "auth.json" || base == "auth.profiles.json" {
+		return true
+	}
+
+	// The cloud connector store (OAuth tokens and static storage keys) in the
+	// data dir: read or write, and not relaxed by the secrets concern, because
+	// the model must never read a token or rewrite its own connection.
+	if isCloudConnectorPath(clean) {
 		return true
 	}
 
@@ -4603,6 +4638,12 @@ func isPermissionConfigTarget(resolved string) bool {
 	if dataDir, err := paths.GlobalDataDir(); err == nil && base == "velo.json" && pathUnderRoot(resolved, dataDir) {
 		return true
 	}
+	// Cloud connector state (OAuth tokens, static storage keys) in the global
+	// data dir is permission-defining for the bash route too: a write asks in
+	// every mode, as the write-tool guard does.
+	if isCloudConnectorPath(resolved) {
+		return true
+	}
 	// .claude/settings.json anywhere is a deny-rule source.
 	if filepath.Clean(resolved) != "" && base == "settings.json" && dirBase == ".claude" {
 		return true
@@ -4670,60 +4711,87 @@ func (pm *PermissionManager) veloConfigWriteTarget(toolName string, args json.Ra
 	if !ok {
 		return ""
 	}
-	paths, ok := loginStateToolPaths(toolName, args)
+	return pm.writeToolTargetMatching(toolName, args, func(resolved string) bool {
+		return resolved == cfgResolved || (runtime.GOOS == "windows" && strings.EqualFold(resolved, cfgResolved))
+	})
+}
+
+// claudeMemoryWriteTarget returns the resolved target when a write-capable
+// tool call would write inside Claude Code's per-project memory tree, or "".
+func (pm *PermissionManager) claudeMemoryWriteTarget(toolName string, args json.RawMessage) string {
+	return pm.writeToolTargetMatching(toolName, args, isClaudeCodeMemoryTarget)
+}
+
+// writeToolTargetMatching returns the resolved path of the first path a
+// write-capable tool call names (path/file_path, multi_file_edit edits[].path,
+// apply_patch file headers) that match accepts, or "". It is the one loop behind
+// the velo, Claude-memory and cloud-connector write guards, so every spelling is
+// normalized the same way: a leading ~ is expanded and a trailing ":L"/":L-M"
+// line reference is stripped, as the file tools do, before the symlink-aware
+// scope resolution. Comparing the literal argument would let a `~`-prefixed or
+// `:5`-suffixed write slip past a guard even though the tool writes the real file.
+func (pm *PermissionManager) writeToolTargetMatching(toolName string, args json.RawMessage, match func(resolved string) bool) string {
+	if !veloConfigToolNames[toolName] {
+		return ""
+	}
+	candidates, ok := loginStateToolPaths(toolName, args)
 	if !ok {
 		return ""
 	}
-	for _, p := range paths {
+	for _, p := range candidates {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
 		}
-		// Normalize the way the file tools do before the scope check: they
-		// expand a leading ~ and strip a trailing ":L"/":L-M" line reference.
-		// Comparing the literal argument would miss both spellings, letting a
-		// `~`-prefixed or `:5`-suffixed write to velo.json slip past the guard
-		// even though the tool writes the real file.
 		target := tool.StripLineRef(resolvePath(p, pm.effectiveWorkDir()))
 		resolved, ok := resolveForScopeCheck(target)
 		if !ok {
 			continue
 		}
-		if resolved == cfgResolved || (runtime.GOOS == "windows" && strings.EqualFold(resolved, cfgResolved)) {
+		if match(resolved) {
 			return resolved
 		}
 	}
 	return ""
 }
 
-// claudeMemoryWriteTarget returns the resolved target when a write-capable
-// tool call would write inside Claude Code's per-project memory tree, or "".
-// It mirrors veloConfigWriteTarget: every path the call names is resolved
-// through the same helpers (tilde/line-ref normalization, symlink-aware
-// scope resolution) so no spelling slips past.
-func (pm *PermissionManager) claudeMemoryWriteTarget(toolName string, args json.RawMessage) string {
-	if !veloConfigToolNames[toolName] {
-		return ""
+// cloudConnectorRoots returns the absolute forms the cloud-connector guard
+// matches under: the cloud-connectors directory and the two unscoped connector
+// files at the data dir root, each lexical and symlink-resolved (the same two
+// forms loginStateRoots returns for its directory). It returns nil when the
+// data dir cannot be resolved.
+func cloudConnectorRoots() []string {
+	dataDir, err := paths.GlobalDataDir()
+	if err != nil {
+		return nil
 	}
-	paths, ok := loginStateToolPaths(toolName, args)
-	if !ok {
-		return ""
+	ccDir, err := config.CloudConnectorsDir()
+	if err != nil {
+		return nil
 	}
-	for _, p := range paths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		target := tool.StripLineRef(resolvePath(p, pm.effectiveWorkDir()))
-		resolved, ok := resolveForScopeCheck(target)
-		if !ok {
-			continue
-		}
-		if isClaudeCodeMemoryTarget(resolved) {
-			return resolved
+	var roots []string
+	for _, p := range []string{
+		ccDir,
+		filepath.Join(dataDir, "storage-connectors.json"),
+		filepath.Join(dataDir, "cloudconnect-secrets.enc"),
+	} {
+		clean := filepath.Clean(p)
+		roots = append(roots, clean)
+		if r, ok := resolveForScopeCheck(clean); ok && r != clean {
+			roots = append(roots, r)
 		}
 	}
-	return ""
+	return roots
+}
+
+// isCloudConnectorPath reports whether resolved is the cloud-connectors
+// directory or anything beneath it, or one of the two unscoped connector files.
+// It uses the login-state guard's resolved matcher and case fold, so the same
+// spellings (macOS /var vs /private/var, a symlinked data dir, darwin and
+// windows case) are caught. A sibling such as cloud-connectors-old is not under
+// the directory, because the match requires a path separator.
+func isCloudConnectorPath(resolved string) bool {
+	return loginStateResolvedHitFold(resolved, cloudConnectorRoots(), loginStateCaseFold())
 }
 
 // isPermissionAPIPath reports whether a URL token's path names a route the

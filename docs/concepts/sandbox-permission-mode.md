@@ -3,7 +3,7 @@ type: Concept
 title: Sandbox Permission Mode
 description: 'Updated sandbox permission mode concept doc with read-vs-write sensitive-path split, new predicate names, and code references'
 tags: []
-timestamp: 2026-12-12T06:11:12Z
+timestamp: 2026-12-16T03:51:57Z
 ---
 ## Decision
 
@@ -95,6 +95,7 @@ Sandbox mode does **not** bypass the existing sensitive-path Ask guards, but it 
 - **Secret material** (`isSecretMaterialPath`) → Ask (read or write). Bare relative dotfiles (`cat .env`, `grep X .env`) are path args (`isLikelyPathArg`), same as `./.env`.
 - **Repo metadata** (`isRepoMetadataPath`) → Ask on write only; read/list auto-allows
 - **Browser login-state directory** (`isLoginStatePath`, checked in `sandboxSensitivePathRelaxed`) → Ask on read or write, not relaxed by the secrets concern
+- **Cloud connector store** (`isCloudConnectorPath`, checked in `sandboxSensitivePathRelaxed`: `<GlobalDataDir>/cloud-connectors/**`, plus the unscoped `storage-connectors.json` and `cloudconnect-secrets.enc` at the data-dir root) → Ask on read or write, not relaxed by the secrets concern
 
 These route through the auto-permission judge when `auto` is on, else a human prompt. The login-state directory is the exception: its Ask is human-only and never reaches the judge (see "What still asks").
 
@@ -147,7 +148,7 @@ What it confines:
 - Filesystem **writes** fail at the OS level unless the target is under a
   writable root: workspace/`extra_allowed_paths`, the opencode shared data dir
   (`~/.local/share/opencode`, including per-project `project/**` state —
-  sessions, snapshots, md-summaries, memory; `auth.json` and the browser login-state directory are carved out of it as non-writable, and the login-state directory is created first so the carve-out holds), language dependency caches
+  sessions, snapshots, md-summaries, memory; `auth.json`, the browser login-state directory and the cloud connector store are carved out of it as non-writable; the login-state and connector directories are created first so the carve-out holds. The connector store is `cloud-connectors/` plus the unscoped `storage-connectors.json` and `cloudconnect-secrets.enc` at the data-dir root), language dependency caches
   (npm/pip/cargo/go/maven/gradle), `~/.claude`, the fixed global git-ignore
   files (`paths.GitIgnoreFiles`: `$XDG_CONFIG_HOME/git/ignore` else
   `~/.config/git/ignore`, plus `~/.gitignore_global` and `~/.gitignore` —
@@ -165,6 +166,7 @@ write map and full carve-out list are in "Sensitive-path carve-outs" above.
   `.aws/`, …) → Ask on read or write;
   repo-metadata dirs (`.git/`, `.github/workflows/`) → Ask on WRITE only
 - browser login-state directory (`<GlobalDataDir>/browse/login-states`): every tool whose path argument names it — the file tools, `imagegen`/`ocr` (`image_path`) and the media tools (`output_path`) — and bash lines that name it → Ask in normal and sandbox, Deny in locked, Allow in yolo. Yolo does not guard it. The Ask is human-only: no judge, no always-allow choice, nothing persisted, and Pulse's `permission_resolve` refuses to approve it. The check runs on every tool, not just the file tools, so a media or OCR tool cannot carry a state file to a provider. Paths built from shell variables, read inside an interpreter, and a recursive read of a PARENT directory (a `grep -r` over the data dir) are not caught by the Ask. The OS write-wall still blocks a sandboxed write into the directory, because it is a non-writable root (see "What it confines" above).
+- cloud connector store (the same paths as the carve-out rule above): a write asks in every mode, yolo included, from the write tools and from bash (`isCloudConnectorPath`, via the write-tool guard and `isPermissionConfigTarget`). In sandbox mode a bash read that names them asks too. Outside sandbox mode no guard covers reads. The Ask is not human-only: only `.login_state` asks are (`IsLoginStateRequest`).
 - danger-`rm` heuristics → Ask
 - destructive git forms (`git stash`/`checkout`/`reset`/`clean`/`restore`/
   `switch`, plus force-flagged `git push`/`pull`; read-only
@@ -206,7 +208,7 @@ write map and full carve-out list are in "Sensitive-path carve-outs" above.
   Consequence: an interpreter heredoc body is not inspected in sandbox mode
   (previously a body line that happened to read `git reset …` asked).
 - writes to permission-defining files (`.ocode/settings.json`,
-  `.claude/settings.json`, `storage-connectors.json`, ocode config gating files) and loopback requests to
+  `.claude/settings.json`, ocode config gating files) and loopback requests to
   `/api/permissions*`, `/api/config/*`, `/api/upstash*` or `/api/mcp*` → Ask (self-escalation guard, all modes). A `curl -c` or `--cookie-jar` jar, next word or attached (`-cPATH`, `--cookie-jar=PATH`), that names one of those files is a write and asks the same way (`curlCookieJarAttached`, `internal/agent/permission_interpreter.go`, through `escalationWriteTarget`, `internal/agent/permissions.go`).
   The path is taken from the raw request token, cleaned and lowercased before matching, and
   the guard does not percent-decode it: any `%` in a loopback path asks outright. Every command
@@ -241,7 +243,7 @@ write map and full carve-out list are in "Sensitive-path carve-outs" above.
   assignment (prefix or standalone), a `source`, `.` or `eval` in command position, a state-setting builtin or declaration
   aimed at a redirect name, a `${NAME:=…}` expansion of one, or `set -a` (or `set -o allexport`),
   which makes every assignment count, the guard asks. Order does not matter, and `FOO=bar curl …`
-  with an unrelated name is not affected. A `source`, `.` or `eval` word is exempt only when it is provably an argument of an ordinary command in its own segment (`grep -c . f` and `echo eval`; `sourcingWordIsArgument`, `internal/agent/permissions.go:5096`). After a reserved word, a `command`, `builtin` or `exec` wrapper, a non-plain command head, or on any line with a backtick, a newline or a `$(`, it still counts. An `export`, `declare`, `typeset`, `local` or `readonly`
+  with an unrelated name is not affected. A `source`, `.` or `eval` word is exempt only when it is provably an argument of an ordinary command in its own segment (`grep -c . f` and `echo eval`; `sourcingWordIsArgument`, `internal/agent/permissions.go`). After a reserved word, a `command`, `builtin` or `exec` wrapper, a non-plain command head, or on any line with a backtick, a newline or a `$(`, it still counts. An `export`, `declare`, `typeset`, `local` or `readonly`
   of a redirect name asks whether or not it has a value. The check is the union `lineRedirectSignalAll`
   (`internal/agent/permissions.go`) of a parsed-command view and a raw-word view with unquoted
   operators spaced out (`spaceOutOperators`, `permissions.go`), so an unspaced `;&|(){}` cannot
