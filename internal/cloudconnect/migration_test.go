@@ -192,6 +192,48 @@ func TestMigrateV1ToV2NoV1File(t *testing.T) {
 	}
 }
 
+// TestMigrateV1ToV2SymlinkedLegacyCountsAsAbsent: a legacy connectors file that
+// is a symlink is not a v1 config to migrate. MigrateV1ToV2 refuses it without
+// writing, and the link and its target stay untouched.
+func TestMigrateV1ToV2SymlinkedLegacyCountsAsAbsent(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "v1.json")
+	data, err := json.MarshalIndent(&config.StorageConnectorsFile{
+		Version:  "v1",
+		Settings: map[string]config.ConnectorSettings{"dropbox": {Provider: "dropbox"}},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := config.LegacyStorageConnectorsPath(root)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, legacy); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if err := MigrateV1ToV2(root); err == nil {
+		t.Fatal("MigrateV1ToV2 accepted a symlinked legacy file as a v1 config")
+	}
+	if _, err := os.Lstat(config.StorageConnectorsPath(root)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a symlinked legacy file produced a live connectors file: %v", err)
+	}
+	if dest, err := os.Readlink(legacy); err != nil || dest != target {
+		t.Fatalf("legacy symlink = %q (err %v), want %s", dest, err, target)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(data) {
+		t.Fatal("the symlink target was modified")
+	}
+}
+
 // TestMigrateV1ToV2IsIdempotent pins that re-running migration against a file
 // already on v2 leaves its hub-mode state intact. v1 and v2 share one file path
 // (discriminated by "version"), so a second run must not clobber live state.

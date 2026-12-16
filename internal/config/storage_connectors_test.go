@@ -169,6 +169,92 @@ func TestLegacyConnectorsIdenticalRemovedWithoutBackup(t *testing.T) {
 	}
 }
 
+// A legacy copy that is a symlink is never adopted, for either legacy name. A
+// read returns the live path and creates nothing there, the link and its target
+// stay untouched, and a later save still succeeds.
+func TestLegacySymlinkedFilesNotAdopted(t *testing.T) {
+	for _, name := range []string{connectorsFileName, cloudSecretsFileName} {
+		t.Run(name, func(t *testing.T) {
+			setHomeTree(t, t.TempDir())
+			root := t.TempDir()
+			target := filepath.Join(t.TempDir(), "target.bin")
+			targetBytes := []byte("opaque secrets")
+			if name == connectorsFileName {
+				// Valid v1 JSON, so an adopted copy would be visible in the settings.
+				var err error
+				if targetBytes, err = json.MarshalIndent(legacyConnectorsFixture("dropbox"), "", "  "); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(target, targetBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			legacy := legacyCloudFilePath(root, name)
+			if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, legacy); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			live := liveCloudFilePath(root, name)
+
+			if got := cloudReadPath(root, name); got != live {
+				t.Fatalf("cloudReadPath = %s, want the live path %s", got, live)
+			}
+			if name == connectorsFileName {
+				cfg, err := LoadStorageConnectors(root)
+				if err != nil {
+					t.Fatalf("LoadStorageConnectors: %v", err)
+				}
+				if _, ok := cfg.Settings["dropbox"]; ok {
+					t.Fatal("a symlinked legacy connectors file was adopted on read")
+				}
+			}
+			if _, err := os.Lstat(live); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a read created the live file: %v", err)
+			}
+			assertSymlinkUntouched(t, legacy, target, targetBytes)
+
+			var err error
+			if name == connectorsFileName {
+				err = SaveStorageConnectors(root, legacyConnectorsFixture("s3"))
+			} else {
+				err = SaveCloudSecrets(root, []byte("new secrets"))
+			}
+			if err != nil {
+				t.Fatalf("save after a symlinked legacy file: %v", err)
+			}
+			if _, err := os.Stat(live); err != nil {
+				t.Fatalf("save did not write the live file: %v", err)
+			}
+			assertSymlinkUntouched(t, legacy, target, targetBytes)
+		})
+	}
+}
+
+// assertSymlinkUntouched checks that legacy is still a symlink to target and
+// that target still holds want.
+func assertSymlinkUntouched(t *testing.T, legacy, target string, want []byte) {
+	t.Helper()
+	info, err := os.Lstat(legacy)
+	if err != nil {
+		t.Fatalf("legacy symlink removed: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("legacy %s is no longer a symlink", legacy)
+	}
+	if dest, err := os.Readlink(legacy); err != nil || dest != target {
+		t.Fatalf("legacy symlink points to %q (err %v), want %s", dest, err, target)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("the symlink target was modified")
+	}
+}
+
 // The v1-to-v2 write must never replace a file that is already v2.
 func TestSaveV2IfNotV2KeepsExistingV2(t *testing.T) {
 	root := t.TempDir()

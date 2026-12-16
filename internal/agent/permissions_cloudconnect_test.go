@@ -255,3 +255,165 @@ func TestCloudConnectorSandboxRootsNonWritable(t *testing.T) {
 		t.Fatalf("unrelated data dir file %q lost its writable grant; roots=%v", otherResolved, roots.WritableRoots)
 	}
 }
+
+// legacyCloudFiles returns a fresh project root and the two legacy connector
+// paths inside it, <project>/.ocode/<name>, which config migrates into the store.
+// The guard matches them in any project, so the project is not the work dir.
+func legacyCloudFiles(t *testing.T) (string, []string) {
+	t.Helper()
+	project := t.TempDir()
+	return project, []string{
+		filepath.Join(project, ".ocode", "storage-connectors.json"),
+		filepath.Join(project, ".ocode", "cloudconnect-secrets.enc"),
+	}
+}
+
+// TestCloudConnectorLegacyProjectWritesAsk: a write-capable tool that names a
+// project's legacy connector file asks in every mode, as a write to the store does.
+func TestCloudConnectorLegacyProjectWritesAsk(t *testing.T) {
+	_ = newCloudConnectorFixture(t)
+	_, legacy := legacyCloudFiles(t)
+	for _, mode := range []PermissionMode{PermissionModeNormal, PermissionModeSandbox, PermissionModeYOLO} {
+		for _, target := range legacy {
+			for _, c := range cloudWriteToolCalls(target) {
+				pm := newCloudConnectorPM(t, mode)
+				d := pm.Decide(c.tool, json.RawMessage(c.args))
+				if !isCloudConnectorAsk(d) {
+					t.Errorf("mode=%s %s(%s) = %s (rule %v), want the cloud connector Ask", mode, c.tool, c.args, d.Level, ruleOf(d))
+				}
+			}
+		}
+	}
+}
+
+// TestCloudConnectorLegacyProjectBashWritesAsk: shell writes that name a legacy
+// connector file ask in every mode: a redirect, a direct cp, mv or cp into the
+// project's .ocode/ directory (the source keeps its connector name), and a
+// direct install.
+func TestCloudConnectorLegacyProjectBashWritesAsk(t *testing.T) {
+	_ = newCloudConnectorFixture(t)
+	project, legacy := legacyCloudFiles(t)
+	ocodeDir := filepath.Join(project, ".ocode") + "/"
+	srcConnectors := filepath.Join(t.TempDir(), "storage-connectors.json")
+	srcSecrets := filepath.Join(t.TempDir(), "cloudconnect-secrets.enc")
+	// Each write form runs against both legacy names, then the directory forms.
+	var cmds []string
+	for _, dst := range legacy {
+		cmds = append(cmds,
+			"echo '{}' > "+dst,
+			"cp "+srcConnectors+" "+dst,
+			"mv "+srcSecrets+" "+dst,
+		)
+	}
+	cmds = append(cmds,
+		"cp "+srcConnectors+" "+ocodeDir,
+		"cp "+srcSecrets+" "+ocodeDir,
+		"mv "+srcConnectors+" "+ocodeDir,
+		"mv "+srcSecrets+" "+ocodeDir,
+		"install "+srcConnectors+" "+ocodeDir,
+	)
+	for _, mode := range []PermissionMode{PermissionModeNormal, PermissionModeSandbox, PermissionModeYOLO} {
+		for _, cmd := range cmds {
+			pm := newCloudConnectorPM(t, mode)
+			args := json.RawMessage(`{"command":` + strconv.Quote(cmd) + `}`)
+			if d := pm.Decide("bash", args); d.Level != PermissionAsk {
+				t.Errorf("mode=%s command %q = %s (rule %v), want Ask", mode, cmd, d.Level, ruleOf(d))
+			}
+		}
+	}
+}
+
+// TestCloudConnectorLegacyDirCopyOtherNameAllowed: copying an unrelated file
+// into the same .ocode/ directory is not a connector write, so yolo allows it.
+func TestCloudConnectorLegacyDirCopyOtherNameAllowed(t *testing.T) {
+	f := newCloudConnectorFixture(t)
+	project, _ := legacyCloudFiles(t)
+	pm := newCloudConnectorPM(t, PermissionModeYOLO)
+	cmd := "cp " + f.other + " " + filepath.Join(project, ".ocode") + "/"
+	args := json.RawMessage(`{"command":` + strconv.Quote(cmd) + `}`)
+	if d := pm.Decide("bash", args); d.Level != PermissionAllow {
+		t.Errorf("yolo %q = %s (rule %v), want Allow", cmd, d.Level, ruleOf(d))
+	}
+}
+
+// TestCloudConnectorLegacyPredicate: <any dir>/.ocode/<name> matches for both
+// names on the predicate and on the permission-config check. Another file in
+// .ocode, a connector name in another directory, and one under a subdirectory of
+// .ocode do not match.
+func TestCloudConnectorLegacyPredicate(t *testing.T) {
+	_ = newCloudConnectorFixture(t)
+	project, legacy := legacyCloudFiles(t)
+	for _, p := range legacy {
+		if !isCloudConnectorPath(p) {
+			t.Errorf("isCloudConnectorPath(%s) = false, want true", p)
+		}
+		if !isPermissionConfigTarget(p) {
+			t.Errorf("isPermissionConfigTarget(%s) = false, want true", p)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(project, ".ocode", "other.json"),
+		filepath.Join(project, "notocode", "storage-connectors.json"),
+		filepath.Join(project, ".ocode", "sub", "storage-connectors.json"),
+	} {
+		if isCloudConnectorPath(p) {
+			t.Errorf("isCloudConnectorPath(%s) = true, want false", p)
+		}
+	}
+}
+
+// TestCloudConnectorMediaOutputAsks: imagegen, audiogen and videogen write to
+// output_path, so an output_path on the store or on a legacy connector file asks
+// in every mode.
+func TestCloudConnectorMediaOutputAsks(t *testing.T) {
+	f := newCloudConnectorFixture(t)
+	_, legacy := legacyCloudFiles(t)
+	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	targets := []string{f.ccFile, f.rootFile, legacy[0], legacy[1]}
+	for _, mode := range []PermissionMode{PermissionModeNormal, PermissionModeSandbox, PermissionModeYOLO} {
+		for _, tool := range []string{"imagegen", "audiogen", "videogen"} {
+			for _, target := range targets {
+				pm := newCloudConnectorPM(t, mode)
+				args := json.RawMessage(`{"prompt":"x","output_path":` + q(target) + `}`)
+				if d := pm.Decide(tool, args); !isCloudConnectorAsk(d) {
+					t.Errorf("mode=%s %s(%s) = %s (rule %v), want the cloud connector Ask", mode, tool, args, d.Level, ruleOf(d))
+				}
+			}
+		}
+	}
+}
+
+// TestCloudConnectorMediaWrongTypePathAsks: a "path" field of the wrong JSON
+// type does not stop the guard reading output_path, because the tool decodes the
+// other fields and still writes output_path.
+func TestCloudConnectorMediaWrongTypePathAsks(t *testing.T) {
+	f := newCloudConnectorFixture(t)
+	_, legacy := legacyCloudFiles(t)
+	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	for _, mode := range []PermissionMode{PermissionModeNormal, PermissionModeSandbox, PermissionModeYOLO} {
+		for _, tool := range []string{"imagegen", "audiogen", "videogen"} {
+			for _, target := range []string{f.ccFile, legacy[0]} {
+				pm := newCloudConnectorPM(t, mode)
+				args := json.RawMessage(`{"prompt":"x","path":5,"output_path":` + q(target) + `}`)
+				if d := pm.Decide(tool, args); !isCloudConnectorAsk(d) {
+					t.Errorf("mode=%s %s(%s) = %s (rule %v), want the cloud connector Ask", mode, tool, args, d.Level, ruleOf(d))
+				}
+			}
+		}
+	}
+}
+
+// TestCloudConnectorMediaOrdinaryOutputAllowedInYolo: an ordinary output_path is
+// not a connector path, so yolo allows the media tools to write it.
+func TestCloudConnectorMediaOrdinaryOutputAllowedInYolo(t *testing.T) {
+	_ = newCloudConnectorFixture(t)
+	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	out := filepath.Join(t.TempDir(), "out.png")
+	for _, tool := range []string{"imagegen", "audiogen", "videogen"} {
+		pm := newCloudConnectorPM(t, PermissionModeYOLO)
+		args := json.RawMessage(`{"prompt":"x","output_path":` + q(out) + `}`)
+		if d := pm.Decide(tool, args); d.Level != PermissionAllow {
+			t.Errorf("yolo %s output_path=%s = %s (rule %v), want Allow", tool, out, d.Level, ruleOf(d))
+		}
+	}
+}

@@ -3167,8 +3167,12 @@ func (pm *PermissionManager) AllowedRootsClassified() []sandbox.RootSpec {
 			}
 			add(ccDir, false)
 		}
-		add(filepath.Join(dataDir, "storage-connectors.json"), false)
-		add(filepath.Join(dataDir, "cloudconnect-secrets.enc"), false)
+		for _, name := range cloudConnectorFileNames {
+			add(filepath.Join(dataDir, name), false)
+		}
+		// Project-local legacy copies (<root>/.ocode/<name>) are not carved out: NewRootSet
+		// would expand the project root into its entries and block new files there.
+		// The Ask gate (isCloudConnectorPath) covers them instead.
 	}
 	if configDir, err := paths.GlobalConfigDir(); err == nil {
 		add(configDir, false)
@@ -3965,7 +3969,8 @@ func loginStateResolvedHitFold(resolved string, roots []string, fold bool) bool 
 // path/file_path, a glob or list pattern, multi_file_edit's edits[].path, and
 // apply_patch's file headers. The generic extractPathFromArgs returns nothing
 // for multi_file_edit and apply_patch, which is why they need this. ok is false
-// when the arguments do not parse, so the caller can fail closed.
+// when the arguments do not parse or a field has the wrong JSON type. The paths
+// returned are whatever decoded, so callers check them whatever ok is.
 func loginStateToolPaths(toolName string, args json.RawMessage) (out []string, ok bool) {
 	var params struct {
 		Path       string `json:"path"`
@@ -3978,8 +3983,17 @@ func loginStateToolPaths(toolName string, args json.RawMessage) (out []string, o
 			Path string `json:"path"`
 		} `json:"edits"`
 	}
+	ok = true
 	if err := json.Unmarshal(args, &params); err != nil {
-		return nil, false
+		// A field of the wrong JSON type (e.g. "path":5) does not stop Unmarshal:
+		// it keeps decoding the other fields and returns *UnmarshalTypeError. The
+		// tool decodes the same way, so the paths that did decode still name what
+		// it writes. They are returned with ok=false.
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			return nil, false
+		}
+		ok = false
 	}
 	add := func(p string) {
 		if p != "" {
@@ -4009,24 +4023,22 @@ func loginStateToolPaths(toolName string, args json.RawMessage) (out []string, o
 			}
 		}
 	}
-	return out, true
+	return out, ok
 }
 
 // loginStateToolHit returns the first login-state path a path-scoped tool call
-// names, or "". Unparseable arguments that mention the directory also hit, so
-// a malformed call cannot slip past by being malformed.
+// names, or "". The decoded paths are checked whatever ok is. Unparseable
+// arguments that mention the directory also hit, so a malformed call cannot slip
+// past by being malformed.
 func (pm *PermissionManager) loginStateToolHit(toolName string, args json.RawMessage) string {
 	paths, ok := loginStateToolPaths(toolName, args)
-	if !ok {
-		if mentionsLoginStates(string(args)) {
-			return "unparseable arguments naming " + loginStateSegment
-		}
-		return ""
-	}
 	for _, p := range paths {
 		if isLoginStatePath(p, pm.workDir) {
 			return p
 		}
+	}
+	if !ok && mentionsLoginStates(string(args)) {
+		return "unparseable arguments naming " + loginStateSegment
 	}
 	return ""
 }
@@ -4578,9 +4590,22 @@ func (pm *PermissionManager) escalationWriteTarget(command, workDir string) bool
 	if len(fields) > 0 {
 		switch fields[0] {
 		case "cp", "mv", "touch", "install", "vim", "vi", "nano", "sed", "ed", "tee":
-			for _, p := range extractBashCommandPaths(fields[0], fields) {
+			cmdPaths := extractBashCommandPaths(fields[0], fields)
+			for _, p := range cmdPaths {
 				if isPermissionConfigTarget(resolvePath(p, workDir)) {
 					return true
+				}
+			}
+			// cp, mv and install into a directory write <dir>/<source base name>, so
+			// `cp storage-connectors.json <root>/.ocode/` names no connector path
+			// directly. Join each source's base name onto the destination and check
+			// it with the connector predicate alone.
+			if isCopyLike := fields[0] == "cp" || fields[0] == "mv" || fields[0] == "install"; isCopyLike && len(cmdPaths) >= 2 {
+				dst := resolvePath(cmdPaths[len(cmdPaths)-1], workDir)
+				for _, src := range cmdPaths[:len(cmdPaths)-1] {
+					if isCloudConnectorPath(filepath.Join(dst, filepath.Base(src))) {
+						return true
+					}
 				}
 			}
 		}
@@ -4686,12 +4711,16 @@ func isClaudeCodeMemoryTarget(resolved string) bool {
 }
 
 // veloConfigToolNames are the write-capable tools whose target can be the
-// per-user velo setting. apply_patch names its files inside patchText, which is
-// why the guard resolves every path the call names instead of one argument;
+// per-user velo setting. The velo, Claude-memory and cloud-connector guards all
+// resolve targets through it. apply_patch names its files inside patchText, which
+// is why the guard resolves every path the call names instead of one argument;
 // format is included because a configured formatter rewrites the file in place.
+// The media tools write their result to output_path, which the guards must see,
+// so they are listed too.
 var veloConfigToolNames = map[string]bool{
 	"write": true, "edit": true, "multiedit": true, "multi_file_edit": true,
 	"replace_lines": true, "delete": true, "apply_patch": true, "format": true,
+	"imagegen": true, "audiogen": true, "videogen": true,
 }
 
 // veloConfigWriteTarget returns the resolved target when a write-capable tool
@@ -4734,10 +4763,9 @@ func (pm *PermissionManager) writeToolTargetMatching(toolName string, args json.
 	if !veloConfigToolNames[toolName] {
 		return ""
 	}
-	candidates, ok := loginStateToolPaths(toolName, args)
-	if !ok {
-		return ""
-	}
+	// The candidates are checked whatever ok says: a syntax error yields none, and
+	// a wrong-type field still leaves the other paths decoded.
+	candidates, _ := loginStateToolPaths(toolName, args)
 	for _, p := range candidates {
 		p = strings.TrimSpace(p)
 		if p == "" {
@@ -4769,12 +4797,12 @@ func cloudConnectorRoots() []string {
 	if err != nil {
 		return nil
 	}
+	candidates := []string{ccDir}
+	for _, name := range cloudConnectorFileNames {
+		candidates = append(candidates, filepath.Join(dataDir, name))
+	}
 	var roots []string
-	for _, p := range []string{
-		ccDir,
-		filepath.Join(dataDir, "storage-connectors.json"),
-		filepath.Join(dataDir, "cloudconnect-secrets.enc"),
-	} {
+	for _, p := range candidates {
 		clean := filepath.Clean(p)
 		roots = append(roots, clean)
 		if r, ok := resolveForScopeCheck(clean); ok && r != clean {
@@ -4784,14 +4812,60 @@ func cloudConnectorRoots() []string {
 	return roots
 }
 
+// cloudConnectorFileNames are the two connector file base names. They name the
+// unscoped copies at the data dir root, and the project-local legacy copies
+// (<root>/.ocode/<name>) that config migrates into the store on first read or
+// save. The store roots, the legacy matcher and the sandbox carve-out all read
+// the names from this one list.
+var cloudConnectorFileNames = []string{"storage-connectors.json", "cloudconnect-secrets.enc"}
+
 // isCloudConnectorPath reports whether resolved is the cloud-connectors
-// directory or anything beneath it, or one of the two unscoped connector files.
-// It uses the login-state guard's resolved matcher and case fold, so the same
-// spellings (macOS /var vs /private/var, a symlinked data dir, darwin and
-// windows case) are caught. A sibling such as cloud-connectors-old is not under
-// the directory, because the match requires a path separator.
+// directory or anything beneath it, one of the two unscoped connector files, or
+// a project-local legacy connector file (isLegacyCloudConnectorFile). It uses the
+// login-state guard's resolved matcher and case fold, so the same spellings
+// (macOS /var vs /private/var, a symlinked data dir, darwin and windows case) are
+// caught. A sibling such as cloud-connectors-old is not under the directory,
+// because the match requires a path separator.
 func isCloudConnectorPath(resolved string) bool {
-	return loginStateResolvedHitFold(resolved, cloudConnectorRoots(), loginStateCaseFold())
+	if loginStateResolvedHitFold(resolved, cloudConnectorRoots(), loginStateCaseFold()) {
+		return true
+	}
+	return isLegacyCloudConnectorFile(resolved)
+}
+
+// isLegacyCloudConnectorFile reports whether resolved is <any dir>/.ocode/<name>
+// for one of cloudConnectorFileNames. config moves such a file into the store on
+// first read or save, so a write to it writes the store, in any project. The
+// name and the .ocode parent are compared with the login-state case fold, on the
+// cleaned path and on its symlink-resolved form.
+func isLegacyCloudConnectorFile(resolved string) bool {
+	if resolved == "" || !filepath.IsAbs(resolved) {
+		return false
+	}
+	fold := loginStateCaseFold()
+	cands := []string{filepath.Clean(resolved)}
+	if r, ok := resolveForScopeCheck(resolved); ok && r != cands[0] {
+		cands = append(cands, r)
+	}
+	for _, c := range cands {
+		if !cloudNameEqual(filepath.Base(filepath.Dir(c)), ".ocode", fold) {
+			continue
+		}
+		for _, name := range cloudConnectorFileNames {
+			if cloudNameEqual(filepath.Base(c), name, fold) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cloudNameEqual compares one path element, ignoring case when fold is set.
+func cloudNameEqual(a, b string, fold bool) bool {
+	if fold {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // isPermissionAPIPath reports whether a URL token's path names a route the

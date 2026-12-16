@@ -51,8 +51,11 @@ func MigrateV1ToV2(projectRoot string) error {
 	// The v1 file is at the live path, or still at the legacy path until
 	// LoadStorageConnectors below moves it. Error only when neither exists.
 	_, liveErr := os.Stat(config.StorageConnectorsPath(projectRoot))
-	_, legacyErr := os.Stat(config.LegacyStorageConnectorsPath(projectRoot))
-	if liveErr != nil && legacyErr != nil {
+	// A legacy entry that is not a regular file (a symlink) counts as absent: config
+	// never migrates it, so there is nothing to migrate from it.
+	legacyInfo, legacyErr := os.Lstat(config.LegacyStorageConnectorsPath(projectRoot))
+	legacyPresent := legacyErr == nil && legacyInfo.Mode().IsRegular()
+	if liveErr != nil && !legacyPresent {
 		return fmt.Errorf("cloudconnect: no legacy v1 config to migrate: %w", liveErr)
 	}
 	v1, err := config.LoadStorageConnectors(projectRoot)

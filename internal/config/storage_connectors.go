@@ -194,6 +194,19 @@ func migrateLegacyLocked(legacy, global string) error {
 	if legacy == global {
 		return nil
 	}
+	// Lstat, so a symlink is judged as itself. A non-regular legacy entry is never
+	// read or removed: it stays in place and the save that called us still runs.
+	info, err := os.Lstat(legacy)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read legacy file %s: %w", legacy, err)
+	}
+	if !info.Mode().IsRegular() {
+		log.Printf("config: not migrating legacy %s: not a regular file", legacy)
+		return nil
+	}
 	legacyData, err := os.ReadFile(legacy)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -243,24 +256,36 @@ func withCloudLock(global string, fn func() error) error {
 // path, so data is read in place rather than lost. A missing legacy file
 // returns the live path without locking: a migration writes the live file
 // before it removes the legacy one, so the live file is complete by then.
+// A legacy entry that is not a regular file (a symlink, say) is never read or
+// migrated: the live path is returned, on every branch.
 func cloudReadPath(projectRoot, name string) string {
 	global := liveCloudFilePath(projectRoot, name)
 	legacy := legacyCloudFilePath(projectRoot, name)
 	if legacy == global {
 		return global
 	}
-	if _, err := os.Stat(legacy); err != nil {
+	info, err := os.Lstat(legacy)
+	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("config: stat legacy file %s: %v", legacy, err)
 		}
 		return global
 	}
-	err := withCloudLock(global, func() error { return migrateLegacyLocked(legacy, global) })
+	if !info.Mode().IsRegular() {
+		log.Printf("config: not reading legacy %s: not a regular file", legacy)
+		return global
+	}
+	err = withCloudLock(global, func() error { return migrateLegacyLocked(legacy, global) })
 	if err == nil {
 		return global
 	}
 	log.Printf("config: migrating legacy file %s: %v", legacy, err)
 	if _, serr := os.Stat(global); serr == nil {
+		return global
+	}
+	// The legacy entry may have changed since the first Lstat, so judge it again
+	// before it is ever returned as the read path.
+	if li, serr := os.Lstat(legacy); serr != nil || !li.Mode().IsRegular() {
 		return global
 	}
 	return legacy

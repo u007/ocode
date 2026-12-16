@@ -94,7 +94,7 @@ git toplevel because `{slug}` would make sibling projects in one repository
 that is its own toplevel gets the same id as its slug. There is no fallback to a
 repository-wide file. Renaming or moving a project folder changes `{id}`, so its
 connections are not found. A legacy `<project>/.ocode/storage-connectors.json` and
-`<project>/.ocode/cloudconnect-secrets.enc` move to the new paths on first read or save.
+`<project>/.ocode/cloudconnect-secrets.enc` move to the new paths on first read or save. Only a regular file is adopted: a symlink at either legacy path is never read, migrated or removed. The guard and accepted limits are in `cloud-connectors-encryption.md`.
 If a different live file already exists, the live one wins and the old bytes are kept
 beside it as `<stem>.legacy-<hash><ext>`; the old copy is removed only after its bytes are
 synced to disk. Migration and saves hold a cross-process lock on `<live file>.lock`, and

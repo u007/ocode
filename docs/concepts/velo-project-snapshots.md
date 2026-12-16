@@ -115,7 +115,7 @@ asks); a narrower list here would drift from the masking predicate.
 The decision path never executes the binary: it uses the path-only resolver.
 `<GlobalDataDir>/velo.json` is a self-escalation surface: bash writes and
 `write`/`edit`/`multiedit`/`multi_file_edit`/`replace_lines`/`delete`/
-`apply_patch`/`format` all Ask, with `~` and `:line` spellings normalized the
+`apply_patch`/`format`/`imagegen`/`audiogen`/`videogen` (`output_path`) all Ask, with `~` and `:line` spellings normalized the
 same way the tools normalize them.
 
 ## Scanner hygiene

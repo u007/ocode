@@ -2,6 +2,7 @@
 
 ## 2026-12-16
 
+* **Update**: Documented the cloud-connector write guard's coverage of project-local legacy connector files (any dir/.ocode/storage-connectors.json and cloudconnect-secrets.enc), the imagegen/audiogen/videogen output_path check, cp/mv/install into .ocode, the non-regular legacy file rule, and the accepted migration limits; sandbox, loopback, data-storage and velo pages now point here. ([cloud-connectors-encryption.md](/cloud-connectors-encryption.md))
 * **Update**: Corrected the file-targets section for the cloud connector store, and replaced stale permissions.go line anchors with symbol names. ([concepts/loopback-auto-allow.md](/concepts/loopback-auto-allow.md))
 * **Update**: Corrected the open-decision list: storage-connectors.json is no longer in the config-gating list, and the cloud connector store has its own every-mode ask. ([concepts/preference-memory.md](/concepts/preference-memory.md))
 * **Update**: Added the cloud connector store to the carve-out, the What-still-asks list and the non-writable roots; removed storage-connectors.json from the permission-defining files bullet and converted a stale line anchor to a symbol. ([concepts/sandbox-permission-mode.md](/concepts/sandbox-permission-mode.md))

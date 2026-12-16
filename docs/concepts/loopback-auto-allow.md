@@ -176,9 +176,11 @@ the tree, or the ocode global config files that gate permissions
 `smartpermission-prompt.md`) — see `isPermissionConfigTarget`. That function
 also matches the cloud connector store through `isCloudConnectorPath`:
 `<GlobalDataDir>/cloud-connectors/**`, plus the unscoped `storage-connectors.json`
-and `cloudconnect-secrets.enc` at the data-dir root. A write to those asks in
-every mode. The guard is static only: a write hidden inside an interpreter is a
-documented residual.
+and `cloudconnect-secrets.enc` at the data-dir root, and the project-local legacy
+copies `<any dir>/.ocode/<name>`. A write to those asks in every mode, and a `cp`,
+`mv` or `install` into a directory asks when the joined destination is one of those
+paths. The guard is static only: a write hidden inside an interpreter is a
+documented residual. Details: `cloud-connectors-encryption.md`.
 
 A curl `-c` or `--cookie-jar` jar, next word or attached (`-cPATH`,
 `--cookie-jar=PATH`), is a write as well. When it names a permission-defining
