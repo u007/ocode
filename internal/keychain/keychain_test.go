@@ -28,6 +28,21 @@ func TestNativeAvailableDetectsPlatformStore(t *testing.T) {
 	}
 }
 
+func TestDisableNativeForcesFallbackStore(t *testing.T) {
+	orig := newPlatformStoreFn
+	t.Cleanup(func() { newPlatformStoreFn = orig })
+
+	newPlatformStoreFn = func(Options) (Store, bool) { return stubNativeStore{}, true }
+	DisableNative()
+	if NativeAvailable() {
+		t.Fatal("NativeAvailable() = true after DisableNative")
+	}
+	s := New(WithPath(filepath.Join(t.TempDir(), "kc.json")))
+	if _, ok := s.(*fallbackStore); !ok {
+		t.Fatalf("New() = %T after DisableNative, want *fallbackStore", s)
+	}
+}
+
 func TestFallbackRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "kc.json")

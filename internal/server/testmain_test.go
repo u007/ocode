@@ -8,6 +8,7 @@ import (
 
 	"github.com/u007/ocode/internal/auth"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/keychain"
 	"github.com/u007/ocode/internal/session"
 	"github.com/u007/ocode/internal/snapshot"
 	"github.com/u007/ocode/internal/tailscale"
@@ -116,6 +117,9 @@ func TestMain(m *testing.M) {
 
 	// Never let a test reach the real tailscale CLI (live node-wide serve config).
 	tailscale.CLIPath = func() string { return "" }
+	// Never let a test reach the real OS keychain (a temp HOME has none, so
+	// macOS shows a "Keychain Not Found" dialog).
+	keychain.DisableNative()
 
 	code := m.Run()
 

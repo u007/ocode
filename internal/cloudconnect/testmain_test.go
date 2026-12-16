@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/u007/ocode/internal/keychain"
 )
 
 // TestMain isolates every global path the cloudconnect tests touch. The
@@ -17,6 +19,10 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+
+	// Under the temp HOME there is no macOS keychain, so the native store would
+	// pop a "Keychain Not Found" dialog. Use the encrypted-file store instead.
+	keychain.DisableNative()
 
 	keys := []string{
 		"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",

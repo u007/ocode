@@ -52,18 +52,27 @@ func New(opts ...Option) Store {
 			o.Path = filepath.Join(os.TempDir(), "ocode-keychain.json")
 		}
 	}
-	if s, ok := newPlatformStore(o); ok && s != nil {
+	if s, ok := newPlatformStoreFn(o); ok && s != nil {
 		return s
 	}
 	return newFallbackStore(o)
 }
 
-// newPlatformStoreFn is indirected so tests can force native availability
-// without depending on which secret-store binaries are installed on the host.
+// newPlatformStoreFn is indirected so tests can force native availability,
+// or its absence (see DisableNative), without depending on which secret-store
+// binaries are installed on the host.
 var newPlatformStoreFn = newPlatformStore
 
+// DisableNative makes the package behave as if no OS-native secret store
+// exists. Call it from a test binary's TestMain, so tests that swap HOME never
+// reach the real OS keychain (on macOS that shows a "Keychain Not Found"
+// dialog); New then returns the encrypted-file store.
+func DisableNative() {
+	newPlatformStoreFn = func(Options) (Store, bool) { return nil, false }
+}
+
 // NativeAvailable reports whether an OS-native secret store is present. It
-// probes newPlatformStore directly and never constructs the machineID-derived
+// probes newPlatformStoreFn and never constructs the machineID-derived
 // fallback store, so callers can refuse to persist secrets when only the
 // fallback is available.
 func NativeAvailable() bool {
