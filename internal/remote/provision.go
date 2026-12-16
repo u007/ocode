@@ -75,7 +75,8 @@ type LocalBuild struct {
 // PrepareLocalBuild prefers a version-matched bundled CLI, then the running
 // CLI (never the desktop GUI) on a matching platform, then a source build.
 // moduleDir is the ocode repo root (containing go.mod); pass "" to search
-// upward from the current working directory for the source-build fallback.
+// upward from the executable, then the working directory, for an ocode
+// checkout whose version matches this binary.
 func PrepareLocalBuild(goos, goarch, moduleDir string) (LocalBuild, error) {
 	exe, _ := os.Executable()
 	info, ok := debug.ReadBuildInfo()
@@ -101,10 +102,19 @@ func prepareLocalBuild(goos, goarch, moduleDir, exe string, isCLI bool) (LocalBu
 
 	dir := moduleDir
 	if dir == "" {
-		var err error
-		dir, err = findModuleRoot()
-		if err != nil {
-			return LocalBuild{}, fmt.Errorf("no bundled CLI for %s/%s version %s and no ocode source checkout found to cross-compile from (%w); rebuild the desktop app with make desktop-app, or install Go and run from the ocode repo", goos, goarch, version.Version, err)
+		var errExe, errCwd error
+		// Exe-relative first: Finder launches start at /, so a cwd-only search
+		// never finds the checkout a dev desktop build lives in. Version and
+		// module guards mean a stale checkout cannot produce a binary whose
+		// --version would fail ActivateAndVerify after a 100MB upload.
+		if exe != "" {
+			dir, errExe = findModuleRootFrom(filepath.Dir(exe))
+		}
+		if dir == "" {
+			dir, errCwd = findModuleRoot()
+		}
+		if dir == "" {
+			return LocalBuild{}, fmt.Errorf("no bundled CLI for %s/%s version %s and no ocode source checkout found to cross-compile from; checked beside the executable (%v) and above the working directory (%v); rebuild the desktop app with make desktop-app and restart it, or install Go and run from the ocode repo", goos, goarch, version.Version, errExe, errCwd)
 		}
 	}
 
@@ -132,17 +142,58 @@ func findModuleRoot() (string, error) {
 	if wd, err := os.Getwd(); err == nil {
 		start = wd
 	}
+	return findModuleRootFrom(start)
+}
+
+// findModuleRootFrom walks up from start looking for an ocode checkout: its
+// go.mod must declare module github.com/u007/ocode and its
+// internal/version/version.go must match version.Version. A checkout at any
+// other version is skipped, never cross-compiled: the built binary would
+// report the wrong --version and fail verification on the remote.
+func findModuleRootFrom(start string) (string, error) {
 	dir := start
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		if isOcodeCheckoutAtVersion(dir, version.Version) {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", fmt.Errorf("no go.mod found above %s", start)
+			return "", fmt.Errorf("no version-matched ocode checkout (module github.com/u007/ocode, version %s) found above %s", version.Version, start)
 		}
 		dir = parent
 	}
+}
+
+func isOcodeCheckoutAtVersion(dir, wantVersion string) bool {
+	gomod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return false
+	}
+	// Match the whole module line exactly so "github.com/u007/ocode-fork"
+	// (or any other name) is not mistaken for ocode.
+	matched := false
+	for _, line := range strings.Split(string(gomod), "\n") {
+		if strings.TrimSpace(line) == "module github.com/u007/ocode" {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	vf, err := os.ReadFile(filepath.Join(dir, "internal", "version", "version.go"))
+	if err != nil {
+		return false
+	}
+	// Accept `const Version = "x"` and const-block `Version = "x"` forms so a
+	// reformat of version.go does not silently break source-build fallback.
+	for _, line := range strings.Split(string(vf), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "const Version = ") || strings.HasPrefix(line, "Version = ") {
+			return strings.Contains(line, `"`+wantVersion+`"`)
+		}
+	}
+	return false
 }
 
 func remotePartialPath(ver, name string) string {

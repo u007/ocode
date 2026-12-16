@@ -30,8 +30,12 @@ func BundledArtifactPath(name, goos, goarch string) (string, error) {
 // executable, never cwd: Finder starts apps at /. A Windows target carries a
 // .exe suffix, as the Makefile and installers write it. Version directories
 // prevent using stale build artifacts. The .app resource location wins over the
-// sibling layout used by bare builds. Returns "" when no bundle exists for this
-// version/platform.
+// sibling layout used by bare builds. Ancestors of the executable are searched
+// last for a cumulative bin/remote-binaries store (the Makefile's
+// DESKTOP_REMOTE_DIR layout): a dev desktop build rebuilt in place replaces
+// the .app Resources bundle while an older instance keeps running, and the
+// older instance must still find its own version's artifact beside the repo.
+// Returns "" when no bundle exists for this version/platform.
 func bundledRemoteArtifact(exe, name, goos, goarch string) (string, error) {
 	if exe == "" {
 		return "", nil
@@ -44,6 +48,22 @@ func bundledRemoteArtifact(exe, name, goos, goarch string) (string, error) {
 	roots := []string{filepath.Join(dir, "remote-binaries")}
 	if filepath.Base(dir) == "MacOS" && filepath.Base(filepath.Dir(dir)) == "Contents" {
 		roots = append([]string{filepath.Join(dir, "..", "Resources", "remote-binaries")}, roots...)
+	}
+	// Ancestor walk (bounded): a dev build under <repo>/bin/ocode.app keeps
+	// the cumulative Makefile store at <repo>/bin/remote-binaries even after
+	// an in-place .app rebuild replaced Resources with a newer version.
+	// Dev-build convenience, not a trust boundary: any writable ancestor
+	// folder can plant a bin/remote-binaries/<ver>/ocode-<os>-<arch> binary;
+	// version gating pins the folder name, and upload targets verify --version
+	// on the remote target.
+	ancestor := filepath.Dir(dir)
+	for depth := 0; depth < 6; depth++ {
+		roots = append(roots, filepath.Join(ancestor, "bin", "remote-binaries"))
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			break
+		}
+		ancestor = parent
 	}
 	for _, root := range roots {
 		path := filepath.Join(root, version.Version, name+"-"+goos+"-"+goarch+suffix)

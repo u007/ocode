@@ -132,6 +132,112 @@ func TestBundledRemoteArtifact_WindowsExeSuffix(t *testing.T) {
 	}
 }
 
+// A dev .app rebuilt in place (Resources now holds only the new version)
+// while an older instance still runs: the older instance must find its own
+// version in the cumulative <repo>/bin/remote-binaries store, and a bundled
+// Resources copy still wins when present.
+func TestBundledRemoteArtifact_FindsAncestorBinStore(t *testing.T) {
+	root := resolvedFixture(t, t.TempDir())
+	exe := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "ocode")
+	writeBinaryFixture(t, exe)
+	ancestor := filepath.Join(root, "bin", "remote-binaries", version.Version, "ocode-linux-amd64")
+	writeBinaryFixture(t, ancestor)
+	path, err := bundledRemoteArtifact(exe, "ocode", "linux", "amd64")
+	if err != nil || path != ancestor {
+		t.Fatalf("ancestor store = %q, %v; want %q", path, err, ancestor)
+	}
+	resources := filepath.Join(root, "bin", "ocode.app", "Contents", "Resources", "remote-binaries", version.Version, "ocode-linux-amd64")
+	writeBinaryFixture(t, resources)
+	path, err = bundledRemoteArtifact(exe, "ocode", "linux", "amd64")
+	if err != nil || path != resources {
+		t.Fatalf("resources must win = %q, %v; want %q", path, err, resources)
+	}
+	// A version dir for another version only yields "".
+	if path, err := bundledRemoteArtifact(exe, "ocode", "linux", "s390x"); err != nil || path != "" {
+		t.Fatalf("missing platform = %q, %v; want empty", path, err)
+	}
+}
+
+func TestFindModuleRootFrom_ExeRelativeGuards(t *testing.T) {
+	root := resolvedFixture(t, t.TempDir())
+	exeDir := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS")
+	if err := os.MkdirAll(exeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeCheckout := func(version string) {
+		for rel, content := range map[string]string{
+			"go.mod":                      "module github.com/u007/ocode\n\ngo 1.26\n",
+			"internal/version/version.go": "package version\n\nconst Version = \"" + version + "\"\n",
+		} {
+			p := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeCheckout(version.Version)
+	got, err := findModuleRootFrom(exeDir)
+	if err != nil || got != root {
+		t.Fatalf("exe-relative checkout = %q, %v; want %q", got, err, root)
+	}
+	// A stale checkout (version mismatch) must not be cross-compiled.
+	writeCheckout("0.0.0-stale")
+	if _, err := findModuleRootFrom(exeDir); err == nil {
+		t.Fatal("stale-version checkout accepted")
+	}
+}
+
+// A bin store right next to the app must win over one in a higher ancestor
+// folder: roots are searched in order, nearest first.
+func TestBundledRemoteArtifact_NextToAppWinsOverAncestor(t *testing.T) {
+	root := resolvedFixture(t, t.TempDir())
+	exe := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "ocode")
+	writeBinaryFixture(t, exe)
+	// Ancestor (higher) store.
+	ancestor := filepath.Join(root, "bin", "remote-binaries", version.Version, "ocode-linux-amd64")
+	writeBinaryFixture(t, ancestor)
+	// Store right next to the app must win over the ancestor.
+	nextToApp := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "remote-binaries", version.Version, "ocode-linux-amd64")
+	writeBinaryFixture(t, nextToApp)
+	path, err := bundledRemoteArtifact(exe, "ocode", "linux", "amd64")
+	if err != nil || path != nextToApp {
+		t.Fatalf("next-to-app store should win = %q, %v; want %q", path, err, nextToApp)
+	}
+}
+
+// The checker must accept the real version.go so a reformat of that file does
+// not silently break source-build fallback, and it must reject a fork module.
+func TestIsOcodeCheckoutAtVersion_RealVersionGo(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "version", "version.go"))
+	if err != nil {
+		t.Fatalf("read real version.go: %v", err)
+	}
+	root := t.TempDir()
+	writeFile := func(rel string, data []byte) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("go.mod", []byte("module github.com/u007/ocode\n\ngo 1.26\n"))
+	writeFile("internal/version/version.go", content)
+	if !isOcodeCheckoutAtVersion(root, version.Version) {
+		t.Fatalf("isOcodeCheckoutAtVersion rejected the real version.go: %q", string(content))
+	}
+	// A fork module name must not match.
+	writeFile("go.mod", []byte("module github.com/u007/ocode-fork\n\ngo 1.26\n"))
+	if isOcodeCheckoutAtVersion(root, version.Version) {
+		t.Fatal("fork module name accepted")
+	}
+}
+
 func TestBundledArtifactPath_NoBundleReturnsEmpty(t *testing.T) {
 	// The test binary has no remote-binaries sibling, so the wrapper reports
 	// absence without error and without inventing a path.
