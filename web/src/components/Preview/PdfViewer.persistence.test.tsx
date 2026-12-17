@@ -248,6 +248,51 @@ describe("PdfViewer view-state persistence", () => {
     }
   });
 
+  it("refits on pane resize while fitted, and not after a manual zoom", async () => {
+    // jsdom has no ResizeObserver (the fit-follow effect exits early), so
+    // stub it and fire the callback by hand after changing the pane width.
+    let paneW = 800;
+    const callbacks: Array<() => void> = [];
+    class StubResizeObserver {
+      constructor(cb: () => void) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    Object.defineProperty(globalThis, "ResizeObserver", { value: StubResizeObserver, configurable: true });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get() {
+        return paneW;
+      },
+    });
+    const fireResize = () => callbacks[callbacks.length - 1]?.();
+    const canvasOf = (c: HTMLElement) => c.querySelectorAll("canvas")[0] as HTMLCanvasElement;
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect(canvasOf(view.container).width).toBe(782));
+      // Let first placement finish (the fit-follow ignores resizes before it).
+      await new Promise((r) => setTimeout(r, 300));
+      // Pane narrows 800 → 400: fit refits (400 − 18) / 400 = 0.955 → 382px.
+      paneW = 400;
+      fireResize();
+      await waitFor(() => expect(canvasOf(view.container).width).toBe(382));
+      // Manual zoom clears the fit mode; a later resize must not refit.
+      fireEvent.click(view.getByLabelText("Zoom in"));
+      await waitFor(() => expect(parseFloat(canvasOf(view.container).style.width)).toBeCloseTo(477.5, 1));
+      const before = canvasOf(view.container).style.width;
+      paneW = 900;
+      fireResize();
+      await new Promise((r) => setTimeout(r, 250));
+      expect(canvasOf(view.container).style.width).toBe(before);
+    } finally {
+      delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+      unstubPaneWidth();
+    }
+  });
+
   it("flushes a pending debounced save on unmount", async () => {
     const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
     const scroller = await mount(view);
