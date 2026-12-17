@@ -13,11 +13,23 @@ const STORAGE_KEY = "ocode.ui.previewViewState.v1";
  *  written entry is evicted first (string-key insertion order is stable). */
 const MAX_ENTRIES = 200;
 
+/** PDF fit modes: the zoom follows the pane ("width" = page width fills the
+ *  pane, the default on first open; "page" = the whole page fits). */
+export type PdfFitMode = "width" | "page";
+/** Stored PDF zoom mode: a fit mode, or "manual" — the reader zoomed by hand
+ *  (even to exactly 100%), so `zoom` is theirs to keep. The explicit marker
+ *  matters because entries written before fit modes existed saved `zoom: 1`
+ *  on any scroll ("never zoomed"); with no marker, `zoom: 1` reopens fitted
+ *  while any other legacy zoom stays manual. */
+export type PdfStoredZoomMode = PdfFitMode | "manual";
+
 export interface PreviewViewState {
   /** 1-based visible page (PDF) or slide index (PPTX). */
   page?: number;
   /** PDF zoom multiplier (1 = 100%). */
   zoom?: number;
+  /** Stored PDF zoom mode; null in a patch deletes it. */
+  fitMode?: PdfStoredZoomMode | null;
   /** PDF scroll container offset in px. More precise than `page` when the
    *  reader stopped mid-page. */
   scrollTop?: number;
@@ -53,6 +65,7 @@ function loadStore(): Store {
       if (typeof rec.scrollTop === "number" && Number.isFinite(rec.scrollTop) && rec.scrollTop >= 0) {
         entry.scrollTop = rec.scrollTop;
       }
+      if (rec.fitMode === "width" || rec.fitMode === "page" || rec.fitMode === "manual") entry.fitMode = rec.fitMode;
       if (Object.keys(entry).length) out[k] = entry;
     }
     return out;
@@ -88,8 +101,20 @@ export function savePreviewViewState(key: string, patch: PreviewViewState) {
     const store = loadStore();
     const prev = store[key] ?? {};
     let changed = false;
-    for (const [k, v] of Object.entries(patch) as [keyof PreviewViewState, number | undefined][]) {
+    for (const [k, v] of Object.entries(patch) as [keyof PreviewViewState, number | string | null | undefined][]) {
       if (v === undefined) continue;
+      if (k === "fitMode") {
+        // Explicit null deletes the mode; anything but the three stored
+        // modes (width/page/manual) is ignored.
+        if (v === null) {
+          if (prev.fitMode !== undefined) changed = true;
+          delete prev.fitMode;
+        } else if (v === "width" || v === "page" || v === "manual") {
+          if (prev.fitMode !== v) changed = true;
+          prev.fitMode = v;
+        }
+        continue;
+      }
       if (typeof v !== "number" || !Number.isFinite(v)) continue;
       if (k === "scrollTop" ? v < 0 : v <= 0) continue;
       if (prev[k] !== v) changed = true;

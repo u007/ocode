@@ -107,6 +107,147 @@ describe("PdfViewer view-state persistence", () => {
     });
   });
 
+  // Fit-by-default: with no stored zoom the first open fits the page width
+  // to the pane ((800 − 16 padding − 2) / 400 base × zoom1 → canvas 782px),
+  // instead of the PAGE_SCALE 100% this suite's other cases rely on (jsdom
+  // has a 0-width container, which fitTarget treats as unmeasurable).
+  function stubPaneWidth(width: number) {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get() {
+        return width;
+      },
+    });
+  }
+  function unstubPaneWidth() {
+    delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
+  }
+
+  it("defaults to fit-width on first open and clears fit on manual zoom", async () => {
+    stubPaneWidth(800);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(782));
+      expect(view.container.textContent).toContain("196%");
+      expect(view.getByLabelText("Fit width").getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(view.getByLabelText("Zoom in"));
+      expect(view.getByLabelText("Fit width").getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
+  it("restores a stored fit mode against the current pane width", async () => {
+    savePreviewViewState(previewViewKey("doc.pdf", "/proj"), { fitMode: "width" });
+    stubPaneWidth(800);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(782));
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
+  it("persists the manual mode alongside zoom after a manual zoom", async () => {
+    // Seed a fit mode so the manual zoom replacing it proves the mode switch.
+    savePreviewViewState(previewViewKey("doc.pdf", "/proj"), { fitMode: "width" });
+    stubPaneWidth(800);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(782));
+      fireEvent.click(view.getByLabelText("Zoom in"));
+      await waitFor(() => {
+        const raw = window.localStorage.getItem("ocode.ui.previewViewState.v1");
+        const entry = JSON.parse(raw as string)[previewViewKey("doc.pdf", "/proj")];
+        expect(entry.zoom).toBeCloseTo(1.955 * 1.25, 2);
+        expect(entry.fitMode).toBe("manual");
+      });
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
+  it("reopens a legacy zoom:1 entry fitted, scaling its stored scroll", async () => {
+    // Pre-fit entries saved zoom 1 on any scroll ("never zoomed"): they must
+    // reopen fitted, with scrollTop rescaled from zoom-1 into fit pixels
+    // (120px into page 1 at zoom 1 → ~243px at fit 1.955).
+    savePreviewViewState(previewViewKey("doc.pdf", "/proj"), { zoom: 1, page: 1, scrollTop: 128 });
+    stubPaneWidth(800);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(782));
+      expect(view.getByLabelText("Fit width").getAttribute("aria-pressed")).toBe("true");
+      const scroller = view.container.querySelector('[aria-label="PDF pages"]') as HTMLElement;
+      await waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(200));
+      expect(scroller.scrollTop).toBeLessThan(300);
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
+  it("keeps a legacy zoom other than 1 as manual", async () => {
+    savePreviewViewState(previewViewKey("doc.pdf", "/proj"), { zoom: 1.5 });
+    stubPaneWidth(800);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(600));
+      expect(view.container.textContent).toContain("150%");
+      expect(view.getByLabelText("Fit width").getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
+  it("keeps a NEW manual 100% at 100% across a remount", async () => {
+    stubPaneWidth(800);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(782));
+      fireEvent.click(view.getByLabelText("Reset zoom"));
+      await waitFor(() => {
+        const raw = window.localStorage.getItem("ocode.ui.previewViewState.v1");
+        const entry = JSON.parse(raw as string)[previewViewKey("doc.pdf", "/proj")];
+        expect(entry.zoom).toBeCloseTo(1, 6);
+        expect(entry.fitMode).toBe("manual");
+      });
+      view.unmount();
+      const again = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
+      await waitFor(() => expect((again.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(400));
+      expect(again.container.textContent).toContain("100%");
+      expect(again.getByLabelText("Fit width").getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
+  it("completes placement when the fit target clamps to the stored zoom", async () => {
+    // Regression: a page too wide for the pane fits below MIN_ZOOM. The
+    // unclamped target (0.205) differed from the stored 0.25, so placement
+    // applied it, applyZoom clamped back to 0.25 (no change), and placement
+    // waited forever for a zoom change — page/scroll never restored and
+    // saving stayed off. The clamped target must fall through to placement.
+    savePreviewViewState(previewViewKey("doc.pdf", "/proj"), { zoom: 0.25, fitMode: "width", page: 2 });
+    // (100 − 16 padding − 2) / 400 base = 0.205 < MIN_ZOOM 0.25.
+    stubPaneWidth(100);
+    try {
+      const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={2} onPageChange={() => {}} />);
+      await waitFor(() => expect((view.container.querySelectorAll("canvas")[0] as HTMLCanvasElement).width).toBe(100));
+      // Placement landed on page 2 (the pager label is set only there).
+      await waitFor(() => expect(view.container.textContent).toContain("2 / 12"));
+      // Saving is armed after placement: a scroll now persists scrollTop.
+      const scroller = view.container.querySelector('[aria-label="PDF pages"]') as HTMLElement;
+      scroller.scrollTop = 160;
+      fireEvent.scroll(scroller);
+      await waitFor(() => {
+        const raw = window.localStorage.getItem("ocode.ui.previewViewState.v1");
+        const entry = JSON.parse(raw as string)[previewViewKey("doc.pdf", "/proj")];
+        expect(entry.scrollTop).toBe(160);
+      });
+    } finally {
+      unstubPaneWidth();
+    }
+  });
+
   it("flushes a pending debounced save on unmount", async () => {
     const view = renderView(<PdfViewer path="doc.pdf" projectRoot="/proj" page={1} onPageChange={() => {}} />);
     const scroller = await mount(view);

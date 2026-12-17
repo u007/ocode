@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiPath } from "../../api/client";
+import { useFitZoom } from "./useFitZoom";
+import ZoomToolbar from "./ZoomToolbar";
 
 // Media container → MIME. Blob type matters for the remote fallback (some
 // browsers won't demux a typeless blob URL), and the raw endpoint already sets
@@ -72,6 +74,13 @@ export default function MediaViewer({
   const blobUrlRef = useRef("");
   const cancelledRef = useRef(false);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  // Video fits the pane by default and zooms like the image viewer (toolbar +
+  // ctrl/⌘+wheel/pinch) — but no drag-pan or double-click: the native
+  // controls own those gestures. Panning is the scroll container's own.
+  const zoom = useFitZoom({
+    enabled: kind === "video" && !!src,
+    resetKey: `${projectHost ?? ""}::${projectRoot ?? ""}::${path}`,
+  });
 
   // Pause on hide. The pane is hidden with `display:none` (not unmounted), which
   // does not stop playback; the user re-presses play when they return.
@@ -155,32 +164,50 @@ export default function MediaViewer({
   if (!src) return <div className="p-4 text-xs text-muted-foreground">Loading {kind}…</div>;
 
   return (
-    <div className="flex h-full min-h-0 flex-col items-center justify-center gap-3 overflow-auto bg-muted/20 p-4">
-      {kind === "video" ? (
-        <video
-          ref={(el) => {
-            mediaRef.current = el;
-          }}
-          src={src}
-          controls
-          playsInline
-          preload="metadata"
-          onError={onMediaError}
-          className="max-h-full max-w-full rounded border border-border"
-        />
-      ) : (
-        <audio
-          ref={(el) => {
-            mediaRef.current = el;
-          }}
-          src={src}
-          controls
-          preload="metadata"
-          onError={onMediaError}
-          className="w-full max-w-xl"
+    <div className="flex h-full min-h-0 flex-col bg-muted/20">
+      {kind === "video" && (
+        <ZoomToolbar
+          isFit={zoom.isFit}
+          percentOfNatural={zoom.percentOfNatural}
+          factor={zoom.factor}
+          onZoomBy={(step) => zoom.zoomBy(step)}
+          onFit={zoom.fit}
+          hint="Ctrl/⌘+wheel to zoom · scroll to pan"
         />
       )}
-      <div className="max-w-full truncate font-mono text-[11px] text-muted-foreground" title={path}>
+      <div ref={zoom.containerRef} className="flex min-h-0 flex-1 overflow-auto p-4">
+        {kind === "video" ? (
+          <video
+            ref={(el) => {
+              mediaRef.current = el;
+              zoom.mediaRef.current = el;
+            }}
+            src={src}
+            controls
+            playsInline
+            preload="metadata"
+            onError={onMediaError}
+            onLoadedMetadata={(e) => zoom.reportNatural(e.currentTarget.videoWidth, e.currentTarget.videoHeight)}
+            style={zoom.size ? { width: zoom.size.w, height: zoom.size.h } : undefined}
+            className={[
+              "m-auto shrink-0 rounded border border-border",
+              zoom.isFit ? "max-h-full max-w-full" : "max-h-none max-w-none",
+            ].join(" ")}
+          />
+        ) : (
+          <audio
+            ref={(el) => {
+              mediaRef.current = el;
+            }}
+            src={src}
+            controls
+            preload="metadata"
+            onError={onMediaError}
+            className="m-auto w-full max-w-xl"
+          />
+        )}
+      </div>
+      <div className="shrink-0 truncate px-4 pb-2 text-center font-mono text-[11px] text-muted-foreground" title={path}>
         {path}
       </div>
     </div>

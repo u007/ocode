@@ -10,7 +10,7 @@ import { FindBar } from "./FindBar";
 import { isEditableTarget } from "./findDom";
 import { usePdfFind } from "./usePdfFind";
 import { runFindCommand, useFindStateReport } from "./viewerControlDom";
-import { loadPreviewViewState, savePreviewViewState, previewViewKey } from "../../lib/previewViewState";
+import { loadPreviewViewState, savePreviewViewState, previewViewKey, type PdfFitMode } from "../../lib/previewViewState";
 import { useViewerController, useViewerReport } from "../../lib/viewerContext";
 import { throttleTrailing } from "../../lib/viewerDom";
 import { isDesktopShell } from "../../lib/desktopShell";
@@ -206,6 +206,14 @@ export default function PdfViewer({
   const [dims, setDims] = useState<PageDim[]>([]);
   /** User zoom multiplier: 1 = 100% (the default view). */
   const [zoom, setZoom] = useState(1);
+  /** Active fit mode ("width" is the first-open default): the zoom tracks
+   *  the pane size until a manual zoom clears it. Null = manual zoom. */
+  const [fitMode, setFitMode] = useState<PdfFitMode | null>(null);
+  const fitModeRef = useRef<PdfFitMode | null>(null);
+  /** Whether the initial fit zoom has been applied for this document. The
+   *  first-placement effect sets the zoom, then re-runs (zoom dep) to place
+   *  the scroll with the fitted geometry committed. */
+  const fitAppliedRef = useRef(false);
   /** User rotation offset in degrees (0/90/180/270), added to each page's
    *  inherent /Rotate. */
   const [, setRotation] = useState(0);  // rotation lives in rotationRef; state only forces a re-render
@@ -385,6 +393,8 @@ export default function PdfViewer({
       savePreviewViewState(key, {
         page: visibleRef.current,
         zoom: zoomRef.current,
+        // Stored mode: the active fit, or "manual" (no fit = hand zoom).
+        fitMode: fitModeRef.current ?? "manual",
         scrollTop: lastScrollTopRef.current,
       });
     }, 250);
@@ -640,12 +650,22 @@ export default function PdfViewer({
 
   /** Apply a zoom factor, re-queue the window at the new scale, and schedule
    *  a scroll re-map around `remap` once the new geometry commits. Old
-   *  bitmaps stay on-screen (CSS-stretched) until each page re-renders. */
+   *  bitmaps stay on-screen (CSS-stretched) until each page re-renders.
+   *  `nextFitMode` is the mode after this change: fit buttons pass their
+   *  mode, the resize-follow passes the current one, and every manual path
+   *  (buttons, keys, wheel, reset) defaults to null — manual zoom clears fit. */
   const applyZoom = useCallback(
-    (factor: number, remap: Omit<ZoomRemap, "ratio">) => {
+    (factor: number, remap: Omit<ZoomRemap, "ratio">, nextFitMode: PdfFitMode | null = null) => {
+      fitModeRef.current = nextFitMode;
+      setFitMode(nextFitMode);
       const old = zoomRef.current;
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, old * factor));
-      if (next === old) return;
+      if (next === old) {
+        // Zoom unchanged but the fit mode may have changed (Fit/% button at
+        // the fitted zoom): persist the mode change.
+        schedulePersist();
+        return;
+      }
       zoomRef.current = next;
       pendingRemapRef.current = { ratio: next / old, ...remap };
       renderGenRef.current++;
@@ -682,22 +702,34 @@ export default function PdfViewer({
     applyZoom(1 / zoomRef.current, preserveAnchor());
   }, [applyZoom, preserveAnchor]);
 
-  const fitWidth = useCallback(() => {
+  /** The zoom that fits `mode` for a 1-based page in the CURRENT pane size,
+   *  or null when the pane/page geometry is not measurable yet (a zero-size
+   *  container — jsdom, or a hidden pane — must never collapse the zoom).
+   *  Clamped to [MIN_ZOOM, MAX_ZOOM] like applyZoom: an unreachable target
+   *  would strand first placement waiting for a zoom change that never comes. */
+  const fitTarget = useCallback((mode: PdfFitMode, page: number): number | null => {
     const el = scrollRef.current;
-    const d = dimsRef.current[visibleRef.current - 1];
-    if (!el || !d || !d.w) return;
-    const target = Math.max(0, el.clientWidth - CONTAINER_PAD * 2 - 2) / d.w;
-    applyZoom(target / zoomRef.current, preserveAnchor());
-  }, [applyZoom, preserveAnchor]);
+    const d = dimsRef.current[page - 1];
+    if (!el || !d || !d.w || el.clientWidth <= 0) return null;
+    const targetW = Math.max(0, el.clientWidth - CONTAINER_PAD * 2 - 2) / d.w;
+    if (mode === "width") return targetW > 0 ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetW)) : null;
+    if (!d.h || el.clientHeight <= 0) return null;
+    const targetH = Math.max(0, el.clientHeight - CONTAINER_PAD * 2 - PAGE_GAP) / d.h;
+    const target = Math.min(targetW, targetH);
+    return target > 0 ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, target)) : null;
+  }, []);
+
+  const fitWidth = useCallback(() => {
+    const target = fitTarget("width", visibleRef.current);
+    if (target === null) return;
+    applyZoom(target / zoomRef.current, preserveAnchor(), "width");
+  }, [applyZoom, fitTarget, preserveAnchor]);
 
   const fitPage = useCallback(() => {
-    const el = scrollRef.current;
-    const d = dimsRef.current[visibleRef.current - 1];
-    if (!el || !d || !d.w || !d.h) return;
-    const targetW = Math.max(0, el.clientWidth - CONTAINER_PAD * 2 - 2) / d.w;
-    const targetH = Math.max(0, el.clientHeight - CONTAINER_PAD * 2 - PAGE_GAP) / d.h;
-    applyZoom(Math.min(targetW, targetH) / zoomRef.current, preserveAnchor());
-  }, [applyZoom, preserveAnchor]);
+    const target = fitTarget("page", visibleRef.current);
+    if (target === null) return;
+    applyZoom(target / zoomRef.current, preserveAnchor(), "page");
+  }, [applyZoom, fitTarget, preserveAnchor]);
 
   /** Re-measure every page's base geometry (used after rotation changes). */
   const remeasureAll = useCallback(async () => {
@@ -932,6 +964,7 @@ export default function PdfViewer({
       savePreviewViewState(viewKeyRef.current, {
         page: visibleRef.current,
         zoom: zoomRef.current,
+        fitMode: fitModeRef.current ?? "manual",
         scrollTop: scroll.scrollTop,
       });
       keepRotationRef.current = rotationRef.current;
@@ -1101,10 +1134,22 @@ export default function PdfViewer({
     // Restore this file's last zoom so a remounted viewer (sidebar project
     // switch, tab revisit) does not silently drop back to 100%. Scroll is
     // restored in the first-placement effect, once the geometry exists.
+    // A stored fit mode wins over the stored zoom (it re-fits to the CURRENT
+    // pane in first placement). "manual" (or a legacy zoom other than 1)
+    // restores the stored zoom as-is. A legacy entry with zoom exactly 1 and
+    // no mode was saved by the pre-fit code on any scroll — "never zoomed" —
+    // so it reopens fitted like a first open, instead of PAGE_SCALE 100%
+    // overflowing most panes. A NEW manual 100% carries "manual" and stays.
     const stored = loadPreviewViewState(viewKeyRef.current);
+    const restoredFit: PdfFitMode | null =
+      stored?.fitMode === "width" || stored?.fitMode === "page" ? stored.fitMode : null;
     const restoredZoom = stored?.zoom && stored.zoom > 0 ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, stored.zoom)) : 1;
     zoomRef.current = restoredZoom;
     setZoom(restoredZoom);
+    fitModeRef.current =
+      restoredFit ?? (stored?.fitMode === "manual" || (stored?.zoom && stored.zoom !== 1) ? null : "width");
+    setFitMode(fitModeRef.current);
+    fitAppliedRef.current = false;
     const keepRotation = keepRotationRef.current;
     keepRotationRef.current = null;
     rotationRef.current = keepRotation === null ? 0 : keepRotation;
@@ -1183,20 +1228,46 @@ export default function PdfViewer({
   // overwrite the stored position with pre-restore values).
   useEffect(() => {
     if (placedRef.current || !total || dims.length === 0) return;
-    placedRef.current = true;
     const target = clampPage(pagePropRef.current);
+    // Apply the initial fit zoom first (fit mode or first-open default).
+    // Returning here re-runs this effect once the zoom commits (zoom is a
+    // dep), so scrollToPage below measures the fitted geometry, not the
+    // pre-fit one. An unmeasurable pane (hidden/jsdom) marks fit applied
+    // and places at the current zoom; the resize-follow refits when the
+    // pane gains size.
+    if (fitModeRef.current && !fitAppliedRef.current) {
+      fitAppliedRef.current = true;
+      const fitZoom = fitTarget(fitModeRef.current, target);
+      if (fitZoom !== null && Math.abs(fitZoom / zoomRef.current - 1) > 0.001) {
+        applyZoom(fitZoom / zoomRef.current, preserveAnchor(), fitModeRef.current);
+        return;
+      }
+    }
+    placedRef.current = true;
     scrollToPage(target);
     const stored = loadPreviewViewState(viewKeyRef.current);
     const el = scrollRef.current;
     if (el && stored?.scrollTop && stored.scrollTop > 0) {
       // Only trust a stored offset that is consistent with the page we landed
       // on; a zoom change or a re-measure would otherwise put us on the wrong
-      // page. `scrollTop` is stored in the current (zoomed) content space.
+      // page. `scrollTop` is stored in the zoomed content space of the zoom
+      // it was saved at — a refit (legacy zoom 1, or a different pane width)
+      // moves the page, so scale the offset within the page by
+      // current ÷ stored zoom before the consistency check.
       const off = offsetsRef.current;
       const pageTop = off[target - 1] + CONTAINER_PAD;
       const pageBottom = (off[target] ?? Number.POSITIVE_INFINITY) - PAGE_GAP;
-      if (stored.scrollTop >= pageTop && stored.scrollTop < pageBottom) {
-        el.scrollTop = stored.scrollTop;
+      let restoreTop = stored.scrollTop;
+      const storedZoom = stored.zoom && stored.zoom > 0 ? stored.zoom : zoomRef.current;
+      if (Math.abs(storedZoom - zoomRef.current) > 0.001) {
+        let storedPageTop = CONTAINER_PAD;
+        for (let i = 0; i < target - 1; i++) {
+          storedPageTop += (dimsRef.current[i]?.h ?? 0) * storedZoom + PAGE_GAP;
+        }
+        restoreTop = pageTop + ((stored.scrollTop - storedPageTop) * zoomRef.current) / storedZoom;
+      }
+      if (restoreTop >= pageTop && restoreTop < pageBottom) {
+        el.scrollTop = restoreTop;
       }
     }
     lastScrollTopRef.current = el?.scrollTop ?? 0;
@@ -1204,7 +1275,42 @@ export default function PdfViewer({
     setVisiblePage(target);
     ensureWindow(target);
     restoreDoneRef.current = true;
-  }, [total, dims.length, clampPage, ensureWindow, scrollToPage]);
+    // A manual zoom that landed during the fit-apply round-trip called
+    // schedulePersist while saving was still disarmed, and nothing retried
+    // it — persist it now. Only that case: saving on every placement could
+    // overwrite the stored position with this mount's pre-restore state.
+    if (fitAppliedRef.current && !fitModeRef.current) schedulePersist();
+    // `zoom` is a dep so the fit-apply return above re-runs placement with
+    // the fitted geometry; placedRef guards every later zoom change.
+  }, [total, dims.length, zoom, clampPage, ensureWindow, scrollToPage, fitTarget, applyZoom, preserveAnchor, schedulePersist]);
+
+  // Fit-follow: while a fit mode is active, pane resizes re-fit the zoom
+  // (debounced — applyZoom cancels in-flight renders). Manual zoom clears
+  // the mode, so this goes inert. Inert before first placement, which owns
+  // the initial fit + stored-scroll restore.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let timer: number | undefined;
+    const ro = new ResizeObserver(() => {
+      if (!placedRef.current || !fitModeRef.current) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        const mode = fitModeRef.current;
+        if (!mode || !placedRef.current) return;
+        const target = fitTarget(mode, visibleRef.current);
+        if (target !== null && Math.abs(target / zoomRef.current - 1) > 0.01) {
+          applyZoom(target / zoomRef.current, preserveAnchor(), mode);
+        }
+      }, 80);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [applyZoom, fitTarget, preserveAnchor]);
 
   // Flush any pending save on unmount so a project switch (which unmounts the
   // sidebar's viewer) still records where the reader was. Uses the ref-tracked
@@ -1218,6 +1324,7 @@ export default function PdfViewer({
         savePreviewViewState(viewKeyRef.current, {
           page: visibleRef.current,
           zoom: zoomRef.current,
+          fitMode: fitModeRef.current ?? "manual",
           scrollTop: lastScrollTopRef.current,
         });
       }
@@ -1255,8 +1362,8 @@ export default function PdfViewer({
           {Math.round(zoom * 100)}%
         </button>
         <button type="button" disabled={!total} onClick={() => applyZoom(ZOOM_STEP, preserveAnchor())} className={idleBtn} aria-label="Zoom in" title="Zoom in (Ctrl/⌘ +)">+</button>
-        <button type="button" disabled={!total} onClick={fitWidth} className={idleBtn} aria-label="Fit width" title="Fit page width">Fit</button>
-        <button type="button" disabled={!total} onClick={fitPage} className={idleBtn} aria-label="Fit page" title="Fit whole page">Page</button>
+        <button type="button" disabled={!total} onClick={fitWidth} className={idleBtn} aria-label="Fit width" aria-pressed={fitMode === "width"} title="Fit page width">Fit</button>
+        <button type="button" disabled={!total} onClick={fitPage} className={idleBtn} aria-label="Fit page" aria-pressed={fitMode === "page"} title="Fit whole page">Page</button>
         <button type="button" disabled={!total} onClick={rotate} className={idleBtn} aria-label="Rotate clockwise" title="Rotate 90° clockwise">⟳</button>
         <span className="flex-1" />
         <button

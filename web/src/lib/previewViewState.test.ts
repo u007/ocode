@@ -25,6 +25,18 @@ describe("previewViewState store", () => {
     expect(loadPreviewViewState("k")).toMatchObject({ page: 3, zoom: 1.5, scrollTop: 900 });
   });
 
+  it("round-trips the manual zoom mode and deletes it on null", () => {
+    savePreviewViewState("k", { zoom: 1, fitMode: "manual" });
+    expect(loadPreviewViewState("k")).toMatchObject({ zoom: 1, fitMode: "manual" });
+    savePreviewViewState("k", { fitMode: "width" });
+    expect(loadPreviewViewState("k")?.fitMode).toBe("width");
+    savePreviewViewState("k", { fitMode: null });
+    expect(loadPreviewViewState("k")?.fitMode).toBeUndefined();
+    // An unrecognised mode is dropped on save and on read.
+    savePreviewViewState("k", { fitMode: "bogus" as never });
+    expect(loadPreviewViewState("k")?.fitMode).toBeUndefined();
+  });
+
   it("merges partial patches without dropping other fields", () => {
     savePreviewViewState("k", { page: 3, zoom: 1.5 });
     savePreviewViewState("k", { scrollTop: 420 });

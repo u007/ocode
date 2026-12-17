@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api } from "../../api/client";
 import MediaViewer from "./MediaViewer";
 
@@ -75,5 +75,33 @@ describe("MediaViewer", () => {
     rerender(<MediaViewer path="media/clip.mp4" projectRoot="/proj" kind="video" active={false} />);
     await waitFor(() => expect(pause).toHaveBeenCalled());
     pause.mockRestore();
+  });
+
+  it("fits video by default and zooms it from the toolbar", async () => {
+    vi.mocked(api.getMediaToken).mockResolvedValue({ token: "tok" });
+    render(<MediaViewer path="media/clip.mp4" projectRoot="/proj" kind="video" />);
+    const video = (await screen.findByLabelText("Zoom in")).closest("div")?.parentElement?.querySelector("video");
+    expect(video).toBeTruthy();
+    expect((video as HTMLVideoElement).style.width).toBe("");
+    // Fit rect 400×300, natural 1280×720 (jsdom reports no intrinsic size).
+    const rect = (w: number, h: number) =>
+      ({ width: w, height: h, left: 0, top: 0, right: w, bottom: h, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    Object.defineProperty(video, "getBoundingClientRect", { value: () => rect(400, 300), configurable: true });
+    Object.defineProperty(video, "videoWidth", { value: 1280, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
+    fireEvent.loadedMetadata(video as HTMLVideoElement);
+    fireEvent.click(screen.getByLabelText("Zoom in"));
+    expect((video as HTMLVideoElement).style.width).toBe("500px");
+    // 500 of 1280 natural = 39%.
+    expect(screen.getByText("39%")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Fit to pane"));
+    expect((video as HTMLVideoElement).style.width).toBe("");
+  });
+
+  it("shows no zoom toolbar for audio", async () => {
+    vi.mocked(api.getMediaToken).mockResolvedValue({ token: "tok" });
+    const { container } = render(<MediaViewer path="media/song.mp3" kind="audio" />);
+    await waitFor(() => expect(container.querySelector("audio")).toBeTruthy());
+    expect(screen.queryByLabelText("Zoom in")).toBeNull();
   });
 });
