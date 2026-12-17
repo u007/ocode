@@ -160,6 +160,13 @@ func rewriteHTML(body []byte, t target, base string, basePath string) ([]byte, e
 
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
+		if n.Type == html.CommentNode && commentTextRawSafe(n.Data) {
+			// React 19 hydration markers (<!--&-->, <!--$-->) must reach the browser
+			// verbatim; x/net would entity-escape their text and React would not find them.
+			n.Type = html.RawNode
+			n.Data = "<!--" + n.Data + "-->"
+			return
+		}
 		if n.Type == html.ElementNode {
 			// <base href> — capture, then mark for removal by blanking to a comment-like noop.
 			if n.DataAtom == atom.Base {
@@ -190,6 +197,15 @@ func rewriteHTML(body []byte, t target, base string, basePath string) ([]byte, e
 		return nil, fmt.Errorf("browse: html render: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// commentTextRawSafe reports whether comment text can be written verbatim
+// between <!-- and --> without closing the comment early.
+func commentTextRawSafe(data string) bool {
+	if strings.HasPrefix(data, ">") || strings.HasPrefix(data, "->") {
+		return false
+	}
+	return !strings.Contains(data, "-->") && !strings.Contains(data, "--!>")
 }
 
 // dropElement turns n into an empty text node so html.Render omits it. The

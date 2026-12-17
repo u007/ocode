@@ -17,6 +17,8 @@ evaluated_on: YYYY-MM-DD
 stack: STACK                   # e.g. react
 stack_corpus_rev: 1            # meta.yaml corpus_rev the answers were graded against
 threshold: 0.85                # derivation threshold used (meta.yaml `threshold:` if set)
+communication_style: on        # on | off — ocode's `communication_style_enabled` during
+                               # the run (default on). See Rule 1 in HOW-TO-EVALUATE.md.
 ---
 
 <!-- Filename: model_id with "/" flattened to "__" so it is one valid path
@@ -27,6 +29,10 @@ threshold: 0.85                # derivation threshold used (meta.yaml `threshold
 
 > Valid ONLY for `{model_id}` @ `{model_version}`. A version bump invalidates
 > this scorecard — re-benchmark.
+
+> **Communication style: {on|off}.** When on, ocode's default system prompt asks for
+> short replies, so some lost points may be brevity rather than missing knowledge.
+> Compare only with scorecards that used the same setting.
 
 ## Per-question results
 

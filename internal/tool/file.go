@@ -325,13 +325,14 @@ func ConfinedPath(ctx context.Context, p string) (string, error) {
 // repository cache. It returns the cleaned absolute path on success, or an
 // error if the path would escape all allowed roots.
 //
-// Relative paths are joined onto the project root, not the process working
+// Relative paths are joined onto the chat folder when ctx carries one
+// (WithActiveCwd), else onto the project root, never onto the process working
 // directory: the process cwd is whatever directory ocode was launched from and
-// is frequently not the project root, so confining against it wrongly rejects
-// legitimate writes to absolute paths inside the project (which made full-path
-// edits silently fail and never reach the changes tab). When ctx carries no
-// workDir (non-agent callers such as ocodeconfig, and most unit tests) it
-// falls back to os.Getwd(), preserving the previous behavior.
+// is frequently not the project root. The containment check is always against
+// the project root, so a chat folder can reach anywhere inside the project but
+// nothing outside it. When ctx carries no workDir (non-agent callers such as
+// ocodeconfig, and most unit tests) it falls back to os.Getwd(), preserving the
+// previous behavior.
 func confinedPath(ctx context.Context, p string) (string, error) {
 	wd := workDirFromContext(ctx)
 	if wd == "" {
@@ -351,7 +352,11 @@ func confinedPath(ctx context.Context, p string) (string, error) {
 	if filepath.IsAbs(expanded) {
 		abs = expanded
 	} else {
-		abs = filepath.Join(wd, expanded)
+		base := wd
+		if acd := activeCwdFromContext(ctx); acd != "" {
+			base = acd
+		}
+		abs = filepath.Join(base, expanded)
 	}
 	if !filepath.IsAbs(abs) {
 		return "", fmt.Errorf("invalid path %q: could not resolve to an absolute path", p)

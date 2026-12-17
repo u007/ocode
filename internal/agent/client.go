@@ -299,6 +299,10 @@ type GenericClient struct {
 	opencodeSessionIDOverride string
 	// WorkDir is the project root claude-code runs in (set via Agent.SetWorkDir).
 	WorkDir string
+	// ActiveCwd is the chat folder (a subfolder of WorkDir) claude-code runs in
+	// when set; empty means WorkDir. Set by bindClaudeCodeClientHooks and
+	// Agent.SetActiveCwd (through setActiveCwd, which takes sessionMu).
+	ActiveCwd string
 	// PermissionModeFn, when set, reports the session's current permission
 	// mode. Used by chatClaudeCode to refuse locked/sandbox sessions.
 	PermissionModeFn func() PermissionMode
@@ -309,6 +313,9 @@ type GenericClient struct {
 	// through the approval bridge. chatClaudeCode requires it in normal mode;
 	// it is bound per session by Agent.bindClaudeCodeClientHooks.
 	ClaudeCodeApproveFn ClaudeCodeApproveFunc
+	// ExternalToolFn shows a tool call the Claude Code CLI ran. Display only;
+	// it is bound by Agent.bindClaudeCodeClientHooks and may be nil.
+	ExternalToolFn func(ExternalToolEvent)
 	// ProjectHost is the saved remote host this client's project lives on
 	// (empty for local projects). chatClaudeCode refuses a remote project
 	// because WorkDir names a path on the host, not this machine.
@@ -329,6 +336,13 @@ type GenericClient struct {
 	// claudeRunParked is a live CLI run that returned early so the Step loop
 	// can splice in a queued message. The next chatClaudeCode call continues it.
 	claudeRunParked *claudeCodeRun
+	// claudeRunIdle is the CLI process a finished server turn left running for the
+	// next turn. Guarded by claudeRunMu; kept apart from claudeRunParked, which
+	// Step waits on.
+	claudeRunIdle *claudeCodeRun
+	// ClaudeCodeReuseFn reports whether a finished turn may keep its CLI process
+	// for the next one. Set by Agent.bindClaudeCodeClientHooks; nil means off.
+	ClaudeCodeReuseFn func() bool
 	// claudeCLIPathOverride is a test seam for the installed CLI path. Empty
 	// means resolve through claudeCLIPath() (login-shell PATH aware).
 	claudeCLIPathOverride string
@@ -342,13 +356,13 @@ type GenericClient struct {
 	claudeRewindPending bool
 	// claudeSideQuery marks a /btw or peer-ask client. It forks the main CLI
 	// session read-only in plan mode and never saves the id it gets back.
-	claudeSideQuery    bool
+	claudeSideQuery bool
 	// claudeConfigDir is the CLAUDE_CONFIG_DIR that was in effect when the
 	// stored Claude session id was created. If the profile's claude_config_dir
 	// changes, the stored id becomes stale because the session data lives under
 	// the old config dir; chatClaudeCode clears it and starts fresh.
 	// Guarded by sessionMu.
-	claudeConfigDir string
+	claudeConfigDir    string
 	sessionMu          sync.RWMutex
 	opencodeFallbackMu sync.Mutex
 	opencodeFallback   func() string

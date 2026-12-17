@@ -790,6 +790,15 @@ type statusMsg struct {
 	text string
 }
 
+// syncBootDoneMsg reports the result of the boot-time sync resume. stop is the
+// watcher the resume started (always non-nil); gen is the syncGen it captured
+// at start; errs are the pull/push failures, which do not stop the watcher.
+type syncBootDoneMsg struct {
+	gen  uint64
+	stop func()
+	errs []string
+}
+
 type usageSummaryMsg struct {
 	text string
 	err  error
@@ -1195,6 +1204,11 @@ func (m *model) cleanupCurrentSession() {
 		m.lspMgr.Close()
 		m.lspMgr = nil
 	}
+	// Stop the sync watcher so its config/auth save hooks are removed on exit.
+	if m.syncStop != nil {
+		m.syncStop()
+		m.syncStop = nil
+	}
 	// Stop the IDE (VS Code) WebSocket client goroutine if running.
 	if m.ideCancel != nil {
 		m.ideCancel()
@@ -1346,6 +1360,10 @@ func (m *model) installAgent(next *agent.Agent) tea.Cmd {
 		next.SetRecapPromptEnabled(m.agent.RecapPromptEnabled())
 	}
 	m.agent = next
+	// The chat's working folder is per session, not per agent: a rebuilt or
+	// replacement agent must get it back, or the chat silently runs from the
+	// project root.
+	m.applyChatFolder(next)
 	// The goal lives on the agent. A replacement (model switch, MCP or plugin
 	// rebuild, profile change) starts with none, so carry the outgoing goal over,
 	// or the next save would delete it. The bump makes a verdict still in flight
@@ -1544,6 +1562,13 @@ type model struct {
 	// stored metadata", which would resurrect a goal or todo cleared since the
 	// session was loaded or started.
 	sessionBaseMetadata map[string]any
+	// chatFolderRewind is set when a dropped working folder took a stored Claude
+	// Code session id with it. The next agent install arms the rewind marker.
+	chatFolderRewind bool
+	// restoredClaudeID is the Claude Code session id the loaded chat carried. It
+	// outlives a nil agent, so a folder dropped before the agent exists still
+	// arms the rewind.
+	restoredClaudeID string
 	// modelSwitchGen guards async model switches — stale completions are dropped.
 	modelSwitchGen          uint64
 	modelSwitchPending      bool
@@ -1975,6 +2000,10 @@ type model struct {
 
 	// Sync watcher stop function (set by /login, called by /logout).
 	syncStop func()
+	// syncGen is bumped by every login approval and logout. A boot resume
+	// captures it when it starts; a watcher it started after the generation
+	// moved on belongs to a session the user already changed, so it is stopped.
+	syncGen uint64
 
 	// Sync login polling state (set during /login, cleared on completion).
 	syncClient     *syncpkg.Client
@@ -3228,7 +3257,93 @@ func (m model) Init() tea.Cmd {
 	if m.ideMode == config.IDEModeClaude {
 		cmds = append(cmds, m.autoConnectIDE())
 	}
+	// Resume automatic background sync at boot when this machine is logged
+	// in and auto-sync is on. Pulls server changes, pushes local ones, and
+	// starts the watcher — mirroring the server's startSyncWatcherIfEnabled.
+	cmds = append(cmds, m.syncBootResumeCmd())
 	return tea.Batch(cmds...)
+}
+
+// syncBootResumeCmd resumes the background sync watcher at TUI startup when
+// this machine is logged in and auto-sync is on. It is a no-op when logged
+// out or when auto-sync is off.
+func (m model) syncBootResumeCmd() tea.Cmd {
+	// Read the model here, synchronously. The command runs on its own goroutine
+	// and returns a message; it must never write to m, because Init's receiver
+	// is a copy that Update never sees.
+	var syncURL string
+	if m.config != nil {
+		syncURL = m.config.Ocode.SyncURL
+	}
+	gen := m.syncGen
+	return func() tea.Msg {
+		return runSyncBoot(syncURL, gen)
+	}
+}
+
+// syncStartWatcher starts the background watcher for a boot or login. A package
+// var so tests can record starts and stops without hooking the global config
+// and auth save callbacks.
+var syncStartWatcher = func(c *syncpkg.Client) func() {
+	return syncpkg.StartWatcher(c)
+}
+
+// syncBootTimeout bounds the boot pull and push calls together, as the server's
+// startSyncWatcher does.
+const syncBootTimeout = 30 * time.Second
+
+// runSyncBoot pulls and pushes both blobs and starts the watcher, even when a
+// step fails: one network error at launch must not disable auto-sync for the
+// session. The failures travel back in the message for the status line.
+func runSyncBoot(syncURL string, gen uint64) tea.Msg {
+	_, loggedIn, err := syncpkg.LoadToken()
+	if err != nil {
+		return statusMsg{text: fmt.Sprintf("sync: load token: %v", err)}
+	}
+	if !loggedIn {
+		return nil
+	}
+	enabled, err := syncpkg.LoadSyncEnabled()
+	if err != nil {
+		return statusMsg{text: fmt.Sprintf("sync: load auto-sync intent: %v", err)}
+	}
+	if !enabled {
+		return nil
+	}
+	resolved, _ := syncpkg.ResolveBaseURLWithSource(syncURL)
+	client := syncpkg.NewClient(resolved)
+	ctx, cancel := context.WithTimeout(context.Background(), syncBootTimeout)
+	defer cancel()
+	steps := []struct {
+		label string
+		run   func() error
+	}{
+		{"pull config", func() error { return client.Pull(ctx, syncpkg.BlobTypeConfig) }},
+		{"pull auth", func() error { return client.Pull(ctx, syncpkg.BlobTypeAuth) }},
+		{"push config", func() error { return client.PushLocal(ctx, syncpkg.BlobTypeConfig) }},
+		{"push auth", func() error { return client.PushLocal(ctx, syncpkg.BlobTypeAuth) }},
+	}
+	var errs []string
+	for _, s := range steps {
+		if err := s.run(); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", s.label, err))
+		}
+	}
+	return syncBootDoneMsg{gen: gen, stop: syncStartWatcher(client), errs: errs}
+}
+
+// syncBootStatusText is the one status line for a boot resume. installed says
+// whether the watcher became the model's; "" means nothing to report.
+func syncBootStatusText(errs []string, installed bool) string {
+	switch {
+	case installed && len(errs) == 0:
+		return "Synced at boot — automatic sync active."
+	case installed:
+		return "Sync at boot had errors — automatic sync active: " + strings.Join(errs, "; ")
+	case len(errs) > 0:
+		return "Sync at boot had errors: " + strings.Join(errs, "; ")
+	}
+	return ""
 }
 
 // maxPasteFilterLen caps paste length for single-line filter inputs. The
@@ -3942,6 +4057,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusMsg:
 		m.messages = append(m.messages, message{role: roleAssistant, text: msg.text})
 		m.rerenderTranscriptAndMaybeScroll()
+	case syncBootDoneMsg:
+		// The watcher belongs to the model only while the sync state it was
+		// started for is still current: no login or logout since boot began,
+		// and no watcher installed meanwhile. Otherwise stop it here.
+		installed := msg.gen == m.syncGen && m.syncStop == nil
+		if installed {
+			m.syncStop = msg.stop
+		} else {
+			msg.stop()
+		}
+		if text := syncBootStatusText(msg.errs, installed); text != "" {
+			m.messages = append(m.messages, message{role: roleAssistant, text: text})
+			m.rerenderTranscriptAndMaybeScroll()
+		}
 	case syncLoginStartedMsg:
 		if msg.err != nil {
 			m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login failed: %v", msg.err)})
@@ -3985,8 +4114,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			// Bootstrap local state.
-			_ = m.syncClient.Pull(context.Background(), syncpkg.BlobTypeConfig)
-			_ = m.syncClient.Pull(context.Background(), syncpkg.BlobTypeAuth)
+			if err := m.syncClient.Pull(context.Background(), syncpkg.BlobTypeConfig); err != nil {
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: pull config failed: %v", err)})
+				m.rerenderTranscriptAndMaybeScroll()
+				m.clearSyncLoginState()
+				break
+			}
+			if err := m.syncClient.Pull(context.Background(), syncpkg.BlobTypeAuth); err != nil {
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: pull auth failed: %v", err)})
+				m.rerenderTranscriptAndMaybeScroll()
+				m.clearSyncLoginState()
+				break
+			}
+			// Only start the background watcher if auto-sync is enabled on this machine.
+			enabled, err := syncpkg.LoadSyncEnabled()
+			if err != nil {
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: failed to read auto-sync intent: %v", err)})
+				m.rerenderTranscriptAndMaybeScroll()
+				m.clearSyncLoginState()
+				break
+			}
+			if !enabled {
+				m.clearSyncLoginState()
+				m.messages = append(m.messages, message{role: roleAssistant, text: "Logged in to sync — automatic sync is off. Use Settings to turn it on."})
+				m.rerenderTranscriptAndMaybeScroll()
+				break
+			}
+			// Push local differences the pull didn't cover, then start the watcher.
+			if err := m.syncClient.PushLocal(context.Background(), syncpkg.BlobTypeConfig); err != nil {
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: push config failed: %v", err)})
+			}
+			if err := m.syncClient.PushLocal(context.Background(), syncpkg.BlobTypeAuth); err != nil {
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: push auth failed: %v", err)})
+			}
+			// A boot resume still running is now stale: bump the generation so its
+			// watcher is stopped when it arrives, not installed over this one.
+			m.syncGen++
 			// Stop any previous watcher before starting a new one.
 			if m.syncStop != nil {
 				m.syncStop()
@@ -12479,6 +12642,10 @@ func (m *model) handleNewCmd(args []string) tea.Cmd {
 	m.sessionID = newSessionID
 	m.sessionCreatedAt = time.Now()
 	m.sessionBaseMetadata = nil
+	// A new chat starts in the project root: no stored folder, no pending
+	// Claude Code rewind from the chat it replaces.
+	m.chatFolderRewind = false
+	m.restoredClaudeID = ""
 	if m.agent != nil {
 		m.agent.SetOpenCodeSessionID(newSessionID)
 		m.agent.SetChangesSession(newSessionID)
@@ -22604,12 +22771,18 @@ func restoreTodoState(meta map[string]any) {
 func (m *model) restoreSessionMetadata(meta map[string]any) {
 	m.sessionBaseMetadata = sessionBaseFromLoaded(meta)
 	m.restoreGoalState(meta)
+	m.chatFolderRewind = false
+	claudeID, _ := meta[agent.ClaudeCodeSessionMetadataKey].(string)
+	m.restoredClaudeID = claudeID
 	if m.agent != nil {
-		id, _ := meta[agent.ClaudeCodeSessionMetadataKey].(string)
-		m.agent.SetClaudeCodeSessionID(id)
+		m.agent.SetClaudeCodeSessionID(claudeID)
 		pending, _ := meta[agent.ClaudeCodeRewindMetadataKey].(bool)
 		m.agent.SetClaudeCodeRewindPending(pending)
 	}
+	// The chat's folder comes from the loaded metadata, not from the agent that
+	// happens to be live. A missing folder is dropped here; a live agent gets the
+	// folder now, and an agent built later gets it in installAgent.
+	m.applyChatFolder(m.agent)
 }
 
 // restoreGoalState reinstates a session's /goal from its metadata. A record

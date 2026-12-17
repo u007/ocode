@@ -47,6 +47,7 @@ func TestGitRefActionRejectsBadRequests(t *testing.T) {
 		{"bad tag name", map[string]string{"action": "tag", "target": hash, "name": "a b"}, http.StatusBadRequest, "invalid tag name"},
 		{"name on an action that takes none", map[string]string{"action": "checkout", "target": hash, "name": "x"}, http.StatusBadRequest, "does not take a name"},
 		{"branch-delete with a hash", map[string]string{"action": "branch-delete", "target": hash}, http.StatusBadRequest, "needs a branch name"},
+		{"branch-delete with HEAD", map[string]string{"action": "branch-delete", "target": "HEAD"}, http.StatusBadRequest, "invalid target"},
 		{"cherry-pick with a branch name", map[string]string{"action": "cherry-pick", "target": "main"}, http.StatusBadRequest, "needs a commit hash"},
 		{"unknown hash", map[string]any{"action": "reset-hard", "target": "deadbeef", "confirm": true}, http.StatusBadRequest, "does not resolve to a commit"},
 		{"reset-hard without confirm", map[string]string{"action": "reset-hard", "target": hash}, http.StatusBadRequest, "confirm:true"},
@@ -130,6 +131,22 @@ func TestGitRefActionBranchCheckoutSwitchesHEAD(t *testing.T) {
 	}
 	if res.Workspace.Status.Branch != "sw" {
 		t.Errorf("workspace branch = %q, want sw", res.Workspace.Status.Branch)
+	}
+}
+
+// HEAD is the web "New branch" dialog's default start point. It is not a valid
+// branch name, so it must be accepted as a target only where any rev is allowed.
+func TestGitRefActionBranchCheckoutFromHEAD(t *testing.T) {
+	dir := worktreeFixture(t)
+	h := NewHandler()
+	h.SetWorkDir(dir)
+
+	rec := refActionPost(t, h, "", map[string]string{"action": "branch-checkout", "target": "HEAD", "name": "fromhead"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := currentBranch(t, dir); got != "fromhead" {
+		t.Errorf("HEAD branch = %q, want fromhead", got)
 	}
 }
 
@@ -323,6 +340,19 @@ func TestGitRefActionRemoteCheckoutTracksRemoteBranch(t *testing.T) {
 	}
 	if got := strings.TrimSpace(runOut(t, repo, "git", "rev-parse", "--abbrev-ref", "HEAD")); got != "feature" {
 		t.Errorf("HEAD = %q, want feature (checkout must track the remote branch)", got)
+	}
+}
+
+func TestGitRefActionRemoteBranchCheckoutFromHEAD(t *testing.T) {
+	h, repo, _, _ := remoteRefFixture(t)
+	// branch-checkout rewrites the checkout, so it runs the remote turn probe.
+	connectedTurnHost(t, h, "ci.local", func() bool { return false }, 0)
+	rec := refActionPost(t, h, "?host=ci.local&project="+repo, map[string]string{"action": "branch-checkout", "target": "HEAD", "name": "rfromhead"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := currentBranch(t, repo); got != "rfromhead" {
+		t.Errorf("HEAD branch = %q, want rfromhead", got)
 	}
 }
 

@@ -425,9 +425,11 @@ func (a *Agent) notesProtocolPrompt(id string) string {
 		"A lead that turns out to be wrong is normal; correct it in your own report and resolve it on the bus."
 }
 
-func envHash(cwd, root, projectHost string, velo VeloContext) string {
+func envHash(cwd, projectDir, root, projectHost string, velo VeloContext) string {
+	// projectDir is part of the key: the chat-folder line is shown when cwd
+	// differs from the project dir, and that is not implied by cwd and root alone.
 	return strings.Join([]string{
-		cwd, root, projectHost,
+		cwd, projectDir, root, projectHost,
 		velo.Binary, velo.Store,
 		boolString(velo.Enabled),
 		os.Getenv("NVM_DIR"), os.Getenv("PYENV_ROOT"), os.Getenv("PATH"),
@@ -463,16 +465,28 @@ func veloEnvLines(velo VeloContext) []string {
 
 func (a *Agent) environmentPrompt() string {
 	today := time.Now().Format("Mon Jan 2 2006")
-	cwd, _ := os.Getwd()
+	procCwd, _ := os.Getwd()
+	cwd := procCwd
 	// Snapshot the guarded inputs under projectCtxMu, then compute unlocked —
 	// see the projectCtxMu comment on Agent. Reading these raw (as this function
 	// used to) is the data race between the turn goroutine and the async
 	// compaction goroutine, both of which reach here via PrepareMessages.
 	a.projectCtxMu.Lock()
-	// Use the workDir override if set (e.g., via /cd command)
-	if a.workDir != "" {
+	// The project dir is the workDir, or the process cwd when none is bound
+	// (ocode run, ACP, cron). It is the source of the workspace root.
+	projectDir := a.workDir
+	if projectDir == "" {
+		projectDir = procCwd
+	}
+	// Use the active cwd if set, else the workDir override.
+	if a.activeCwd != "" {
+		cwd = a.activeCwd
+	} else if a.workDir != "" {
 		cwd = a.workDir
 	}
+	// The chat folder line is shown only for a chat folder that is not the
+	// project dir itself.
+	chatFolder := a.activeCwd != "" && a.activeCwd != normalizeActiveCwd(projectDir)
 	host := a.projectHost
 	cachedDate, cachedStr := a.envPromptDate, a.envPromptStr
 	cachedCwd, cachedRoot := a.envPromptCwd, a.envPromptRoot
@@ -480,10 +494,10 @@ func (a *Agent) environmentPrompt() string {
 	velo := a.veloContext
 	a.projectCtxMu.Unlock()
 
-	root := findWorkspaceRoot(cwd)
+	root := findWorkspaceRoot(projectDir)
 	harness := ActiveHarness()
 	if cachedDate == today && cachedStr != "" && cachedCwd == cwd &&
-		cachedRoot == root && cachedEnvHash == envHash(cwd, root, host, velo) &&
+		cachedRoot == root && cachedEnvHash == envHash(cwd, projectDir, root, host, velo) &&
 		cachedHarness == harness {
 		return cachedStr
 	}
@@ -525,6 +539,11 @@ func (a *Agent) environmentPrompt() string {
 		"<env>",
 		fmt.Sprintf("  Working directory: %s", cwd),
 		fmt.Sprintf("  Workspace root folder: %s", root),
+	)
+	if chatFolder {
+		lines = append(lines, chatFolderEnvLine)
+	}
+	lines = append(lines,
 		fmt.Sprintf("  Is directory a git repo: %s", yesNo(isGitRepo(root))),
 	)
 	if isGitRepo(root) {
@@ -576,7 +595,7 @@ func (a *Agent) environmentPrompt() string {
 	a.envPromptStr = result
 	a.envPromptCwd = cwd
 	a.envPromptRoot = root
-	a.envPromptEnvHash = envHash(cwd, root, host, velo)
+	a.envPromptEnvHash = envHash(cwd, projectDir, root, host, velo)
 	a.envPromptHarness = harness
 	a.projectCtxMu.Unlock()
 	return result

@@ -65,13 +65,18 @@ func (c *Client) Pull(ctx context.Context, blob BlobType) error {
 	if err != nil {
 		return fmt.Errorf("resolve local path for %s: %w", blob, err)
 	}
-	local, _ := os.ReadFile(localPath)
+	local, err := readLocalConfigFile(localPath)
+	if err != nil {
+		return fmt.Errorf("read local %s for pull: %w", blob, err)
+	}
 
 	merged, err := Merge(blob, base, jsonOrEmptyObject(local), json.RawMessage(out.Blob))
 	if err != nil {
 		return fmt.Errorf("merge on pull: %w", err)
 	}
-	os.MkdirAll(filepath.Dir(localPath), 0700)
+	if err := os.MkdirAll(filepath.Dir(localPath), 0700); err != nil {
+		return fmt.Errorf("create local dir for %s: %w", blob, err)
+	}
 	// Compare-before-write under the per-blob lock (see Push): a local edit
 	// that landed between the read above and the write below must not be
 	// overwritten. On a move, re-merge against the fresh file so the edit
@@ -112,7 +117,15 @@ func (c *Client) Pull(ctx context.Context, blob BlobType) error {
 			log.Printf("sync: failed to refresh auth cache after pulling %s: %v", blob, err)
 		}
 	}
-	writeSnapshot(snapshotPath, merged, out.Version)
+	// Save the REMOTE blob as the snapshot, not the merged result. The
+	// snapshot is the merge base for the next pull: if it instead held the
+	// merged blob (which folds in local edits), the next pull would treat
+	// those local edits as remote changes and revert changed keys or delete
+	// new ones. Saving out.Blob (what the server actually had) preserves
+	// local edits across repeated pulls.
+	if werr := writeSnapshot(snapshotPath, json.RawMessage(out.Blob), out.Version); werr != nil {
+		return werr
+	}
 	return nil
 }
 

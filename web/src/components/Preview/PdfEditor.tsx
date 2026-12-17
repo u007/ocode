@@ -44,15 +44,21 @@ export default function PdfEditor({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const params = new URLSearchParams();
-        params.set("path", path);
-        if (projectRoot) params.set("project_root", projectRoot);
-        if (projectHost) params.set("host", projectHost);
-        const res = await fetch(apiPath(`/api/files/raw?${params.toString()}`), { credentials: "include", headers: authHeaders() });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buf = await res.arrayBuffer();
+        // A remote read goes through the resumable loader (progress, reconnect).
+        let buf: ArrayBuffer;
+        if (projectHost) {
+          buf = await apiClient.fetchFileRaw(path, projectRoot, projectHost, controller.signal);
+        } else {
+          const params = new URLSearchParams();
+          params.set("path", path);
+          if (projectRoot) params.set("project_root", projectRoot);
+          const res = await fetch(apiPath(`/api/files/raw?${params.toString()}`), { credentials: "include", headers: authHeaders() });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          buf = await res.arrayBuffer();
+        }
         const bytes = new Uint8Array(buf);
         if (cancelled) return;
         const pdfDoc = await PDFDocument.load(bytes);
@@ -65,7 +71,7 @@ export default function PdfEditor({
         if (!cancelled) setError(String(e));
       }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [path, projectRoot, projectHost]);
 
   useEffect(() => {

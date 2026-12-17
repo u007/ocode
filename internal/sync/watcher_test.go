@@ -32,7 +32,7 @@ func TestWatcherDebouncesRapidSaves(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		config.OnConfigSaved.Fire()
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	time.Sleep(60 * time.Millisecond)

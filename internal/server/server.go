@@ -405,6 +405,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/pulse-compact-thresholds", s.authMiddleware(s.handler.HandleSetPulseCompactThresholds))
 	s.mux.HandleFunc("PUT /api/sessions/{id}/model", s.authMiddleware(s.handleSetSessionModel))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}/model", s.authMiddleware(s.handleClearSessionModel))
+	s.mux.HandleFunc("PUT /api/sessions/{id}/cwd", s.authMiddleware(s.handleSetSessionCwd))
 	s.mux.HandleFunc("PUT /api/sessions/{id}/viewer", s.authMiddleware(s.handlePutSessionViewer))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}/viewer", s.authMiddleware(s.handleDeleteSessionViewer))
 	s.mux.HandleFunc("PUT /api/editor-tabs", s.authMiddleware(s.handler.HandlePutEditorTabs))
@@ -790,6 +791,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/sync/status", s.authMiddleware(s.handleSyncStatus))
 	s.mux.HandleFunc("POST /api/sync/logout", s.authMiddleware(s.handleSyncLogout))
 	s.mux.HandleFunc("POST /api/sync/sync", s.authMiddleware(s.handleSyncSync))
+	s.mux.HandleFunc("PUT /api/sync/enabled", s.authMiddleware(s.handler.HandleSyncEnabledSetter))
 	s.mux.HandleFunc("GET /api/config/ocode/sync-url", s.authMiddleware(s.handler.HandleGetSyncURLConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/sync-url", s.authMiddleware(s.handler.HandleSetSyncURLConfig))
 
@@ -2155,6 +2157,11 @@ func (s *Server) handleSetSessionModel(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleSetSessionModel(w, r, id)
 }
 
+func (s *Server) handleSetSessionCwd(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.handler.HandleSetSessionCwd(w, r, id)
+}
+
 func (s *Server) handleClearSessionModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.handler.HandleClearSessionModel(w, r, id)
@@ -2568,6 +2575,12 @@ func (s *Server) Serve(ln net.Listener) error {
 	// A server that serves is the only one that needs the config/auth sync
 	// hooks, so they are installed here and stay until Shutdown.
 	s.registerSyncHooks()
+	// Resume automatic background sync at boot when this machine is logged in
+	// and auto-sync is on. Runs in the background so a slow sync server never
+	// delays serving.
+	if !testing.Testing() {
+		crashguard.Go(func() { s.handler.startSyncWatcherIfEnabled() })
+	}
 	// Startup access-log retention prune. Synchronous (one DELETE, no goroutine
 	// to leak) and skipped under `go test`, so the suite never prunes the
 	// developer's real artifact log; see pruneAccessLogAtStart.
@@ -2682,6 +2695,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		remove()
 	}
 	if s.handler != nil {
+		// Stop the background sync watcher so no goroutine outlives the server.
+		s.handler.stopSyncWatcher()
 		s.handler.Shutdown(ctx)
 	}
 	if s.tts != nil {
@@ -3071,7 +3086,7 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Type")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Type, X-File-Size, X-File-Version")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -3791,6 +3806,12 @@ type ChatRequest struct {
 	// session, so discovery never gates them. Honoured only on the request that
 	// creates the session; ignored for an existing session.
 	PinnedMCPServers []string `json:"pinned_mcp_servers,omitempty"`
+	// ActiveCwd is a folder inside the project to start the chat in (its
+	// "Start chat here"). The project root is unchanged; the folder is the
+	// agent's working directory. Honoured only on the request that creates the
+	// session; ignored for an existing session (use PUT
+	// /api/sessions/{id}/cwd to move a chat).
+	ActiveCwd string `json:"active_cwd,omitempty"`
 	// Async, when set, makes the endpoint acknowledge with 202 as soon as the
 	// turn is dispatched instead of holding the HTTP connection open until the
 	// agent finishes. The web UI sets it: a browser allows only six concurrent

@@ -539,7 +539,7 @@ func (a *Agent) browserSensitiveUploadDecision(args json.RawMessage, dec Permiss
 	if len(p.Files) == 0 {
 		return dec
 	}
-	ctx := tool.WithWorkDir(context.Background(), a.WorkDir())
+	ctx := tool.WithActiveCwd(tool.WithWorkDir(context.Background(), a.WorkDir()), a.rawActiveCwd())
 	for _, f := range p.Files {
 		abs, err := tool.ConfinedPath(ctx, f)
 		if err != nil {

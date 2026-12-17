@@ -635,6 +635,15 @@ type Agent struct {
 	// This is used by the /cd command to update the working directory shown
 	// to the LLM without changing the process working directory.
 	workDir string
+	// activeCwd is the chat's working directory (a subfolder of workDir). Empty,
+	// or equal to workDir, means none: relative paths and bash use workDir. Guarded
+	// by projectCtxMu. See SetActiveCwd.
+	activeCwd string
+	// cwdChangeFrom/cwdChangeTo record the latest change of the effective
+	// directory made after an env prompt was rendered; cwdChanged says whether
+	// injectCwdChangeTail must state it. Guarded by projectCtxMu.
+	cwdChangeFrom, cwdChangeTo string
+	cwdChanged                 bool
 	// projectHost, when set, is the saved remote host ([user@]host or
 	// wsl:<distro>) of the project this agent is bound to. Non-empty means the
 	// project lives on another machine while this agent runs locally (the
@@ -901,6 +910,12 @@ type Agent struct {
 	// UI shows no motion for its whole duration. It runs from the Step
 	// goroutine — keep handlers fast and non-blocking.
 	OnAdvisorCheckpoint func(kind string, running bool)
+	// OnExternalTool, if set, shows a tool call that an external executor ran
+	// (the claude-code CLI). It is display-only: ocode must never execute the call.
+	OnExternalTool func(ExternalToolEvent)
+	// claudeCodeReuse keeps the claude CLI process between turns (see
+	// SetClaudeCodeReuse). Read by the bound claude-code client at call time.
+	claudeCodeReuse atomic.Bool
 	// OnAutoContinueJudge, if set, is invoked when an async auto-continue
 	// judge call finishes (see AutoContinueJudgeAsync).
 	OnAutoContinueJudge func(AutoContinueJudgeResult)
@@ -1994,6 +2009,9 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 	// is user-role, not system-role, because every system-role message rides
 	// the cached system block — see CLAUDE.md "## Persistent todo plan".
 	messages = a.injectTodoTail(messages)
+	// The chat folder moved since an env prompt was rendered: state the latest
+	// change as a user-role note (see injectCwdChangeTail).
+	messages = a.injectCwdChangeTail(messages)
 	// LSP diagnostics that changed since the agent last reported them
 	// (user edits between turns, package-level fallout). User-role, tail,
 	// absent when nothing changed. See lsp_inject.go.
@@ -4029,6 +4047,52 @@ func (a *Agent) WorkDir() string {
 	return a.workDir
 }
 
+// SetActiveCwd is the single setter for the chat's working directory, a
+// subfolder of the project. Relative paths and bash commands resolve from it;
+// containment, snapshots, session storage and skill lookup stay on WorkDir. An
+// empty dir, or one equal to WorkDir, clears it. The permission manager and the
+// Claude Code client are updated too. When the effective directory changes
+// after an env prompt was rendered, the next requests carry a [ocode:cwd] note
+// (see injectCwdChangeTail).
+func (a *Agent) SetActiveCwd(dir string) {
+	dir = normalizeActiveCwd(dir)
+	a.projectCtxMu.Lock()
+	if dir == normalizeActiveCwd(a.workDir) {
+		dir = ""
+	}
+	before := a.effectiveCwdLocked()
+	a.activeCwd = dir
+	after := a.effectiveCwdLocked()
+	if before != after && a.envPromptStr != "" {
+		a.cwdChangeFrom, a.cwdChangeTo, a.cwdChanged = before, after, true
+	}
+	a.projectCtxMu.Unlock()
+	// Outside projectCtxMu: both calls take their own locks.
+	if a.permissions != nil {
+		a.permissions.SetActiveCwd(dir)
+	}
+	if gc, ok := a.clientSnapshot().(*GenericClient); ok {
+		gc.setActiveCwd(dir)
+	}
+}
+
+// ActiveCwd returns the mutable working directory, or workDir when unset.
+func (a *Agent) ActiveCwd() string {
+	a.projectCtxMu.Lock()
+	wd := a.activeCwd
+	if strings.TrimSpace(wd) == "" {
+		wd = a.workDir
+	}
+	a.projectCtxMu.Unlock()
+	if strings.TrimSpace(wd) != "" {
+		return wd
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return wd
+	}
+	return "."
+}
+
 // SetProjectHost records the remote host of the project this agent is bound to
 // (empty for a local project). The environment prompt uses it to state that the
 // project lives on another machine, so the local machine's config/session/
@@ -4113,6 +4177,13 @@ func (a *Agent) bindClaudeCodeClientHooks(gc *GenericClient) {
 		allowed, message := a.decideClaudeCodeToolUse(ctx, toolName, input, toolUseID)
 		return allowed, nil, message
 	}
+	// Read at call time so an OnExternalTool assigned after binding still receives events.
+	gc.ExternalToolFn = func(ev ExternalToolEvent) {
+		if fn := a.OnExternalTool; fn != nil {
+			fn(ev)
+		}
+	}
+	gc.ClaudeCodeReuseFn = func() bool { return a.claudeCodeReuse.Load() }
 	gc.WorkDir = a.WorkDir()
 	gc.ProjectHost = a.ProjectHost()
 	gc.Changes = a.changes
@@ -4158,6 +4229,7 @@ func (a *Agent) ResetClaudeCodeConversation() bool {
 	// A parked run would keep the abandoned CLI conversation alive and take the
 	// next message in place of a fresh session.
 	gc.closeParkedClaudeCodeRun()
+	gc.closeIdleClaudeCodeRun()
 	gc.setClaudeSessionID("")
 	gc.setClaudeRewindPending(true)
 	return true
@@ -4189,8 +4261,15 @@ func (a *Agent) ClaudeCodeRewindPending() bool {
 func (a *Agent) SetWorkDir(dir string) {
 	a.projectCtxMu.Lock()
 	a.workDir = dir
+	// A new project invalidates the chat folder and any cwd note recorded for
+	// the old one.
+	a.activeCwd = ""
+	a.cwdChangeFrom, a.cwdChangeTo, a.cwdChanged = "", "", false
 	a.clearEnvironmentPromptCacheLocked()
 	a.projectCtxMu.Unlock()
+	if gc, ok := a.clientSnapshot().(*GenericClient); ok {
+		gc.setActiveCwd("")
+	}
 	// The preloaded model-context (model-specific {model}.OCODE.md) is keyed on
 	// the project: changing projects must re-resolve it, or the UI banner and
 	// the injected [ocode:model_context] would keep showing the previous
@@ -4488,7 +4567,7 @@ func (a *Agent) handleToolCallWithImages(ctx context.Context, name string, args 
 	if !ok {
 		return text, nil, nil
 	}
-	raw, mime, ierr := executeImageWithContext(tool.WithWorkDir(context.Background(), a.WorkDir()), irt, args)
+	raw, mime, ierr := executeImageWithContext(tool.WithActiveCwd(tool.WithWorkDir(context.Background(), a.WorkDir()), a.rawActiveCwd()), irt, args)
 	if ierr != nil {
 		// The pixels are a best-effort enrichment; the textual stub in `text`
 		// still describes the image, so degrade to it rather than failing the
@@ -6035,7 +6114,7 @@ func (a *Agent) buildPermissionContextScripts(toolName string, args json.RawMess
 	// process cwd: desktop/web sessions SetWorkDir without chdir-ing (the .app
 	// launches with cwd "/"), and a judge shown the wrong cwd reads a relative
 	// `cd web` as an escape from the pre-authorized roots.
-	addMeta("Working directory:", a.effectiveWorkDir())
+	addMeta("Working directory:", a.ActiveCwd())
 
 	// Allowed filesystem roots — the authoritative scope boundary. Reads, writes,
 	// and deletes within these roots are pre-authorized by the user. Anything
@@ -6573,7 +6652,7 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	if decided := decideOnlyFromContext(ctx); decided != nil {
 		if pathConfinedAutoTools[name] {
 			if p := extractPathFromArgs(name, args); p != "" {
-				if _, err := tool.ConfinedPath(tool.WithWorkDir(ctx, a.WorkDir()), p); err != nil {
+				if _, err := tool.ConfinedPath(tool.WithActiveCwd(tool.WithWorkDir(ctx, a.WorkDir()), a.rawActiveCwd()), p); err != nil {
 					return fmt.Sprintf("denied: path %q is outside the allowed roots: %v", p, err), nil
 				}
 			}
@@ -6623,6 +6702,7 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	// never reach the changes tab. An empty workDir is harmless: confinedPath
 	// falls back to os.Getwd().
 	toolCtx = tool.WithWorkDir(toolCtx, a.WorkDir())
+	toolCtx = tool.WithActiveCwd(toolCtx, a.rawActiveCwd())
 	// The model's call ID keys the per-call side channels of MCP tools (their
 	// image and MCP Apps result), so two calls of one tool never share state.
 	toolCtx = tool.WithToolCallID(toolCtx, toolCallID)
@@ -7077,6 +7157,21 @@ func (a *Agent) applySpecModel(spec *AgentSpec) {
 				a.bindClaudeCodeClientHooks(gc)
 			}
 			a.clientSnapshotMu.Unlock()
+			// The replaced client's idle process is closed here, outside the lock: the
+			// kill waits for the process to exit.
+			if prevGC, ok := prevClient.(*GenericClient); ok {
+				if next, same := client.(*GenericClient); !same || next != prevGC {
+					prevGC.closeIdleClaudeCodeRun()
+				}
+			}
+			// The chat folder is read here, after clientSnapshotMu is released:
+			// the lock order is projectCtxMu before clientSnapshotMu, so taking
+			// projectCtxMu under clientSnapshotMu could deadlock. SetActiveCwd
+			// updates the state first and then the client, so this read is never
+			// older than the swap.
+			if gc, ok := a.clientSnapshot().(*GenericClient); ok {
+				gc.setActiveCwd(a.rawActiveCwd())
+			}
 			// bindSideClient attaches only the tier-1 hook; the opt-in PII
 			// categories belong to the main client and must survive the swap.
 			a.applyPIIToClient(a.client)
@@ -7342,6 +7437,10 @@ func (a *Agent) Shutdown() {
 	// Kill the gemini process for this conversation. Covers /new, /clear,
 	// idle eviction and the reset-id release. A no-op for other providers.
 	closeAntigravitySession(a.antigravityConversationKey())
+	// An idle claude-code process outlives its turn, so it is closed with the agent.
+	// Reuse goes off first: a turn still interrupting parks after this close.
+	a.claudeCodeReuse.Store(false)
+	a.closeIdleClaudeCodeRun()
 	a.closeSessionTools()
 	// Shut down doc maintenance worker (drains current item, drops queued).
 	a.docMaintShutdown()

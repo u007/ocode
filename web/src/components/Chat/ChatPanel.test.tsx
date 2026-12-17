@@ -231,7 +231,7 @@ describe("ChatPanel deferred restore boundary", () => {
   });
 
   it("does not truncate local history or call the legacy endpoint when restore is confirmed", async () => {
-    render(
+    const { container } = render(
       <ChatProvider>
         <LiveSeed
           sessionId="ses-no-eager-truncate"
@@ -250,7 +250,7 @@ describe("ChatPanel deferred restore boundary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore to input" }));
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
 
-    expect(screen.getByText("selected request")).toBeInTheDocument();
+    expect(within(scrollElOf(container)).getByText("selected request")).toBeInTheDocument();
     expect(screen.getByText("reply")).toBeInTheDocument();
     expect(api.truncateSession).not.toHaveBeenCalled();
   });
@@ -574,7 +574,7 @@ describe("ChatPanel", () => {
 
     const scrollEl = scrollElOf(container);
     expect(within(scrollEl).getByText(/Scroll up for older messages/i)).toBeInTheDocument();
-    expect(screen.getByText("first")).toBeInTheDocument();
+    expect(within(scrollEl).getByText("first")).toBeInTheDocument();
 
     // Seeded-history auto-scroll on new message (header present).
     let captured: ((a: unknown) => void) | null = null;
@@ -1342,7 +1342,7 @@ describe("ChatPanel", () => {
     // The restore runs in a real animation frame (flushRAF does not service rAF).
     await advanceFrame();
 
-    expect(screen.getByText("older1")).toBeInTheDocument();
+    expect(within(scrollElOf(container)).getByText("older1")).toBeInTheDocument();
     // Scroll must shift by exactly the prepended height (the mocked delta) to
     // keep the visible content in place — not pin to the bottom.
     expect(scrollTopValue).toBe(2 * 96);
@@ -1410,7 +1410,7 @@ describe("ChatPanel", () => {
     );
     await tick();
 
-    expect(screen.getByText("message number 0")).toBeInTheDocument();
+    expect(within(scrollElOf(container)).getByText("message number 0")).toBeInTheDocument();
     // With 40 messages and a 600px viewport + overscan 8, not all rows are rendered.
     const renderedItems = container.querySelectorAll('[data-index]');
     expect(renderedItems.length).toBeGreaterThan(0);
@@ -1977,14 +1977,14 @@ describe("ChatPanel", () => {
     prefetchSession(PREFETCHED_SESSION_ID);
     expect(api.getSession).toHaveBeenCalledTimes(1);
 
-    render(
+    const { container } = render(
       <ChatProvider>
         <ChatPanel sessionId={PREFETCHED_SESSION_ID} />
       </ChatProvider>,
     );
     await flushRAF();
 
-    expect(await screen.findByText("prefetched hello")).toBeInTheDocument();
+    expect(await within(scrollElOf(container)).findByText("prefetched hello")).toBeInTheDocument();
     // Still exactly one request: mount reused the warm promise rather than
     // starting a cold fetch (the mock's default impl never resolves, so a
     // second call would hang and fail the assertion above).

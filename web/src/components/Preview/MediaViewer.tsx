@@ -73,6 +73,7 @@ export default function MediaViewer({
   const streamRetriesRef = useRef(0);
   const blobUrlRef = useRef("");
   const cancelledRef = useRef(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   // Video fits the pane by default and zooms like the image viewer (toolbar +
   // ctrl/⌘+wheel/pinch) — but no drag-pan or double-click: the native
@@ -103,10 +104,13 @@ export default function MediaViewer({
   const loadBlob = useCallback(() => {
     if (cancelledRef.current) return;
     streamingRef.current = false;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     api
-      .fetchFileRaw(path, projectRoot, projectHost)
+      .fetchFileRaw(path, projectRoot, projectHost, controller.signal)
       .then((buf) => {
-        if (cancelledRef.current) return;
+        if (cancelledRef.current || controller.signal.aborted) return;
         const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
         const url = URL.createObjectURL(new Blob([buf], { type: MEDIA_MIME[ext] ?? "" }));
         revokeBlob();
@@ -114,7 +118,7 @@ export default function MediaViewer({
         setSrc(url);
       })
       .catch((e) => {
-        if (!cancelledRef.current) setError(e instanceof Error ? e.message : String(e));
+        if (!cancelledRef.current && !controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
       });
   }, [path, projectRoot, projectHost]);
 
@@ -142,6 +146,8 @@ export default function MediaViewer({
     else loadStream();
     return () => {
       cancelledRef.current = true;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
       revokeBlob();
     };
   }, [isRemote, loadStream, loadBlob]);

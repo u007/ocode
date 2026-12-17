@@ -52,3 +52,54 @@ describe("DirectoryBrowser keyboard navigation", () => {
     );
   });
 });
+
+describe("DirectoryBrowser long paths", () => {
+  it("gives the path bar and each row the full path as a title, so a truncated end stays readable", async () => {
+    const deep = "/Users/me/projects/very/deeply/nested/checkout/with/a/long/name/src";
+    hoisted.api.browseDirectory.mockResolvedValue({
+      current_path: deep,
+      parent_path: "/Users/me/projects",
+      directories: [{ name: "lib", path: `${deep}/lib` }],
+    });
+    render(<DirectoryBrowser open onOpenChange={vi.fn()} onSelect={vi.fn()} initialPath={deep} />);
+    await waitFor(() => expect(screen.getByText("lib")).toBeInTheDocument());
+
+    expect(screen.getByTitle(deep)).toHaveTextContent(deep);
+    expect(screen.getByTitle(`${deep}/lib`)).toHaveTextContent(`${deep}/lib`);
+  });
+
+  it("opens at the initial folder when given one", async () => {
+    render(<DirectoryBrowser open onOpenChange={vi.fn()} onSelect={vi.fn()} initialPath="/root/Alpha" />);
+    await waitFor(() => expect(hoisted.api.browseDirectory).toHaveBeenCalledWith("/root/Alpha"));
+  });
+});
+
+describe("DirectoryBrowser empty folder", () => {
+  it("shows 'No subdirectories found' and Select Folder confirms the folder it is showing", async () => {
+    // An older server answers a folder with no subfolders with `directories: null`.
+    hoisted.api.browseDirectory.mockResolvedValue({
+      current_path: "/root/Empty",
+      parent_path: "/root",
+      directories: [],
+    });
+    const onSelect = vi.fn();
+    const onOpenChange = vi.fn();
+    render(
+      <DirectoryBrowser open onOpenChange={onOpenChange} onSelect={onSelect} initialPath="/root/Empty" />,
+    );
+    await waitFor(() => expect(screen.getByText("No subdirectories found")).toBeInTheDocument());
+
+    const confirm = screen.getByRole("button", { name: "Select Folder" });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(onSelect).toHaveBeenCalledWith("/root/Empty");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("keeps Select Folder disabled when a root listing has nothing selected", async () => {
+    hoisted.api.browseDirectory.mockResolvedValue({ current_path: "", parent_path: "", directories: [] });
+    render(<DirectoryBrowser open onOpenChange={vi.fn()} onSelect={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("No subdirectories found")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Select Folder" })).toBeDisabled();
+  });
+});

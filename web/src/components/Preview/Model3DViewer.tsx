@@ -188,6 +188,7 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
   // ── Load asset + sidecar, init three.js scene ──────────────────────────
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     let raf = 0;
     const init = async () => {
       try {
@@ -198,7 +199,7 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
         // existing notes with an empty list.
         let assetBuf: ArrayBuffer;
         try {
-          assetBuf = await api.fetchFileRaw(path, projectRoot, projectHost);
+          assetBuf = await api.fetchFileRaw(path, projectRoot, projectHost, controller.signal);
         } catch (e) {
           throw new Error(`Failed to load model "${path}": ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -348,7 +349,7 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
           raf = requestAnimationFrame(loop);
         });
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -356,6 +357,7 @@ export default function Model3DViewer({ path, projectRoot, projectHost, revision
     init();
     return () => {
       cancelled = true;
+      controller.abort();
       cancelAnimationFrame(raf);
       if (resizeListenerRef.current) {
         resizeListenerRef.current();

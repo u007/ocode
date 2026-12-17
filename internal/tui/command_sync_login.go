@@ -48,15 +48,24 @@ func runSyncLoginCmd(m *model, args []string) tea.Cmd {
 }
 
 func runSyncLogoutCmd(m *model, args []string) tea.Cmd {
-	return func() tea.Msg {
-		hadSyncState := m.syncStop != nil || m.syncClient != nil || m.syncDeviceCode != ""
-		// Stop the background watcher to unhook config/auth save hooks.
-		if m.syncStop != nil {
-			m.syncStop()
-			m.syncStop = nil
-		}
-		m.clearSyncLoginState()
+	// The live-state half runs here, synchronously, on the model Update owns.
+	// Done inside the returned closure it would touch a stale copy from another
+	// goroutine, and the watcher would keep running.
+	hadSyncState := m.syncStop != nil || m.syncClient != nil || m.syncDeviceCode != ""
+	// Stop the background watcher to unhook config/auth save hooks.
+	if m.syncStop != nil {
+		m.syncStop()
+		m.syncStop = nil
+	}
+	// A boot resume still running belongs to the login that just ended.
+	m.syncGen++
+	m.clearSyncLoginState()
+	var logoutURL string
+	if m.config != nil {
+		logoutURL = m.config.Ocode.SyncURL
+	}
 
+	return func() tea.Msg {
 		token, ok, err := sync.LoadToken()
 		if err != nil {
 			if hadSyncState {
@@ -69,10 +78,6 @@ func runSyncLogoutCmd(m *model, args []string) tea.Cmd {
 				return statusMsg{text: "Logged out of sync — sync stopped."}
 			}
 			return statusMsg{text: "Not logged in to sync."}
-		}
-		var logoutURL string
-		if m.config != nil {
-			logoutURL = m.config.Ocode.SyncURL
 		}
 		logoutResolved, logoutSrc := sync.ResolveBaseURLWithSource(logoutURL)
 		sync.LogBaseURLNotice(logoutResolved, logoutSrc)

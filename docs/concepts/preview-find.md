@@ -16,9 +16,37 @@ tags:
   - postmessage
   - keyboard
   - shortcuts
-timestamp: 2026-11-18T11:03:37Z
+timestamp: 2026-12-17T12:13:27Z
 ---
 # Preview find: shared FindBar, DOM and PDF engines, iframe agent
+
+**Type:** Concept  
+**Description:** How in-document find works across the PDF, Markdown, Word and HTML previews: one shared FindBar, a DOM engine (findDom + useDomFind + FindHighlights) for rendered text, the PDF-specific usePdfFind engine, and a self-contained postMessage agent for the sandboxed HTML iframe. Covers highlight overlay geometry, shortcut ownership and coexistence with the chat find bar, how to add find to a new preview kind, and the caps/limits.  
+**Resource:** web/src/components/Preview/FindBar.tsx; web/src/components/Preview/findDom.ts; web/src/components/Preview/useDomFind.ts; web/src/components/Preview/FindHighlights.tsx; web/src/components/Preview/usePdfFind.ts; web/src/components/Preview/htmlFindAgent.ts; web/src/components/Preview/useIframeFind.ts  
+**Tags:** web, preview, find, search, pdf, markdown, docx, html, iframe, postmessage, keyboard, shortcuts  
+
+---
+
+# Preview find: shared FindBar, DOM and PDF engines, iframe agent
+
+**Type:** Concept
+**Description:** How in-document find works across the PDF, Markdown, Word and HTML previews: one shared FindBar, a DOM engine (findDom + useDomFind + FindHighlights) for rendered text, the PDF-specific usePdfFind engine, and a self-contained postMessage agent for the sandboxed HTML iframe. Covers highlight overlay geometry, shortcut ownership and coexistence with the chat find bar, how to add find to a new preview kind, and the caps/limits.
+**Resource:** web/src/components/Preview/FindBar.tsx; web/src/components/Preview/findDom.ts; web/src/components/Preview/useDomFind.ts; web/src/components/Preview/FindHighlights.tsx; web/src/components/Preview/usePdfFind.ts; web/src/components/Preview/htmlFindAgent.ts; web/src/components/Preview/useIframeFind.ts
+**Tags:**
+  - web
+  - preview
+  - find
+  - search
+  - pdf
+  - markdown
+  - docx
+  - html
+  - iframe
+  - postmessage
+  - keyboard
+  - shortcuts
+
+---
 
 In-document find (Ctrl/⌘F inside a preview) is one UI over three rendering
 realities. Every previewable text surface — **PDF, Markdown, Word (docx), HTML** —
@@ -109,6 +137,7 @@ Three pieces, all in `web/src/components/Preview/`:
    **content-relative** (`cr.left - box.left + scrollLeft`,
    `useDomFind.ts:107-117`), capped at `MAX_HIGHLIGHT_RECTS = 4000`
    (`useDomFind.ts:16`; matches past the cap are still counted and walkable).
+
    Measurement runs in a `requestAnimationFrame` (`useDomFind.ts:121`) and
    re-runs from a `ResizeObserver`; because the rects are content-relative,
    scrolling needs no handler. The current match scrolls to ~35 % viewport height
@@ -277,10 +306,13 @@ Pick the engine by where the text lives:
   `useDomFind.ts:16`), 3000 for the iframe agent (`MAX_RECTS`,
   `htmlFindAgent.ts:40`). Matches past a cap are still counted and steppable;
   only painting stops, so `FindBar`'s count can exceed painted highlights.
-- **State is per-mount, not persisted.** `previewViewState.ts` stores only
-  `page` / `zoom` / `scrollTop` (`previewViewState.ts:16-24`); find state is
-  deliberately absent. A remount (app reload, sidebar change) reopens with an
-  empty bar.
+- **State is per-mount, not persisted.** `previewViewState.ts` stores
+  `page` / `zoom` / `fitMode` / `scrollTop` for the viewer
+  (`PreviewViewState`, `PdfStoredZoomMode`; `loadStore` / `savePreviewViewState`);
+  find state itself is deliberately absent. A remount (app reload, sidebar
+  change) reopens with an empty bar. A legacy stored entry with `zoom: 1` and
+  no mode reopens fitted (fit-by-default) instead of at 100%; any other stored
+  zoom stays manual.
 - **HTML with a page CSP that blocks inline scripts** never runs the agent: the
   frame reports 0 matches and the bar shows `"…"` until
   `IFRAME_FIND_REPLY_TIMEOUT_MS` (1200 ms) stops the spinner

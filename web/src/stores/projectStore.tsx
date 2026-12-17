@@ -56,6 +56,13 @@ export interface Tab {
   worktreeMissing?: boolean;
   /** The session's preview tab is shown in the top tab strip beside its chat pill; in-memory only (a restored `sub_tab: "preview"` reopens it). */
   previewOpen?: boolean;
+  /** Absolute folder a NOT-YET-STARTED chat (a `new-*` draft) will start in,
+   *  inside its checkout (`tabRoot`). Sent as `active_cwd` on the request that
+   *  creates the session, then dropped: a real session reports its own folder
+   *  in the status snapshot. Never a checkout root (`worktreePath` and
+   *  `projectPath` carry those), and never inherited from the tab a new one
+   *  opens beside. Undefined means the checkout root itself. In-memory only. */
+  chatFolder?: string;
 }
 
 /** One project's cached session list, plus when it landed. */
@@ -188,6 +195,9 @@ export type ProjectAction =
   | { type: "CLOSE_TAB_PREVIEW"; id: string }
   | { type: "UPDATE_TAB_TITLE"; id: string; title: string; manual?: boolean }
   | { type: "UPDATE_TAB_ID"; oldId: string; newId: string; newTitle?: string }
+  /** Sets (or, with `chatFolder` undefined, clears) the folder a `new-*` draft
+   *  tab will start its chat in. Ignored for a tab that already has a session. */
+  | { type: "SET_TAB_CHAT_FOLDER"; id: string; chatFolder?: string }
   | {
       type: "RESTORE_TABS";
       tabsByProject: Record<string, Tab[]>;
@@ -630,6 +640,23 @@ function projectReducer(
     }
     case "SET_SESSION_PICKER":
       return { ...state, sessionPickerOpen: action.open };
+    case "SET_TAB_CHAT_FOLDER": {
+      const ownerPath = findProjectPathForTab(state, action.id);
+      if (!ownerPath || !action.id.startsWith("new-")) return state;
+      const list = state.tabsByProject[ownerPath];
+      const target = list.find((t) => t.id === action.id);
+      if (!target) return state;
+      const next: Tab = { ...target };
+      if (action.chatFolder) next.chatFolder = action.chatFolder;
+      else delete next.chatFolder;
+      return {
+        ...state,
+        tabsByProject: {
+          ...state.tabsByProject,
+          [ownerPath]: list.map((t) => (t.id === action.id ? next : t)),
+        },
+      };
+    }
     case "UPDATE_TAB_TITLE": {
       const ownerPath = findProjectPathForTab(state, action.id);
       if (!ownerPath) return state;
@@ -665,11 +692,14 @@ function projectReducer(
       const list = state.tabsByProject[ownerPath];
       const tab = list.find((t) => t.id === action.oldId);
       if (!tab) return state;
-      const newTab = {
+      const newTab: Tab = {
         ...tab,
         id: action.newId,
         title: tab.titleManual ? tab.title : action.newTitle || tab.title,
       };
+      // The folder only steered the chat that was not started yet; the real
+      // session reports its own active_cwd from the server.
+      delete newTab.chatFolder;
       return {
         ...state,
         tabsByProject: {
@@ -1086,13 +1116,16 @@ interface ProjectContextType {
   toggleSessionPicker: () => void;
   /** Opens the project's "New session" tab — always adds a fresh tab (keeping
    *  the current running one), unless `reuseIfEmpty` is set and the active tab
-   *  is an empty `new-*` tab (no draft, no session), in which case it just
-   *  activates it. A new tab inherits the checkout of the tab it opens beside
-   *  unless `worktreePath` names one. */
+   *  is an empty `new-*` tab (no draft, no session) with the same `chatFolder`
+   *  as requested, in which case it just activates it. A new tab inherits the
+   *  checkout of the tab it opens beside unless `worktreePath` names one.
+   *  `chatFolder` is never inherited: it is set only when passed, and an
+   *  omitted one means the new chat starts at the checkout root. */
   openNewSessionTab: (
     reuseIfEmpty?: boolean,
     projectPath?: string,
     worktreePath?: string,
+    chatFolder?: string,
   ) => string | null;
   /** Opens a session tab for the active project. If no project is active yet
    *  (boot race), remembers it and applies once a project is selected. */
@@ -1998,6 +2031,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       reuseIfEmpty = false,
       projectPath?: string,
       worktreePath?: string,
+      chatFolder?: string,
     ): string | null => {
       const path = projectPath ?? state.activeProject?.path ?? "";
       const activeId = state.activeTabByProject[path] || null;
@@ -2009,12 +2043,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       const checkout = worktreePath ?? activeTab?.worktreePath;
       const activeCheckout = activeTab?.worktreePath || path;
       // Reuse the active tab when it is a completely empty new-session tab for the
-      // SAME checkout — a tab bound to another checkout must not be retargeted.
+      // SAME checkout and the SAME chat folder (both undefined counts as equal).
+      // A tab bound to another checkout must not be retargeted, and a folder
+      // draft must not be reused for a project-root chat or the reverse.
       if (
         reuseIfEmpty &&
         activeId &&
         activeId.startsWith("new-") &&
-        (worktreePath === undefined || activeCheckout === worktreePath)
+        (worktreePath === undefined || activeCheckout === worktreePath) &&
+        (activeTab?.chatFolder || undefined) === (chatFolder || undefined)
       ) {
         dispatch({ type: "SET_ACTIVE_TAB", id: activeId });
         return activeId;
@@ -2035,6 +2072,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
           activeSubTab: "chat",
           ...(activeHost !== undefined ? { host: activeHost } : {}),
           ...(checkout && checkout !== path ? { worktreePath: checkout } : {}),
+          ...(chatFolder ? { chatFolder } : {}),
         },
       });
       return tempId;

@@ -1107,6 +1107,7 @@ export default function PdfViewer({
   // must not tear down and refetch the PDF.
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     setTotal(0);
@@ -1160,7 +1161,7 @@ export default function PdfViewer({
 
     (async () => {
       try {
-        const buf = await api.fetchFileRaw(path, projectRoot, projectHost);
+        const buf = await api.fetchFileRaw(path, projectRoot, projectHost, controller.signal);
         // pdf.js may transfer the buffer handed to it; keep an independent
         // Blob copy for print/download before that can happen.
         blobRef.current = new Blob([buf.slice(0)], { type: "application/pdf" });
@@ -1204,6 +1205,7 @@ export default function PdfViewer({
 
     return () => {
       cancelled = true;
+      controller.abort();
       blobRef.current = null;
       for (const task of renderTasksRef.current.values()) {
         try {

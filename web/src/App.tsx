@@ -7,7 +7,7 @@ import { useEditorTabsSync } from "./hooks/useEditorTabsSync";
 import { useOfflineStatus } from "./hooks/useOfflineStatus";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { ChatProvider, useChatDispatch, useChatStateRef, getSessionSlice } from "./stores/chatStore";
-import { ProjectProvider, findProjectPathForTab, selectActiveTabId, selectActiveTabs, useProjectSelector, useProjectState } from "./stores/projectStore";
+import { ProjectProvider, findProjectPathForTab, findTabForSession, selectActiveTabId, selectActiveTabs, useProjectSelector, useProjectState } from "./stores/projectStore";
 import { PulseProvider } from "./stores/pulseStore";
 import { TerminalProvider, useTerminalState } from "./stores/terminalStore";
 import { BrowserTabsProvider, useAllBrowserTabs, useBrowserTabs, useBrowserTabsDispatch } from "./stores/browserTabsStore";
@@ -97,8 +97,12 @@ import { useChat } from "./hooks/useChat";
 import { dispatchCommand } from "./components/Chat/commands";
 import SessionPage from "./pages/SessionPage";
 import FilePicker from "./components/Files/FilePicker";
+import RemoteFileLoads from "./components/Files/RemoteFileLoads";
+import { isAbortError } from "./lib/remoteFileLoad";
 import ConfirmCloseDialog from "./components/Files/ConfirmCloseDialog";
 import { isNewSessionTabEmpty, rekeyDraft } from "./lib/tabDrafts";
+import { chatFolderFor, isPathWithin } from "./lib/chatFolder";
+import { tabRoot } from "./lib/tabRoot";
 import { rekeyPendingRewind } from "./lib/pendingRewindStore";
 import { rekeyQueue, clearQueue } from "./lib/tabQueue";
 import { rekeyInputHistory, clearInputHistory } from "./lib/tabInputHistory";
@@ -849,7 +853,15 @@ function HomeApp() {
         // Line-only highlight (from chat file links) still needs dispatch
         setPendingHighlight(path, "", line, projectRoot);
       }
-      const opened = await handleOpenFile(path, projectRoot, host);
+      let opened: boolean;
+      try {
+        opened = await handleOpenFile(path, projectRoot, host);
+      } catch (err) {
+        // The user cancelled a remote load. That is not a missing file, so
+        // return "handled" (true): no picker, no grant dialog, no fallback.
+        if (isAbortError(err)) return true;
+        throw err;
+      }
       if (!opened) {
         // A file LINK (chat / terminal / editor) that does not resolve in the
         // project: silently doing nothing reads as a broken click. Open the
@@ -947,6 +959,8 @@ function HomeApp() {
       } catch (err) {
         // The hook throws when the granted root does not contain the file the
         // server returned; surface that exact reason to the user.
+        // A user Cancel on a remote load is not an error to report.
+        if (isAbortError(err)) return;
         reportActionErrorMessage(err instanceof Error ? err.message : `Could not open ${path}.`);
         return;
       }
@@ -1284,10 +1298,15 @@ function HomeApp() {
     dispatch({ type: "SET_ERROR", sessionId, error: null });
     try {
       if (sessionId.startsWith("new-")) {
-        const projectPath = findProjectPathForTab(projectState, sessionId) ?? projectState.activeProject?.path;
+        // Same create request as useChat's first-message send: the tab's own
+        // checkout (a worktree draft stays in its worktree), the draft's model
+        // and permission-mode picks, and the folder the chat starts in.
+        const tab = findTabForSession(projectState, sessionId);
+        const projectPath = (tab ? tabRoot(tab) : undefined) ?? findProjectPathForTab(projectState, sessionId) ?? projectState.activeProject?.path;
         if (!projectPath) throw new Error("Select a project before starting a chat.");
         const host = resolveSessionHost(projectState, sessionId, { fallbackToActive: true });
-        const result = await api.chat(content, undefined, undefined, sessionId, projectPath, host);
+        const draft = getSessionSlice(chatStateRef.current, sessionId);
+        const result = await api.chat(content, undefined, draft.model, sessionId, projectPath, host, draft.permissionMode, tab?.chatFolder);
         rekeySession(sessionId, result.sessionId, "New session");
         const dispatchedModel = typeof result?.model === "string" ? result.model.trim() : "";
         if (dispatchedModel) {
@@ -1313,7 +1332,7 @@ function HomeApp() {
       dispatch({ type: "SET_STREAMING", sessionId, isStreaming: false });
       return false;
     }
-  }, [dispatch, projectState, rekeySession]);
+  }, [dispatch, projectState, rekeySession, chatStateRef]);
 
   // Continue an interrupted turn (ChatPanel's notice): the same path as a typed
   // message, with the literal text "continue". ChatPanel owns the optimistic
@@ -2071,6 +2090,29 @@ function HomeApp() {
                         if (!proj) return;
                         setFocusedKind("terminal");
                         openTerminal(proj.path, proj.host, folderPath);
+                      }}
+                      onStartChatHere={(folderPath) => {
+                        // The new chat starts in `folderPath` (sent as active_cwd
+                        // on create). The checkout stays the project's own, unless
+                        // the active chat is on a linked worktree that contains the
+                        // folder: then the new chat stays on that worktree. The
+                        // project path is passed explicitly so a worktree is never
+                        // inherited from the active tab by accident.
+                        const proj = projectState.activeProject;
+                        if (!proj) return;
+                        const activeWorktree = activeSessionTab?.worktreePath;
+                        const checkoutRoot =
+                          activeWorktree && isPathWithin(folderPath, activeWorktree)
+                            ? activeWorktree
+                            : proj.path;
+                        openNewSessionTab(
+                          true,
+                          proj.path,
+                          checkoutRoot,
+                          chatFolderFor(folderPath, checkoutRoot),
+                        );
+                        setFocusedKind("chat");
+                        setActiveView("sessions");
                       }}
                     />
                     <CloudFileTree
@@ -2883,6 +2925,7 @@ function HomeApp() {
         />
       )}
 
+      <RemoteFileLoads />
       <FilePicker
         open={filePickerOpen}
         onClose={closeFilePicker}

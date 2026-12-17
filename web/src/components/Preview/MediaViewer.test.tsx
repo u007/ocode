@@ -34,7 +34,7 @@ describe("MediaViewer", () => {
     const { container } = render(<MediaViewer path="media/clip.mp4" projectHost="ci.local" kind="video" />);
 
     await waitFor(() => expect(container.querySelector("video")).toBeTruthy());
-    expect(api.fetchFileRaw).toHaveBeenCalledWith("media/clip.mp4", undefined, "ci.local");
+    expect(api.fetchFileRaw).toHaveBeenCalledWith("media/clip.mp4", undefined, "ci.local", expect.any(AbortSignal));
     expect(api.getMediaToken).not.toHaveBeenCalled();
     expect(container.querySelector("video")?.getAttribute("src")).toBe("blob:mock");
   });

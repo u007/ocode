@@ -59,6 +59,11 @@ type sessionIndex struct {
 
 const canonicalSessionPrefix = "ses_"
 
+// ActiveCwdMetadataKey is the session-metadata key holding a chat's working
+// folder (an absolute path inside the project root). Absent or "" means the
+// project root. The web server and the TUI both read and write this key.
+const ActiveCwdMetadataKey = "active_cwd"
+
 // NewSessionID generates a session ID. The timestamp alone only has
 // second-resolution: two "new chat" requests (e.g. from two browser tabs)
 // arriving in the same second produced identical IDs, silently merging the

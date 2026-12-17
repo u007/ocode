@@ -184,7 +184,7 @@ func (t BashTool) ExecuteStreamCtx(ctx context.Context, args json.RawMessage, em
 		// registry record exists, so a wrap failure leaves no phantom process
 		// and surfaces as an error.
 		state := t.sandboxState()
-		p, err := t.Procs.StartBackgroundSandbox(WrapWithParentMonitor(params.Command), params.Command, workDirFromContext(ctx), ExplicitSessionIDFromContext(ctx), t.SandboxWrapper, state.Roots, state.Active)
+		p, err := t.Procs.StartBackgroundSandbox(WrapWithParentMonitor(params.Command), params.Command, execDirFromContext(ctx), ExplicitSessionIDFromContext(ctx), t.SandboxWrapper, state.Roots, state.Active)
 		if err != nil {
 			return "", err
 		}
@@ -246,7 +246,7 @@ func (t BashTool) ExecuteStreamCtx(ctx context.Context, args json.RawMessage, em
 	// process group via setProcGroup). A wrap failure (sandbox active, backend
 	// unavailable) fails the command BEFORE Start — fail-closed.
 	sandboxState := t.sandboxState()
-	cmd, buildErr := buildBashCmd(ctx, command, workDirFromContext(ctx), t.SandboxWrapper, sandboxState.Roots, sandboxState.Active)
+	cmd, buildErr := buildBashCmd(ctx, command, execDirFromContext(ctx), t.SandboxWrapper, sandboxState.Roots, sandboxState.Active)
 	if buildErr != nil {
 		return fmt.Sprintf("Command failed: %v", buildErr), nil
 	}

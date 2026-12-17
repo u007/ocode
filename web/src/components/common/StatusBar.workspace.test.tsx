@@ -66,6 +66,9 @@ vi.mock("../../stores/projectStore", () => ({
 vi.mock("../../stores/chatStore", () => ({
   useChatSelector: (sel: (s: unknown) => unknown) => sel(state),
   getSessionSlice: (s: typeof state) => s.slice,
+  // StatusBar dispatches a folder pick through this; no test here picks one.
+  useChatDispatch: () => vi.fn(),
+  useChatStateRef: () => ({ current: state }),
 }));
 vi.mock("../../components/Speech/SpeechProvider", () => ({
   useSpeech: () => ({ toolbarVisible: false, toggleToolbar: vi.fn() }),

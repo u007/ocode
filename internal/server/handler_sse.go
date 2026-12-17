@@ -270,6 +270,13 @@ func (h *Handler) HandleChatStream(w http.ResponseWriter, r *http.Request) {
 			sendSSE(w, flusher, "text", TextDelta{Delta: text})
 		}
 	}
+	ag.OnExternalTool = func(ev agent.ExternalToolEvent) {
+		if ev.Done {
+			sendSSE(w, flusher, "tool_result", ToolResultEvent{Tool: ev.Tool, CallID: ev.CallID, Output: ev.Output})
+			return
+		}
+		sendSSE(w, flusher, "tool_start", ToolStartEvent{Tool: ev.Tool, CallID: ev.CallID, Command: ev.Args})
+	}
 	ag.OnMessage = func(m agent.Message) {
 		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
 			for _, tc := range m.ToolCalls {

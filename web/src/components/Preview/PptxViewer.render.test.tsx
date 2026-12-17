@@ -202,7 +202,7 @@ describe("PptxViewer disposal", () => {
     await waitFor(() => expect(mainThumbnails()).toHaveLength(1), LOAD_WAIT);
 
     view.rerender(viewer("/two.pptx"));
-    await waitFor(() => expect(api.fetchFileRaw).toHaveBeenLastCalledWith("/two.pptx", undefined, undefined), LOAD_WAIT);
+    await waitFor(() => expect(api.fetchFileRaw).toHaveBeenLastCalledWith("/two.pptx", undefined, undefined, expect.any(AbortSignal)), LOAD_WAIT);
     await waitFor(() => expect(mainThumbnails()).toHaveLength(1), LOAD_WAIT);
     expect(document.querySelectorAll("[data-pptx-thumbnail]").length).toBe(mainThumbnails().length + 2);
   });

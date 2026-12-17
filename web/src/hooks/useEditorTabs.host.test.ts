@@ -10,9 +10,20 @@ vi.mock("../api/client", () => ({
 
 beforeEach(() => {
   window.localStorage.clear();
+  // A remote open streams raw bytes (offset is always sent); a local read
+  // keeps the JSON body. A body can only be read once, so build it per call.
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValue({ ok: true, json: async () => ({ content: "hello" }) }),
+    vi.fn(async (url: string) => {
+      if (String(url).includes("offset=")) {
+        const bytes = new TextEncoder().encode("hello");
+        return new Response(bytes, {
+          status: 200,
+          headers: { "X-File-Size": String(bytes.byteLength), "X-File-Version": "v1" },
+        });
+      }
+      return { ok: true, json: async () => ({ content: "hello" }) };
+    }),
   );
 });
 

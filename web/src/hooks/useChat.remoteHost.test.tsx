@@ -129,6 +129,7 @@ describe("useChat remote host routing", () => {
       "/srv/app",
       "devbox",
       undefined,
+      undefined,
     );
   });
 
@@ -158,6 +159,7 @@ describe("useChat remote host routing", () => {
       "new-draft-reg",
       "/srv/app",
       "devbox",
+      undefined,
       undefined,
     );
   });

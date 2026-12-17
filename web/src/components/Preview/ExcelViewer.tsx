@@ -413,16 +413,22 @@ export default function ExcelViewer({
     }
 
     // Uncontrolled mode: fetch from disk
+    const controller = new AbortController();
     const load = async (): Promise<void> => {
-      const buf = await apiClient.fetchFileRaw(path, projectRoot, projectHost);
+      const buf = await apiClient.fetchFileRaw(path, projectRoot, projectHost, controller.signal);
       if (cancelled) return;
       baseBytesRef.current = buf;
       baseHashRef.current = rawContentHash(buf);
       show(await workbookFromFileBytes(path, buf));
     };
-    load().catch((e: unknown) => fail(e, `loading ${path}`));
+    load().catch((e: unknown) => {
+      // Our own cleanup aborted this read: not a failure to report.
+      if (controller.signal.aborted) return;
+      fail(e, `loading ${path}`);
+    });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [path, projectRoot, projectHost, content]);
 

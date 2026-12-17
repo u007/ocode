@@ -8,7 +8,7 @@ tags:
   - session
   - file-tracking
   - TUI
-timestamp: 2026-12-06T14:08:44Z
+timestamp: 2026-12-17T15:35:06Z
 status: draft
 ---
 # Changes Tab
@@ -143,13 +143,13 @@ undoable only when the disk verifies against that result, and the undo is taken 
 the original content the result reports:
 
 - **Edits are journaled when verified.** `recordClaudeCodeFileEdit`
-  (`internal/agent/claude_code_changes.go:231`) takes the undo only when the disk holds
+  (`internal/agent/claude_code_changes.go:242`) takes the undo only when the disk holds
   exactly the post-edit content the result reports (`claudeCodeExpectedPost`). It stores
   the pre-image with `Store.BackupPreImage`, then calls `Store.RegisterVerifiedWrite`,
   which fingerprints the verified bytes and never a later read of the disk. `u` and `U`
   restore it.
 - **Exact bytes come from a capture.** When a tool_use streams, ocode reads the target's
-  raw bytes (`claudeCodeCaptures`, `internal/agent/claude_code_changes.go:386`), within
+  raw bytes (`claudeCodeCaptures`, `internal/agent/claude_code_changes.go:397`), within
   4 MiB per file and 32 MiB in total. A capture is taken only when no earlier pending
   call could have written that file first. It is released when its result arrives, and
   every capture is cleared when the run ends. The capture is used when its normalised
@@ -176,7 +176,7 @@ the original content the result reports:
   snapshot-backed row as its last bash command (`internal/changes/registry.go:160`).
 - **Echoes are dropped.** A touch that is the post-write state of a tracked edit
   is filtered before the write hook and the touch cap
-  (`claudeCodeUntrackedTouches`, `claude_code_changes.go:519`; `WithTouchFilter`
+  (`claudeCodeUntrackedTouches`, `claude_code_changes.go:530`; `WithTouchFilter`
   in `internal/changes/bash.go:109`).
 - **Undo refuses past a real external write.** An external write newer than an
   edit's snapshot, from Claude Code's Bash, a sub-agent or another process, makes

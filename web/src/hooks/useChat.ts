@@ -144,6 +144,10 @@ export function useChat(sessionId: string | null, options?: UseChatOptions) {
   // the tab's own checkout, not the owning project's main checkout.
   const tab = sessionId ? findTabForSession(projectState, sessionId) : undefined;
   const projectPath = tab ? tabRoot(tab) : projectState.activeProject?.path;
+  // The folder a not-yet-started chat starts in. Sent only on the request that
+  // creates the session (see the send below); it is the same value the status
+  // bar shows for a draft, so both read it from this one tab.
+  const chatFolder = tab?.chatFolder;
 
   // Recover the pending ask when a send is refused because the session is
   // already paused on one (HTTP 409 ErrPermissionPending). The live
@@ -208,7 +212,7 @@ export function useChat(sessionId: string | null, options?: UseChatOptions) {
       const rewindToken = isRealSession ? armedRewindToken(projectHost, sessionId) : undefined;
       const submitPromise = isRealSession
         ? api.sendMessage(sessionId, content, projectHost, rewindToken, projectPath)
-        : api.chat(content, undefined, model, sessionId, projectPath, projectHost, permissionMode);
+        : api.chat(content, undefined, model, sessionId, projectPath, projectHost, permissionMode, chatFolder);
 
       // The send endpoints resolve as soon as the server has *dispatched* the
       // turn (202), not when it finishes — they no longer hold a connection
@@ -303,7 +307,7 @@ export function useChat(sessionId: string | null, options?: UseChatOptions) {
           return false;
         });
     },
-    [sessionId, dispatch, projectPath, projectHost, options?.onNewSession, stateRef, hydratePendingAsks],
+    [sessionId, dispatch, projectPath, projectHost, chatFolder, options?.onNewSession, stateRef, hydratePendingAsks],
   );
 
   // Stop: optimistically clears local streaming state and queues, then asks

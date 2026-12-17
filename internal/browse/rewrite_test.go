@@ -203,3 +203,35 @@ func TestRewriteHTMLRelativeBase(t *testing.T) {
 		t.Errorf("<base> not removed:\n%s", s)
 	}
 }
+
+// React 19 hydration markers are comments such as <!--&--> and <!--$-->. They
+// must come out byte-for-byte, not entity-escaped.
+func TestRewriteHTMLCommentsVerbatim(t *testing.T) {
+	in := []byte(`<!doctype html><html><body><!--&--><!--/&--><!--$--><!--/$--><!--$!--><!-- --><!-- a < b "q" 'x' --></body></html>`)
+	out, err := rewriteHTML(in, tgt(), "", "")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	s := string(out)
+	for _, want := range []string{`<!--&-->`, `<!--/&-->`, `<!--$-->`, `<!--/$-->`, `<!--$!-->`, `<!-- -->`, `<!-- a < b "q" 'x' -->`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "&amp;") {
+		t.Errorf("comment text entity-escaped:\n%s", s)
+	}
+}
+
+// Comment text must never close its comment early and turn the rest of the
+// document into markup.
+func TestRewriteHTMLCommentBreakout(t *testing.T) {
+	in := []byte(`<!doctype html><html><body><!-- --&gt;<script>evil()</script> --></body></html>`)
+	out, err := rewriteHTML(in, tgt(), "", "")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if s := string(out); strings.Contains(s, "--><script>evil()") {
+		t.Errorf("comment breakout:\n%s", s)
+	}
+}

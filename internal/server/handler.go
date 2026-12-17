@@ -482,6 +482,9 @@ type Handler struct {
 	// clicks (or a poll and a click) don't launch overlapping network pulls.
 	// Guarded by syncMu; the actual Pull runs outside the lock.
 	syncNowInFlight bool
+	// syncEnabled is this machine's automatic-sync intent. Guarded by syncMu.
+	// Default true (auto-sync on); persisted beside the token by internal/sync.
+	syncEnabled bool
 
 	// lspMgrs holds one LSP manager per project root. Sessions bound to the
 	// same project share a manager (multiple tabs on one repo don't spawn
@@ -699,6 +702,11 @@ type agentSession struct {
 	agent    *agent.Agent
 	messages []agent.Message
 	model    string
+	// droppedActiveCwd is the stored working folder buildAgentSession found
+	// missing and cleared. runTurn consumes it once and tells the user the chat
+	// moved back to the project root. Written before the session is published
+	// and read under as.mu.
+	droppedActiveCwd string
 	// thinkingBudget is the extended-thinking budget the client was built
 	// with (per-session override or global default); compared in
 	// reconcileProfileAgent so a reasoning-level change rebuilds the client.
@@ -1039,6 +1047,14 @@ func NewHandler() *Handler {
 	tool.OnTodoWritten(func(scope tool.TodoScope) {
 		crashguard.Go(func() { h.publishTodoUpdated(scope.SessionID) })
 	})
+	// Load this machine's automatic-sync intent. Single-threaded at construction,
+	// so no lock is needed here. A corrupt intent file is logged and left off so
+	// it never silently overrides an explicit opt-out.
+	if enabled, err := ocodesync.LoadSyncEnabled(); err == nil {
+		h.syncEnabled = enabled
+	} else if err != nil {
+		log.Printf("sync: load auto-sync intent: %v (leaving auto-sync off)", err)
+	}
 	return h
 }
 
@@ -1246,6 +1262,23 @@ func (h *Handler) wireHeadlessAgentCallbacks(sessionID string, ag *agent.Agent) 
 			SessionID: sessionID,
 			Event:     "advisor_checkpoint",
 			Data:      AdvisorCheckpointEvent{Kind: kind, Active: running},
+		})
+	}
+	// Claude Code tool calls run in the CLI, so they reach the client only through
+	// this live hook; the transcript carries them as a display notice.
+	ag.OnExternalTool = func(ev agent.ExternalToolEvent) {
+		if ev.Done {
+			h.broadcastEvent(SSEEvent{
+				SessionID: sessionID,
+				Event:     "tool_result",
+				Data:      ToolResultEvent{Tool: ev.Tool, CallID: ev.CallID, Output: ev.Output},
+			})
+			return
+		}
+		h.broadcastEvent(SSEEvent{
+			SessionID: sessionID,
+			Event:     "tool_start",
+			Data:      ToolStartEvent{Tool: ev.Tool, CallID: ev.CallID, Command: ev.Args},
 		})
 	}
 	// Discovery notices: the TUI renders these as transient "~ Discovered: …" /
@@ -1541,6 +1574,13 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, err.Error())
 			return
 		}
+		// Validated before the session is registered, so a rejected folder
+		// leaves no half-created session behind. Honoured only on creation.
+		activeCwd, cwdErr := validateActiveCwd(projectRoot, req.ActiveCwd)
+		if cwdErr != nil {
+			writeError(w, http.StatusBadRequest, cwdErr.Error())
+			return
+		}
 		// Decided before the session is registered, so a failed read leaves no
 		// half-created session behind.
 		upstashBrowser, ubErr := upstashBrowserAtCreation()
@@ -1551,6 +1591,10 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 		sid = session.NewSessionID()
 		createdSession = true
 		entry = h.sessions.RegisterWithWindow(sid, projectRoot, windowID)
+		if activeCwd != "" {
+			h.sessions.SetActiveCwd(sid, activeCwd)
+			entry = h.sessions.Lookup(sid)
+		}
 		// Persist the model and/or permission mode as this session's overrides at
 		// creation time (before any turn), so a "new chat with model X / yolo"
 		// pick survives resume/restart instead of silently falling back to the
@@ -1565,6 +1609,9 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 		// uses the last switched model" report.
 		meta := map[string]any{}
 		meta["model"] = model
+		if activeCwd != "" {
+			meta[activeCwdMetadataKey] = activeCwd
+		}
 		if req.PermissionMode != "" {
 			if mode, ok := normalizePermissionMode(req.PermissionMode); ok {
 				meta[permissionModeMetadataKey] = string(mode)

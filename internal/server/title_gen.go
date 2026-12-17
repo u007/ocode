@@ -140,6 +140,7 @@ func (h *Handler) finishSessionTitle(sessionID, title string) {
 	snap := h.buildStatusSnapshot()
 	baseModel, baseCWD := snap.MainModel, snap.CWD
 	snap.SessionID = sessionID
+	h.applySessionActiveCwdField(&snap, sessionID)
 	snap.SessionTitle = title
 	// This is a session-tagged snapshot, so pin it to the session's effective
 	// model/project like every other per-session builder: otherwise the first

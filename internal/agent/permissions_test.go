@@ -2608,7 +2608,7 @@ func TestGitCDangerousConfigHandling(t *testing.T) {
 		if got := IsHarmfulBashCommand(tc.cmd); got != tc.wantHarmful {
 			t.Errorf("IsHarmfulBashCommand(%q)=%v want %v", tc.cmd, got, tc.wantHarmful)
 		}
-		if got := matchSubcommandAllow(tc.cmd, ""); got != tc.wantAllow {
+		if got := matchSubcommandAllow(tc.cmd, "", ""); got != tc.wantAllow {
 			t.Errorf("matchSubcommandAllow(%q)=%v want %v", tc.cmd, got, tc.wantAllow)
 		}
 	}

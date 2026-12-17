@@ -89,8 +89,13 @@ version-up:
 # off macOS, so it is safe to pass on every platform.
 DESKTOP_TAGS := -tags "$(RELEASE_TAG_NAMES) private_mac_apis"
 
-DESKTOP_BUILD := go build $(DESKTOP_TAGS) $(LDFLAGS) -o bin/ocode-desktop ./cmd/ocode-desktop
-DESKTOP_INSTALL := go install $(DESKTOP_TAGS) $(LDFLAGS) ./cmd/ocode-desktop
+# Local developer builds only: record this checkout so a desktop app launched
+# from Finder (cwd /) can find its own bin/remote-binaries store and source
+# tree (internal/remote.devCheckout). A second -ldflags would replace LDFLAGS,
+# so the -s -w flags are repeated here. Published builds never set this.
+DESKTOP_LDFLAGS := -ldflags="-s -w -X 'github.com/u007/ocode/internal/remote.devCheckout=$(CURDIR)'"
+DESKTOP_BUILD := go build $(DESKTOP_TAGS) $(DESKTOP_LDFLAGS) -o bin/ocode-desktop ./cmd/ocode-desktop
+DESKTOP_INSTALL := go install $(DESKTOP_TAGS) $(DESKTOP_LDFLAGS) ./cmd/ocode-desktop
 
 # macOS: Wails CGo objects may be compiled with a newer SDK; silence the
 # version-mismatch linker warnings by matching the min version.
@@ -155,6 +160,8 @@ desktop-remote-binaries: velo-remote-binaries web-build prepare-htr-assets model
 		os=$${t%/*}; arch=$${t#*/}; \
 		(cd "$(HTRCLI_ROOT)" && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -tags traytest $(HTRCLI_LDFLAGS) -o "$(CURDIR)/$(DESKTOP_REMOTE_DIR)/htrcli-$$os-$$arch" ./cmd/htrcli) || { echo "failed to build htrcli for $$os/$$arch from $(HTRCLI_ROOT) (set HTRCLI_ROOT to the htrcli source checkout)" >&2; exit 1; }; \
 	done
+	@# Keep this version plus the 4 newest others; only x.y.z folders are touched.
+	@ls bin/remote-binaries | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$$' | grep -vxF "$(VERSION)" | sort -Vr | tail -n +5 | while read -r v; do echo "removing old remote binaries: $$v"; rm -rf "bin/remote-binaries/$$v" || exit 1; done
 
 ## desktop-app: build and bundle ocode.app with remote CLIs (macOS only)
 desktop-app: desktop desktop-remote-binaries

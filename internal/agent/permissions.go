@@ -238,6 +238,8 @@ type PermissionManager struct {
 	bashAutoAllow      cowMap[string, bool]
 	bashPrefixModes    cowMap[string, string]
 	workDir            string
+	activeCwdMu        sync.Mutex
+	activeCwd          string
 	webfetchDomains    cowMap[string, PermissionLevel]
 	// allowedHosts is the persisted permissions.allowed_hosts list, stored in
 	// normalised form (see NormalizeAllowedHost). A "*.example.com" key matches
@@ -2167,7 +2169,7 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		if path != "" {
 			exists, err := targetExists(pm, path)
 			if !exists && errors.Is(err, os.ErrNotExist) {
-				resolved := resolvePath(path, pm.workDir)
+				resolved := resolvePath(path, pm.relBase())
 				// macOS screenshot filenames contain U+202F before AM/PM and
 				// models routinely re-emit it as an ASCII space. Recover the
 				// sibling before treating the target as missing; the read tool
@@ -2398,7 +2400,7 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		// handled by the structured LLM interpreter path, not the per-token
 		// prefix checker. Routing them here avoids noisy per-line ASK decisions
 		// from heredoc body content being tokenized as separate commands.
-		if ie, ok := classifyInterpreterExecution(command, pm.effectiveWorkDir()); ok &&
+		if ie, ok := classifyInterpreterExecution(command, pm.effectiveActiveWorkDir()); ok &&
 			(ie.SourceMode == "heredoc" || ie.SourceMode == "inline_eval" || ie.SourceMode == "script_file" || ie.SourceMode == "stdin_pipe") {
 			pm.emitDebug("perm", fmt.Sprintf("Decide ASK (interpreter): lang=%s mode=%s", ie.Language, ie.SourceMode))
 			return PermissionDecision{Level: PermissionAsk, Request: bashPermissionRequest(args, command, "bash.interpreter."+ie.Language, nil)}
@@ -2916,7 +2918,7 @@ func (pm *PermissionManager) anchorToWorkDir(rawPath string) string {
 	if filepath.IsAbs(rawPath) {
 		return rawPath
 	}
-	return filepath.Join(pm.effectiveWorkDir(), rawPath)
+	return filepath.Join(pm.effectiveActiveWorkDir(), rawPath)
 }
 
 // isWithinAllowedScope reports whether resolved is in-scope for bash auto-allow:
@@ -4033,7 +4035,7 @@ func loginStateToolPaths(toolName string, args json.RawMessage) (out []string, o
 func (pm *PermissionManager) loginStateToolHit(toolName string, args json.RawMessage) string {
 	paths, ok := loginStateToolPaths(toolName, args)
 	for _, p := range paths {
-		if isLoginStatePath(p, pm.workDir) {
+		if isLoginStatePath(p, pm.relBase()) {
 			return p
 		}
 	}
@@ -4087,13 +4089,13 @@ func (pm *PermissionManager) loginStateBashHit(command string) string {
 	parsed, err := parseShellCommandLine(parseTarget)
 	if err != nil {
 		for _, f := range splitShellFields(command) {
-			if hit(f, pm.workDir) {
+			if hit(f, pm.relBase()) {
 				return f
 			}
 		}
 		return ""
 	}
-	cwd := pm.workDir
+	cwd := pm.relBase()
 	for _, c := range parsed {
 		words := c.cmdWords
 		if len(words) > 0 && (words[0] == "cd" || words[0] == "pushd") {
@@ -4233,7 +4235,7 @@ func (pm *PermissionManager) sensitiveSandboxDecision(command string, args json.
 		return nil
 	}
 
-	targets, writeTargets := sandboxSensitiveTargets(command, pm.workDir)
+	targets, writeTargets := sandboxSensitiveTargets(command, pm.relBase())
 	if len(targets) == 0 {
 		return nil
 	}
@@ -4515,7 +4517,7 @@ func sandboxSensitivePathRelaxed(resolved string, write, secretsRelaxed bool) bo
 // documented residual (Part 04) — the OS write-wall can't stop it either since
 // the file lives in a writable root, so config edits belong outside sandbox.
 func (pm *PermissionManager) isPermissionEscalation(command string) bool {
-	return pm.escalationWriteTarget(command, pm.workDir) || permissionApiLoopback(command) || peerControlReach(command)
+	return pm.escalationWriteTarget(command, pm.relBase()) || permissionApiLoopback(command) || peerControlReach(command)
 }
 
 // peerControlReach reports whether a bash command reaches the peer control
@@ -4771,7 +4773,7 @@ func (pm *PermissionManager) writeToolTargetMatching(toolName string, args json.
 		if p == "" {
 			continue
 		}
-		target := tool.StripLineRef(resolvePath(p, pm.effectiveWorkDir()))
+		target := tool.StripLineRef(resolvePath(p, pm.effectiveActiveWorkDir()))
 		resolved, ok := resolveForScopeCheck(target)
 		if !ok {
 			continue
@@ -5843,15 +5845,23 @@ func shimUnderWorkDir(shim, workDir string) bool {
 // canonical (see shimUnderWorkDir) and empty workDir fails closed, so a
 // similarly-named shim outside the project (or with no project to check
 // against) never auto-allows.
-func nodeModulesBinTool(fields []string, workDir string) string {
-	if len(fields) == 0 || workDir == "" {
+//
+// base is where a relative word resolves (the chat's active cwd, or the project
+// root when none is set; empty means root). root is the containment boundary
+// and is always the project root, so a subfolder chat can name its own
+// node_modules/.bin but never a shim outside the project.
+func nodeModulesBinTool(fields []string, base, root string) string {
+	if len(fields) == 0 || root == "" {
 		return ""
 	}
 	slash := strings.ReplaceAll(fields[0], "\\", "/")
 	if !strings.Contains(slash, "node_modules/.bin/") {
 		return ""
 	}
-	if !shimUnderWorkDir(resolvePath(fields[0], workDir), filepath.Clean(workDir)) {
+	if base == "" {
+		base = root
+	}
+	if !shimUnderWorkDir(resolvePath(fields[0], base), filepath.Clean(root)) {
 		return ""
 	}
 	return filepath.Base(slash)
@@ -5870,18 +5880,18 @@ var trustedToolDirPatterns = []string{
 // trustedToolDirPatterns dir — and "" for anything else. Allow rules match
 // literally, so without this a "vp" rule never covers ./node_modules/.bin/vp;
 // restricting it to trusted dirs keeps an arbitrary */vp from inheriting it.
-func trustedToolBasename(word, workDir string) string {
+func trustedToolBasename(word, base, root string) string {
 	if !strings.Contains(word, "/") {
 		return ""
 	}
-	if bin := nodeModulesBinTool([]string{word}, workDir); bin != "" {
+	if bin := nodeModulesBinTool([]string{word}, base, root); bin != "" {
 		return bin
 	}
 	home := os.Getenv("HOME")
 	if home == "" {
 		return ""
 	}
-	dir := filepath.Dir(filepath.Clean(resolvePath(word, workDir)))
+	dir := filepath.Dir(filepath.Clean(resolvePath(word, base)))
 	for _, pat := range trustedToolDirPatterns {
 		if ok, err := filepath.Match(filepath.Join(home, pat), dir); err == nil && ok {
 			return filepath.Base(word)
@@ -5893,11 +5903,11 @@ func trustedToolBasename(word, workDir string) string {
 // developmentToolInvocation returns the tool name and arguments when fields
 // name an explicit formatter, linter, type-checker, or test runner, including
 // package-runner and project-local node_modules forms.
-func developmentToolInvocation(fields []string, workDir string) (string, []string, bool) {
+func developmentToolInvocation(fields []string, base, root string) (string, []string, bool) {
 	if len(fields) == 0 {
 		return "", nil, false
 	}
-	if bin := nodeModulesBinTool(fields, workDir); bin != "" && isDevelopmentTool(bin) {
+	if bin := nodeModulesBinTool(fields, base, root); bin != "" && isDevelopmentTool(bin) {
 		return bin, fields[1:], true
 	}
 	if name, args, ok := runnerToolAndArgs(fields); ok && isDevelopmentTool(name) {
@@ -6112,7 +6122,7 @@ func (pm *PermissionManager) developmentToolPathAllowed(raw string) bool {
 	if raw == "" || strings.ContainsAny(raw, "$`%") || isURLArg(raw) {
 		return false
 	}
-	return pm.IsPathWithinAllowedRoots(resolvePath(raw, pm.workDir))
+	return pm.IsPathWithinAllowedRoots(resolvePath(raw, pm.relBase()))
 }
 
 // developmentToolEnvAllowed checks a command's environment assignments. NODE_OPTIONS
@@ -6202,7 +6212,7 @@ func nodeOptionsAllowed(fields []string) bool {
 // `git log`. "-c" wrappers are NOT stripped — they are evaluated by the LLM
 // (read-only underlying subcommand → ALLOW, dangerous keys → DENY) and must
 // not be auto-allowed via the code allowlist.
-func matchSubcommandAllow(command, workDir string) bool {
+func matchSubcommandAllow(command, base, root string) bool {
 	fields := splitShellFields(command)
 	if len(fields) == 0 {
 		return false
@@ -6210,7 +6220,7 @@ func matchSubcommandAllow(command, workDir string) bool {
 	// Project-local package bins (`./node_modules/.bin/tsc`,
 	// `web/node_modules/.bin/eslint`): reuse runnerSafeTools on the basename,
 	// gated on workDir containment (see nodeModulesBinTool).
-	if bin := nodeModulesBinTool(fields, workDir); bin != "" {
+	if bin := nodeModulesBinTool(fields, base, root); bin != "" {
 		return runnerSafeTools[bin]
 	}
 	// Package runner invoking an inert tool (e.g. `npx tsc`, `pnpm dlx prettier`).
@@ -7396,14 +7406,14 @@ func (pm *PermissionManager) RemoveAutoGrant(index int) bool {
 // saved; heredoc and inline-eval source is transient, so the caller must tell
 // the user the approval covers this call only. save performs the durable write.
 func (pm *PermissionManager) PersistInterpreterScriptGrant(command string, save func(config.AutoGrant) error) error {
-	ie, ok := classifyInterpreterExecution(command, pm.effectiveWorkDir())
+	ie, ok := classifyInterpreterExecution(command, pm.effectiveActiveWorkDir())
 	if !ok || ie.SourceMode != "script_file" {
 		return fmt.Errorf("only script-file interpreter runs can be saved as an always-allow grant")
 	}
 	if ie.Entrypoint == "" || !pm.IsPathWithinAllowedRoots(ie.Entrypoint) {
 		return fmt.Errorf("script %q is outside the allowed roots", ie.Entrypoint)
 	}
-	cwd := pm.effectiveWorkDir()
+	cwd := pm.effectiveActiveWorkDir()
 	resolved := resolvedInterpreterEntrypoint(ie, cwd)
 	if isUnderTempDir(resolved) {
 		return fmt.Errorf("script %q is under the temp dir; move it into the project before granting (temp grants evaporate)", resolved)
@@ -7485,7 +7495,7 @@ func (pm *PermissionManager) MatchInterpreterGrant(ie *InterpreterExec, sourceHa
 		return false
 	}
 	normalizedCommand := normalizeGrantCommand(ie.RawCommand)
-	cwd := pm.effectiveWorkDir()
+	cwd := pm.effectiveActiveWorkDir()
 	resolvedPath := resolvedInterpreterEntrypoint(ie, cwd)
 	var grants []config.AutoGrant
 	if cfg := pm.autoConfig.Load(); cfg != nil {
@@ -7517,9 +7527,49 @@ func (pm *PermissionManager) MatchInterpreterGrant(ie *InterpreterExec, sourceHa
 	return false
 }
 
+// SetWorkDir moves the manager to a new project root. A new project invalidates
+// any active cwd recorded for the old one, so it is cleared here.
 func (pm *PermissionManager) SetWorkDir(path string) {
 	pm.workDir = filepath.Clean(path)
+	pm.activeCwdMu.Lock()
+	pm.activeCwd = ""
+	pm.activeCwdMu.Unlock()
 	pm.LoadClaudePermissions(pm.workDir)
+}
+
+// SetActiveCwd records the chat's working directory, a subfolder of workDir.
+// Relative paths and bash commands in tool calls resolve from it (see relBase);
+// containment, trust, snapshots and rule keys stay on workDir. Empty clears it.
+func (pm *PermissionManager) SetActiveCwd(path string) {
+	pm.activeCwdMu.Lock()
+	defer pm.activeCwdMu.Unlock()
+	pm.activeCwd = path
+}
+
+// activeCwdValue returns the raw active cwd ("" when none is set).
+func (pm *PermissionManager) activeCwdValue() string {
+	pm.activeCwdMu.Lock()
+	defer pm.activeCwdMu.Unlock()
+	return pm.activeCwd
+}
+
+// relBase is the directory a relative path or bash command in a tool call
+// resolves against: the active cwd when one is set, else the project root. It
+// never falls back to the process cwd, so with no active cwd and an empty
+// workDir a relative path stays relative, exactly as before the feature.
+func (pm *PermissionManager) relBase() string {
+	if cwd := pm.activeCwdValue(); cwd != "" {
+		return cwd
+	}
+	return pm.workDir
+}
+
+// effectiveActiveWorkDir returns activeCwd when set, else effectiveWorkDir.
+func (pm *PermissionManager) effectiveActiveWorkDir() string {
+	if cwd := pm.activeCwdValue(); cwd != "" {
+		return cwd
+	}
+	return pm.effectiveWorkDir()
 }
 
 // effectiveWorkDir is the session working directory (SetWorkDir) or, when none
@@ -7787,8 +7837,11 @@ func (pm *PermissionManager) Clone() *PermissionManager {
 	}
 
 	clone := &PermissionManager{
-		mode:            pm.Mode(),
-		workDir:         pm.workDir,
+		mode:    pm.Mode(),
+		workDir: pm.workDir,
+		// Raw value: a pinned effective dir would stop a clone following a
+		// later SetWorkDir when no active cwd is set.
+		activeCwd:       pm.activeCwdValue(),
 		claudeBashAllow: append([]string(nil), pm.claudeBashAllow...),
 		claudeBashAsk:   append([]string(nil), pm.claudeBashAsk...),
 	}
@@ -8549,7 +8602,7 @@ func canAutoAllowInRoot(pm *PermissionManager, command, prefix string) bool {
 	// only (e.g. `grep "foo"`, `find`, `ls`). That's still inside the workdir
 	// by definition, so allow.
 	for _, p := range paths {
-		resolved := resolvePath(p, pm.workDir)
+		resolved := resolvePath(p, pm.relBase())
 		if !isWithinAllowedScope(pm, resolved) {
 			return false
 		}
@@ -8588,7 +8641,7 @@ func firstOutOfScopePath(pm *PermissionManager, command, prefix string) string {
 		}
 	}
 	for _, p := range paths {
-		resolved := resolvePath(p, pm.workDir)
+		resolved := resolvePath(p, pm.relBase())
 		if !isWithinAllowedScope(pm, resolved) {
 			return resolved
 		}
@@ -8887,7 +8940,7 @@ func dangerousRmReasonWith(pm *PermissionManager, fields []string, tempVars map[
 		if strings.ContainsAny(t, "*?[]{}$`~") {
 			return fmt.Sprintf("rm target %q is a glob, variable or substitution and cannot be scope-checked", t)
 		}
-		resolved := resolvePath(t, pm.workDir)
+		resolved := resolvePath(t, pm.relBase())
 		if !isWithinAllowedScope(pm, resolved) {
 			return fmt.Sprintf("rm target %q resolves outside allowed scope", t)
 		}
@@ -10098,7 +10151,7 @@ func rebuildCommandLine(fields []string) string {
 // path, a `~`-prefixed path, and a workDir-relative path — so a plain absolute
 // (non-prefixed) path is considered fully too, not just relative/prefixed ones.
 func targetExists(pm *PermissionManager, raw string) (bool, error) {
-	resolved := resolvePath(raw, pm.workDir)
+	resolved := resolvePath(raw, pm.relBase())
 	_, err := os.Stat(resolved)
 	return err == nil, err
 }
@@ -10157,7 +10210,7 @@ func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parse
 		if isAllowedDevicePath(path) {
 			continue
 		}
-		resolved := resolvePath(path, pm.workDir)
+		resolved := resolvePath(path, pm.relBase())
 		if !isWithinAllowedScope(pm, resolved) {
 			pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ASK (redirect out-of-scope): path=%s", resolved))
 			return PermissionDecision{
@@ -10258,7 +10311,7 @@ func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parse
 	// the command starts, so their check runs for any command. Check all of
 	// them before the temp-dir and subcommand shortcuts so a test-shaped
 	// escape hatch cannot inherit a static allow.
-	devName, devArgs, isDev := developmentToolInvocation(cmd.cmdWords, pm.workDir)
+	devName, devArgs, isDev := developmentToolInvocation(cmd.cmdWords, pm.relBase(), pm.workDir)
 	if (isDev && !pm.developmentToolArgsAllowed(devName, devArgs)) || !goCommandFlagsAllowed(cmd.cmdWords) || !pm.developmentToolEnvAllowed(devName, cmd.envVars) {
 		pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ASK (development-tool flag): tool=%s command=%q", devName, command))
 		req := bashPermissionRequest(args, command, rulePrefix, candidates)
@@ -10322,7 +10375,7 @@ func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parse
 	}
 	// A path-qualified binary in a trusted location inherits its bare-name
 	// allow rule (./node_modules/.bin/vp under a "vp" rule).
-	if bin := trustedToolBasename(prefix, pm.workDir); bin != "" && rules[bin] == PermissionAllow {
+	if bin := trustedToolBasename(prefix, pm.relBase(), pm.workDir); bin != "" && rules[bin] == PermissionAllow {
 		pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ALLOW (trusted path prefix rule): prefix=%s path=%s", bin, prefix))
 		return PermissionDecision{Level: PermissionAllow}
 	}
@@ -10356,7 +10409,7 @@ func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parse
 	}
 
 	// 5. Subcommand-pinned allowlist
-	if matchSubcommandAllow(command, pm.workDir) {
+	if matchSubcommandAllow(command, pm.relBase(), pm.workDir) {
 		pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ALLOW (subcommand allowlist): command=%q", command))
 		return PermissionDecision{Level: PermissionAllow}
 	}
@@ -10490,7 +10543,7 @@ func (pm *PermissionManager) envPathFlag(env string) (name, resolved string, sen
 	if len(parts) != 2 || !isLikelyPathArg(parts[1]) {
 		return "", "", false, false
 	}
-	resolved = resolvePath(parts[1], pm.workDir)
+	resolved = resolvePath(parts[1], pm.relBase())
 	if isSensitivePath(resolved) {
 		return parts[0], resolved, true, true
 	}
@@ -10540,7 +10593,7 @@ func (pm *PermissionManager) redirectionVetoReason(command string) string {
 			if isAllowedDevicePath(path) {
 				continue
 			}
-			if resolved := resolvePath(path, pm.workDir); isSecretMaterialPath(resolved) {
+			if resolved := resolvePath(path, pm.relBase()); isSecretMaterialPath(resolved) {
 				return "redirection targets secret material: " + resolved
 			}
 		}
@@ -10563,7 +10616,7 @@ func (pm *PermissionManager) outOfScopeVetoReason(command string) string {
 			if isAllowedDevicePath(path) {
 				continue
 			}
-			if resolved := resolvePath(path, pm.workDir); !isWithinAllowedScope(pm, resolved) {
+			if resolved := resolvePath(path, pm.relBase()); !isWithinAllowedScope(pm, resolved) {
 				return "redirection targets path outside allowed roots: " + resolved
 			}
 		}

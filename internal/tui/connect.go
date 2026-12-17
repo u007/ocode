@@ -926,6 +926,7 @@ func (m *model) rebuildAgentClient() {
 		return
 	}
 	m.agent = agent.NewAgent(client, tools, m.config, lspMgr)
+	m.applyChatFolder(m.agent) // the chat's folder survives a client rebuild
 	if m.sessionID != "" {
 		m.agent.SetOpenCodeSessionID(m.sessionID)
 		m.agent.SetChangesSession(m.sessionID) // see installAgent

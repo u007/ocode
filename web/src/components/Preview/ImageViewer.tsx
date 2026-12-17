@@ -35,6 +35,7 @@ export default function ImageViewer({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setUrl(null);
     setError(null);
     let objectUrl = "";
@@ -50,7 +51,7 @@ export default function ImageViewer({
         // For binary formats in controlled mode, we'd need base64 encoding
         // which is not practical here. Fall back to fetching from disk.
         api
-          .fetchFileRaw(path, projectRoot, projectHost)
+          .fetchFileRaw(path, projectRoot, projectHost, controller.signal)
           .then((buf) => {
             if (cancelled) return;
             objectUrl = URL.createObjectURL(new Blob([buf]));
@@ -62,13 +63,14 @@ export default function ImageViewer({
       }
       return () => {
         cancelled = true;
+        controller.abort();
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       };
     }
 
     // Uncontrolled mode: fetch from disk
     api
-      .fetchFileRaw(path, projectRoot, projectHost)
+      .fetchFileRaw(path, projectRoot, projectHost, controller.signal)
       .then((buf) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(new Blob([buf]));
@@ -79,6 +81,7 @@ export default function ImageViewer({
       });
     return () => {
       cancelled = true;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [path, projectRoot, projectHost, content]);

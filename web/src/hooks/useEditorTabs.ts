@@ -7,12 +7,14 @@ import {
   loadEditorTabs,
   saveEditorDraft,
   saveEditorTabs,
+  type PersistedEditorTab,
 } from "../components/Files/editorTabsPersistence";
 import { recordRecentFile } from "../components/Files/recentFilesPersistence";
 import { showHiddenFilesProjectKey } from "../components/Files/showHiddenFilesPersistence";
 import { isLegacyOfficePath, previewOnlyKindForPath } from "../lib/previewKind";
 import { isHostUnreachable, noteRemoteHostUnreachable, remoteHostRetryInMs } from "../lib/remoteHostGate";
 import { anchorForGrant } from "../lib/outOfProjectFiles";
+import { createRemoteLoadGate, decodeRemoteFileContent, isAbortError, loadRemoteFile, type RemoteLoadGate } from "../lib/remoteFileLoad";
 import { noteDraftPersistFailure, noteDraftPersistPending, noteDraftPersistSuccess, reconcileDraftGuard } from "../lib/editorDraftGuard";
 
 export interface EditorTab {
@@ -127,6 +129,64 @@ function editorTabId(path: string, projectRoot?: string, host?: string): string 
   return scope ? `editor-${scope}::${path}` : `editor-${path}`;
 }
 
+// Runs one tab's external-change check unless a previous check for that tab is
+// still in flight. The poll, the focus/visibility re-check and the activation
+// re-check all go through this, so they cannot stack full downloads of one file.
+async function runTabCheckOnce(inFlight: Set<string>, tabId: string, check: () => Promise<void>): Promise<void> {
+  if (inFlight.has(tabId)) return;
+  inFlight.add(tabId);
+  try {
+    await check();
+  } finally {
+    inFlight.delete(tabId);
+  }
+}
+
+/** Remote restore loads allowed to hold a browser connection at once. */
+const RESTORE_LOAD_LIMIT = 3;
+
+/** One saved tab whose restore has not finished (loading, parked or dormant). */
+interface RestoreSlot {
+  /** Position in the saved list; orders restored tabs against each other. */
+  rank: number;
+  id: string;
+  path: string;
+  projectRoot?: string;
+  projectHost?: string;
+  includeInContext: boolean;
+  /**
+   * Cancelled or failed while holding unsaved edits: the tab is not open and
+   * not loading, but it stays in the saved list while that draft exists, so the
+   * draft is neither pruned nor lost across a reload.
+   */
+  dormant: boolean;
+}
+
+/** One entry of the list the save writes, with its restore rank when it has one. */
+interface PersistItem {
+  id: string;
+  rank?: number;
+  entry: PersistedEditorTab;
+}
+
+/**
+ * Inserts `item` by restore rank: right after the nearest restored entry saved
+ * before it, else right before the nearest one saved after it, else at the
+ * front. Entries without a rank (tabs the user opened) keep their order.
+ */
+function insertRanked<T>(list: T[], item: T, rankOf: (x: T) => number | undefined, rank: number): T[] {
+  let after = -1;
+  let before = -1;
+  list.forEach((x, i) => {
+    const r = rankOf(x);
+    if (r === undefined) return;
+    if (r < rank) after = i;
+    else if (r > rank && before === -1) before = i;
+  });
+  const at = after >= 0 ? after + 1 : before >= 0 ? before : 0;
+  return [...list.slice(0, at), item, ...list.slice(at)];
+}
+
 export function useEditorTabs(): UseEditorTabsResult {
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
   const [activeEditorTabId, setActiveEditorTabId] = useState<string | null>(null);
@@ -134,6 +194,15 @@ export function useEditorTabs(): UseEditorTabsResult {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [activeEditorContext, setActiveEditorContext] = useState<ActiveEditorContext | null>(null);
   const openFileIdsRef = useRef<Set<string>>(new Set());
+  // Restore bookkeeping (see the restore effect below).
+  const [restoreRev, setRestoreRev] = useState(0);
+  const pendingRestoreRef = useRef<RestoreSlot[]>([]);
+  const restoreRanksRef = useRef(new Map<string, number>());
+  const restoreGateRef = useRef(createRemoteLoadGate(RESTORE_LOAD_LIMIT));
+  const savedActiveIdRef = useRef<string | null>(null);
+  const restoreActivatedRef = useRef(false);
+  /** Set by any open or tab pick the user makes: restored tabs then never steal focus. */
+  const userChoseTabRef = useRef(false);
   /** Tab id → save handler, for preview-only tabs whose bytes are written by
    *  their viewer (Univer grid, PDF, DOCX) rather than `api.saveFileContent`. */
   const excelSaveHandlers = useRef<Map<string, () => Promise<boolean>>>(new Map());
@@ -142,6 +211,9 @@ export function useEditorTabs(): UseEditorTabsResult {
   // over `editorTabs` / `activeEditorTabId` and thus don't change identity
   // on every keystroke (which would churn downstream Monaco subscriptions).
   const activeEditorTabIdRef = useRef<string | null>(null);
+  // Tab ids with an external-change check still downloading. Remote reads have
+  // no total timeout, so a check is skipped while the previous one is pending.
+  const checkInFlightRef = useRef(new Set<string>());
   useEffect(() => {
     activeEditorTabIdRef.current = activeEditorTabId;
   }, [activeEditorTabId]);
@@ -165,182 +237,207 @@ export function useEditorTabs(): UseEditorTabsResult {
     return { content: data.content as string, isBinary: !!data.is_binary };
   }, []);
 
-  const handleOpenFile = useCallback(async (path: string, projectRoot?: string, host?: string): Promise<boolean> => {
-    const id = editorTabId(path, projectRoot, host);
-    if (openFileIdsRef.current.has(id)) {
-      setActiveEditorTabId(id);
-      return true;
-    }
-    // Claim the id SYNCHRONOUSLY before any await. The fetch below is async;
-    // claiming only after it resolved let two rapid open calls (double-click
-    // on a tree row, restore racing a user click) both pass the guard and
-    // append two tabs with the same id — two stacked Monaco editors fighting
-    // over focus, selection sync, and caret position.
-    openFileIdsRef.current.add(id);
+  // Loads one editor tab WITHOUT placing it: claims the id, reads the file and
+  // returns the tab. Resolves null when the file cannot be opened (the claim is
+  // released). Rejects with an AbortError when a remote read is cancelled (the
+  // claim is released first). `gate` bounds the remote read (see loadRemoteFile).
+  // Callers check openFileIdsRef first; this claims the id synchronously.
+  const loadEditorTab = useCallback(
+    async (path: string, projectRoot?: string, host?: string, gate?: RemoteLoadGate): Promise<EditorTab | null> => {
+      const id = editorTabId(path, projectRoot, host);
+      // Claim the id SYNCHRONOUSLY before any await. The fetch below is async;
+      // claiming only after it resolved let two rapid open calls (double-click
+      // on a tree row, restore racing a user click) both pass the guard and
+      // append two tabs with the same id — two stacked Monaco editors fighting
+      // over focus, selection sync, and caret position.
+      openFileIdsRef.current.add(id);
 
-    // Cloud-backed files: fetch content from the connector, open in Monaco,
-    // and save back through the cloud write endpoint. Path format:
-    // cloud://<connector_id>/<path-within-connector>.
-    if (path.startsWith("cloud://")) {
-      const rest = path.slice("cloud://".length);
-      const slash = rest.indexOf("/");
-      const connectorId = slash === -1 ? rest : rest.slice(0, slash);
-      const cloudPath = slash === -1 ? "" : rest.slice(slash + 1);
-      try {
-        // projectRoot is set only for a kakiit hub file; a local file passes none.
-        // Bytes, not text: a binary file read as text and saved back is corrupted.
-        const res = await api.downloadCloudConnector(connectorId, cloudPath, host, projectRoot || undefined);
-        const decoded = isPreviewOnlyPath(path) ? null : decodeCloudText(new Uint8Array(await res.arrayBuffer()));
-        const isBinary = decoded === null;
-        const content = decoded ?? "";
-        setEditorTabs((prev) =>
-          prev.some((t) => t.id === id)
-            ? prev
-            : [
-                ...prev,
-                {
-                  id,
-                  path,
-                  projectRoot: projectRoot ?? "",
-                  projectHost: host,
-                  content,
-                  originalContent: content,
-                  isBinary,
-                  isDirty: false,
-                  diffVersion: 0,
-                  externalChange: false,
-                  includeInContext: false,
-                  baseHash: hashContent(content),
-                },
-              ],
-        );
-        setActiveEditorTabId(id);
-        return true;
-      } catch (err) {
-        openFileIdsRef.current.delete(id);
-        console.error("Failed to open cloud file:", err);
-        return false;
+      // Cloud-backed files: fetch content from the connector, open in Monaco,
+      // and save back through the cloud write endpoint. Path format:
+      // cloud://<connector_id>/<path-within-connector>.
+      if (path.startsWith("cloud://")) {
+        const rest = path.slice("cloud://".length);
+        const slash = rest.indexOf("/");
+        const connectorId = slash === -1 ? rest : rest.slice(0, slash);
+        const cloudPath = slash === -1 ? "" : rest.slice(slash + 1);
+        try {
+          // projectRoot is set only for a kakiit hub file; a local file passes none.
+          // Bytes, not text: a binary file read as text and saved back is corrupted.
+          const res = await api.downloadCloudConnector(connectorId, cloudPath, host, projectRoot || undefined);
+          const decoded = isPreviewOnlyPath(path) ? null : decodeCloudText(new Uint8Array(await res.arrayBuffer()));
+          const isBinary = decoded === null;
+          const content = decoded ?? "";
+          return {
+            id,
+            path,
+            projectRoot: projectRoot ?? "",
+            projectHost: host,
+            content,
+            originalContent: content,
+            isBinary,
+            isDirty: false,
+            diffVersion: 0,
+            externalChange: false,
+            includeInContext: false,
+            baseHash: hashContent(content),
+          };
+        } catch (err) {
+          openFileIdsRef.current.delete(id);
+          console.error("Failed to open cloud file:", err);
+          return null;
+        }
       }
-    }
 
-    // Preview-only formats (PDF/Office/media) and legacy .doc/.ppt render a
-    // viewer (or the OS-open pane) for the Files tab, never Monaco. Skip the
-    // /api/files/content fetch: the viewers read their own bytes via
-    // /api/files/raw, and a large binary would otherwise be transferred — and
-    // JSON-decoded into a JS string — a second time for nothing.
-    if (isPreviewOnlyPath(path)) {
-      // Preview-only kinds skip the content fetch, so nothing else checks
-      // containment before the tab is created. Ask the server (it resolves
-      // symlinks and grants) and refuse here so the caller can offer the
-      // out-of-project grant.
-      try {
-        await api.checkFileAccess(path, projectRoot, host);
-      } catch (err) {
-        openFileIdsRef.current.delete(id);
-        console.error("Failed to open file:", err);
-        return false;
+      // Preview-only formats (PDF/Office/media) and legacy .doc/.ppt render a
+      // viewer (or the OS-open pane) for the Files tab, never Monaco. Skip the
+      // /api/files/content fetch: the viewers read their own bytes via
+      // /api/files/raw, and a large binary would otherwise be transferred — and
+      // JSON-decoded into a JS string — a second time for nothing.
+      if (isPreviewOnlyPath(path)) {
+        // Preview-only kinds skip the content fetch, so nothing else checks
+        // containment before the tab is created. Ask the server (it resolves
+        // symlinks and grants) and refuse here so the caller can offer the
+        // out-of-project grant.
+        try {
+          await api.checkFileAccess(path, projectRoot, host);
+        } catch (err) {
+          openFileIdsRef.current.delete(id);
+          console.error("Failed to open file:", err);
+          return null;
+        }
+        return {
+          id,
+          path,
+          projectRoot,
+          projectHost: host,
+          content: "",
+          originalContent: "",
+          isBinary: true,
+          isDirty: false,
+          diffVersion: 0,
+          externalChange: false,
+          includeInContext: false,
+          baseHash: "",
+        };
       }
-      setEditorTabs((prev) =>
-        prev.some((t) => t.id === id)
-          ? prev
-          : [
-              ...prev,
-              {
-                id,
-                path,
-                projectRoot,
-                projectHost: host,
-                content: "",
-                originalContent: "",
-                isBinary: true,
-                isDirty: false,
-                diffVersion: 0,
-                externalChange: false,
-                includeInContext: false,
-                baseHash: "",
-              },
-            ],
-      );
-      setActiveEditorTabId(id);
-      return true;
-    }
 
-    const draft = loadEditorDraft(id);
-    let tab: EditorTab;
-    try {
-      const disk = await fetchFileContent(path, projectRoot, host);
-      if (draft && draft.content !== disk.content) {
-        // Unsaved edits survive the reload. If the on-disk content no longer
-        // matches what the draft was edited against, the file moved under the
-        // draft — flag it so the tab shows a conflict banner.
-        // Keep baseHash as the old draft base so the save guard still 409s
-        // until the user reloads or force-saves; originalContent reflects
-        // the current disk for diff display.
+      const draft = loadEditorDraft(id);
+      let tab: EditorTab;
+      try {
+        // A remote read streams through the resumable loader (no total timeout,
+        // progress card, Cancel). Local reads stay on the plain fetch.
+        let disk: { content: string; isBinary: boolean };
+        if (host) {
+          const decoded = decodeRemoteFileContent(await loadRemoteFile("content", path, projectRoot, host, undefined, gate));
+          disk = { content: decoded.content, isBinary: decoded.is_binary };
+        } else {
+          disk = await fetchFileContent(path, projectRoot, host);
+        }
+        if (draft && draft.content !== disk.content) {
+          // Unsaved edits survive the reload. If the on-disk content no longer
+          // matches what the draft was edited against, the file moved under the
+          // draft — flag it so the tab shows a conflict banner.
+          // Keep baseHash as the old draft base so the save guard still 409s
+          // until the user reloads or force-saves; originalContent reflects
+          // the current disk for diff display.
+          tab = {
+            id,
+            path,
+            projectRoot,
+            projectHost: host,
+            content: draft.content,
+            originalContent: disk.content,
+            isBinary: disk.isBinary,
+            isDirty: true,
+            diffVersion: 0,
+            externalChange: draft.baseHash !== hashContent(disk.content),
+            includeInContext: false,
+            baseHash: draft.baseHash,
+          };
+        } else {
+          if (draft) clearEditorDraft(id); // draft matches disk — it was saved elsewhere
+          tab = {
+            id,
+            path,
+            projectRoot,
+            projectHost: host,
+            content: disk.content,
+            originalContent: disk.content,
+            isBinary: disk.isBinary,
+            isDirty: false,
+            diffVersion: 0,
+            externalChange: false,
+            includeInContext: false,
+            baseHash: hashContent(disk.content),
+          };
+        }
+      } catch (err) {
+        if (isAbortError(err)) {
+          // The user cancelled the load. That says nothing about the file, so the
+          // claim is released and the draft is left alone. The rejection reaches
+          // the caller, which must not treat a cancel as a missing file.
+          openFileIdsRef.current.delete(id);
+          throw err;
+        }
+        if (!draft) {
+          // Release the claim — the tab was never created and must be openable
+          // again once the failure clears. Returning false lets the caller fall
+          // back (e.g. the quick file lookup for an unresolvable file link).
+          openFileIdsRef.current.delete(id);
+          console.error("Failed to open file:", err);
+          return null;
+        }
+        // The file is gone (deleted/renamed outside the app) but we still hold
+        // unsaved edits — open the tab from the draft so the user can inspect
+        // and re-save rather than silently losing their work.
+        console.error("Failed to open file, restoring unsaved draft instead:", err);
         tab = {
           id,
           path,
           projectRoot,
           projectHost: host,
           content: draft.content,
-          originalContent: disk.content,
-          isBinary: disk.isBinary,
+          originalContent: "",
+          isBinary: false,
           isDirty: true,
           diffVersion: 0,
-          externalChange: draft.baseHash !== hashContent(disk.content),
+          externalChange: true,
           includeInContext: false,
           baseHash: draft.baseHash,
         };
-      } else {
-        if (draft) clearEditorDraft(id); // draft matches disk — it was saved elsewhere
-        tab = {
-          id,
-          path,
-          projectRoot,
-          projectHost: host,
-          content: disk.content,
-          originalContent: disk.content,
-          isBinary: disk.isBinary,
-          isDirty: false,
-          diffVersion: 0,
-          externalChange: false,
-          includeInContext: false,
-          baseHash: hashContent(disk.content),
-        };
       }
-    } catch (err) {
-      if (!draft) {
-        // Release the claim — the tab was never created and must be openable
-        // again once the failure clears. Returning false lets the caller fall
-        // back (e.g. the quick file lookup for an unresolvable file link).
-        openFileIdsRef.current.delete(id);
-        console.error("Failed to open file:", err);
-        return false;
+      return tab;
+    },
+    [fetchFileContent],
+  );
+
+  // Opens a file the user asked for: loads it, then appends and activates it.
+  const handleOpenFile = useCallback(
+    async (path: string, projectRoot?: string, host?: string): Promise<boolean> => {
+      const id = editorTabId(path, projectRoot, host);
+      // Any open the user starts is a choice: a restored tab that finishes later must not take focus.
+      userChoseTabRef.current = true;
+      if (openFileIdsRef.current.has(id)) {
+        setActiveEditorTabId(id);
+        return true;
       }
-      // The file is gone (deleted/renamed outside the app) but we still hold
-      // unsaved edits — open the tab from the draft so the user can inspect
-      // and re-save rather than silently losing their work.
-      console.error("Failed to open file, restoring unsaved draft instead:", err);
-      tab = {
-        id,
-        path,
-        projectRoot,
-        projectHost: host,
-        content: draft.content,
-        originalContent: "",
-        isBinary: false,
-        isDirty: true,
-        diffVersion: 0,
-        externalChange: true,
-        includeInContext: false,
-        baseHash: draft.baseHash,
-      };
-    }
-    // Defensive dedupe: never append a second tab for an id that slipped
-    // through (e.g. a concurrent call that raced ahead of this one).
-    setEditorTabs((prev) => (prev.some((t) => t.id === id) ? prev : [...prev, tab]));
+      const tab = await loadEditorTab(path, projectRoot, host);
+      if (!tab) return false;
+      // Defensive dedupe: never append a second tab for an id that slipped
+      // through (e.g. a concurrent call that raced ahead of this one).
+      setEditorTabs((prev) => (prev.some((t) => t.id === id) ? prev : [...prev, tab]));
+      setActiveEditorTabId(id);
+      return true;
+    },
+    [loadEditorTab],
+  );
+
+  // The tab bar's selection is the user's choice, so a restored tab that opens
+  // later must not take focus from it.
+  const selectEditorTab = useCallback((id: string | null) => {
+    userChoseTabRef.current = true;
     setActiveEditorTabId(id);
-    return true;
-  }, [fetchFileContent]);
+  }, []);
 
   // ── Out-of-project files ───────────────────────────────────────────────
   //
@@ -398,12 +495,62 @@ export function useEditorTabs(): UseEditorTabsResult {
     [handleOpenFile],
   );
 
-  // Restore the previously open editor tabs once on mount. Content is
-  // re-fetched; a file that no longer exists on disk simply fails its fetch
-  // inside handleOpenFile (logged there) and its tab is dropped from the
-  // persisted list by the next save.
+  // Restores the saved editor tabs once on mount. Every saved tab loads at once,
+  // so one parked remote tab blocks nothing, and each tab takes its saved place
+  // when it opens. Remote loads share a small gate (see loadRemoteFile). The
+  // save below starts at once and keeps every unfinished tab in the saved list.
   const restored = useRef(false);
   const restoreDone = useRef(false);
+  const restoreSlot = useCallback(
+    async (slot: RestoreSlot): Promise<void> => {
+      // Leaves the pending list. A cancelled or failed tab keeps its entry only
+      // while it still holds unsaved edits (see RestoreSlot.dormant).
+      const leave = (keepIfDraft: boolean) => {
+        const keep = keepIfDraft && loadEditorDraft(slot.id) !== null;
+        pendingRestoreRef.current = pendingRestoreRef.current.flatMap((s) => {
+          if (s !== slot) return [s];
+          return keep ? [{ ...s, dormant: true }] : [];
+        });
+        setRestoreRev((r) => r + 1);
+      };
+      if (openFileIdsRef.current.has(slot.id)) {
+        leave(false);
+        return;
+      }
+      let tab: EditorTab | null;
+      try {
+        tab = await loadEditorTab(slot.path, slot.projectRoot, slot.projectHost, restoreGateRef.current);
+      } catch (err) {
+        // Only a user Cancel rejects here. Skip the tab; its draft, if any, survives.
+        console.warn("Restoring editor tab was cancelled:", slot.path, err);
+        leave(true);
+        return;
+      }
+      if (!tab) {
+        leave(true);
+        return;
+      }
+      // Opt-in is applied per tab, so a tab that opens late gets it too.
+      const placed: EditorTab = { ...tab, includeInContext: slot.includeInContext };
+      restoreRanksRef.current.set(slot.id, slot.rank);
+      setEditorTabs((prev) =>
+        prev.some((t) => t.id === slot.id)
+          ? prev
+          : insertRanked(prev, placed, (t) => restoreRanksRef.current.get(t.id), slot.rank),
+      );
+      // The saved active tab takes focus once it opens. Otherwise a restored tab
+      // is shown only while nothing else is, and only until the first one. Neither
+      // applies once the user has chosen a tab.
+      const takesFocus =
+        slot.id === savedActiveIdRef.current || (!restoreActivatedRef.current && activeEditorTabIdRef.current === null);
+      if (!userChoseTabRef.current && takesFocus) {
+        restoreActivatedRef.current = true;
+        setActiveEditorTabId(slot.id);
+      }
+      leave(false);
+    },
+    [loadEditorTab],
+  );
   useEffect(() => {
     if (restored.current) return;
     restored.current = true;
@@ -412,52 +559,62 @@ export function useEditorTabs(): UseEditorTabsResult {
       restoreDone.current = true;
       return;
     }
-    (async () => {
-      // Sequential so the restored tab order matches what was persisted.
-      for (const t of saved.tabs) {
-        await handleOpenFile(t.path, t.projectRoot, t.projectHost);
-      }
-      // Open tabs default to excluded, so re-apply the saved opt-in. Lists
-      // written before the flag existed have no value and stay excluded.
-      const included = saved.tabs.filter((t) => t.includeInContext === true);
-      if (included.length > 0) {
-        setEditorTabs((prev) =>
-          prev.map((tab) =>
-            included.some(
-              (s) =>
-                s.path === tab.path &&
-                (s.projectRoot ?? "") === (tab.projectRoot ?? "") &&
-                (s.projectHost ?? "") === (tab.projectHost ?? ""),
-            )
-              ? { ...tab, includeInContext: true }
-              : tab,
-          ),
-        );
-      }
-      setActiveEditorTabId((prev) => {
-        if (saved.activeId && openFileIdsRef.current.has(saved.activeId)) return saved.activeId;
-        return prev;
-      });
-      restoreDone.current = true;
-    })();
-  }, [handleOpenFile]);
+    savedActiveIdRef.current = saved.activeId;
+    pendingRestoreRef.current = saved.tabs.map((t, rank) => ({
+      rank,
+      id: editorTabId(t.path, t.projectRoot, t.projectHost),
+      path: t.path,
+      projectRoot: t.projectRoot,
+      projectHost: t.projectHost,
+      includeInContext: t.includeInContext === true,
+      dormant: false,
+    }));
+    restoreDone.current = true;
+    setRestoreRev((r) => r + 1);
+    for (const slot of pendingRestoreRef.current) void restoreSlot(slot);
+  }, [restoreSlot]);
 
-  // Persist the open tab list whenever it changes — but never before the
-  // restore above has finished, or the initial empty state (and each
-  // half-restored intermediate) would clobber the saved list.
+  // Persist the open tab list whenever it changes. A restore still loading or
+  // parked keeps its place in the list, and every id with a live entry (open,
+  // loading, parked or dormant) is passed as live, so its draft is never pruned.
   useEffect(() => {
     if (!restoreDone.current) return;
+    const live = new Set<string>();
+    const pendingIds = new Set<string>();
+    let items: PersistItem[] = editorTabs.map((t) => {
+      live.add(t.id);
+      return {
+        id: t.id,
+        rank: restoreRanksRef.current.get(t.id),
+        entry: { path: t.path, projectRoot: t.projectRoot, projectHost: t.projectHost, includeInContext: t.includeInContext },
+      };
+    });
+    for (const slot of pendingRestoreRef.current) {
+      if (live.has(slot.id)) continue;
+      // A dormant entry keeps its place only while its unsaved draft exists and no tab has it open.
+      if (slot.dormant && (loadEditorDraft(slot.id) === null || openFileIdsRef.current.has(slot.id))) continue;
+      live.add(slot.id);
+      pendingIds.add(slot.id);
+      items = insertRanked(
+        items,
+        {
+          id: slot.id,
+          rank: slot.rank,
+          entry: { path: slot.path, projectRoot: slot.projectRoot, projectHost: slot.projectHost, includeInContext: slot.includeInContext },
+        },
+        (x) => x.rank,
+        slot.rank,
+      );
+    }
+    const savedActiveId = savedActiveIdRef.current;
+    const savedActiveStillPending =
+      !userChoseTabRef.current && savedActiveId !== null && pendingIds.has(savedActiveId);
     saveEditorTabs(
-      editorTabs.map((t) => ({
-        path: t.path,
-        projectRoot: t.projectRoot,
-        projectHost: t.projectHost,
-        includeInContext: t.includeInContext,
-      })),
-      activeEditorTabId,
-      editorTabs.map((t) => t.id),
+      items.map((i) => i.entry),
+      savedActiveStillPending ? savedActiveId : activeEditorTabId,
+      Array.from(live),
     );
-  }, [editorTabs, activeEditorTabId]);
+  }, [editorTabs, activeEditorTabId, restoreRev]);
 
   // Latest tabs, readable from timers/listeners without re-subscribing.
   const editorTabsRef = useRef<EditorTab[]>([]);
@@ -862,7 +1019,7 @@ export function useEditorTabs(): UseEditorTabsResult {
   useEffect(() => {
     let cancelled = false;
 
-    const checkOne = async (tab: EditorTab) => {
+    const checkTab = async (tab: EditorTab) => {
       if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
@@ -902,6 +1059,7 @@ export function useEditorTabs(): UseEditorTabsResult {
         }
       }
     };
+    const checkOne = (tab: EditorTab) => runTabCheckOnce(checkInFlightRef.current, tab.id, () => checkTab(tab));
 
     const checkAll = async () => {
       if (document.hidden) return;
@@ -934,7 +1092,7 @@ export function useEditorTabs(): UseEditorTabsResult {
   useEffect(() => {
     if (!activeEditorTabId) return;
     let cancelled = false;
-    (async () => {
+    void runTabCheckOnce(checkInFlightRef.current, activeEditorTabId, async () => {
       if (document.hidden) return;
       const tab = editorTabsRef.current.find((t) => t.id === activeEditorTabId);
       if (!tab) return;
@@ -956,10 +1114,12 @@ export function useEditorTabs(): UseEditorTabsResult {
             return { ...t, externalChange: true };
           }),
         );
-      } catch {
-        // Swallow; the periodic check will flag if needed.
+      } catch (err) {
+        // The periodic check will flag a real problem; this one is only a
+        // fast refresh on tab switch.
+        console.warn("Activation external-change check failed:", err);
       }
-    })();
+    });
     return () => {
       cancelled = true;
     };
@@ -974,7 +1134,7 @@ export function useEditorTabs(): UseEditorTabsResult {
   return {
     editorTabs,
     activeEditorTabId,
-    setActiveEditorTabId,
+    setActiveEditorTabId: selectEditorTab,
     handleOpenFile,
     openOutsideProject,
     reloadTabFromDisk,

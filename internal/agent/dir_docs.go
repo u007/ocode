@@ -70,13 +70,21 @@ func (a *Agent) trackDirMDTouch(toolName string, args json.RawMessage) {
 	if len(paths) == 0 {
 		return
 	}
-	root := a.effectiveWorkDir()
+	root := a.WorkDir()
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return
 	}
+	// A relative path names a file the chat's tool just touched, so it joins
+	// onto the chat folder; the upward walk still stops at the project root.
+	base := absRoot
+	if cwd := a.rawActiveCwd(); cwd != "" {
+		if absCwd, err := filepath.Abs(cwd); err == nil {
+			base = absCwd
+		}
+	}
 	for _, p := range paths {
-		a.trackDirMDPath(absRoot, p)
+		a.trackDirMDPath(absRoot, base, p)
 	}
 }
 
@@ -91,10 +99,10 @@ func (a *Agent) resetDirMDSeen() {
 	a.dirMDPending = nil
 }
 
-func (a *Agent) trackDirMDPath(absRoot, pathValue string) {
+func (a *Agent) trackDirMDPath(absRoot, base, pathValue string) {
 	target := pathValue
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(absRoot, target)
+		target = filepath.Join(base, target)
 	}
 	target = filepath.Clean(target)
 	dir := target

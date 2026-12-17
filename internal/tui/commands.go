@@ -2078,6 +2078,9 @@ func runCdCmd(m *model, args []string) tea.Cmd {
 	if m.agent != nil {
 		m.agent.SetWorkDir(target)
 	}
+	// SetWorkDir cleared the chat's folder. Re-apply the stored one when it still
+	// lies inside the new root; otherwise settle drops it and says so.
+	m.applyChatFolder(m.agent)
 	m.messages = append(m.messages, message{role: roleAssistant, text: "Project root changed to: " + target})
 	return initDiffCmd
 }

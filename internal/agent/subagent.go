@@ -613,6 +613,14 @@ func (t TaskTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string,
 	if len(spec.Permissions) > 0 {
 		applyAgentPermissionsWithDiags(subAgent.permissions, spec.Permissions)
 	}
+	// Inherit the parent's chat folder so a sub-agent spawned from a subfolder
+	// chat runs its bash and relative paths there, while the project root stays
+	// pinned for confinement and storage. This comes after the permissions block
+	// above: SetActiveCwd writes the permission manager the child now holds, and
+	// the shared parent manager already carries the same value.
+	if acd := t.mainAgent.rawActiveCwd(); acd != "" {
+		subAgent.SetActiveCwd(acd)
+	}
 
 	// spec.SystemPrompt is delivered via the prompt assembler (BasePromptMessages
 	// picks it up from subAgent.spec). We only inject background context here as

@@ -37,10 +37,11 @@ export default function MmdViewer({
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     setCode(null);
     setError(null);
     api
-      .fetchFileRaw(path, projectRoot, projectHost)
+      .fetchFileRaw(path, projectRoot, projectHost, controller.signal)
       .then((buf) => {
         if (!cancelled) setCode(new TextDecoder().decode(buf));
       })
@@ -49,6 +50,7 @@ export default function MmdViewer({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [path, projectRoot, projectHost, content]);
 
@@ -57,8 +59,9 @@ export default function MmdViewer({
     if (content !== undefined) return;
     if (revision === undefined || revision === 0) return;
     let cancelled = false;
+    const controller = new AbortController();
     api
-      .fetchFileRaw(path, projectRoot, projectHost)
+      .fetchFileRaw(path, projectRoot, projectHost, controller.signal)
       .then((buf) => {
         if (!cancelled) setCode(new TextDecoder().decode(buf));
       })
@@ -67,6 +70,7 @@ export default function MmdViewer({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [revision, path, projectRoot, projectHost, content]);
 

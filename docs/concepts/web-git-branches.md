@@ -4,7 +4,7 @@ title: Web Git Branches sub-view
 description: 'The Git tab Branches sub-view: GET /api/git/branches, the six branch/tag ref actions, the extended /api/git/push contract, remote-transport quoting, and the client behaviour for switching, deleting and upstreams'
 resource: internal/server/handler_git_branches.go
 tags: [web, git, branches, tags, ref-action, push, remote]
-timestamp: 2026-11-25T17:20:34Z
+timestamp: 2026-12-17T13:56:19Z
 status: active
 ---
 # Web Git Branches sub-view
@@ -76,12 +76,12 @@ fixed literals. A transport failure returns the empty lists, the same as locally
 
 | action | target accepted | name | git argv |
 |---|---|---|---|
-| `branch-force-delete` | branch only | no | `branch -D <t>` (`:94`) |
-| `branch-rename` | branch only | required | `branch -m <t> <name>` (`:97`) |
-| `rebase` | hash or branch | no | `rebase <t>` (`:102`) |
-| `tag-delete` | tag only | no | `tag -d <t>` (`:126`) |
-| `set-upstream` | branch only | required (a remote-tracking ref) | `branch --set-upstream-to=<name> <t>` (`:129`) |
-| `unset-upstream` | branch only | no | `branch --unset-upstream <t>` (`:132`) |
+| `branch-force-delete` | branch only | no | `branch -D <t>` (`:95`) |
+| `branch-rename` | branch only | required | `branch -m <t> <name>` (`:98`) |
+| `rebase` | hash or branch | no | `rebase <t>` (`:103`) |
+| `tag-delete` | tag only | no | `tag -d <t>` (`:127`) |
+| `set-upstream` | branch only | required (a remote-tracking ref) | `branch --set-upstream-to=<name> <t>` (`:130`) |
+| `unset-upstream` | branch only | no | `branch --unset-upstream <t>` (`:133`) |
 
 `rebase` sets `writesWorktree: true`, so the chat-turn guard applies exactly as it does
 for `merge`/`reset-hard`. `branch-force-delete`, `branch-rename`, `tag-delete` and the
@@ -93,9 +93,16 @@ two upstream actions do not move tracked files and therefore do not.
 the hash/branch checks, so a hex-shaped tag name is still accepted by `tag-delete`
 while a hex-shaped non-tag is refused.
 
-`set-upstream` adds one rule after the name checks (`:257`): the name must resolve under
+`set-upstream` adds one rule after the name checks (`:259`): the name must resolve under
 `refs/remotes/`, otherwise `upstream "<name>" is not a remote-tracking branch`. Setting
 an upstream to something git cannot resolve would only fail later inside git.
+
+`validateGitRefActionUsing` (`:207`) exempts exactly the string `HEAD` from the
+branch-name check (`:227`), and only for `refTargetAny` actions. The New branch dialog
+sends `HEAD` as its default start point, and `git check-ref-format --branch HEAD`
+refuses it, so before the exemption that request answered 400 `invalid target "HEAD"`
+on both local and SSH projects. The `^{commit}` resolve check (`:233`) still applies to
+`HEAD`. Branch-only actions still refuse it, and `@` is not exempted.
 
 All existing reasons and their order are unchanged; a new rule belongs in
 `validateGitRefActionUsing`, and each transport still supplies only `refProbes`
@@ -195,6 +202,8 @@ Server — `internal/server/handler_git_branches_test.go`:
 - `TestGitRefActionNewBranchActions` — rename, unmerged `branch-delete` (409) then
   `branch-force-delete`, `tag-delete`.
 - `TestGitRefActionSetAndUnsetUpstream`, `TestGitRefActionRebase`.
+- `TestGitRefActionBranchCheckoutFromHEAD` and `TestGitRefActionRemoteBranchCheckoutFromHEAD`
+  (`handler_git_refs_test.go`) — the `HEAD` start point, local and over a fake ssh.
 - `TestGitRefActionNewActionValidation` — the new action reasons, including
   `needs a tag name` and the `refs/remotes/` upstream rule.
 - `TestGitPushArgs`, `TestGitPushRejectsUnknownRemote`.

@@ -9,7 +9,7 @@ import (
 	"github.com/u007/ocode/internal/config"
 )
 
-const defaultDebounce = 5 * time.Second
+const defaultDebounce = 2 * time.Minute
 
 type watcherOptions struct {
 	debounce time.Duration
@@ -18,13 +18,16 @@ type watcherOptions struct {
 // WatcherOption configures the background sync watcher.
 type WatcherOption func(*watcherOptions)
 
-// WithDebounce overrides the default 5s idle debounce; exposed for tests.
+// WithDebounce overrides the default 2 min idle debounce; exposed for tests.
 func WithDebounce(d time.Duration) WatcherOption {
 	return func(o *watcherOptions) { o.debounce = d }
 }
 
 // StartWatcher hooks config.OnConfigSaved / auth.OnCredentialsSaved and
-// pushes each blob to the server after a debounce period of inactivity.
+// pushes each blob to the server within a fixed `debounce` window of the
+// first change after it starts. Changes within the window are batched into
+// one push; stop() drops any unfired batch, so edits made just before a
+// shutdown wait until the next pull-merge cycle instead of being lost.
 // Returns a stop func that unhooks and stops the timers.
 //
 // Known limitation: auth.json can be shared with a separate opencode CLI
@@ -68,6 +71,11 @@ func nonBlockingSignal(ch chan struct{}) {
 	}
 }
 
+// debounceLoop batches changes into fixed windows. The first change starts a
+// debounce timer; later changes within the window are batched (ignored) until
+// it fires, then fire runs once. This guarantees a push within `debounce` of
+// the first change instead of postponing it indefinitely under steady edits.
+// stop closes done and stops any pending timer, dropping an unfired batch.
 func debounceLoop(signal <-chan struct{}, done <-chan struct{}, debounce time.Duration, fire func()) {
 	var timer *time.Timer
 	var timerCh <-chan time.Time
@@ -79,13 +87,15 @@ func debounceLoop(signal <-chan struct{}, done <-chan struct{}, debounce time.Du
 			}
 			return
 		case <-signal:
+			// Only the first change starts the window; batch the rest.
 			if timer != nil {
-				timer.Stop()
+				continue
 			}
 			timer = time.NewTimer(debounce)
 			timerCh = timer.C
 		case <-timerCh:
 			fire()
+			timer = nil
 			timerCh = nil
 		}
 	}

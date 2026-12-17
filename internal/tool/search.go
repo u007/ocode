@@ -82,39 +82,39 @@ func maybeFreeOSMemory() {
 // project root (WithWorkDir context) instead of the process cwd. The server
 // hosts sessions for many projects in one process — and the desktop shell
 // launched from Finder has cwd "/" — so "." would walk the wrong tree (or the
-// entire disk). An empty path means the project root itself; a relative path
-// joins onto it; an absolute path is validated against the workDir
-// (via Clean + EvalSymlinks + prefix check, mirroring confinedPath) so a
-// model cannot walk outside the project by passing "/" or "../../". With no
-// workDir in ctx (tests, TUI direct calls) the previous cwd-relative behavior
-// is preserved.
+// entire disk). The project root is the containment boundary; the base for an
+// empty or relative path is the chat's active cwd (WithActiveCwd) when one is
+// set, else the project root. So a chat started in a subfolder searches from
+// that folder, may reach a sibling with "../x", and an absolute path is accepted
+// anywhere inside the project. Anything that escapes the project (an absolute
+// path, or "../../" from the base) is refused, checked after Clean and
+// EvalSymlinks as confinedPath does. With no workDir in ctx (tests, TUI direct
+// calls) the previous cwd-relative behavior is preserved exactly.
 func resolveSearchRoot(ctx context.Context, path string) (string, error) {
-	wd := workDirFromContext(ctx)
+	root := workDirFromContext(ctx)
 	cleaned := filepath.Clean(path)
 	if cleaned == "." {
 		cleaned = ""
 	}
-	if cleaned == "" {
-		if wd != "" {
-			return wd, nil
-		}
-		return ".", nil
-	}
-	// No workDir — preserve legacy cwd-relative behavior for tests.
-	if wd == "" {
-		if filepath.IsAbs(cleaned) {
-			return cleaned, nil
+	if root == "" {
+		// No project root in ctx: the legacy cwd-relative behavior.
+		if cleaned == "" {
+			return ".", nil
 		}
 		return cleaned, nil
+	}
+	base := execDirFromContext(ctx)
+	if cleaned == "" {
+		return base, nil
 	}
 	expanded := expandTilde(cleaned)
 	var abs string
 	if filepath.IsAbs(expanded) {
 		abs = filepath.Clean(expanded)
 	} else {
-		abs = filepath.Join(wd, expanded)
+		abs = filepath.Join(base, expanded)
 	}
-	// Fast path: if Clean already shows it is inside wd, no symlink probe needed.
+	// Fast path: if Clean already shows it is inside root, no symlink probe needed.
 	// Still verify via EvalSymlinks to block symlink escapes.
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
@@ -126,15 +126,15 @@ func resolveSearchRoot(ctx context.Context, path string) (string, error) {
 		resolved = filepath.Join(resolvedDir, filepath.Base(abs))
 	}
 	resolved = filepath.Clean(resolved)
-	wdResolved, ok := normalizeRootPath(wd)
+	wdResolved, ok := normalizeRootPath(root)
 	if !ok {
 		return "", fmt.Errorf("could not resolve working directory")
 	}
 	if pathWithinRoot(resolved, wdResolved) {
 		return resolved, nil
 	}
-	for _, root := range getExtraAllowedRoots() {
-		if nr, ok := normalizeRootPath(root); ok && pathWithinRoot(resolved, nr) {
+	for _, extra := range getExtraAllowedRoots() {
+		if nr, ok := normalizeRootPath(extra); ok && pathWithinRoot(resolved, nr) {
 			return resolved, nil
 		}
 	}

@@ -1,3 +1,8 @@
+## Open: preview zoom live-verification gaps (2026-12-17)
+
+- **TODO: WebKit trackpad pinch for image/video zoom unverified live.** `useFitZoom` handles Safari/WKWebView `gesturestart/gesturechange` (anchored at the viewport centre; ctrl+wheel anchors at the cursor) with a cumulative-scale unit test (`ImageViewer.test.tsx`), but headless Chrome never emits gesture events. Verify once in Safari or the desktop app: pinch in/out on an image and a video in the Files preview.
+- **TODO: PDF pane-resize refit unverified live.** Fit-follow (`ResizeObserver` in `PdfViewer.tsx`) is covered by a stubbed-ResizeObserver unit test (`PdfViewer.persistence.test.tsx`: refits while fitted, inert after manual zoom), but no live pane/window resize was exercised. Verify once in the desktop/web UI: open a PDF fitted, resize the pane, confirm the page re-fits; zoom manually, resize again, confirm it does not.
+
 ## Open: Claude Code memory review follow-ups (2026-12-15)
 
 - **TODO (#8, deliberately NOT applied): session-package encoder divergence.** `internal/session/session.go:2104` `claudeProjectSlug` maps only `/`→`-` (keeps dots/underscores), while `internal/memory` `encodeClaudeProjectPath` maps every non-[a-zA-Z0-9] UTF-16 unit to `-`. The session encoder finds Claude Code sessions already saved on disk under dotted names; consolidating it onto the memory encoder would orphan that data. Revisit only with a confirmed real Claude Code encoding for dotted paths plus a dual-lookup/migration fallback.
@@ -3268,6 +3273,13 @@ Design: `docs/superpowers/specs/2026-07-21-session-storage-ojsonl-design.md`.
   this one at the same time.
 
 ## Kaizen per-model stack benchmark — deferred wiring & corpus (from docs/okf: 2026-07-11)
+
+- [ ] **`beam-contributor` conduct skill is partial (2026-12-17).** Mean of three with-skill runs is 89.9%, but
+  validation, fail-fast, error-handling and testing average 0.79-0.83 (pass = 0.85). Known gap: the skill has no
+  "reject invalid input" rule. Any change needs a new three-run average.
+- [ ] **TanStack corpus is ageing (2026-12-17).** TanStack docs now deprecate `prefetchQuery` and `ensureQueryData`
+  in favour of `queryClient.query`, and Router hover preloading is opt-in, not default (`router-loaders-03`).
+  Update `docs/okf/tanstack/questions.yaml` and bump `corpus_rev`.
 
 The benchmark corpus + scoring system is built under `docs/okf/` (design:
 `docs/superpowers/specs/2026-07-11-model-stack-benchmark-design.md`). React is a
@@ -7523,6 +7535,7 @@ Now a read-only Univer sheet fed by an ExcelJS/SheetJS -> `IWorkbookData` conver
 - `web/src/components/Browser/BrowserPanel.tsx` now gives the local-mode iframe viewport `isolate [transform:translateZ(0)]` to stop a scrolled WKWebView iframe from keeping a stale tiled layer that also swallows clicks outside the panel.
 - No desktop WKWebView repro succeeded here: headless Chrome browse proxy stayed "Connecting…", Safari via safaridriver is not WKWebView. Need a live desktop check: scroll a browser tab several notches, then click outside the panel and confirm hits land on the expected element.
 - If clicks still fail, use `document.elementFromPoint` in Web Inspector to identify the catcher; the hint should then be removed in favour of fixing that element.
+- Same incident, **root cause fixed 2026-12-17** (0.9.62): the browse proxy re-rendered proxied HTML with x/net/html, which escapes `&` in comments, so React 19 hydration markers `<!--&-->` became `<!--&amp;-->` and React looped forever on the first click. Fix: `rewriteHTML` writes comments verbatim (`internal/browse/rewrite.go`). A remote project gets the fix only after its host server is updated and restarted. A reload watchdog was tried and removed. Private `SiteIsolationEnabled` was tested and rejected.
 
 ## Open: Pulse session_new viewer PUT race (2026-11-27)
 
@@ -7702,3 +7715,14 @@ From the 10-finding `/code-review` pass. The advisor-review fix below is reverte
 - [ ] Cloud browsing in the Files tab not yet verified against a live Dropbox connection.
 - [ ] A binary cloud tab still offers "Edit anyway", which opens an empty editor (save is refused).
 - [ ] Cloud hub token refresh has no per-connection single-flight (kakiit spec 5.4); parallel file calls each call kakiit.
+
+## Done: "Start chat here" on Files tab uses the folder as active cwd (2026-12-16)
+
+- `web/src/App.tsx` `onStartChatHere` opens a draft tab with `chatFolder`; the
+  creating `POST /api/chat` sends it as `active_cwd`, separate from
+  `project_path`. `PUT /api/sessions/{id}/cwd` moves an existing chat. Design:
+  `docs/concepts/web-server-project-scoping.md` ("Active cwd vs project root").
+- Open: the TUI does not set or apply `active_cwd`; a session moved on the web
+  runs in the project root when resumed in the TUI.
+- Limit: the folder must be inside a registered project root; the agent's
+  snapshot store / Changes tab stay project-scoped.

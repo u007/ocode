@@ -104,9 +104,8 @@ func TestBundledRemoteBinaryRejectsStaleAndEmpty(t *testing.T) {
 	}
 }
 
-// The Windows .exe suffix is applied by the underlying lookup, not by the
-// executable-relative wrapper, so this pins bundledRemoteArtifact directly.
-// (The wrapper's own behaviour is pinned by TestBundledArtifactPath_NoBundle.)
+// The Windows .exe suffix is applied by findBundledArtifact, so this pins
+// bundledRemoteArtifact directly.
 func TestBundledRemoteArtifact_WindowsExeSuffix(t *testing.T) {
 	// Resolve the temp root once: /var is a symlink to /private/var on macOS and
 	// BundledArtifactPath resolves the executable before joining the bundle path.
@@ -134,17 +133,26 @@ func TestBundledRemoteArtifact_WindowsExeSuffix(t *testing.T) {
 
 // A dev .app rebuilt in place (Resources now holds only the new version)
 // while an older instance still runs: the older instance must find its own
-// version in the cumulative <repo>/bin/remote-binaries store, and a bundled
-// Resources copy still wins when present.
-func TestBundledRemoteArtifact_FindsAncestorBinStore(t *testing.T) {
+// version in the cumulative <checkout>/bin/remote-binaries store, but only when
+// this binary records that checkout. Published builds record none, so the
+// store above the executable is never searched.
+func TestBundledRemoteArtifact_DevStoreOnlyWithDevCheckout(t *testing.T) {
 	root := resolvedFixture(t, t.TempDir())
 	exe := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "ocode")
 	writeBinaryFixture(t, exe)
-	ancestor := filepath.Join(root, "bin", "remote-binaries", version.Version, "ocode-linux-amd64")
-	writeBinaryFixture(t, ancestor)
+	store := filepath.Join(root, "bin", "remote-binaries", version.Version, "ocode-linux-amd64")
+	writeBinaryFixture(t, store)
+
+	// A planted store above the app is ignored when no dev checkout is recorded.
+	setDevCheckout(t, "")
+	if path, err := bundledRemoteArtifact(exe, "ocode", "linux", "amd64"); err != nil || path != "" {
+		t.Fatalf("store above exe used without devCheckout: %q, %v", path, err)
+	}
+
+	setDevCheckout(t, root)
 	path, err := bundledRemoteArtifact(exe, "ocode", "linux", "amd64")
-	if err != nil || path != ancestor {
-		t.Fatalf("ancestor store = %q, %v; want %q", path, err, ancestor)
+	if err != nil || path != store {
+		t.Fatalf("dev store = %q, %v; want %q", path, err, store)
 	}
 	resources := filepath.Join(root, "bin", "ocode.app", "Contents", "Resources", "remote-binaries", version.Version, "ocode-linux-amd64")
 	writeBinaryFixture(t, resources)
@@ -152,59 +160,152 @@ func TestBundledRemoteArtifact_FindsAncestorBinStore(t *testing.T) {
 	if err != nil || path != resources {
 		t.Fatalf("resources must win = %q, %v; want %q", path, err, resources)
 	}
-	// A version dir for another version only yields "".
+	// A platform the store does not hold yields "".
 	if path, err := bundledRemoteArtifact(exe, "ocode", "linux", "s390x"); err != nil || path != "" {
 		t.Fatalf("missing platform = %q, %v; want empty", path, err)
 	}
 }
 
-func TestFindModuleRootFrom_ExeRelativeGuards(t *testing.T) {
+// The executable-local lookup that feeds local execution (velowatch) must never
+// see the developer checkout store, even when devCheckout is set: that store
+// lives in a repo the agent can write to. Bundled copies are still found.
+func TestBundledArtifactPath_IgnoresDevStore(t *testing.T) {
 	root := resolvedFixture(t, t.TempDir())
-	exeDir := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS")
-	if err := os.MkdirAll(exeDir, 0o755); err != nil {
-		t.Fatal(err)
+	exe := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "ocode-desktop")
+	writeBinaryFixture(t, exe)
+	store := filepath.Join(root, "bin", "remote-binaries", version.Version, "velo-linux-amd64")
+	writeBinaryFixture(t, store)
+	setDevCheckout(t, root)
+
+	path, err := bundledArtifactPathFrom(exe, "velo", "linux", "amd64")
+	if err != nil || path != "" {
+		t.Fatalf("local lookup used the dev store: %q, %v", path, err)
 	}
-	writeCheckout := func(version string) {
-		for rel, content := range map[string]string{
-			"go.mod":                      "module github.com/u007/ocode\n\ngo 1.26\n",
-			"internal/version/version.go": "package version\n\nconst Version = \"" + version + "\"\n",
-		} {
-			p := filepath.Join(root, rel)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
+	// The upload path does use it, which is the contrast this test relies on.
+	if path, err := bundledRemoteArtifact(exe, "velo", "linux", "amd64"); err != nil || path != store {
+		t.Fatalf("upload lookup = %q, %v; want %q", path, err, store)
 	}
-	writeCheckout(version.Version)
-	got, err := findModuleRootFrom(exeDir)
-	if err != nil || got != root {
-		t.Fatalf("exe-relative checkout = %q, %v; want %q", got, err, root)
-	}
-	// A stale checkout (version mismatch) must not be cross-compiled.
-	writeCheckout("0.0.0-stale")
-	if _, err := findModuleRootFrom(exeDir); err == nil {
-		t.Fatal("stale-version checkout accepted")
+	// Bundled copies beside the executable still resolve for local execution.
+	beside := filepath.Join(filepath.Dir(exe), "remote-binaries", version.Version, "velo-linux-amd64")
+	writeBinaryFixture(t, beside)
+	path, err = bundledArtifactPathFrom(exe, "velo", "linux", "amd64")
+	if err != nil || path != beside {
+		t.Fatalf("beside-exe bundle = %q, %v; want %q", path, err, beside)
 	}
 }
 
-// A bin store right next to the app must win over one in a higher ancestor
-// folder: roots are searched in order, nearest first.
-func TestBundledRemoteArtifact_NextToAppWinsOverAncestor(t *testing.T) {
+// writeOcodeCheckout lays out the minimal files isOcodeCheckoutAtVersion reads.
+func writeOcodeCheckout(t *testing.T, root, ver string) {
+	t.Helper()
+	for rel, content := range map[string]string{
+		"go.mod":                      "module github.com/u007/ocode\n\ngo 1.26\n",
+		"internal/version/version.go": "package version\n\nconst Version = \"" + ver + "\"\n",
+	} {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// setDevCheckout sets the link-time dev checkout for one test and restores it.
+func setDevCheckout(t *testing.T, dir string) {
+	t.Helper()
+	prev := devCheckout
+	devCheckout = dir
+	t.Cleanup(func() { devCheckout = prev })
+}
+
+// The recorded dev checkout is used when it is version-matched, and a stale one
+// is rejected. The working directory is a fresh temp dir with no checkout above
+// it, so nothing else can satisfy the lookup.
+func TestLocalSourceCheckout_DevCheckoutGuards(t *testing.T) {
+	t.Chdir(t.TempDir())
+	root := resolvedFixture(t, t.TempDir())
+	writeOcodeCheckout(t, root, version.Version)
+	setDevCheckout(t, root)
+	got, err := localSourceCheckout()
+	if err != nil || got != root {
+		t.Fatalf("dev checkout = %q, %v; want %q", got, err, root)
+	}
+	// A stale checkout is refused, and no ancestor search rescues it here.
+	writeOcodeCheckout(t, root, "0.0.0-stale")
+	if got, err := localSourceCheckout(); err == nil || !strings.Contains(err.Error(), "not a version-matched ocode checkout") {
+		t.Fatalf("stale dev checkout = %q, %v; want version-match error", got, err)
+	}
+}
+
+// With no dev checkout recorded, a planted checkout above the executable is not
+// a source for a build. The build must fail with the no-checkout error and must
+// never reach `go build`: PATH holds no go binary, so a compile attempt would
+// produce a different error.
+func TestPrepareLocalBuild_PlantedCheckoutAboveExeNotUsed(t *testing.T) {
+	t.Chdir(t.TempDir())
+	setDevCheckout(t, "")
+	t.Setenv("PATH", t.TempDir())
+	root := resolvedFixture(t, t.TempDir())
+	writeOcodeCheckout(t, root, version.Version)
+	exe := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "ocode-desktop")
+	writeBinaryFixture(t, exe)
+	_, err := prepareLocalBuild("linux", "amd64", "", exe, false)
+	if err == nil || !strings.Contains(err.Error(), "no ocode source checkout") {
+		t.Fatalf("planted checkout above exe used or wrong error: %v", err)
+	}
+	// The compile-failure prefix is "cross-compile <os>/<arch>:"; the
+	// no-checkout message only mentions cross-compiling in prose.
+	if strings.Contains(err.Error(), "cross-compile linux/amd64:") {
+		t.Fatalf("a compile was attempted: %v", err)
+	}
+}
+
+// The working-directory ancestor search is unchanged: it finds a version-matched
+// checkout from any subdirectory.
+func TestLocalSourceCheckout_CwdAncestorFallback(t *testing.T) {
+	setDevCheckout(t, "")
+	root := resolvedFixture(t, t.TempDir())
+	writeOcodeCheckout(t, root, version.Version)
+	sub := filepath.Join(root, "internal", "remote")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	got, err := localSourceCheckout()
+	if err != nil || got != root {
+		t.Fatalf("cwd checkout = %q, %v; want %q", got, err, root)
+	}
+}
+
+// A stale dev checkout does not block the working-directory fallback.
+func TestLocalSourceCheckout_StaleDevCheckoutFallsBackToCwd(t *testing.T) {
+	stale := resolvedFixture(t, t.TempDir())
+	writeOcodeCheckout(t, stale, "0.0.0-stale")
+	setDevCheckout(t, stale)
+	root := resolvedFixture(t, t.TempDir())
+	writeOcodeCheckout(t, root, version.Version)
+	t.Chdir(root)
+	got, err := localSourceCheckout()
+	if err != nil || got != root {
+		t.Fatalf("fallback = %q, %v; want %q", got, err, root)
+	}
+}
+
+// A bundle right next to the app must win over the recorded dev checkout store:
+// roots are searched in order, bundled copies first.
+func TestBundledRemoteArtifact_NextToAppWinsOverDevStore(t *testing.T) {
 	root := resolvedFixture(t, t.TempDir())
 	exe := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "ocode")
 	writeBinaryFixture(t, exe)
-	// Ancestor (higher) store.
-	ancestor := filepath.Join(root, "bin", "remote-binaries", version.Version, "ocode-linux-amd64")
-	writeBinaryFixture(t, ancestor)
-	// Store right next to the app must win over the ancestor.
+	setDevCheckout(t, root)
+	devStore := filepath.Join(root, "bin", "remote-binaries", version.Version, "ocode-linux-amd64")
+	writeBinaryFixture(t, devStore)
 	nextToApp := filepath.Join(root, "bin", "ocode.app", "Contents", "MacOS", "remote-binaries", version.Version, "ocode-linux-amd64")
 	writeBinaryFixture(t, nextToApp)
 	path, err := bundledRemoteArtifact(exe, "ocode", "linux", "amd64")
 	if err != nil || path != nextToApp {
-		t.Fatalf("next-to-app store should win = %q, %v; want %q", path, err, nextToApp)
+		t.Fatalf("next-to-app bundle should win = %q, %v; want %q", path, err, nextToApp)
 	}
 }
 

@@ -8,14 +8,14 @@ tags:
   - anthropic
   - tools
   - discovery
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-17T04:19:33Z
 ---
 # Prompt Cache Stability
 
 Anthropic prompt caching reads one linear prefix in a **fixed order: `tools` →
 `system` → `messages`** (breakpoints set in `internal/agent/client.go` — system
-~:3833, last tool ~:3875, and the last two user-role messages via
-`applyAnthropicConversationBreakpoints` ~:4195). Because tools come
+~:4112, last tool ~:4154, and the last two user-role messages via
+`applyAnthropicConversationBreakpoints` ~:4475). Because tools come
 first, **any change to the tools array invalidates the `system` block and the
 message prefix too** — they sit downstream of tools in the prefix. This is the
 dominant cost when adding features that vary what gets sent.
@@ -38,11 +38,11 @@ so it is cache-safe and re-cached the prefix once when it shipped.
   honour (it can drive the client's Firefox too), so neutrality is the correct
   state; do not restore a backend name to "fix" the re-cache.
 - **A new static `[ocode:htr_routing]` system fragment appeared.** It is
-  `htrRoutingPromptContent` (`internal/agent/prompt.go:49`), appended directly
+  `htrRoutingPromptContent` (`internal/agent/prompt.go:52`), appended directly
   after `[ocode:browser_routing]` in `BasePromptMessages`
-  (`prompt.go:317-319`). It is a `const` and its gate is the config flag
+  (`prompt.go:331-333`). It is a `const` and its gate is the config flag
   `browser.htr_enabled` (default true,
-  `internal/config/ocodeconfig.go:1653`), never daemon health — the text itself
+  `internal/config/ocodeconfig.go:1850`), never daemon health — the text itself
   tells the model to verify with `command -v htrcli` and `htrcli health` — so the
   prefix stays byte-stable while the daemon starts and stops. It re-cached the
   `system` block once for sessions with the flag on; flipping the setting
@@ -114,7 +114,9 @@ the description: that is the rule the neutral rewrite above relies on.
   rides the **cached** system block. Consequence: any tail `system` injection
   whose content **varies per turn** (e.g. growing) rewrites and busts the whole
   cached system prompt. Every volatile tail injector is therefore user-role:
-  `injectNotesTail`, `injectTodoTail`, `injectDirMDTail`, `injectLSPDelta`.
+  `injectNotesTail`, `injectTodoTail`, `injectDirMDTail`, `injectLSPDelta`,
+  `injectCwdChangeTail` (the `[ocode:cwd]` note for a chat folder that moved
+  after the env prompt was rendered; `internal/agent/active_cwd.go`).
 - **LSP diagnostics are message-level, never system-role** (`internal/agent/
   lsp_inject.go`). A single-file write tool (`write`, `edit`, `multiedit`,
   `replace_lines`, `format`) re-syncs its file with the language server and
@@ -208,7 +210,7 @@ the description: that is the rule the neutral rewrite above relies on.
 ## Wire-only dedup of trailing duplicate user messages
 
 `dedupeTrailingUserMessages` (`internal/agent/message_tail_dedup.go`, called at
-the top of `GenericClient.ChatWithContext`, `client.go:870`) collapses duplicate
+the top of `GenericClient.ChatWithContext`, `client.go:927`) collapses duplicate
 sends in the trailing user-run of the transcript **in the outgoing provider
 payload only** — the UI and the persisted transcript keep every message the user
 sent.
@@ -228,7 +230,7 @@ sent.
   `DisplayContent` are deliberately excluded: none of them change what the model
   sees, so messages differing only in them are one request.
 - **The volatile user-role tail injections join the run.** Discovery, todo
-  re-anchor, notes delta, LSP delta and selection blocks are appended *after*
+  re-anchor, notes delta, LSP delta, selection and cwd-change blocks are appended *after*
   the user's message, so they are part of that same trailing suffix: they extend
   the run rather than separating a duplicate pair, and their distinct content
   keeps them from being dropped.

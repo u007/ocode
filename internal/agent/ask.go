@@ -272,6 +272,13 @@ func (a *Agent) newSideQueryAgent(opts AskLoopOptions) (*Agent, error) {
 	// renders the same "this project lives on <host>" note rather than
 	// presenting the local machine's paths as the project's.
 	child.projectHost = a.ProjectHost()
+	// The parent's chat folder is passed on before the client is re-bound below,
+	// so the child's bash and relative paths (and its claude-code CLI cwd) match
+	// the chat. Its permission manager is the parent's shared one (set below),
+	// which already carries the same value.
+	if acd := a.rawActiveCwd(); acd != "" {
+		child.SetActiveCwd(acd)
+	}
 	// NewAgent bound the claude-code hooks before workDir and projectHost were
 	// set, so re-bind to give the child's client the project root (its CLI cwd
 	// and session lookup), then mark it as a side query.

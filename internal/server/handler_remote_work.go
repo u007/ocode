@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -277,22 +278,29 @@ func remoteRunRaw(ctx context.Context, rw remoteWork, command string) (string, e
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := runWithContext(ctx, rw.Target, cmd); err != nil {
-		if isRemoteTransportError(err) {
-			return "", err
-		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
-		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		if isRemoteTransportError(fmt.Errorf("%s", msg)) {
-			return "", &remoteTransportError{msg: msg}
-		}
-		return "", fmt.Errorf("%s", msg)
+		return "", remoteExecError(err, &stdout, &stderr)
 	}
 	return stdout.String(), nil
+}
+
+// remoteExecError maps a failed remote exec onto the error its caller sees.
+// A transport failure passes through unchanged; a remote non-zero exit carries
+// the remote's own words (stderr, else stdout, else the exit error) instead.
+func remoteExecError(err error, stdout, stderr *bytes.Buffer) error {
+	if isRemoteTransportError(err) {
+		return err
+	}
+	msg := strings.TrimSpace(stderr.String())
+	if msg == "" {
+		msg = strings.TrimSpace(stdout.String())
+	}
+	if msg == "" {
+		msg = err.Error()
+	}
+	if isRemoteTransportError(fmt.Errorf("%s", msg)) {
+		return &remoteTransportError{msg: msg}
+	}
+	return fmt.Errorf("%s", msg)
 }
 
 // remoteRunGitOperation is remoteRun with the local git-operation contract:
@@ -516,6 +524,57 @@ func runBounded(ctx context.Context, t remote.Target, cmd *exec.Cmd, timeout tim
 		}
 		return &remoteTransportError{msg: fmt.Sprintf("remote command timed out after %s", bound)}
 	}
+}
+
+// errRemoteIdle is the cancel cause runIdleBounded sets when stdout stays quiet
+// for the whole idle bound. It is a distinct cause so the timeout is reported as
+// an idle expiry, not as a client cancellation.
+var errRemoteIdle = errors.New("remote command idle")
+
+// idleWriter forwards stdout to w and reports every write to onWrite, so the
+// idle timer in runIdleBounded restarts on real output.
+type idleWriter struct {
+	w       io.Writer
+	onWrite func()
+}
+
+func (iw *idleWriter) Write(p []byte) (int, error) {
+	iw.onWrite()
+	return iw.w.Write(p)
+}
+
+// runIdleBounded is runBounded whose primary bound is silence, not total time.
+// The idle timer restarts on every stdout write, so a transfer that keeps
+// flowing is never cut short, while a command quiet for idle is cancelled.
+// fsDownloadOverallTimeout remains the backstop for the whole run. stdout
+// receives the bytes; the caller owns cmd.Stderr.
+func runIdleBounded(ctx context.Context, t remote.Target, cmd *exec.Cmd, stdout io.Writer, idle time.Duration) error {
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(idle, func() { cancel(errRemoteIdle) })
+	defer timer.Stop()
+	cmd.Stdout = &idleWriter{w: stdout, onWrite: func() { timer.Reset(idle) }}
+	err := runBounded(runCtx, t, cmd, fsDownloadOverallTimeout, remoteExecForeground)
+	if err != nil && context.Cause(runCtx) == errRemoteIdle {
+		return &remoteTransportError{msg: fmt.Sprintf("remote command timed out after %s without output", idle)}
+	}
+	return err
+}
+
+// remoteRunIdle is remoteRunRaw bounded by silence (runIdleBounded) instead of
+// remoteExecTimeout. Its error mapping is remoteExecError's, so stderr still
+// surfaces exactly as it does for remoteRunRaw.
+func remoteRunIdle(ctx context.Context, rw remoteWork, command string, idle time.Duration) (string, error) {
+	cmd, err := remote.ExecCommand(rw.Target, command)
+	if err != nil {
+		return "", &remoteTransportError{msg: err.Error()}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := runIdleBounded(ctx, rw.Target, cmd, &stdout, idle); err != nil {
+		return "", remoteExecError(err, &stdout, &stderr)
+	}
+	return stdout.String(), nil
 }
 
 // remoteExecSlotsPerHost caps concurrent remote commands per target. SSH
@@ -879,6 +938,12 @@ func remoteRelCheck(root, p string) (string, error) {
 	return rel, nil
 }
 
+// remoteReadIdleTimeout is remoteReadFile's silence bound. Its total time grows
+// with the file, so it is bounded by output, not by remoteExecTimeout: a large
+// file on a slow link finishes while bytes flow, and a wedged read fails after
+// this long with no output. A var so a test can shorten it.
+var remoteReadIdleTimeout = fsDownloadIdleTimeout
+
 // remoteReadFile returns a file's bytes from the remote host. Content
 // travels base64-encoded so binary files and any encoding survive the exec
 // pipe; the command itself carries only the path. found=false means the
@@ -893,7 +958,7 @@ func remoteReadFile(ctx context.Context, rw remoteWork, path string) ([]byte, bo
 	// line — handled by the LastIndex split below.
 	cmd := "if [ -d " + q + " ]; then echo DIR; exit 0; fi; " +
 		"if [ -f " + q + " ]; then base64 < " + q + "; echo " + marker + "; else echo MISSING; exit 0; fi"
-	out, err := remoteRun(ctx, rw, cmd)
+	out, err := remoteRunIdle(ctx, rw, cmd, remoteReadIdleTimeout)
 	if err != nil {
 		return nil, false, err
 	}

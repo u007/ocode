@@ -31,6 +31,15 @@ func WithWorkDir(ctx context.Context, wd string) context.Context {
 	return context.WithValue(ctx, workDirKey{}, wd)
 }
 
+// execDirFromContext returns the active cwd (subfolder) when set, else the
+// project root. Use for relative-path resolution and search roots.
+func execDirFromContext(ctx context.Context) string {
+	if v := activeCwdFromContext(ctx); v != "" {
+		return v
+	}
+	return workDirFromContext(ctx)
+}
+
 // workDirFromContext returns the project root stored by WithWorkDir, or "".
 func workDirFromContext(ctx context.Context) string {
 	if ctx == nil {
@@ -40,12 +49,37 @@ func workDirFromContext(ctx context.Context) string {
 	return wd
 }
 
-// workDirOrCwd returns the project root from ctx, or os.Getwd() when ctx carries
-// none. It applies the same rule as confinedPath, so a generator that writes to
-// a default location lands in the session's project root, not the process cwd.
-func workDirOrCwd(ctx context.Context) (string, error) {
-	if wd := workDirFromContext(ctx); wd != "" {
-		return wd, nil
+// execDirOrCwd returns the directory relative output paths land in: the active
+// cwd when set, else the project root, else os.Getwd(). Containment still uses
+// the project root (confinedPath).
+func execDirOrCwd(ctx context.Context) (string, error) {
+	if d := execDirFromContext(ctx); d != "" {
+		return d, nil
 	}
 	return os.Getwd()
+}
+
+// activeWorkDirKey carries the agent's mutable active cwd (a subfolder of the
+// project root) through the tool-execution context. Relative paths resolve
+// against it, and bash starts there, but path confinement (confinedPath) still
+// checks against the project root carried by workDirKey, so writes outside
+// the subfolder but inside the project remain allowed.
+type activeWorkDirKey struct{}
+
+// WithActiveCwd returns a context carrying acd as the active cwd for relative
+// path resolution and bash. An empty value means "use the project root".
+func WithActiveCwd(ctx context.Context, acd string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, activeWorkDirKey{}, acd)
+}
+
+// activeCwdFromContext returns the active cwd stored by WithActiveCwd, or "".
+func activeCwdFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(activeWorkDirKey{}).(string)
+	return v
 }

@@ -8,6 +8,7 @@ const mockSyncNow = vi.fn();
 const mockSyncLogout = vi.fn();
 const mockSyncLoginStart = vi.fn();
 const mockSyncLoginPoll = vi.fn();
+const mockSetSyncEnabled = vi.fn();
 const externalOpen = vi.hoisted(() => vi.fn());
 const requestURL = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/externalLinks", async (importOriginal) => {
@@ -21,12 +22,14 @@ vi.mock("../../api/client", () => ({
     syncLogout: (...a: unknown[]) => mockSyncLogout(...a),
     syncLoginStart: (...a: unknown[]) => mockSyncLoginStart(...a),
     syncLoginPoll: (...a: unknown[]) => mockSyncLoginPoll(...a),
+    setSyncEnabled: (...a: unknown[]) => mockSetSyncEnabled(...a),
   },
 }));
 
 function status(configSynced: boolean): SyncStatusResponse {
   return {
     loggedIn: true,
+    syncEnabled: true,
     config: { version: 1, syncedAt: "2026-11-23T00:00:00Z", synced: configSynced },
     auth: { version: 1, syncedAt: "2026-11-23T00:00:00Z", synced: true },
   };
@@ -47,6 +50,7 @@ beforeEach(() => {
   mockSyncLogout.mockReset();
   mockSyncLoginStart.mockReset();
   mockSyncLoginPoll.mockReset();
+  mockSetSyncEnabled.mockReset();
   externalOpen.mockReset();
   requestURL.mockReset();
 });
@@ -114,5 +118,35 @@ describe("SyncStatusWidget", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open verification page" }));
     expect(requestURL).toHaveBeenCalledWith("https://example.com/verify");
     expect(externalOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-sync when automatic sync is off", async () => {
+    mockGetSyncStatus.mockResolvedValue({ ...status(false), syncEnabled: false });
+    mockSyncNow.mockResolvedValue(undefined);
+    render(<SyncStatusWidget />);
+    await advance(0);
+
+    // With automatic sync off, neither the 800 ms initial sync nor any poll
+    // retry may fire.
+    await advance(30000 + 800);
+    expect(mockSyncNow).not.toHaveBeenCalled();
+  });
+
+  it("toggling the automatic-sync switch calls setSyncEnabled", async () => {
+    mockGetSyncStatus.mockResolvedValue(status(true));
+    mockSetSyncEnabled.mockResolvedValue({ ...status(true), syncEnabled: false });
+    render(<SyncStatusWidget />);
+    await advance(0);
+
+    // The switch only renders once the dialog is open.
+    fireEvent.click(screen.getByTitle("Config sync active"));
+    await advance(0);
+    fireEvent.click(screen.getByRole("switch", { name: "Enable automatic sync" }));
+    expect(mockSetSyncEnabled).toHaveBeenCalledWith(false);
+    expect(mockSetSyncEnabled).toHaveBeenCalledTimes(1);
+    await advance(0);
+    expect(
+      screen.getByRole("switch", { name: "Enable automatic sync" }),
+    ).not.toHaveAttribute("aria-checked", "true");
   });
 });

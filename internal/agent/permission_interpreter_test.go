@@ -258,7 +258,7 @@ func TestBunRunFileGuard(t *testing.T) {
 		{"npm run build", true},         // npm run unaffected
 	}
 	for _, tc := range cases {
-		if got := matchSubcommandAllow(tc.command, ""); got != tc.allow {
+		if got := matchSubcommandAllow(tc.command, "", ""); got != tc.allow {
 			t.Errorf("matchSubcommandAllow(%q)=%v want %v", tc.command, got, tc.allow)
 		}
 	}
@@ -292,7 +292,7 @@ func TestRunnerInvokedSafeTool(t *testing.T) {
 		{"vpx", false},                 // runner with no tool
 	}
 	for _, tc := range cases {
-		if got := matchSubcommandAllow(tc.command, ""); got != tc.allow {
+		if got := matchSubcommandAllow(tc.command, "", ""); got != tc.allow {
 			t.Errorf("matchSubcommandAllow(%q)=%v want %v", tc.command, got, tc.allow)
 		}
 	}
@@ -348,7 +348,7 @@ func TestMatchSubcommandAllow_VP(t *testing.T) {
 		{"vp pack", false},
 	}
 	for _, tc := range cases {
-		if got := matchSubcommandAllow(tc.command, ""); got != tc.allow {
+		if got := matchSubcommandAllow(tc.command, "", ""); got != tc.allow {
 			t.Errorf("matchSubcommandAllow(%q)=%v want %v", tc.command, got, tc.allow)
 		}
 	}
@@ -371,7 +371,7 @@ func TestMatchSubcommandAllow_NodeModulesBin(t *testing.T) {
 		{"../other/node_modules/.bin/tsc", workDir, false},  // escapes project
 	}
 	for _, tc := range cases {
-		if got := matchSubcommandAllow(tc.command, tc.workDir); got != tc.allow {
+		if got := matchSubcommandAllow(tc.command, tc.workDir, tc.workDir); got != tc.allow {
 			t.Errorf("matchSubcommandAllow(%q, workDir=%q)=%v want %v", tc.command, tc.workDir, got, tc.allow)
 		}
 	}
@@ -387,7 +387,7 @@ func TestMatchSubcommandAllow_NodeModulesBinSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(evilDir, linkA); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if got := matchSubcommandAllow(linkA+"/.bin/tsc --noEmit", workA); got {
+	if got := matchSubcommandAllow(linkA+"/.bin/tsc --noEmit", workA, workA); got {
 		t.Errorf("symlinked-outside node_modules must not auto-allow")
 	}
 
@@ -400,7 +400,7 @@ func TestMatchSubcommandAllow_NodeModulesBinSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(evilDir, filepath.Join(sub, "nm")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if got := matchSubcommandAllow("sub/nm/.bin/tsc --noEmit", workB); got {
+	if got := matchSubcommandAllow("sub/nm/.bin/tsc --noEmit", workB, workB); got {
 		t.Errorf("nested symlinked-outside node_modules must not auto-allow")
 	}
 
@@ -413,7 +413,7 @@ func TestMatchSubcommandAllow_NodeModulesBinSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(filepath.Join(workC, "realnm"), filepath.Join(workC, "node_modules")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if got := matchSubcommandAllow("./node_modules/.bin/tsc --noEmit", workC); !got {
+	if got := matchSubcommandAllow("./node_modules/.bin/tsc --noEmit", workC, workC); !got {
 		t.Errorf("in-worktree symlinked node_modules should auto-allow the safe tool")
 	}
 }
@@ -1255,14 +1255,14 @@ func TestMatchSubcommandAllow_GitConfigBoundary(t *testing.T) {
 		{"git config --get user.email", "read form — also not code-allowed; the judge decides"},
 	}
 	for _, tc := range cases {
-		if got := matchSubcommandAllow(tc.command, ""); got {
+		if got := matchSubcommandAllow(tc.command, "", ""); got {
 			t.Errorf("matchSubcommandAllow(%q) auto-allowed (%s) — must fall to the judge", tc.command, tc.why)
 		}
 	}
 	// Sanity: the read-only git forms around it still auto-allow, so the
 	// boundary above is specific to git config, not a blanket git regression.
 	for _, cmd := range []string{"git status", "git log -1", "git diff --staged"} {
-		if !matchSubcommandAllow(cmd, "") {
+		if !matchSubcommandAllow(cmd, "", "") {
 			t.Errorf("matchSubcommandAllow(%q) unexpectedly denied", cmd)
 		}
 	}
@@ -1283,7 +1283,7 @@ func TestMatchSubcommandAllow_DependencyBinAction(t *testing.T) {
 		"node_modules/.bin/eslint .",
 		"node_modules/.bin/vitest run",
 	} {
-		if !matchSubcommandAllow(cmd, work) {
+		if !matchSubcommandAllow(cmd, work, work) {
 			t.Errorf("matchSubcommandAllow(%q) denied — inert tool must auto-allow", cmd)
 		}
 	}
@@ -1297,7 +1297,7 @@ func TestMatchSubcommandAllow_DependencyBinAction(t *testing.T) {
 		".venv/bin/pytest",               // non-runnerSafeTools interpreter path
 		".venv/bin/pip install requests", // installs into the environment
 	} {
-		if got := matchSubcommandAllow(cmd, work); got {
+		if got := matchSubcommandAllow(cmd, work, work); got {
 			t.Errorf("matchSubcommandAllow(%q) auto-allowed — unknown dependency bin must fall to the judge", cmd)
 		}
 	}

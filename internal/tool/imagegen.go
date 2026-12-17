@@ -748,7 +748,7 @@ type savedImage struct {
 
 // saveImages writes the generated images to disk and returns their metadata.
 func (t *ImageGenTool) saveImages(ctx context.Context, p imgGenParams, imgs []generatedImage) ([]savedImage, error) {
-	wd, err := workDirOrCwd(ctx)
+	wd, err := execDirOrCwd(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("working directory: %w", err)
 	}

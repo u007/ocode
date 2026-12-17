@@ -120,11 +120,12 @@ function MarkdownImage({
   useEffect(() => {
     if (local === null || !nearViewport) return;
     let cancelled = false;
+    const controller = new AbortController();
     let objectUrl = "";
     setUrl(null);
     setError(null);
     api
-      .fetchFileRaw(local, projectRoot, projectHost)
+      .fetchFileRaw(local, projectRoot, projectHost, controller.signal)
       .then((bytes) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(new Blob([bytes]));
@@ -135,6 +136,7 @@ function MarkdownImage({
       });
     return () => {
       cancelled = true;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [local, nearViewport, projectRoot, projectHost]);

@@ -1101,6 +1101,7 @@ export interface SyncBlobStatus {
 
 export interface SyncStatusResponse {
   loggedIn: boolean;
+  syncEnabled: boolean;
   config: SyncBlobStatus;
   auth: SyncBlobStatus;
 }
@@ -1197,7 +1198,11 @@ export interface TUIStatus {
   active_agents?: string[];
   session_id?: string;
   session_title?: string;
+  /** The session's project root. */
   cwd?: string;
+  /** The folder the chat works in, when it is a subfolder of `cwd`. Absent
+   *  when the chat runs at the project root. */
+  active_cwd?: string;
   context_current_tokens?: number;
   context_max_tokens?: number;
   context_model?: string;

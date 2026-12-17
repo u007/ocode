@@ -28,6 +28,23 @@ Two roles, **two separate agents/sessions**, strict information barrier:
 - Answers land in `docs/okf/<stack>/answers/<model-id-flattened>.md`. The grader
   reads that file, never re-asks the answerer.
 
+## Rule 1 — record the communication-style setting on every scorecard
+
+Since 2026-10-30 ocode adds the Agent Communication & Style Standard to the
+primary agent's system prompt (`communication_style_enabled`, default **on**:
+sentence length limits, output first). It can shorten answers, and a correct rule with no
+stated reason loses rubric points. It is built into ocode, so an isolated `HOME`
+does not remove it.
+Measured once (`beam-contributor`, conduct, two runs each, blind graded): 67.3% with
+it on, 74.8% with it off.
+
+- Every scorecard run through ocode sets `communication_style: on` or `off` in its
+  front matter and carries the matching note from `_schema/scorecard.template.md`.
+- Keep the setting the same for the baseline and the with-skill run.
+- Compare scores across models only when the setting matches. A scorecard with no
+  `communication_style` field has an unrecorded setting; runs before 2026-10-30
+  did not have this text.
+
 ## What you need
 
 - A stack folder under `docs/okf/<stack>/` with a `questions.yaml` (react,
@@ -116,6 +133,7 @@ INPUTS (fill these in):
 - EVALUATED_VIA: <host you RAN it through: novita | openrouter | anthropic | ...>
   # Provenance only, NOT part of the key. Exception: if this host serves a
   # materially different quantization (fp8/fp16/int4), it's a distinct eval.
+- COMMUNICATION_STYLE: <on | off>   # ocode's communication_style_enabled during the run (Rule 1)
 - ANSWERS_FILE: docs/okf/<STACK>/answers/<MODEL_ID-flattened>.md
   # The closed-book answers to grade. Produced separately by the target model
   # given ONLY docs/okf/_prompts/<STACK>.md. If it doesn't exist, STOP.
@@ -134,7 +152,8 @@ STEPS:
    FILENAME: flatten "/" in MODEL_ID to "__" (e.g. tencent/hy3 -> tencent__hy3.md;
    claude-opus-4-8 unchanged). Fill front matter (model_id [provider-stripped],
    model_version, evaluated_via, evaluated_on, stack, stack_corpus_rev = the
-   corpus_rev from step 1, threshold: meta.yaml `threshold:` if set, else 0.85), the per-question table, per-tag
+   corpus_rev from step 1, threshold: meta.yaml `threshold:` if set, else 0.85,
+   communication_style: on/off per Rule 1), the communication-style note, the per-question table, per-tag
    subscore table, stack score, and derivation targets.
 5. For every tag with subscore < THRESHOLD (meta.yaml `threshold:`, else 0.85), write ONE corrective section in
    docs/okf/<STACK>/derived/<STACK>.<MODEL_ID-flattened>.SKILL.md. Rules:

@@ -2190,3 +2190,137 @@ describe("projectStore openProjectPath", () => {
     expect(result.current.state.activeProject?.path).toBe("/proj-a");
   });
 });
+
+describe("chat folder on a not-yet-started chat", () => {
+  async function activateProjectA(result: { current: ReturnType<typeof useProjectState> }) {
+    await act(async () => {
+      result.current.dispatch({ type: "SET_PROJECTS", projects: [testProjectA] });
+      await result.current.selectProject(testProjectA);
+    });
+  }
+
+  it("a new chat never inherits the chatFolder of the draft it opens beside", async () => {
+    const { result } = setup();
+    await act(async () => {});
+    await activateProjectA(result);
+
+    let draft: string | null = null;
+    await act(async () => {
+      draft = result.current.openNewSessionTab(false, "/proj-a", undefined, "/proj-a/src");
+    });
+    expect(
+      result.current.state.tabsByProject["/proj-a"].find((t) => t.id === draft)
+        ?.chatFolder,
+    ).toBe("/proj-a/src");
+
+    // The folder draft is now the active tab. A plain New chat beside it must
+    // start at the project root, not in the folder.
+    let plain: string | null = null;
+    await act(async () => {
+      plain = result.current.openNewSessionTab(false);
+    });
+    const plainTab = result.current.state.tabsByProject["/proj-a"].find(
+      (t) => t.id === plain,
+    );
+    expect(plain).not.toBe(draft);
+    expect(plainTab?.chatFolder).toBeUndefined();
+  });
+
+  it("reuses an empty draft only when its chatFolder equals the requested one", async () => {
+    const { result } = setup();
+    await act(async () => {});
+    await activateProjectA(result);
+
+    let folderDraft: string | null = null;
+    await act(async () => {
+      folderDraft = result.current.openNewSessionTab(false, "/proj-a", undefined, "/proj-a/src");
+    });
+
+    // New chat (no folder) beside a folder draft: a fresh root chat.
+    let rootChat: string | null = null;
+    await act(async () => {
+      rootChat = result.current.openNewSessionTab(true, "/proj-a");
+    });
+    expect(rootChat).not.toBe(folderDraft);
+
+    // The same folder requested again reuses the folder draft, once it is the
+    // active tab again (reuse only ever applies to the active tab).
+    await act(async () => {
+      result.current.dispatch({ type: "SET_ACTIVE_TAB", id: folderDraft! });
+    });
+    const before = result.current.state.tabsByProject["/proj-a"].length;
+    let reused: string | null = null;
+    await act(async () => {
+      reused = result.current.openNewSessionTab(true, "/proj-a", undefined, "/proj-a/src");
+    });
+    expect(reused).toBe(folderDraft);
+    expect(result.current.state.tabsByProject["/proj-a"].length).toBe(before);
+  });
+
+  it("two root-chat requests (both undefined) still reuse the empty draft", async () => {
+    const { result } = setup();
+    await act(async () => {});
+    await activateProjectA(result);
+
+    let first: string | null = null;
+    await act(async () => {
+      first = result.current.openNewSessionTab(true, "/proj-a");
+    });
+    let second: string | null = null;
+    await act(async () => {
+      second = result.current.openNewSessionTab(true, "/proj-a");
+    });
+    expect(second).toBe(first);
+  });
+
+  it("SET_TAB_CHAT_FOLDER sets and clears the folder on a draft, and ignores a real session", async () => {
+    const { result } = setup();
+    await act(async () => {});
+    await activateProjectA(result);
+
+    let draft: string | null = null;
+    await act(async () => {
+      draft = result.current.openNewSessionTab(false, "/proj-a");
+    });
+    await act(async () => {
+      result.current.dispatch({ type: "SET_TAB_CHAT_FOLDER", id: draft!, chatFolder: "/proj-a/docs" });
+    });
+    expect(result.current.state.tabsByProject["/proj-a"].find((t) => t.id === draft)?.chatFolder).toBe(
+      "/proj-a/docs",
+    );
+
+    await act(async () => {
+      result.current.dispatch({ type: "SET_TAB_CHAT_FOLDER", id: draft!, chatFolder: undefined });
+    });
+    const cleared = result.current.state.tabsByProject["/proj-a"].find((t) => t.id === draft);
+    expect(cleared).toBeDefined();
+    expect("chatFolder" in cleared!).toBe(false);
+
+    await act(async () => {
+      result.current.openSessionTab("sess-real", "Real", "/proj-a");
+    });
+    await act(async () => {
+      result.current.dispatch({ type: "SET_TAB_CHAT_FOLDER", id: "sess-real", chatFolder: "/proj-a/docs" });
+    });
+    expect(
+      result.current.state.tabsByProject["/proj-a"].find((t) => t.id === "sess-real")?.chatFolder,
+    ).toBeUndefined();
+  });
+
+  it("UPDATE_TAB_ID drops the chatFolder once the draft becomes a real session", async () => {
+    const { result } = setup();
+    await act(async () => {});
+    await activateProjectA(result);
+
+    let draft: string | null = null;
+    await act(async () => {
+      draft = result.current.openNewSessionTab(false, "/proj-a", undefined, "/proj-a/src");
+    });
+    await act(async () => {
+      result.current.dispatch({ type: "UPDATE_TAB_ID", oldId: draft!, newId: "sess-started" });
+    });
+    const started = result.current.state.tabsByProject["/proj-a"].find((t) => t.id === "sess-started");
+    expect(started).toBeDefined();
+    expect("chatFolder" in started!).toBe(false);
+  });
+});

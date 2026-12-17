@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -195,5 +196,69 @@ func TestLocalConfigPathForReturnsPaths(t *testing.T) {
 		t.Errorf("auth path: %v", err)
 	} else if authPath == "" {
 		t.Error("expected non-empty auth path")
+	}
+}
+
+// TestLoadSyncEnabledDefaultsToOn verifies a missing intent file means
+// automatic sync is enabled on this machine.
+func TestLoadSyncEnabledDefaultsToOn(t *testing.T) {
+	withTempHome(t)
+
+	enabled, err := LoadSyncEnabled()
+	if err != nil {
+		t.Fatalf("LoadSyncEnabled on empty: %v", err)
+	}
+	if !enabled {
+		t.Error("expected auto-sync enabled by default")
+	}
+}
+
+// TestSaveLoadSyncEnabledRoundTrip verifies persisting and reading back the
+// per-machine auto-sync intent.
+func TestSaveLoadSyncEnabledRoundTrip(t *testing.T) {
+	withTempHome(t)
+
+	if err := SaveSyncEnabled(false); err != nil {
+		t.Fatalf("SaveSyncEnabled(false): %v", err)
+	}
+	enabled, err := LoadSyncEnabled()
+	if err != nil {
+		t.Fatalf("LoadSyncEnabled after save(false): %v", err)
+	}
+	if enabled {
+		t.Error("expected auto-sync disabled after save(false)")
+	}
+
+	if err := SaveSyncEnabled(true); err != nil {
+		t.Fatalf("SaveSyncEnabled(true): %v", err)
+	}
+	enabled, err = LoadSyncEnabled()
+	if err != nil {
+		t.Fatalf("LoadSyncEnabled after save(true): %v", err)
+	}
+	if !enabled {
+		t.Error("expected auto-sync enabled after save(true)")
+	}
+}
+
+// TestCorruptSyncEnabledFileLeftsOff verifies a corrupt intent file is logged
+// and leaves auto-sync off, never overriding an explicit opt-out.
+func TestCorruptSyncEnabledFileLeftsOff(t *testing.T) {
+	withTempHome(t)
+
+	path, err := enabledPath()
+	if err != nil {
+		t.Fatalf("enabledPath: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("{not valid json"), 0600); err != nil {
+		t.Fatalf("write corrupt intent: %v", err)
+	}
+
+	enabled, err := LoadSyncEnabled()
+	if err != nil {
+		t.Fatalf("LoadSyncEnabled with corrupt file: %v", err)
+	}
+	if enabled {
+		t.Error("expected auto-sync disabled with corrupt intent file")
 	}
 }

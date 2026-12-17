@@ -171,3 +171,35 @@ func TestToolResultFlushesPendingOutput(t *testing.T) {
 		t.Fatalf("completing a tool call must release its buffer, %d still tracked", n)
 	}
 }
+
+// TestExternalToolEventsPublishStartAndResult pins the Claude Code tool rows onto
+// the live tool frames: a call the CLI runs starts as tool_start and ends as
+// tool_result, under the same call id, with the redacted args and output.
+func TestExternalToolEventsPublishStartAndResult(t *testing.T) {
+	h := NewHandler()
+	ch := h.subscribeHeadless()
+	defer h.unsubscribeHeadless(ch)
+
+	ag := &agent.Agent{}
+	h.wireHeadlessAgentCallbacks("sess-external", ag)
+
+	ag.OnExternalTool(agent.ExternalToolEvent{CallID: "toolu_1", Tool: "bash", Args: `{"command":"ls"}`})
+	start := recvEvent(t, ch, "tool_start")
+	startData, ok := start.Data.(ToolStartEvent)
+	if !ok {
+		t.Fatalf("tool_start payload was %T, want ToolStartEvent", start.Data)
+	}
+	if startData.CallID != "toolu_1" || startData.Tool != "bash" || startData.Command != `{"command":"ls"}` {
+		t.Fatalf("tool_start = %+v", startData)
+	}
+
+	ag.OnExternalTool(agent.ExternalToolEvent{CallID: "toolu_1", Tool: "bash", Output: "a.go", Done: true})
+	result := recvEvent(t, ch, "tool_result")
+	resultData, ok := result.Data.(ToolResultEvent)
+	if !ok {
+		t.Fatalf("tool_result payload was %T, want ToolResultEvent", result.Data)
+	}
+	if resultData.CallID != "toolu_1" || resultData.Tool != "bash" || resultData.Output != "a.go" {
+		t.Fatalf("tool_result = %+v", resultData)
+	}
+}

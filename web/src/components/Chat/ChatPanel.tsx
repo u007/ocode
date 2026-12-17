@@ -25,8 +25,10 @@ import {
 import { useChatVerbosity } from "../../lib/chatVerbosity";
 import ChatSearchBar, { messageMatchesQuery } from "./ChatSearchBar";
 import ModelPromptRow from "./ModelPromptRow";
+import InputHistorySidebar from "./InputHistorySidebar";
 import { PeerPauseBanner } from "./PeerPauseBanner";
 import { absoluteRestoreTarget } from "../../lib/inputRestore";
+import { isRecentUserInput } from "../../lib/recentInputs";
 import { transcriptItemKey } from "../../lib/chatItemKeys";
 import { mcpAppKey } from "./mcpApp/mcpAppHost";
 import { SESSION_PREFETCH_LIMIT, takePrefetchedSession } from "../../lib/sessionPrefetch";
@@ -266,6 +268,8 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
   // scroll-up pagination loader (which would shift every message index and
   // land the highlight on the wrong bubble).
   const searchJumpRef = useRef(false);
+  // Timer for releasing the searchJumpRef flag after a smooth scroll.
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── alt+up / alt+down: jump between the user's own messages ──────────────
   // Distinct from the composer's plain up/down input-history walk: that moves
@@ -583,6 +587,18 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     );
     return { key: `${getEntryKey(renderEntries[latestIndex])}:thinking`, answerStarted };
   }, [live, renderEntries, getEntryKey]);
+  // Real user-typed inputs in the loaded transcript, oldest → newest, with the
+  // index of each matching message so clicking can scroll the transcript to it.
+  // Injected agent/system user-role messages are excluded by isRecentUserInput.
+  const inputHistory = useMemo(() => {
+    const out: { input: string; messageIndex: number }[] = [];
+    messages.forEach((m, idx) => {
+      if (isRecentUserInput(m)) {
+        out.push({ input: (m.content ?? "").trim(), messageIndex: idx });
+      }
+    });
+    return out;
+  }, [messages]);
 
   // Consecutive live `notice` parts collapse into one disclosure when the
   // activity-notices policy is collapsed. A non-notice part ends the run, and
@@ -1668,6 +1684,44 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     setShowJumpToBottom(true);
   }, []);
 
+  // Scroll the transcript to a user-typed input from the input-history rail.
+  // Mirrors the find-bar jump: release the tail follow, flag the jump so the
+  // scroll handler ignores the smooth-scroll deltas, then let the virtualizer
+  // scroll the matching renderEntries position into view at the top.
+  const jumpToInput = useCallback(
+    (messageIndex: number) => {
+      const pos = renderEntries.findIndex(
+        (e) => e.kind === "single" && e.originalIndex === messageIndex
+      );
+      if (pos < 0) return;
+      // Clear any pending timer so two quick clicks cannot let the first one
+      // clear `searchJumpRef` mid-scroll and trigger older-message loading.
+      if (jumpTimerRef.current !== null) {
+        clearTimeout(jumpTimerRef.current);
+      }
+      atBottomRef.current = false;
+      setShowJumpToBottom(true);
+      searchJumpRef.current = true;
+      virtualizer.scrollToIndex(pos, { align: "start", behavior: "smooth" });
+      jumpTimerRef.current = setTimeout(() => {
+        searchJumpRef.current = false;
+        jumpTimerRef.current = null;
+      }, 600);
+    },
+    [renderEntries, virtualizer, setShowJumpToBottom]
+  );
+
+  // Release the jump flag on unmount so no stray timer fires after this tab
+  // is gone.
+  useEffect(() => {
+    return () => {
+      if (jumpTimerRef.current !== null) {
+        clearTimeout(jumpTimerRef.current);
+        jumpTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Scroll-up handler: load older messages when near top, and track whether we
   // are pinned to the bottom so the auto-scroll effect can decide to follow.
   // Uses requestAnimationFrame to defer the scroll position check, giving the
@@ -2250,6 +2304,13 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
 
         <div ref={bottomRef} />
       </div>
+      {inputHistory.length > 0 && (
+        <div
+          className="absolute top-1/2 -translate-y-1/2 right-4 z-20"
+        >
+          <InputHistorySidebar items={inputHistory} onJump={jumpToInput} />
+        </div>
+      )}
 
       {/* Mirror of the TUI's "◆ Model prompt" bottom chrome row: shows the
           active model's custom prompt source + force-injected Kaizen

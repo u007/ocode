@@ -64,14 +64,25 @@ func claudeCodeInputPath(name string, input map[string]any) string {
 // shortcut: only the workDir prefix is folded. A file reached through some other
 // symlink keeps the spelling the CLI reported.
 func claudeCodeResolvePath(workDir, p string) string {
+	return claudeCodeResolveFrom(workDir, workDir, p)
+}
+
+// claudeCodeResolveFrom is claudeCodeResolvePath with the directory a relative
+// path is joined onto split from the containment root. base is the claude CLI's
+// run directory (the chat folder when one is set); workDir stays the root that
+// the fold and the change recorder use. An empty base falls back to workDir.
+func claudeCodeResolveFrom(workDir, base, p string) string {
 	if p == "" {
 		return ""
 	}
 	if !filepath.IsAbs(p) {
-		if workDir == "" {
+		if base == "" {
+			base = workDir
+		}
+		if base == "" {
 			return ""
 		}
-		p = filepath.Join(workDir, p)
+		p = filepath.Join(base, p)
 	}
 	p = filepath.Clean(p)
 	if workDir == "" {
@@ -237,7 +248,7 @@ func (c *GenericClient) recordClaudeCodeFileEdit(run *claudeCodeRun, name, toolU
 	if reported == "" {
 		reported = claudeCodeInputPath(name, run.toolInputs[toolUseID])
 	}
-	path := claudeCodeResolvePath(c.WorkDir, reported)
+	path := claudeCodeResolveFrom(c.WorkDir, c.claudeRunDir(), reported)
 	if path == "" {
 		emitDebug("CLAUDE-CODE", fmt.Sprintf("undo snapshot skipped for %s %s: no file path in the result", name, toolUseID))
 		return
@@ -481,7 +492,7 @@ func (cs *claudeCodeCaptures) clear() {
 func (c *GenericClient) beginClaudeCodeCall(run *claudeCodeRun, id, name string, input map[string]any) {
 	path := ""
 	if claudeCodeIsFileEdit(name) {
-		path = claudeCodeResolvePath(c.WorkDir, claudeCodeInputPath(name, input))
+		path = claudeCodeResolveFrom(c.WorkDir, c.claudeRunDir(), claudeCodeInputPath(name, input))
 	}
 	run.captures.begin(id, name, path)
 }
@@ -490,14 +501,14 @@ func (c *GenericClient) beginClaudeCodeCall(run *claudeCodeRun, id, name string,
 // Code tool call. Arguments are the tool input as JSON. A file-edit call also
 // carries its resolved path as file_path, so the advisor's path parsing sees it
 // for NotebookEdit too.
-func claudeCodeExecutedCall(workDir, id, name string, input map[string]any) ToolCall {
+func claudeCodeExecutedCall(workDir, runDir, id, name string, input map[string]any) ToolCall {
 	args := input
 	if claudeCodeIsFileEdit(name) {
 		args = make(map[string]any, len(input)+1)
 		for k, v := range input {
 			args[k] = v
 		}
-		if p := claudeCodeResolvePath(workDir, claudeCodeInputPath(name, input)); p != "" {
+		if p := claudeCodeResolveFrom(workDir, runDir, claudeCodeInputPath(name, input)); p != "" {
 			args["file_path"] = p
 		}
 	}

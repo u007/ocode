@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
-import { useChatSelector, getSessionSlice } from "../../stores/chatStore";
-import { findProjectPathForTab, useProjectState } from "../../stores/projectStore";
+import { useChatDispatch, useChatSelector, useChatStateRef, getSessionSlice } from "../../stores/chatStore";
+import { findProjectPathForTab, findTabForSession, useProjectState } from "../../stores/projectStore";
 import { resolveSessionHost } from "../../hooks/useSessionHost";
+import { api } from "../../api/client";
+import { reportActionError } from "../../lib/actionErrors";
+import { chatFolderFor } from "../../lib/chatFolder";
+import { isTempSessionTabId } from "../../lib/tabDrafts";
+import { tabRoot } from "../../lib/tabRoot";
 import {
   describeSessionWorkspace,
   useSessionWorkspace,
@@ -9,6 +14,7 @@ import {
 } from "../../lib/sessionWorkspace";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { Button } from "@/components/ui/button";
+import DirectoryBrowser from "../Layout/DirectoryBrowser";
 import { PanelRight, Mic, MicOff, Activity, ChevronDown, ChevronUp } from "lucide-react";
 import { CopyableValue } from "./CopyValueButton";
 import { useSpeech } from "../../components/Speech/SpeechProvider";
@@ -22,6 +28,24 @@ import type { ToolActivityStatus } from "../../api/types";
 interface Props {
   onCoworkToggle?: () => void;
   onStatusClick?: () => void;
+}
+
+/** What the chat-folder picker applies to, captured when it opens. Picking
+ *  writes to this target even if the user switches tabs while it is open. */
+interface CwdPickerTarget {
+  /** The tab's id: a session id for a real chat, a `new-*` id for a draft. */
+  tabId: string;
+  /** A not-yet-started chat: the folder is stored on the tab, not sent. */
+  draft: boolean;
+  /** SSH/WSL host of the session; undefined or "" for local. */
+  host?: string;
+  /** The root the picked folder is relative to: the session's project root
+   *  (`cwd`) for a real chat, the checkout (`tabRoot`) for a draft. */
+  checkoutRoot: string;
+  /** Saved project the remote browse belongs to. */
+  projectPath: string;
+  /** The folder the picker opens at: what the button shows. */
+  initialPath: string;
 }
 
 // Format a token count for the context window. Shows "12.3k" / "1.2M" style
@@ -169,6 +193,9 @@ const WORKSPACE_TONE_CLASS: Record<WorkspaceTone, string> = {
 
 export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   const projectContext = useProjectState();
+  const chatDispatch = useChatDispatch();
+  // Read at the moment a folder change resolves, not through the render closure.
+  const chatStateRef = useChatStateRef();
   const { activeTabId } = projectContext;
   const projectState = projectContext.state;
   // Collapsible: collapsed keeps a slim row with the working indicator + error
@@ -184,6 +211,7 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   // (`saveStatusBarCollapsed`) is untouched and a phone always starts compact.
   const isMobile = useIsMobile();
   const [mobileExpanded, setMobileExpanded] = useState(false);
+  const [cwdPicker, setCwdPicker] = useState<CwdPickerTarget | null>(null);
   const collapsedNow = isMobile ? !mobileExpanded : collapsed;
   const toggleCollapsed = () => {
     if (isMobile) {
@@ -229,7 +257,20 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   const ideStatus = snap?.ide_status || "";
   const sessionTitle = snap?.session_title || "";
   const sessionId = snap?.session_id || "";
+  // `cwd` is the session's project root. It keeps driving the workspace chip
+  // and everything else that reads the root; the folder the chat works in is
+  // `active_cwd` (a subfolder) and is what the cwd button shows.
   const cwd = snap?.cwd || "";
+  // A `new-*` draft has no snapshot yet. Its folder is the tab's chatFolder,
+  // else the checkout the chat will start in (`tabRoot`).
+  const draftTab = isTempSessionTabId(activeTabId)
+    ? findTabForSession(projectState, activeTabId ?? "")
+    : undefined;
+  const isDraft = isTempSessionTabId(activeTabId);
+  const checkoutRoot = isDraft ? (draftTab ? tabRoot(draftTab) : "") : cwd;
+  const shownCwd = isDraft
+    ? (draftTab?.chatFolder || checkoutRoot)
+    : (snap?.active_cwd || cwd);
   // The checkout this chat is rooted in — main or a linked worktree. The host
   // is resolved per session, so a remote session's checkouts come from its own
   // host. The proxy admits only SAVED project paths, while `cwd` is the host's
@@ -288,17 +329,67 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   // Compact display of the cwd — strip the user's HOME prefix if present so
   // long paths don't dominate the row. The full path is in the title attribute.
   const homePrefix = (() => {
-    if (!cwd) return "";
+    if (!shownCwd) return "";
     const home = "/Users/"; // macOS / Linux home base — the only platforms the web targets.
-    const idx = cwd.indexOf(home);
+    const idx = shownCwd.indexOf(home);
     if (idx < 0) return "";
-    const slash = cwd.indexOf("/", home.length);
+    const slash = shownCwd.indexOf("/", home.length);
     if (slash < 0) return "";
-    return cwd.substring(0, slash);
+    return shownCwd.substring(0, slash);
   })();
-  const displayCwd = homePrefix && cwd.startsWith(homePrefix + "/")
-    ? "~/" + cwd.substring(homePrefix.length + 1)
-    : cwd;
+  const displayCwd = homePrefix && shownCwd.startsWith(homePrefix + "/")
+    ? "~/" + shownCwd.substring(homePrefix.length + 1)
+    : shownCwd;
+
+  // Picking a folder is refused by the server while a turn runs, so the
+  // button is disabled for the same window (TUI-started turns count too).
+  const openCwdPicker = () => {
+    if (!activeTabId) return;
+    setCwdPicker({
+      tabId: activeTabId,
+      draft: isDraft,
+      host: resolveSessionHost(projectState, activeTabId, { fallbackToActive: true }),
+      checkoutRoot,
+      projectPath: findProjectPathForTab(projectState, activeTabId) ?? projectState.activeProject?.path ?? "",
+      initialPath: shownCwd,
+    });
+  };
+
+  const pickCwd = async (picked: string) => {
+    const target = cwdPicker;
+    setCwdPicker(null);
+    if (!target) return;
+    // Undefined when the pick is the checkout root itself: no folder recorded.
+    const folder = chatFolderFor(picked, target.checkoutRoot);
+    if (target.draft) {
+      projectContext.dispatch({ type: "SET_TAB_CHAT_FOLDER", id: target.tabId, chatFolder: folder });
+      return;
+    }
+    let saved: { active_cwd: string };
+    try {
+      saved = await api.setSessionCwd(target.tabId, folder ?? "", target.host);
+    } catch (e) {
+      reportActionError(e, "Changing chat folder");
+      return;
+    }
+    // The folder is saved. Show it now from the server's reply, onto the
+    // snapshot as it is at this moment. The refresh below is a separate step,
+    // so its failure is not reported as a failed change.
+    const current = getSessionSlice(chatStateRef.current, target.tabId).tuiStatus;
+    if (current) {
+      chatDispatch({
+        type: "SET_TUI_STATUS",
+        sessionId: target.tabId,
+        status: { ...current, active_cwd: saved.active_cwd || undefined },
+      });
+    }
+    try {
+      const status = await api.getSessionStatus(target.tabId, target.host);
+      chatDispatch({ type: "SET_TUI_STATUS", sessionId: target.tabId, status });
+    } catch (e) {
+      reportActionError(e, "Refreshing chat status");
+    }
+  };
 
   // The running signal — shared by the expanded row 1 and the collapsed slim
   // row so collapsing never hides the working indicator.
@@ -469,9 +560,31 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
             />
           )}
           {displayCwd && (
-            <span className="text-foreground truncate max-w-[18rem]" title={cwd}>
-              cwd: {displayCwd}
-            </span>
+            <>
+              <button
+                type="button"
+                data-testid="statusbar-cwd"
+                aria-label="Change chat folder"
+                className="text-foreground truncate max-w-[18rem] hover:underline cursor-pointer disabled:cursor-not-allowed disabled:no-underline disabled:opacity-60"
+                title={isRunning ? `${shownCwd} (change the chat folder after this turn finishes)` : shownCwd}
+                disabled={isRunning}
+                onClick={openCwdPicker}
+              >
+                cwd: {displayCwd}
+              </button>
+              <DirectoryBrowser
+                open={cwdPicker !== null}
+                onOpenChange={(open) => {
+                  if (!open) setCwdPicker(null);
+                }}
+                initialPath={cwdPicker?.initialPath}
+                host={cwdPicker?.host}
+                projectPath={cwdPicker?.projectPath}
+                onSelect={(path) => {
+                  void pickCwd(path);
+                }}
+              />
+            </>
           )}
           {workspaceChip && (
             <span

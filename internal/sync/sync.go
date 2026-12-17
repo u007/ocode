@@ -6,6 +6,7 @@ package sync
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -147,6 +148,62 @@ func TokenPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "token"), nil
+}
+
+// enabledPath returns the path to the per-machine auto-sync intent file. It
+// lives beside the token in the sync data directory, not in ocodeconfig.json,
+// because ocodeconfig.json is itself synced across machines — a flag stored
+// there would spread to every machine instead of expressing this machine's
+// own on/off intent.
+func enabledPath() (string, error) {
+	dir, err := syncDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "enabled.json"), nil
+}
+
+// syncEnabledFile is the persisted per-machine automatic-sync intent.
+type syncEnabledFile struct {
+	Enabled bool `json:"enabled"`
+}
+
+// LoadSyncEnabled reports whether automatic background sync is enabled on this
+// machine. A missing file means enabled (the default).
+func LoadSyncEnabled() (bool, error) {
+	path, err := enabledPath()
+	if err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var f syncEnabledFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		// A corrupt intent file is logged and left off so it never silently
+		// overrides an explicit opt-out.
+		log.Printf("sync: parse auto-sync intent: %v (leaving auto-sync off)", err)
+		return false, nil
+	}
+	return f.Enabled, nil
+}
+
+// SaveSyncEnabled persists the automatic background sync intent for this
+// machine only.
+func SaveSyncEnabled(enabled bool) error {
+	path, err := enabledPath()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(syncEnabledFile{Enabled: enabled})
+	if err != nil {
+		return err
+	}
+	return writeLocalConfigFileAtomic(path, data)
 }
 
 // writeLocalConfigFileAtomic writes a merged blob to a local config file

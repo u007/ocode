@@ -339,6 +339,10 @@ type claudeCodeTurn struct {
 	judgeAnswers int      // judge answers committed in this run
 	judgePending int      // judge calls in flight, reserved against the cap
 	judgeNotices []string // answer lines not yet moved into the transcript row
+	// state says whether approvals are answered (claudeTurnState); approvals counts
+	// the calls in flight. Stop waits on neither: it refuses new ones instead.
+	state     claudeTurnState
+	approvals int
 }
 
 // newClaudeCodeTurn starts the state for one run over messages.
@@ -418,6 +422,10 @@ func (t *claudeCodeTurn) takeJudgeNotices() []string {
 // is attached to that context, not to the chat's.
 func claudeCodeApproveForTurn(fn ClaudeCodeApproveFunc, turn *claudeCodeTurn) ClaudeCodeApproveFunc {
 	return func(ctx context.Context, toolName string, input json.RawMessage, toolUseID string) (bool, json.RawMessage, string) {
+		if !turn.beginApproval() {
+			return false, nil, claudeCodeApprovalRefused
+		}
+		defer turn.endApproval()
 		return fn(withClaudeCodeTurn(ctx, turn), toolName, input, toolUseID)
 	}
 }

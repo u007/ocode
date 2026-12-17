@@ -222,7 +222,9 @@ func validateGitRefActionUsing(p refProbes, action string, spec refActionSpec, r
 		return action + " needs a commit hash"
 	case spec.target == refTargetBranch && hash:
 		return action + " needs a branch name"
-	case !hash && !p.branchNameValid(req.Target):
+	// HEAD is not a valid branch name but is a valid start point, so it is
+	// accepted only where any rev is allowed (not branch-only targets).
+	case !hash && !(req.Target == "HEAD" && spec.target == refTargetAny) && !p.branchNameValid(req.Target):
 		return fmt.Sprintf("invalid target %q", req.Target)
 	}
 	// Every target must resolve to a commit. Without this, a file name that is

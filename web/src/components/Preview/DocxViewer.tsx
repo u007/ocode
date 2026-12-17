@@ -48,10 +48,11 @@ export default function DocxViewer({ path, projectRoot, projectHost }: { path: s
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     api
-      .fetchFileRaw(path, projectRoot, projectHost)
+      .fetchFileRaw(path, projectRoot, projectHost, controller.signal)
       .then((buf) => {
         if (cancelled || !bodyRef.current) return;
         bodyRef.current.innerHTML = "";
@@ -73,6 +74,7 @@ export default function DocxViewer({ path, projectRoot, projectHost }: { path: s
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [path, projectRoot, projectHost]);
   // Same shortcuts as the other preview surfaces, claimed only while the

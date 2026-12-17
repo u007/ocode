@@ -41,6 +41,17 @@ const claudeCodeBridgeDeniedMessage = "denied by ocode"
 // non-nil, replaces the tool's input on allow.
 type ClaudeCodeApproveFunc func(ctx context.Context, toolName string, input json.RawMessage, toolUseID string) (allowed bool, updatedInput json.RawMessage, message string)
 
+// ExternalToolEvent is one tool call the Claude Code CLI ran, shown live. Done is
+// false when the call starts (Args set) and true when its result arrives (Output
+// set). Args and Output are already redacted and capped.
+type ExternalToolEvent struct {
+	CallID string
+	Tool   string
+	Args   string
+	Output string
+	Done   bool
+}
+
 const (
 	jsonRPCParseError     = -32700
 	jsonRPCInvalidRequest = -32600

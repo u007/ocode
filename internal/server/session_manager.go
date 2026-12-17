@@ -51,6 +51,7 @@ type SessionManager struct {
 type sessionEntry struct {
 	SessionID   string
 	ProjectRoot string
+	ActiveCwd   string
 	WindowID    string
 
 	// agent is the lazily-built in-memory agent session. Nil until the first
@@ -319,6 +320,21 @@ func (m *SessionManager) SetWindowID(sessionID, windowID string) {
 	if e, ok := m.entries[sessionID]; ok {
 		e.WindowID = windowID
 		e.lastActivity = time.Now()
+	}
+}
+
+// SetActiveCwd records the chat's active working folder on its registry entry.
+// The entry is the live source for the next agent build and for the status
+// snapshot; the caller persists the same value to session metadata first. ""
+// returns the chat to the project root. A no-op for an unknown session. The
+// value survives every operation that moves the entry itself (Rekey for
+// /reset-id, idle eviction and agent release keep the entry).
+func (m *SessionManager) SetActiveCwd(sessionID, activeCwd string) {
+	sessionID = session.CanonicalID(sessionID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.entries[sessionID]; ok {
+		e.ActiveCwd = activeCwd
 	}
 }
 

@@ -19,9 +19,16 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (path: string) => void;
+  /** Initial directory to browse when the dialog opens. */
+  initialPath?: string;
+  /** Remote SSH/WSL host; paths resolve on that host. */
+  host?: string;
+  /** Saved project path the browse belongs to, sent with `host` so the remote
+   *  proxy admits it against that project. */
+  projectPath?: string;
 }
 
-export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props) {
+export default function DirectoryBrowser({ open, onOpenChange, onSelect, initialPath, host, projectPath }: Props) {
   const [currentPath, setCurrentPath] = useState("");
   const [parentPath, setParentPath] = useState("");
   const [directories, setDirectories] = useState<DirectoryEntry[]>([]);
@@ -35,7 +42,7 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
     setLoading(true);
     setError("");
     try {
-      const res = await api.browseDirectory(path);
+      const res = host !== undefined ? await api.browseDirectory(path, host, projectPath) : await api.browseDirectory(path);
       setCurrentPath(res.current_path);
       setParentPath(res.parent_path);
       setDirectories(res.directories);
@@ -45,16 +52,17 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [host, projectPath]);
 
-  // Start at roots when dialog opens
+  // Start at roots when dialog opens. Opening at `initialPath` selects that
+  // folder, as entering a folder does, so an empty folder can be confirmed.
   useEffect(() => {
     if (open) {
-      setSelectedPath("");
+      setSelectedPath(initialPath ?? "");
       setFilter("");
-      browse();
+      browse(initialPath);
     }
-  }, [open, browse]);
+  }, [open, browse, initialPath]);
 
   const navigateInto = (entry: DirectoryEntry) => {
     setSelectedPath(entry.path);
@@ -123,8 +131,9 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
           <DialogTitle>Browse for Folder</DialogTitle>
         </DialogHeader>
 
-        {/* Current path bar */}
-        <div className="flex items-center gap-2">
+        {/* Current path bar. min-w-0 on it and on the path box lets `truncate`
+            shrink; without it the nowrap path sets the dialog grid's width. */}
+        <div className="flex min-w-0 items-center gap-2">
           <Button
             variant="ghost"
             size="sm"
@@ -144,13 +153,16 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
           >
             <ArrowUp className="w-4 h-4" />
           </Button>
-          <div className="flex-1 truncate text-xs text-muted-foreground px-2 py-1 bg-muted rounded">
+          <div
+            className="min-w-0 flex-1 truncate text-xs text-muted-foreground px-2 py-1 bg-muted rounded"
+            title={currentPath || "Root directories"}
+          >
             {currentPath || "Root directories"}
           </div>
         </div>
 
         {/* Keyword filter for directory listing */}
-        <div className="relative">
+        <div className="relative min-w-0">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground/50 pointer-events-none" />
           <Input
             autoFocus
@@ -179,7 +191,7 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
         )}
 
         {/* Directory listing */}
-        <ScrollArea className="h-64 border border-border rounded-md">
+        <ScrollArea className="h-64 min-w-0 border border-border rounded-md">
           {loading ? (
             <div className="flex items-center justify-center h-full">
               <Loader2 className="w-5 h-5 text-muted-foreground animate-spin" />
@@ -214,7 +226,7 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
                   <Folder className="w-4 h-4 shrink-0 text-muted-foreground/70" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{entry.name}</div>
-                    <div className="truncate text-xs text-muted-foreground/60">
+                    <div className="truncate text-xs text-muted-foreground/60" title={entry.path}>
                       {entry.path}
                     </div>
                   </div>
@@ -225,12 +237,12 @@ export default function DirectoryBrowser({ open, onOpenChange, onSelect }: Props
         </ScrollArea>
 
         {/* Selected path input */}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Input
             value={selectedPath}
             onChange={(e) => setSelectedPath(e.target.value)}
             placeholder="Selected folder path"
-            className="h-8 text-xs flex-1"
+            className="h-8 min-w-0 flex-1 text-xs"
             onKeyDown={handleKeyDown}
           />
         </div>

@@ -715,6 +715,10 @@ func (h *Handler) remoteFileContent(w http.ResponseWriter, r *http.Request) {
 	} else {
 		path = remoteAbsJoin(rw.Path, path)
 	}
+	if wantsRemoteFileRange(r) {
+		serveRemoteFileRange(w, r, rw, path, "application/octet-stream", 0)
+		return
+	}
 	data, found, rerr := remoteReadFile(r.Context(), rw, path)
 	if rerr != nil {
 		writeError(w, http.StatusInternalServerError, rerr.Error())
@@ -775,6 +779,10 @@ func (h *Handler) remoteFileRaw(w http.ResponseWriter, r *http.Request) {
 	ct, ok := previewRawTypes[strings.ToLower(filepath.Ext(path))]
 	if !ok {
 		writeError(w, http.StatusBadRequest, "file type is not previewable as raw bytes")
+		return
+	}
+	if wantsRemoteFileRange(r) {
+		serveRemoteFileRange(w, r, rw, path, ct, previewRawCap(ct))
 		return
 	}
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/crashguard"
 	ocodesync "github.com/u007/ocode/internal/sync"
 )
 
@@ -37,9 +38,15 @@ type SyncBlobStatus struct {
 
 // SyncStatusResponse is the response for GET /api/sync/status.
 type SyncStatusResponse struct {
-	LoggedIn bool           `json:"loggedIn"`
-	Config   SyncBlobStatus `json:"config"`
-	Auth     SyncBlobStatus `json:"auth"`
+	LoggedIn    bool           `json:"loggedIn"`
+	SyncEnabled bool           `json:"syncEnabled"`
+	Config      SyncBlobStatus `json:"config"`
+	Auth        SyncBlobStatus `json:"auth"`
+}
+
+// syncEnabledRequest is the request body for PUT /api/sync/enabled.
+type syncEnabledRequest struct {
+	Enabled bool `json:"enabled"`
 }
 
 // syncClient returns h.syncClient, creating it on first use and rebuilding
@@ -225,14 +232,21 @@ func (h *Handler) HandleSyncLoginPoll(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "save sync token: "+err.Error())
 			return
 		}
-		h.startSyncWatcher(client)
+		// Only start the background watcher if this machine has auto-sync on.
+		h.syncMu.Lock()
+		enabled := h.syncEnabled
+		h.syncMu.Unlock()
+		if enabled {
+			h.startSyncWatcher(client)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, SyncLoginPollResponse{Status: result.Status})
 }
 
 // HandleSyncStatus reports whether the machine is logged in and the
-// last-synced version/time for each blob.
+// last-synced version/time for each blob, plus this machine's
+// automatic-sync intent.
 func (h *Handler) HandleSyncStatus(w http.ResponseWriter, r *http.Request) {
 	_, loggedIn, err := ocodesync.LoadToken()
 	if err != nil {
@@ -240,7 +254,11 @@ func (h *Handler) HandleSyncStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := SyncStatusResponse{LoggedIn: loggedIn}
+	h.syncMu.Lock()
+	syncEnabled := h.syncEnabled
+	h.syncMu.Unlock()
+
+	resp := SyncStatusResponse{LoggedIn: loggedIn, SyncEnabled: syncEnabled}
 	if v, t, ok := ocodesync.SnapshotInfo(ocodesync.BlobTypeConfig); ok {
 		resp.Config = SyncBlobStatus{Version: v, SyncedAt: t, Synced: true}
 	}
@@ -324,6 +342,48 @@ func (h *Handler) HandleSyncNow(w http.ResponseWriter, r *http.Request) {
 	h.HandleSyncStatus(w, r)
 }
 
+// HandleSyncEnabledSetter persists this machine's automatic-sync intent and
+// starts or stops the background watcher to match. It is reachable whether or
+// not the machine is logged in: a logged-out machine stores the intent and
+// applies it on the next login (or boot). "Sync now" still works when auto-sync
+// is off.
+func (h *Handler) HandleSyncEnabledSetter(w http.ResponseWriter, r *http.Request) {
+	var req syncEnabledRequest
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := ocodesync.SaveSyncEnabled(req.Enabled); err != nil {
+		writeError(w, http.StatusInternalServerError, "save auto-sync intent: "+err.Error())
+		return
+	}
+	h.syncMu.Lock()
+	h.syncEnabled = req.Enabled
+	h.syncMu.Unlock()
+
+	// Apply immediately: start the watcher when enabled and logged in, stop it
+	// when disabled. When logged out there is no watcher to start; the stored
+	// intent takes effect at the next login (or boot).
+	_, loggedIn, err := ocodesync.LoadToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "load sync token: "+err.Error())
+		return
+	}
+	client := h.syncClient()
+	h.syncMu.Lock()
+	watcherRunning := h.syncStop != nil
+	h.syncMu.Unlock()
+	if req.Enabled && loggedIn && !watcherRunning {
+		// startSyncWatcher pulls both blobs and can block up to 30s per blob;
+		// run it in the background so the toggle responds without delay.
+		crashguard.Go(func() { h.startSyncWatcher(client) })
+	} else if !req.Enabled {
+		h.stopSyncWatcher()
+	}
+	// Report the full current status so the widget mirrors it exactly.
+	h.HandleSyncStatus(w, r)
+}
+
 // HandleSyncLogout stops the background watcher, revokes the token
 // server-side (best-effort), and clears it locally. The watcher is stopped
 // and the client pointer is detached under syncMu (via
@@ -372,20 +432,72 @@ func (h *Handler) signOutSync(r *http.Request, token string) error {
 func (h *Handler) startSyncWatcher(client *ocodesync.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_ = client.Pull(ctx, ocodesync.BlobTypeConfig) // best-effort; background sync will retry
-	_ = client.Pull(ctx, ocodesync.BlobTypeAuth)
+	if err := client.Pull(ctx, ocodesync.BlobTypeConfig); err != nil {
+		log.Printf("sync: startup pull config failed: %v", err)
+	}
+	if err := client.Pull(ctx, ocodesync.BlobTypeAuth); err != nil {
+		log.Printf("sync: startup pull auth failed: %v", err)
+	}
 
+	// Confirm this client is still current and auto-sync is on before pushing
+	// or installing the watcher. Release syncMu for the network calls below.
 	h.syncMu.Lock()
-	defer h.syncMu.Unlock()
-	// If the client that initiated this Pull is no longer the current client
-	// (logout or reconfigured URL replaced it while we were pulling), do NOT
-	// install a watcher — that would resurrect a detached/stopped client and
-	// undo the logout.
-	if h.syncClientInst != client {
+	if h.syncClientInst != client || !h.syncEnabled || h.syncStop != nil {
+		h.syncMu.Unlock()
+		return
+	}
+	h.syncMu.Unlock()
+
+	// Push any local differences the pull didn't cover. This picks up edits
+	// made while sync was off or during the pull itself, so a batch dropped by
+	// stop() is still sent on the next startup/login.
+	if err := client.PushLocal(ctx, ocodesync.BlobTypeConfig); err != nil {
+		log.Printf("sync: startup push config failed: %v", err)
+	}
+	if err := client.PushLocal(ctx, ocodesync.BlobTypeAuth); err != nil {
+		log.Printf("sync: startup push auth failed: %v", err)
+	}
+
+	// Re-check identity under the lock before installing the watcher: logout
+	// or a reconfigured client may have detached us while we were pushing.
+	h.syncMu.Lock()
+	if h.syncClientInst != client || !h.syncEnabled || h.syncStop != nil {
+		h.syncMu.Unlock()
 		return
 	}
 	if h.syncStop != nil {
 		h.syncStop()
 	}
 	h.syncStop = ocodesync.StartWatcher(client)
+	h.syncMu.Unlock()
+}
+
+// stopSyncWatcher stops the background watcher if one is running. Safe to call
+// when none is running; used at shutdown and on logout/reconfigure.
+func (h *Handler) stopSyncWatcher() {
+	h.syncMu.Lock()
+	defer h.syncMu.Unlock()
+	if h.syncStop != nil {
+		h.syncStop()
+		h.syncStop = nil
+	}
+}
+
+// startSyncWatcherIfEnabled resumes the background watcher at boot when this
+// machine is logged in and auto-sync is on. Safe to call multiple times:
+// startSyncWatcher dedupes via the client identity check, and a logged-out or
+// auto-sync-off machine is a no-op.
+func (h *Handler) startSyncWatcherIfEnabled() {
+	_, loggedIn, err := ocodesync.LoadToken()
+	if err != nil || !loggedIn {
+		return
+	}
+	h.syncMu.Lock()
+	enabled := h.syncEnabled
+	h.syncMu.Unlock()
+	if !enabled {
+		return
+	}
+	client := h.syncClient()
+	h.startSyncWatcher(client)
 }

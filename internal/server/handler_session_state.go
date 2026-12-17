@@ -276,6 +276,7 @@ func (h *Handler) HandleSessionStatus(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 	snap.SessionID = id
+	h.applySessionActiveCwdField(&snap, id)
 	if entry.ProjectRoot != "" {
 		snap.CWD = entry.ProjectRoot
 	}
@@ -601,6 +602,7 @@ func (h *Handler) publishTurnStatusSnapshot(sessionID string) {
 	snap := h.buildStatusSnapshot()
 	baseModel, baseCWD := snap.MainModel, snap.CWD
 	snap.SessionID = sessionID
+	h.applySessionActiveCwdField(&snap, sessionID)
 	var projectRoot string
 	if entry, err := h.sessions.Resolve(sessionID); err == nil {
 		projectRoot = entry.ProjectRoot
@@ -777,6 +779,7 @@ func (h *Handler) pushSessionStatusSnapshot(id string) {
 	snap := h.buildStatusSnapshot()
 	baseModel, baseCWD := snap.MainModel, snap.CWD
 	snap.SessionID = id
+	h.applySessionActiveCwdField(&snap, id)
 	snap.MainModel = h.effectiveSessionModel(id)
 	if entry, err := h.sessions.Resolve(id); err == nil && entry.ProjectRoot != "" {
 		snap.CWD = entry.ProjectRoot

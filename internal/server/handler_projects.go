@@ -299,7 +299,9 @@ func (h *Handler) HandleBrowseDirectory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var dirs []DirectoryEntry
+	// Non-nil so an empty folder encodes as [], never null: the web UI
+	// iterates this list and a null crashes the page.
+	dirs := []DirectoryEntry{}
 	for _, name := range names {
 		// Skip hidden directories on Unix.
 		if name[0] == '.' {
@@ -341,7 +343,8 @@ func (h *Handler) HandleBrowseDirectory(w http.ResponseWriter, r *http.Request) 
 
 // listRoots returns the filesystem root directories for the current platform.
 func listRoots() ([]DirectoryEntry, error) {
-	var roots []DirectoryEntry
+	// Non-nil for the same reason as the folder listing: [] over null.
+	roots := []DirectoryEntry{}
 
 	// Unix-like: single root "/".
 	if filepath.VolumeName("/") == "" {

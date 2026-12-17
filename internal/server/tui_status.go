@@ -92,6 +92,9 @@ type TUIStatus struct {
 	SessionID    string `json:"session_id,omitempty"`
 	SessionTitle string `json:"session_title,omitempty"`
 	CWD          string `json:"cwd,omitempty"`
+	// ActiveCwd is the chat's working folder when it is a subfolder of CWD (the
+	// project root). Empty at the root. See PUT /api/sessions/{id}/cwd.
+	ActiveCwd string `json:"active_cwd,omitempty"`
 	// Context window usage.
 	ContextCurrentTokens int    `json:"context_current_tokens,omitempty"`
 	ContextMaxTokens     int    `json:"context_max_tokens,omitempty"`

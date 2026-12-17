@@ -41,6 +41,7 @@ import type {
   ServerProjectBrowsers,
   ServerProjectTerminals,
   BrowseResponse,
+  DirectoryEntry,
   PermissionsResponse,
   PermissionModeConfigResponse,
   PermissionRule,
@@ -656,6 +657,7 @@ export { normalizeBrowseURL };
  *  requests must bind to the same window whose active profile the pill set, or
  *  a profile switch is invisible to the session. */
 import { getWindowId } from "../lib/windowId";
+import { decodeRemoteFileContent, loadRemoteFile } from "../lib/remoteFileLoad";
 
 // projQuery appends ?project=<root> for endpoints that select a registered
 // project root via the query string (git + fs mutation endpoints).
@@ -3292,6 +3294,13 @@ export const api = {
   // and return the refreshed sync status. Backs the manual "Sync now" button
   // and the auto-sync catch-up for blobs that are "not synced yet".
   syncNow: () => fetchJSON<SyncStatusResponse>("/api/sync/sync", { method: "POST" }),
+  // Persist this machine's automatic-sync intent and start/stop the
+  // background watcher to match. "Sync now" still works when off.
+  setSyncEnabled: (enabled: boolean) =>
+    fetchJSON<SyncStatusResponse>("/api/sync/enabled", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
   getMCP: (host?: string, sessionId?: string) =>
     fetchJSON<MCPStatus[]>(
       sessionId
@@ -3519,6 +3528,16 @@ export const api = {
       // socket). Absent when the session is not paused.
       peer_paused_by?: string;
     }>(`/api/sessions/${id}/state`, undefined, host),
+  // Moves a session's working folder (`active_cwd`) inside its project. `path`
+  // is an absolute folder, or "" to return to the project root. The server
+  // answers 409 while a turn runs, a question is pending or the chat is a
+  // Claude Code chat, and its message is shown to the user as is.
+  setSessionCwd: (id: string, path: string, host?: string) =>
+    fetchJSON<{ cwd: string; active_cwd: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/cwd`,
+      { method: "PUT", body: JSON.stringify({ path }) },
+      host,
+    ),
   // Per-session status snapshot (Part 03): superset of /api/tui-status with
   // session_id populated and context_* included, so each tab renders its own
   // status without a TUI bridge.
@@ -3686,6 +3705,10 @@ export const api = {
       projectPath,
     );
   },
+  // `activeCwd` is the folder a NOT-yet-started chat starts in (a draft's
+  // `chatFolder`). The server honours it only on the request that creates the
+  // session, so callers pass it on the first send and never on an existing one.
+  // `projectPath` stays the project/checkout root.
   chat: (
     content: string,
     sessionId?: string,
@@ -3694,6 +3717,7 @@ export const api = {
     projectPath?: string,
     host?: string,
     permissionMode?: string,
+    activeCwd?: string,
   ) => {
     const windowId = getWindowId();
     return fetchJSON<ChatResponse>(
@@ -3712,6 +3736,7 @@ export const api = {
           // mode rides along with the first message; the server persists it as
           // the new session's override. Ignored for an existing session.
           permission_mode: permissionMode,
+          active_cwd: activeCwd,
           async: true,
         }),
       },
@@ -3940,10 +3965,19 @@ export const api = {
       method: "PUT",
     }),
   // Directory browser for the project sidebar folder picker.
-  browseDirectory: (path?: string) =>
-    fetchJSON<BrowseResponse>(
+  // On a remote host, `projectPath` (the saved project the browse belongs to)
+  // is required: it rides in X-Ocode-Project, which the host proxy reads ahead
+  // of ?path=, so the browse is admitted against that saved project.
+  browseDirectory: async (path?: string, host?: string, projectPath?: string): Promise<BrowseResponse> => {
+    const res = await fetchJSON<Omit<BrowseResponse, "directories"> & { directories: DirectoryEntry[] | null }>(
       "/api/browse" + (path ? "?path=" + encodeURIComponent(path) : ""),
-    ),
+      undefined,
+      host,
+      projectPath,
+    );
+    // Older remote servers send `directories: null` for a folder with no subfolders; normalise it once here.
+    return { ...res, directories: res.directories ?? [] };
+  },
   // Session operations
   compactSession: (id: string, host?: string, focus?: string) =>
     fetchJSON<{ original_len: number; compacted_len: number; cancelled?: boolean }>(
@@ -4057,9 +4091,10 @@ export const api = {
     projectRoot?: string,
     host?: string,
   ): Promise<{ content: string; is_binary: boolean }> => {
+    // Remote reads stream through the resumable loader (raw bytes, decoded here).
+    if (host) return decodeRemoteFileContent(await loadRemoteFile("content", path, projectRoot, host));
     const query = new URLSearchParams({ path });
     if (projectRoot) query.set("project_root", projectRoot);
-    if (host) query.set("host", host);
     const res = await fetch(apiPath(`/api/files/content?${query.toString()}`), {
       headers: authHeaders(),
     });
@@ -4141,14 +4176,27 @@ export const api = {
   // GET /api/files/raw (auth headers required — plain <img>/<iframe> tags
   // can't attach them, so callers use fetch + blob URLs). host selects a
   // registered remote project — the read runs on that host.
+  //
+  // `signal` ends the read: a viewer passes its effect's controller so an
+  // unmount or file switch stops the download instead of holding a connection.
   fetchFileRaw: async (
     path: string,
     projectRoot?: string,
     host?: string,
+    signal?: AbortSignal,
   ): Promise<ArrayBuffer> => {
-    const q = `path=${encodeURIComponent(path)}${projectRoot ? `&project_root=${encodeURIComponent(projectRoot)}` : ""}${host ? `&host=${encodeURIComponent(host)}` : ""}`;
+    if (host) {
+      // Remote reads stream through the resumable loader; copy into an
+      // ArrayBuffer of exactly the received length.
+      const bytes = await loadRemoteFile("raw", path, projectRoot, host, signal);
+      const out = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(out).set(bytes);
+      return out;
+    }
+    const q = `path=${encodeURIComponent(path)}${projectRoot ? `&project_root=${encodeURIComponent(projectRoot)}` : ""}`;
     const res = await fetch(apiPath(`/api/files/raw?${q}`), {
       headers: authHeaders(),
+      signal,
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: res.statusText }));

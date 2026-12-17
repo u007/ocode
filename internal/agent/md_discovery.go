@@ -142,7 +142,10 @@ type mdRef struct {
 // the process cwd).
 func (a *Agent) effectiveWorkDir() string {
 	a.projectCtxMu.Lock()
-	wd := a.workDir
+	wd := a.activeCwd
+	if strings.TrimSpace(wd) == "" {
+		wd = a.workDir
+	}
 	a.projectCtxMu.Unlock()
 	if strings.TrimSpace(wd) != "" {
 		return wd
@@ -200,7 +203,7 @@ func (a *Agent) ensureMDState() {
 		a.mdState = &mdDiscoveryState{}
 		return
 	}
-	root := a.effectiveWorkDir()
+	root := a.WorkDir()
 	// Never sweep the user's home directory: a session that lost its project
 	// binding (empty workDir → process cwd, which for the desktop app is
 	// $HOME) would otherwise trigger a blocking summarization pass over every

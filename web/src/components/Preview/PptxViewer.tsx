@@ -253,11 +253,12 @@ export default function PptxViewer({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setLoaded(null);
     setError(null);
     setPresenting(false);
     (async () => {
-      const deck = await loadDeck(await api.fetchFileRaw(path, projectRoot, projectHost));
+      const deck = await loadDeck(await api.fetchFileRaw(path, projectRoot, projectHost, controller.signal));
       const texts = await deckTexts(deck);
       const renderer = await createDeckRenderer(deck);
       if (cancelled) return;
@@ -269,6 +270,7 @@ export default function PptxViewer({
     // Each slide view disposes its own handle as it unmounts, which releases the slide's charts and blob URLs.
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [path, projectRoot, projectHost]);
 

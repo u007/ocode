@@ -10,6 +10,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { isDesktopShell } from "../../lib/desktopShell";
 import { openExternalURL, requestURLOpen } from "../../lib/externalLinks";
 import MarkdownLink from "../common/MarkdownLink";
@@ -30,6 +31,8 @@ export default function SyncStatusWidget() {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
   const loggedIn = status?.loggedIn ?? false;
+  // Default on: a missing persisted intent means auto-sync is enabled.
+  const syncEnabled = status?.syncEnabled ?? true;
   const [loginState, setLoginState] = useState<
     | { phase: "idle" }
     | { phase: "starting" }
@@ -94,6 +97,18 @@ export default function SyncStatusWidget() {
     }
   };
 
+  const toggleAutoSync = async (enabled: boolean) => {
+    setSyncError(null);
+    try {
+      const updated = await api.setSyncEnabled(enabled);
+      applyStatus(updated);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to update sync setting";
+      console.error("sync: setSyncEnabled failed:", err);
+      setSyncError(message);
+    }
+  };
+
   useEffect(() => {
     refreshStatus();
 
@@ -117,7 +132,7 @@ export default function SyncStatusWidget() {
   // window instead of being stuck forever.
   const maybeAutoSync = () => {
     const current = statusRef.current;
-    if (!current?.loggedIn) return;
+    if (!current?.loggedIn || !current.syncEnabled) return;
     const needsSync = !current.config.synced || !current.auth.synced;
     if (!needsSync) return;
     if (Date.now() - lastSyncAttempt.current < AUTO_SYNC_RETRY_MS) return;
@@ -126,12 +141,12 @@ export default function SyncStatusWidget() {
 
   // Fire an initial auto-sync shortly after mount when not yet synced.
   useEffect(() => {
-    if (!loggedIn || !status) return;
+    if (!loggedIn || !syncEnabled || !status) return;
     const needsSync = !status.config.synced || !status.auth.synced;
     if (!needsSync) return;
     const t = setTimeout(() => syncNow(), 800);
     return () => clearTimeout(t);
-  }, [loggedIn, status?.config.synced, status?.auth.synced]);
+  }, [loggedIn, syncEnabled, status?.config.synced, status?.auth.synced]);
 
   const stopPolling = () => {
     if (pollTimer.current) {
@@ -354,6 +369,14 @@ export default function SyncStatusWidget() {
               {syncError && (
                 <p className="text-sm text-red-400">{syncError}</p>
               )}
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-muted-foreground">Sync automatically</span>
+                <Switch
+                  checked={syncEnabled}
+                  onCheckedChange={toggleAutoSync}
+                  aria-label="Enable automatic sync"
+                />
+              </div>
               <Button
                 onClick={syncNow}
                 disabled={syncing}

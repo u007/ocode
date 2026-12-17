@@ -1,14 +1,15 @@
 ---
 type: Concept
 title: Web/Desktop Server Project Scoping
-description: 'Project dirs are per-session not per-process: session project roots, project-scoped endpoint params, remote project proxying rules and the server-side terminal and browser tab lists.'
+description: 'Project dirs are per-session not per-process: session project roots, the chat folder (active_cwd, PUT /api/sessions/{id}/cwd) where relative paths and bash start while containment stays on the project root, project-scoped endpoint params, remote project proxying rules and the server-side terminal and browser tab lists.'
 resource: CLAUDE.md
 tags:
   - server
   - project
   - remote
   - terminal
-timestamp: 2026-12-16T03:41:07Z
+  - cwd
+timestamp: 2026-12-17T15:35:06Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -16,6 +17,57 @@ timestamp: 2026-12-16T03:41:07Z
 `SetWorkDir`) is only the **default** project for a web/desktop server — never
 the working directory of a session's work. The rules:
 
+- **Active cwd vs project root.** A chat may sit in a folder inside its project
+  (the Files tab's "Start chat here", or the status bar's "cwd:" button). The
+  two values have different jobs and are never derived from one another:
+  - **Relative paths and bash start from the active cwd** (`PermissionManager.relBase`,
+    `internal/agent/permissions.go`). **Containment, trust, allowed roots,
+    snapshots, session storage, skill lookup and rule keys stay on the project
+    root** (`PermissionManager.workDir`). Deriving both from one value made the
+    permission checks inspect a different file from the one bash wrote.
+  - **`project_path` is never reinterpreted.** `POST /api/chat` takes a separate
+    `active_cwd` field. It is honoured only on the request that creates the
+    session, and it is validated before the session is registered
+    (`validateActiveCwd`, `internal/server/handler_session_cwd.go`): it must be an
+    absolute existing directory that resolves, symlinks included, inside the
+    project root, else 400. A folder equal to the root means none. The caller's
+    spelling is kept (cleaned, not symlink-resolved). Guessing the folder from
+    `project_path` was rejected: it rebound nested clones and symlinked projects,
+    dropped folders in linked worktrees, and gave 403 on remote projects (the
+    proxy admits only exact saved paths).
+  - **Moving a chat:** `PUT /api/sessions/{id}/cwd` with `{"path": ...}` moves it
+    (`""` returns it to the root) and answers `{cwd, active_cwd}`
+    (`HandleSetSessionCwd`). It is refused with 409 when the chat is bridged to a
+    TUI, a turn is active, an ask is waiting for an answer, a sub-agent or
+    background run is still active (sub-agents share the parent's permission
+    manager), or the model is Claude Code (its CLI conversation is tied to its folder).
+    On any other model, a move that changes the folder also drops a stored Claude Code
+    session id and arms the rewind marker in the same metadata write
+    (`applySessionActiveCwd`), so a later switch back to Claude Code starts fresh
+    instead of resuming from the new folder.
+  - **Storage and status.** The folder is saved as session metadata
+    `active_cwd` and on `sessionEntry.ActiveCwd`. It survives a restart and
+    `/reset-id`. The status snapshot's `cwd` stays the project root (the LSP
+    filter and workspace lookups need it); `active_cwd` is added only when the
+    chat is in a subfolder (`applySessionActiveCwdField`).
+  - **A vanished folder.** If the folder is deleted or renamed, the chat returns
+    to the project root (`storedActiveCwd` when the agent is built,
+    `checkActiveCwdAtTurnStart` at turn start). The turn start appends a
+    transcript notice after the user row, except while an ask is open. A Claude
+    Code conversation is reset, so it does not resume from the wrong directory.
+  - **One setter.** `Agent.SetActiveCwd` (`internal/agent/agent.go`) is the only
+    setter. It updates the permission manager and the client's `ActiveCwd`, which
+    the Claude Code CLI runs in. `SetWorkDir` clears the folder. In permission
+    code, use `pm.relBase()` for relative bases and `pm.workDir` only for containment.
+  - **Web and TUI.** `Tab.chatFolder` (web) is for drafts only. It is never a
+    checkout root, and a new tab never inherits it. A command sent as a draft's first
+    message (`sendCommandToSession`, `web/src/App.tsx`) takes the same create request as
+    `useChat`'s first send: the draft's model, permission mode, worktree root and chat
+    folder. The TUI applies the stored `active_cwd` (`session.ActiveCwdMetadataKey`,
+    `internal/tui/chat_folder.go`) on restore, on every agent install or client rebuild,
+    and on `/cd`. A folder that is gone, is not a directory or lies outside the project is
+    dropped with one transcript line; a Claude Code conversation in it is armed to start
+    fresh. `/new` and `/clear` reset the folder.
 - **Session work follows the session's project root.** `SessionManager` binds
   session id → project root; `buildAgentSession` calls `ag.SetWorkDir` with it
   and takes its LSP manager from `h.lspManagerFor(projectRoot)` — one manager

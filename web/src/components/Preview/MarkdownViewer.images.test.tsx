@@ -73,7 +73,7 @@ describe("MarkdownViewer images", () => {
     );
 
     await waitFor(() => expect(view.container.querySelector("img")?.getAttribute("src")).toBe("blob:preview/1"));
-    expect(fetchFileRaw).toHaveBeenCalledWith("preview-screenshots/home_1440.png", "/proj", undefined);
+    expect(fetchFileRaw).toHaveBeenCalledWith("preview-screenshots/home_1440.png", "/proj", undefined, expect.any(AbortSignal));
     expect(view.container.querySelector("img")?.getAttribute("alt")).toBe("Home");
   });
 
@@ -83,7 +83,7 @@ describe("MarkdownViewer images", () => {
     );
 
     await waitFor(() => expect(view.container.querySelector("img")?.getAttribute("src")).toBe("blob:preview/1"));
-    expect(fetchFileRaw).toHaveBeenCalledWith("/proj/shots/a.png", "/proj", "ci.local");
+    expect(fetchFileRaw).toHaveBeenCalledWith("/proj/shots/a.png", "/proj", "ci.local", expect.any(AbortSignal));
   });
 
   it("leaves an http image to the browser", async () => {
@@ -101,7 +101,7 @@ describe("MarkdownViewer images", () => {
     await waitFor(() => expect(view.container.querySelector("img")?.getAttribute("src")).toBe("blob:preview/1"));
     const img = view.container.querySelector("img");
     expect(img?.getAttribute("width")).toBe("260");
-    expect(fetchFileRaw).toHaveBeenCalledWith("shots/home_390.png", undefined, undefined);
+    expect(fetchFileRaw).toHaveBeenCalledWith("shots/home_390.png", undefined, undefined, expect.any(AbortSignal));
   });
 
   it("sanitizes raw HTML instead of trusting the document", async () => {

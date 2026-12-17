@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/u007/ocode/internal/config"
 	ocodesync "github.com/u007/ocode/internal/sync"
@@ -611,5 +613,143 @@ func TestSetSyncURLSameURLKeepsToken(t *testing.T) {
 	defer h.syncMu.Unlock()
 	if h.syncClientInst != seeded {
 		t.Error("expected the sync client to be kept when the URL is unchanged")
+	}
+}
+
+// TestSyncEnabledSetterLoggedOut verifies toggling auto-sync while logged out
+// stores the intent without starting a watcher, and returns loggedIn=false.
+func TestSyncEnabledSetterLoggedOut(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+
+	h := NewHandler()
+
+	// Turn it off while logged out.
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", "/api/sync/enabled", strings.NewReader(`{"enabled":false}`))
+	h.HandleSyncEnabledSetter(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var res SyncStatusResponse
+	if err := json.NewDecoder(w.Body).Decode(&res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if res.LoggedIn || res.SyncEnabled {
+		t.Errorf("expected loggedIn=false syncEnabled=false, got %+v", res)
+	}
+	enabled, err := ocodesync.LoadSyncEnabled()
+	if err != nil || enabled {
+		t.Errorf("expected persisted intent off, got %v err=%v", enabled, err)
+	}
+
+	// Turn it back on while still logged out: intent on, no watcher started.
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("PUT", "/api/sync/enabled", strings.NewReader(`{"enabled":true}`))
+	h.HandleSyncEnabledSetter(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if err := json.NewDecoder(w.Body).Decode(&res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !res.LoggedIn == false || !res.SyncEnabled {
+		t.Errorf("expected loggedIn=false syncEnabled=true, got %+v", res)
+	}
+	enabled, err = ocodesync.LoadSyncEnabled()
+	if err != nil || !enabled {
+		t.Errorf("expected persisted intent on, got %v err=%v", enabled, err)
+	}
+	h.syncMu.Lock()
+	if h.syncStop != nil {
+		t.Error("expected no watcher while logged out")
+	}
+	h.syncMu.Unlock()
+}
+
+// TestSyncEnabledSetterLoggedIn verifies toggling auto-sync while logged in
+// starts/stops the background watcher and reflects it in status.
+func TestSyncEnabledSetterLoggedIn(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+
+	var pushes int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+			json.NewEncoder(w).Encode(map[string]interface{}{"version": 1, "blob": "{}"})
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+			atomic.AddInt32(&pushes, 1)
+			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	if err := ocodesync.SaveToken("tok-abc"); err != nil {
+		t.Fatalf("SaveToken: %v", err)
+	}
+	h := NewHandler()
+	h.mu.Lock()
+	h.cfg = &config.Config{Ocode: config.OcodeConfig{SyncURL: srv.URL}}
+	h.mu.Unlock()
+	h.syncClientInst = ocodesync.NewClient(srv.URL)
+	h.syncConfiguredURL = srv.URL
+
+	// Turn auto-sync off while logged in; watcher must not be running.
+	h.syncMu.Lock()
+	h.syncEnabled = true
+	h.syncStop = func() {}
+	h.syncMu.Unlock()
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", "/api/sync/enabled", strings.NewReader(`{"enabled":false}`))
+	h.HandleSyncEnabledSetter(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var res SyncStatusResponse
+	if err := json.NewDecoder(w.Body).Decode(&res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !res.LoggedIn || res.SyncEnabled {
+		t.Errorf("expected loggedIn=true syncEnabled=false, got %+v", res)
+	}
+	h.syncMu.Lock()
+	if h.syncStop != nil {
+		t.Error("expected watcher stopped after turning off")
+	}
+	h.syncMu.Unlock()
+	enabled, err := ocodesync.LoadSyncEnabled()
+	if err != nil || enabled {
+		t.Errorf("expected persisted intent off, got %v err=%v", enabled, err)
+	}
+
+	// Turn it back on; the watcher starts in the background via startSyncWatcher.
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("PUT", "/api/sync/enabled", strings.NewReader(`{"enabled":true}`))
+	h.HandleSyncEnabledSetter(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if err := json.NewDecoder(w.Body).Decode(&res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !res.LoggedIn || !res.SyncEnabled {
+		t.Errorf("expected loggedIn=true syncEnabled=true, got %+v", res)
+	}
+	// Give the background startSyncWatcher goroutine a moment to install the watcher.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.syncMu.Lock()
+		running := h.syncStop != nil
+		h.syncMu.Unlock()
+		if running {
+			break
+		}
+		if time.Since(deadline) > 0 {
+			t.Error("expected watcher started after turning on")
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

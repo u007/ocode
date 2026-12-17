@@ -49,6 +49,14 @@ func ClearClaudeCodeRewind(md map[string]any) {
 	delete(md, ClaudeCodeRewindMetadataKey)
 }
 
+// ArmClaudeCodeRewind drops the stored CLI session id and arms the rewind marker
+// in one metadata edit, so the next Claude Code turn starts fresh and replays the
+// kept transcript. Every writer that abandons a CLI conversation goes through it.
+func ArmClaudeCodeRewind(md map[string]any) {
+	delete(md, ClaudeCodeSessionMetadataKey)
+	MarkClaudeCodeRewind(md)
+}
+
 // ClaudeCodeModelAliases are the model aliases the installed CLI accepts.
 // Shared by the TUI advisor section and the main-model picker so the two lists
 // cannot drift.
@@ -154,24 +162,34 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 	// synthetic tail block ([ocode:todo], [ocode:discovery], ...) cannot be
 	// mistaken for the human prompt.
 	var userParts []string
+	var userImages []Image
 	lastUserStart := len(messages)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "assistant" {
 			break
 		}
-		if messages[i].Role == "user" && strings.TrimSpace(messages[i].Content) != "" {
-			lastUserStart = i
+		if messages[i].Role != "user" {
+			continue
+		}
+		if strings.TrimSpace(messages[i].Content) != "" {
 			userParts = append([]string{messages[i].Content}, userParts...)
+		}
+		if len(messages[i].Images) > 0 {
+			userImages = append(append([]Image(nil), messages[i].Images...), userImages...)
+		}
+		if strings.TrimSpace(messages[i].Content) != "" || len(messages[i].Images) > 0 {
+			lastUserStart = i
 		}
 	}
 	lastUser := strings.TrimSpace(strings.Join(userParts, "\n\n"))
-	if lastUser == "" {
+	if lastUser == "" && len(userImages) == 0 {
 		return nil, fmt.Errorf("claude-code: no user message to send")
 	}
 
 	// A run parked on a background task continues in place. A changed permission
 	// mode ends it: the CLI keeps the mode it started with, so the bridge and the
 	// CLI's own prompts must not be carried over silently.
+	reusedIdle := false
 	run := c.takeParkedClaudeCodeRun()
 	if run != nil && run.mode != claudeMode {
 		emitDebug("CLAUDE-CODE", fmt.Sprintf("permission mode is now %s: ending the parked run", claudeMode))
@@ -211,12 +229,32 @@ func (c *GenericClient) chatClaudeCode(ctx context.Context, messages []Message, 
 		if rewind && lastUserStart > 0 {
 			lastUser = claudeCodeRewindContext(messages[:lastUserStart]) + "\n\n" + lastUser
 		}
+		// A process a finished turn left idle continues the conversation when it can
+		// take this turn exactly as a --resume start would. Otherwise start afresh.
+		run = c.takeIdleClaudeCodeRun(claudeMode, rewind)
+		reusedIdle = run != nil
+		if run == nil {
+			run, err = c.startClaudeCodeRun(claudeMode, messages)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			c.resumeIdleClaudeCodeRun(run, messages)
+		}
+	}
+	err = run.send(lastUser, userImages)
+	if err != nil && reusedIdle {
+		// The reused process refused the prompt, for example because it died while
+		// idle. Start afresh and send once more; only a reused run gets this retry.
+		emitDebug("CLAUDE-CODE", fmt.Sprintf("reused run refused the prompt, starting fresh: %v", err))
+		run.kill()
 		run, err = c.startClaudeCodeRun(claudeMode, messages)
 		if err != nil {
 			return nil, err
 		}
+		err = run.send(lastUser, userImages)
 	}
-	if err := run.send(lastUser); err != nil {
+	if err != nil {
 		if !errors.Is(err, syscall.EPIPE) {
 			run.kill()
 			return nil, fmt.Errorf("claude-code: send prompt: %w", err)
@@ -312,6 +350,11 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 		"--verbose",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
+		// Partial messages carry text and thinking as they are generated. The thinking
+		// deltas are empty unless the display is summarized (not in --help, but it works).
+		"--include-partial-messages",
+		"--include-hook-events",
+		"--thinking-display", "summarized",
 		"--model", c.Model,
 		"--permission-mode", claudeMode,
 	}
@@ -359,14 +402,10 @@ func (c *GenericClient) startClaudeCodeRun(claudeMode string, messages []Message
 	// exec.Command, not CommandContext: the process can outlive one call. A
 	// cancelled call kills it in readClaudeCodeSegment.
 	cmd := exec.Command(claudePath, args...)
-	if c.WorkDir != "" {
-		cmd.Dir = c.WorkDir
-	}
-	// CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR makes the CLI return Bash to the
-	// project dir after every command, so a `cd` cannot drift the cwd that ocode
-	// judges commands against.
-	cmd.Env = append(withLoginShellPath(cleanEnvForTerminal()), "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1")
-	profileenv.Apply(cmd)
+	// The CLI starts in the chat folder when one is set. A chat that moves folder
+	// between turns passes a different cwd to --resume; nothing here recovers.
+	cmd.Dir, cmd.Env = c.claudeRunEnv()
+	run.launchKey = claudeLaunchKey(claudeMode, c.Model, c.ThinkingBudget, cmd.Dir, cmd.Env)
 	// Start in its own process group where the platform supports it so Stop can
 	// kill the whole tree.
 	configureClaudeCodeCommand(cmd)
@@ -408,7 +447,7 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 		}
 		select {
 		case <-ctx.Done():
-			run.kill()
+			c.stopClaudeCodeSegment(ctx, run, waiting)
 			return nil, fmt.Errorf("claude-code: %w", ctx.Err())
 		case <-wake:
 			if c.canParkClaudeCodeSegment(seg) {
@@ -449,7 +488,20 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, c.redactClaudeNotice("⋯ background: "+claudeBackgroundLabel(ev)))
 				case "task_notification":
 					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, c.redactClaudeNotice("← background "+claudeBackgroundSummary(ev)))
+				case "hook_response":
+					if row := claudeHookFailureNotice(ev); row != "" {
+						seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, c.redactClaudeNotice(row))
+					}
 				}
+			case "stream_event":
+				// Partial messages are streamed only for the top level: a sub-agent's
+				// deltas are internal detail, like its text.
+				if parentToolUseID, _ := ev["parent_tool_use_id"].(string); parentToolUseID != "" {
+					break
+				}
+				// The CLI is generating again, so a queued message must not be sent now.
+				waiting = false
+				c.streamClaudeCodeEvent(seg, ev["event"])
 			case "assistant":
 				waiting = false
 				msg, _ := ev["message"].(map[string]any)
@@ -476,22 +528,34 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 						}
 						if t, ok := b["text"].(string); ok && t != "" {
 							seg.textParts = append(seg.textParts, t)
-							if fn := c.onDelta(); fn != nil {
-								fn("text", t)
-							}
+							emitUnstreamed(c.onDelta(), "text", &seg.textStreamed, t)
+						}
+					case "thinking":
+						if parentToolUseID != "" {
+							break
+						}
+						if t, ok := b["thinking"].(string); ok && t != "" {
+							seg.reasoningParts = append(seg.reasoningParts, t)
+							emitUnstreamed(c.onDelta(), "reasoning", &seg.reasoningStreamed, t)
 						}
 					case "tool_use":
 						name, _ := b["name"].(string)
 						id, _ := b["id"].(string)
+						input, _ := b["input"].(map[string]any)
 						if id != "" && name != "" {
 							run.toolNames[id] = name
-							input, _ := b["input"].(map[string]any)
 							run.toolInputs[id] = input
 							c.beginClaudeCodeCall(run, id, name, input)
-							seg.noteExecuted(claudeCodeExecutedCall(c.WorkDir, id, name, input), parentToolUseID != "")
+							call := claudeCodeExecutedCall(c.WorkDir, c.claudeRunDir(), id, name, input)
+							seg.noteExecuted(call, parentToolUseID != "")
+							c.sendExternalTool(ExternalToolEvent{
+								CallID: id,
+								Tool:   call.Function.Name,
+								Args:   c.externalToolArgs(call.Function.Arguments, input),
+							})
+							run.openTools = append(run.openTools, externalCall{id: id, tool: call.Function.Name})
 						}
 						if name != "" {
-							input, _ := b["input"].(map[string]any)
 							line := c.redactClaudeNotice("→ " + name + claudeToolInputSummary(input))
 							before := len(seg.toolNotices)
 							seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, line)
@@ -523,6 +587,15 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 					}
 					isErr, _ := b["is_error"].(bool)
 					seg.noteResult(id, !isErr)
+					if id != "" {
+						run.closeExternalCall(id)
+						c.sendExternalTool(ExternalToolEvent{
+							CallID: id,
+							Tool:   claudeCodeToolName(name),
+							Output: truncateCC(c.redactClaudeNotice(claudeToolResultText(b["content"])), externalToolCap),
+							Done:   true,
+						})
+					}
 					// Every result releases its call's capture, whatever the outcome.
 					capture := run.captures.finish(id)
 					if parentToolUseID == "" && !isErr && claudeCodeIsFileEdit(name) {
@@ -571,6 +644,8 @@ func (c *GenericClient) readClaudeCodeSegment(ctx context.Context, run *claudeCo
 				case run.bgTasks > 0 && !seg.resultIsError:
 					seg.toolNotices = appendClaudeToolNotice(seg.toolNotices, claudeWaitingNotice(run.bgTasks))
 					waiting = true
+				case c.claudeCanGoIdle(ctx, seg):
+					return c.goIdleClaudeCodeSegment(run, seg)
 				default:
 					run.closeStdin()
 				}
@@ -636,12 +711,31 @@ type claudeCodeRun struct {
 	// cleanup releases the approval bridge and the MCP config. It runs once,
 	// when the run ends.
 	cleanup []func()
+	// idle marks a run waiting between turns. Killing it records no changes: the
+	// user's edits since the last turn are not Claude's.
+	idle bool
+	// stale is set, under claudeRunMu, when an idle run produced output no turn
+	// asked for. The next turn kills it instead of reusing it.
+	stale bool
+	// launchKey is claudeLaunchKey at start. A reused run must match it.
+	launchKey string
+	// watchStop and watchDone join the idle watcher to the turn that takes the run.
+	watchStop chan struct{}
+	watchDone chan struct{}
+	// openTools are the tool calls announced to the host with no result yet.
+	openTools []externalCall
 }
 
 // claudeCodeSegment is what one chat call has read from its run.
 type claudeCodeSegment struct {
 	textParts   []string
 	toolNotices []string
+	// textStreamed and reasoningStreamed hold the deltas the open block has already
+	// streamed, so its full assistant block emits only the rest.
+	textStreamed      string
+	reasoningStreamed string
+	// reasoningParts are the thinking blocks of top-level assistant events.
+	reasoningParts []string
 	// toolRows maps a tool_use id to its row in toolNotices, so the matching
 	// tool_result marks that row instead of adding a second one.
 	toolRows map[string]int
@@ -656,6 +750,129 @@ type claudeCodeSegment struct {
 	lastWindow        int64
 }
 
+// streamClaudeCodeEvent folds one top-level partial-message event into the
+// segment and streams its text and thinking deltas as they arrive.
+func (c *GenericClient) streamClaudeCodeEvent(seg *claudeCodeSegment, raw any) {
+	ev, _ := raw.(map[string]any)
+	switch ev["type"] {
+	case "content_block_start":
+		// Blocks are sequential, so a new block starts with empty accumulators.
+		seg.textStreamed = ""
+		seg.reasoningStreamed = ""
+	case "content_block_delta":
+		delta, _ := ev["delta"].(map[string]any)
+		switch delta["type"] {
+		case "text_delta":
+			t, _ := delta["text"].(string)
+			if t == "" {
+				return
+			}
+			seg.textStreamed += t
+			if fn := c.onDelta(); fn != nil {
+				fn("text", t)
+			}
+		case "thinking_delta":
+			t, _ := delta["thinking"].(string)
+			if t == "" {
+				return
+			}
+			seg.reasoningStreamed += t
+			if fn := c.onDelta(); fn != nil {
+				fn("reasoning", t)
+			}
+		}
+	}
+}
+
+// emitUnstreamed emits the part of a completed block's full text that its partial
+// deltas did not already stream, then clears the block's accumulator. A full text
+// that does not start with what streamed is emitted whole.
+func emitUnstreamed(fn func(kind, text string), kind string, streamed *string, full string) {
+	rest := full
+	if strings.HasPrefix(full, *streamed) {
+		rest = full[len(*streamed):]
+	}
+	*streamed = ""
+	if rest != "" && fn != nil {
+		fn(kind, rest)
+	}
+}
+
+// externalToolCap bounds the output and the arguments a display-only tool event
+// carries, so one large result cannot flood the stream.
+const externalToolCap = 4000
+
+// externalToolArgs is the display form of a call's arguments. Over the cap it is
+// the readable input summary; a cut JSON would not be.
+func (c *GenericClient) externalToolArgs(rawJSON string, input map[string]any) string {
+	args := c.redactClaudeNotice(rawJSON)
+	if len(args) > externalToolCap {
+		args = c.redactClaudeNotice(claudeToolInputSummary(input))
+	}
+	return args
+}
+
+// sendExternalTool hands a display-only tool event to the bound host, if any.
+func (c *GenericClient) sendExternalTool(ev ExternalToolEvent) {
+	if c.ExternalToolFn != nil {
+		c.ExternalToolFn(ev)
+	}
+}
+
+// claudeToolResultText is the text of a tool_result's content: a plain string,
+// or the text blocks of an array joined with newlines.
+func claudeToolResultText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []any:
+		var parts []string
+		for _, cb := range v {
+			b, _ := cb.(map[string]any)
+			if b["type"] != "text" {
+				continue
+			}
+			if t, ok := b["text"].(string); ok {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
+// claudeHookFailureNotice is the row for a hook that did not succeed. It is ""
+// for a success or a missing outcome. The first non-empty line of stderr names
+// the failure, else the first line of output.
+func claudeHookFailureNotice(ev map[string]any) string {
+	outcome, _ := ev["outcome"].(string)
+	if outcome == "" || outcome == "success" {
+		return ""
+	}
+	name, _ := ev["hook_name"].(string)
+	row := fmt.Sprintf("✗ hook %s (exit %v)", name, ev["exit_code"])
+	stderr, _ := ev["stderr"].(string)
+	output, _ := ev["output"].(string)
+	detail := firstNonEmptyLine(stderr)
+	if detail == "" {
+		detail = firstNonEmptyLine(output)
+	}
+	if detail != "" {
+		row += ": " + detail
+	}
+	return row
+}
+
+// firstNonEmptyLine is the first line of s with visible text, trimmed; "" if none.
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 // content is every assistant text block in stream order, not just the result
 // event's text (which is only the last block). Live text already went through
 // OnDelta, so it is not streamed a second time. A call with no assistant text
@@ -667,14 +884,34 @@ func (s *claudeCodeSegment) content() string {
 	return s.resultText
 }
 
-// send writes one user message to the CLI's stdin in stream-json form.
-func (r *claudeCodeRun) send(text string) error {
+// send writes one user message to the CLI's stdin in stream-json form. Images
+// go first as base64 blocks, then the text; with no images the content stays a
+// plain string.
+func (r *claudeCodeRun) send(text string, images []Image) error {
 	if !r.stdinOpen {
 		return fmt.Errorf("stdin is closed")
 	}
+	var content any = text
+	if len(images) > 0 {
+		blocks := make([]map[string]any, 0, len(images)+1)
+		for _, img := range images {
+			blocks = append(blocks, map[string]any{
+				"type": "image",
+				"source": map[string]any{
+					"type":       "base64",
+					"media_type": img.MIMEType,
+					"data":       img.Data,
+				},
+			})
+		}
+		if text != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": text})
+		}
+		content = blocks
+	}
 	line, err := json.Marshal(map[string]any{
 		"type":    "user",
-		"message": map[string]any{"role": "user", "content": text},
+		"message": map[string]any{"role": "user", "content": content},
 	})
 	if err != nil {
 		return err
@@ -757,7 +994,10 @@ func (r *claudeCodeRun) kill() {
 		emitDebug("CLAUDE-CODE", fmt.Sprintf("killed claude run: %v", err))
 	}
 	<-r.readerDone
-	r.finishChanges(1)
+	// An idle run has already recorded its turn; the user's edits since then are not Claude's.
+	if !r.idle {
+		r.finishChanges(1)
+	}
 	r.runCleanup()
 }
 
@@ -835,6 +1075,9 @@ func (c *GenericClient) buildClaudeCodeMessage(run *claudeCodeRun, seg *claudeCo
 	}
 	seg.toolNotices = c.appendClaudeJudgeNotices(seg.toolNotices, run.turn)
 	msg := &Message{Role: "assistant", Content: seg.content(), Model: modelID, Usage: usage}
+	if len(seg.reasoningParts) > 0 {
+		msg.ReasoningContent = strings.Join(seg.reasoningParts, "\n\n")
+	}
 	msg.ExecutedTools = seg.ranCalls()
 	if len(seg.toolNotices) > 0 {
 		// Notice is UI-only, persisted with the transcript, and never sent to a
@@ -1333,4 +1576,24 @@ func truncateCC(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// setActiveCwd records the chat folder claude-code runs in. It is guarded by
+// sessionMu because Agent.SetActiveCwd can run while a turn is reading it.
+func (c *GenericClient) setActiveCwd(dir string) {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	c.ActiveCwd = dir
+}
+
+// claudeRunDir is the directory the claude CLI starts in: the chat folder when
+// one is set, else the project root. Its session store and change recorder stay
+// on WorkDir.
+func (c *GenericClient) claudeRunDir() string {
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
+	if c.ActiveCwd != "" {
+		return c.ActiveCwd
+	}
+	return c.WorkDir
 }

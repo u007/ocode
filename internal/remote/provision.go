@@ -74,9 +74,10 @@ type LocalBuild struct {
 
 // PrepareLocalBuild prefers a version-matched bundled CLI, then the running
 // CLI (never the desktop GUI) on a matching platform, then a source build.
-// moduleDir is the ocode repo root (containing go.mod); pass "" to search
-// upward from the executable, then the working directory, for an ocode
-// checkout whose version matches this binary.
+// moduleDir is the ocode repo root (containing go.mod); pass "" to use the
+// build-time dev checkout (local developer builds only), then the working
+// directory's ancestors, for an ocode checkout whose version matches this
+// binary. The executable's location is never searched for a checkout.
 func PrepareLocalBuild(goos, goarch, moduleDir string) (LocalBuild, error) {
 	exe, _ := os.Executable()
 	info, ok := debug.ReadBuildInfo()
@@ -102,20 +103,11 @@ func prepareLocalBuild(goos, goarch, moduleDir, exe string, isCLI bool) (LocalBu
 
 	dir := moduleDir
 	if dir == "" {
-		var errExe, errCwd error
-		// Exe-relative first: Finder launches start at /, so a cwd-only search
-		// never finds the checkout a dev desktop build lives in. Version and
-		// module guards mean a stale checkout cannot produce a binary whose
-		// --version would fail ActivateAndVerify after a 100MB upload.
-		if exe != "" {
-			dir, errExe = findModuleRootFrom(filepath.Dir(exe))
+		found, err := localSourceCheckout()
+		if err != nil {
+			return LocalBuild{}, fmt.Errorf("no bundled CLI for %s/%s version %s and no ocode source checkout to cross-compile from: %v; rebuild the desktop app with make desktop-app and restart it, or install Go and run from the ocode repo", goos, goarch, version.Version, err)
 		}
-		if dir == "" {
-			dir, errCwd = findModuleRoot()
-		}
-		if dir == "" {
-			return LocalBuild{}, fmt.Errorf("no bundled CLI for %s/%s version %s and no ocode source checkout found to cross-compile from; checked beside the executable (%v) and above the working directory (%v); rebuild the desktop app with make desktop-app and restart it, or install Go and run from the ocode repo", goos, goarch, version.Version, errExe, errCwd)
-		}
+		dir = found
 	}
 
 	out, err := os.CreateTemp("", fmt.Sprintf("ocode-build-%s-%s-*", goos, goarch))
@@ -137,20 +129,37 @@ func prepareLocalBuild(goos, goarch, moduleDir, exe string, isCLI bool) (LocalBu
 	return LocalBuild{Path: outPath, Reused: false}, nil
 }
 
+// localSourceCheckout picks the ocode checkout a source build cross-compiles
+// from when the caller gave no module directory. The build-time dev checkout
+// wins when it is version-matched; otherwise the working directory's ancestors
+// are searched. The executable's location is never searched: a writable folder
+// above an installed app could hold a planted source tree, and the build result
+// is uploaded to remote hosts.
+func localSourceCheckout() (string, error) {
+	if devCheckout != "" && isOcodeCheckoutAtVersion(devCheckout, version.Version) {
+		return devCheckout, nil
+	}
+	dir, errCwd := findModuleRoot()
+	if dir != "" {
+		return dir, nil
+	}
+	devNote := "no build-time dev checkout is recorded in this binary"
+	if devCheckout != "" {
+		devNote = fmt.Sprintf("the build-time dev checkout %s is not a version-matched ocode checkout", devCheckout)
+	}
+	return "", fmt.Errorf("%s; %v", devNote, errCwd)
+}
+
+// findModuleRoot walks up from the working directory looking for an ocode
+// checkout: its go.mod must declare module github.com/u007/ocode and its
+// internal/version/version.go must match version.Version. A checkout at any
+// other version is skipped, never cross-compiled: the built binary would
+// report the wrong --version and fail verification on the remote.
 func findModuleRoot() (string, error) {
 	start := "."
 	if wd, err := os.Getwd(); err == nil {
 		start = wd
 	}
-	return findModuleRootFrom(start)
-}
-
-// findModuleRootFrom walks up from start looking for an ocode checkout: its
-// go.mod must declare module github.com/u007/ocode and its
-// internal/version/version.go must match version.Version. A checkout at any
-// other version is skipped, never cross-compiled: the built binary would
-// report the wrong --version and fail verification on the remote.
-func findModuleRootFrom(start string) (string, error) {
 	dir := start
 	for {
 		if isOcodeCheckoutAtVersion(dir, version.Version) {

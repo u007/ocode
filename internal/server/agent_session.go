@@ -80,6 +80,7 @@ func (h *Handler) lookupAgentSession(id string) *agentSession {
 // a headless web/desktop turn keeps ONE running total, and a session created
 // by the TUI shows its history in the web sidebar instead of starting at 0.
 const spentUSDMetadataKey = "spend"
+const activeCwdMetadataKey = session.ActiveCwdMetadataKey
 
 // Per-session token-count metadata keys. These are deliberately the exact keys
 // the TUI's sidebarTelemetry writes and reads (metadata() /
@@ -725,6 +726,20 @@ func (h *Handler) buildAgentSession(sessionID, model string, messages []agent.Me
 	// (process cwd "/") rehydrated from the cwd's empty journal and showed no
 	// changes for a session whose snapshots sit under the project.
 	ag.SetWorkDir(projectRoot)
+	// A server chat keeps its claude CLI process between turns; the TUI, sub-agents
+	// and side queries close theirs after each turn.
+	ag.SetClaudeCodeReuse(true)
+	// The chat's stored working folder: the registry entry, else the persisted
+	// metadata (a restart). A folder that no longer exists is dropped here, and
+	// the first turn tells the user; see storedActiveCwd.
+	var prevMetadata map[string]any
+	if prevErr == nil {
+		prevMetadata = prev.Metadata
+	}
+	activeCwd, droppedCwd := h.storedActiveCwd(sessionID, projectRoot, prevMetadata)
+	if activeCwd != "" {
+		ag.SetActiveCwd(activeCwd)
+	}
 	ag.SetSessionID(sessionID)
 	// Replace the process-wide seed with THIS session's own advisor model and
 	// trigger set (pinning the current default if the session has none yet).
@@ -852,7 +867,7 @@ func (h *Handler) buildAgentSession(sessionID, model string, messages []agent.Me
 	if h.RCBridge() == nil {
 		h.wireJobEventCallbacks(sessionID, ag)
 	}
-	as := &agentSession{agent: ag, messages: messages, model: model, thinkingBudget: thinkingBudget, profile: prof, credVersion: auth.CredentialVersion(), childAsks: newChildPermAsks(), childQuestions: newChildQuestionAsks(), disabledSkills: skill.DisabledForRoot(projectRoot), mcpCache: mcpCache, suggestedResponses: boolPtr(ag.SuggestedResponsesEnabled()), communicationStyle: boolPtr(ag.CommunicationStyleEnabled()), preferenceMemory: boolPtr(ag.PreferenceMemoryEnabled())}
+	as := &agentSession{agent: ag, droppedActiveCwd: droppedCwd, messages: messages, model: model, thinkingBudget: thinkingBudget, profile: prof, credVersion: auth.CredentialVersion(), childAsks: newChildPermAsks(), childQuestions: newChildQuestionAsks(), disabledSkills: skill.DisabledForRoot(projectRoot), mcpCache: mcpCache, suggestedResponses: boolPtr(ag.SuggestedResponsesEnabled()), communicationStyle: boolPtr(ag.CommunicationStyleEnabled()), preferenceMemory: boolPtr(ag.PreferenceMemoryEnabled())}
 	// Give this session's sub-agents a working permission-ask callback. Without
 	// one a child's ask took the PERMISSION_ASK sentinel path, and since the
 	// server never wires OnSubAgentMessage and a child's messages never reach
@@ -1507,6 +1522,12 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		return "", ErrPermissionPending
 	}
 
+	// A working folder that vanished since the last turn is dropped before the
+	// user row lands, so the turn runs in the project root. openAsk is read
+	// before dismissOpenQuestions: with an ask still open the chat moved, but
+	// no notice row may be added after it.
+	missingCwd := h.checkActiveCwdAtTurnStart(sessionID, as)
+	openAsk := h.sessionHasOutstandingAsk(as)
 	// A retry re-runs the transcript tail in place: the user's message is
 	// already the last turn in the transcript, so appending it again would
 	// duplicate it (and re-echo it to the browser). Skip both — Step runs on
@@ -1518,6 +1539,11 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		h.dismissOpenQuestions(sessionID, as)
 		userSeq = nextUserSeq(as.messages)
 		as.messages = append(as.messages, agent.Message{Role: "user", Content: content, UserSeq: userSeq})
+	}
+	// The notice follows the user row, never precedes it: the row is already on
+	// disk (persistUserMessage), so a row ahead of it breaks the stored prefix.
+	if missingCwd != "" && !openAsk {
+		h.appendTranscriptNotice(as, h.RCBridge() == nil, fmt.Sprintf("The working folder %s no longer exists, so this chat moved back to the project root.", missingCwd))
 	}
 	messages := append([]agent.Message(nil), as.messages...)
 	// turnBaseLen is the turn's base transcript (everything through this
@@ -2489,10 +2515,7 @@ func (h *Handler) commitPendingRewindTurn(id string, entry *sessionEntry, job *t
 	// the old CLI session id on disk after the shrink, so the next turn resumes
 	// the conversation the rewind just removed. If the truncation then fails,
 	// the transcript is unchanged and the next turn replays it: nothing lost.
-	if err := session.UpdateMetadataForDir(entry.ProjectRoot, id, func(md map[string]any) {
-		delete(md, agent.ClaudeCodeSessionMetadataKey)
-		agent.MarkClaudeCodeRewind(md)
-	}); err != nil {
+	if err := h.persistClaudeCodeRewind(entry.ProjectRoot, id); err != nil {
 		log.Printf("serve error: mark Claude Code rewind for %s: %v", id, err)
 		job.err = err
 		close(job.persistAck)
