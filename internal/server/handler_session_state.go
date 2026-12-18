@@ -214,8 +214,8 @@ func pendingAsksFromMessages(msgs []agent.Message) *PendingAsks {
 			out.Permissions = append(out.Permissions, newPermissionEvent(m.ToolID, req))
 			continue
 		}
-		if prompts, ok := parseQuestionAsk(m.Content); ok {
-			out.Questions = append(out.Questions, QuestionEvent{RequestID: m.ToolID, Questions: prompts})
+		if ev, ok := parseAskEvent(m.ToolID, m.Content); ok {
+			out.Questions = append(out.Questions, ev)
 		}
 	}
 	if len(out.Permissions) == 0 && len(out.Questions) == 0 {

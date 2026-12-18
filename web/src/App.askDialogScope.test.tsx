@@ -117,6 +117,10 @@ vi.mock("./components/Chat/QuestionDialog", () => ({
   default: ({ container }: { container: HTMLElement | null }) =>
     container ? createPortal(<div data-testid="question-dialog" />, container) : null,
 }));
+vi.mock("./components/Chat/genui/GenUIAskDialog", () => ({
+  default: ({ container }: { container: HTMLElement | null }) =>
+    container ? createPortal(<div data-testid="genui-ask-dialog" />, container) : null,
+}));
 
 // Per-sub-tab markers: their presence proves the tab list restored AND the
 // active sub-tab pane mounted, so an absent ask dialog is a real gate, not a
@@ -369,6 +373,27 @@ describe("session-scoped ask dialogs", () => {
 
     await waitFor(() => expect(mainAttr("data-active-view")).toBe("sessions"));
     expect(await screen.findByTestId("permission-dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("question-dialog")).toBeNull();
+  });
+});
+
+describe("pending ui_ask dialogs use the GenUI dialog, not QuestionDialog", () => {
+  it("a reloaded kind ui ask mounts GenUIAskDialog and never QuestionDialog", async () => {
+    window.localStorage.setItem("ocode.ui.view-state.v1", viewState("sessions", "chat"));
+    chatMock.pendingQuestion = {
+      request_id: "ui-1",
+      questions: [
+        {
+          kind: "ui",
+          header: "Book a room",
+          options: [],
+          spec: { root: "t", elements: { t: { type: "Text", props: { text: "hi" }, children: [] } } },
+        },
+      ],
+    };
+    renderApp();
+
+    await screen.findByTestId("genui-ask-dialog");
     expect(screen.queryByTestId("question-dialog")).toBeNull();
   });
 });

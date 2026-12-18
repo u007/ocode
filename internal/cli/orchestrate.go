@@ -123,8 +123,9 @@ func Run(args []string) error {
 		return fmt.Errorf("failed to create LLM client for model %q", modelStr)
 	}
 
+	// Headless: no form renderer, so the ui tools are left out.
 	tools, lspMgr := tool.LoadBuiltins(cfg, nil)
-	parent := agent.NewAgent(client, tools, cfg, lspMgr)
+	parent := agent.NewAgent(client, tool.DropUITools(tools), cfg, lspMgr)
 	// The orchestrator is headless: no UI can collect an elevation password.
 	parent.SetNoInteractivePasswordPrompt()
 	parent.LoadExternalToolsWithMCP(cfg)

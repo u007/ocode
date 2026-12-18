@@ -371,10 +371,17 @@ func pulseTailAsk(messages []agent.Message) *PulseAsk {
 		if req, ok := parsePermissionAsk(m.Content); ok {
 			return &PulseAsk{Kind: PulseAskKindPermission, Summary: pulsePermissionSummary(req)}
 		}
-		if prompts, ok := parseQuestionAsk(m.Content); ok && isQuestionAsk(m.Content) {
+		if ev, ok := parseAskEvent(m.ToolID, m.Content); ok && isQuestionAsk(m.Content) {
 			summary := ""
-			if len(prompts) > 0 {
-				summary = prompts[0].Question
+			if len(ev.Questions) > 0 {
+				summary = ev.Questions[0].Question
+				if isUIAskEvent(ev) {
+					// A form with no title is labelled just "form", never "form: ".
+					summary = "form"
+					if header := ev.Questions[0].Header; header != "" {
+						summary = "form: " + header
+					}
+				}
 			}
 			return &PulseAsk{Kind: PulseAskKindQuestion, Summary: summary}
 		}

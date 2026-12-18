@@ -7,6 +7,7 @@ import (
 
 	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/lsp"
 	"github.com/u007/ocode/internal/scheduler"
 	"github.com/u007/ocode/internal/session"
 	"github.com/u007/ocode/internal/tool"
@@ -26,6 +27,14 @@ type schedulerRunner struct {
 	MaxContextTokens int
 }
 
+// cronAgentTools loads the builtin tools for one scheduled firing. A cron run has
+// no web session to render a form, so the ui tools are left out: a ui_ask would
+// pause the run on a form nothing can answer.
+func cronAgentTools(cfg *config.Config) ([]tool.Tool, *lsp.Manager) {
+	tools, lspMgr := tool.LoadBuiltins(cfg, nil)
+	return tool.DropUITools(tools), lspMgr
+}
+
 // RunScheduledJob satisfies scheduler.AgentRunner.
 func (r *schedulerRunner) RunScheduledJob(ctx context.Context, job *scheduler.Job) (string, error) {
 	cfg := r.cfg
@@ -40,7 +49,7 @@ func (r *schedulerRunner) RunScheduledJob(ctx context.Context, job *scheduler.Jo
 	if client == nil {
 		return "", fmt.Errorf("failed to create LLM client")
 	}
-	tools, lspMgr := tool.LoadBuiltins(cfg, nil)
+	tools, lspMgr := cronAgentTools(cfg)
 	// This agent and its LSP manager are built fresh per firing and used for
 	// exactly one Step call — unlike buildAgentSession's resident, long-lived
 	// agents, nothing else ever reuses or evicts them. Without this cleanup

@@ -14,6 +14,7 @@ import ChatInput from "../Chat/ChatInput";
 import LogPanel from "../Logs/LogPanel";
 import PermissionDialog from "../Chat/PermissionDialog";
 import QuestionDialog from "../Chat/QuestionDialog";
+import GenUIAskDialog from "../Chat/genui/GenUIAskDialog";
 import ModelDialog from "../Layout/ModelDialog";
 import { usePulse } from "../../stores/pulseStore";
 import { OPEN_PULSE_ASSISTANT_SETTINGS_EVENT, shortModelName } from "../../lib/pulseAssistant";
@@ -797,13 +798,26 @@ function AssistantChat({
           onDecide={resolvePermission}
         />
       )}
-      {surface && pendingQuestion && hiddenQuestionRequestId !== pendingQuestion.request_id && (
+      {surface && pendingQuestion && hiddenQuestionRequestId !== pendingQuestion.request_id && pendingQuestion.questions[0]?.kind !== "ui" && (
         <QuestionDialog
           key={pendingQuestion.request_id}
           open={true}
           container={surface}
           requestId={pendingQuestion.request_id}
           questions={pendingQuestion.questions}
+          onSubmit={submitQuestionAnswers}
+          onHide={hideQuestion}
+          onCancel={cancelQuestion}
+          context={askContext}
+        />
+      )}
+      {surface && pendingQuestion && pendingQuestion.questions[0]?.kind === "ui" && hiddenQuestionRequestId !== pendingQuestion.request_id && (
+        <GenUIAskDialog
+          key={pendingQuestion.request_id}
+          open={true}
+          container={surface}
+          requestId={pendingQuestion.request_id}
+          question={pendingQuestion.questions[0]}
           onSubmit={submitQuestionAnswers}
           onHide={hideQuestion}
           onCancel={cancelQuestion}

@@ -4979,10 +4979,13 @@ export const api = {
   // as soon as the answer is recorded — the continuation turn runs in the
   // background — so callers must NOT gate the visible result on this promise.
   // Throws on 404/409 so callers can dismiss a stale dialog.
+  // A ui ask (kind "ui") takes an object of state values keyed by $bindState
+  // JSON pointer instead of a list of question answers; the server decides by
+  // the transcript row's kind and refuses a body of the wrong shape.
   answerQuestion: (
     requestId: string,
     sessionId: string | null,
-    answers: import("./types").QuestionAnswerPayload[],
+    answers: import("./types").QuestionAnswerPayload[] | Record<string, unknown>,
     host?: string,
   ) =>
     fetchJSON<ChatResponse>(

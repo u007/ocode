@@ -35,3 +35,25 @@ func UnansweredAsk(content string) bool {
 func QuestionDismissed(content string) bool {
 	return strings.TrimSpace(content) == QuestionDismissedResult
 }
+
+// UIAnswerHookRunningResult is the tool result an answered ui ask holds while its
+// answer hook runs. The sentinel is replaced right away, so the ask is no longer
+// pending (no dialog reopens on reload) and no second answer can land. The hook
+// stage later replaces it with the final {answers, hook} result, or with
+// ToolCancelledResult when Stop arrives. It is plain prose, so it carries no
+// sentinel prefix.
+const UIAnswerHookRunningResult = "The user submitted the form. Its answer hook is running; the result follows."
+
+// UIAnswerHookRunning reports whether a tool result is the interim result of a ui
+// ask whose answer hook is still running. Only the exact text matches, so a
+// stored row can be rewritten to this and no other prose.
+func UIAnswerHookRunning(content string) bool {
+	return strings.TrimSpace(content) == UIAnswerHookRunningResult
+}
+
+// UIAnswerHookLostResult replaces an interim UIAnswerHookRunningResult whose hook
+// result could never be recorded: the session went busy past the wait, was
+// superseded, or was reloaded from disk after a restart. Without it the row would
+// keep saying "the result follows" forever. It is plain prose, so it carries no
+// sentinel prefix. A live superseded row appends the vetted answers after it.
+const UIAnswerHookLostResult = "The user submitted the form, but its answer hook's result could not be recorded, so the hook's output is not available."

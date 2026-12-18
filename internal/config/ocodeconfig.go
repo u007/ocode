@@ -1963,6 +1963,8 @@ func defaultPermissionConfig() PermissionConfig {
 			"task":            "ask",
 			"skill":           "allow",
 			"question":        "allow",
+			"ui_render":       "allow",
+			"ui_ask":          "allow",
 		},
 		Bash: BashPermissionConfig{Prefixes: map[string]string{}, AutoAllowPrefixes: []string{}, PrefixModes: map[string]string{}},
 		Auto: &AutoPermissionConfig{

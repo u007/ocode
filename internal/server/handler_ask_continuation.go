@@ -29,10 +29,22 @@ import "log"
 // returning) rather than spawning an unregistered goroutine that could write
 // after the join.
 func (h *Handler) dispatchAskContinuation(sessionID string, as *agentSession, fn func()) {
+	h.spawnAskWork(sessionID, as, fn)
+}
+
+// spawnAskWork is the one background runner for answered-ask work: the
+// continuation above, and the ui answer hook stage (handler_ui_ask.go), which
+// must run WITHOUT as.mu and so passes held == nil. When held is non-nil the
+// caller holds its lock and this goroutine releases it after fn returns. It
+// owns the shutdown join, the turn in-flight count and the panic guard, so every
+// ask-driven background path shares one contract.
+func (h *Handler) spawnAskWork(sessionID string, held *agentSession, fn func()) {
 	h.shutdownMu.Lock()
 	if h.shutdownStarted {
 		h.shutdownMu.Unlock()
-		defer as.mu.Unlock()
+		if held != nil {
+			defer held.mu.Unlock()
+		}
 		fn()
 		return
 	}
@@ -63,8 +75,10 @@ func (h *Handler) dispatchAskContinuation(sessionID string, as *agentSession, fn
 		}()
 		// Flush runs after the unlock below, like runTurn's: a job deferred
 		// during this continuation's Step runs its memory pass at its end.
-		defer as.flushDeferredMemoryMaintenance()
-		defer as.mu.Unlock()
+		if held != nil {
+			defer held.flushDeferredMemoryMaintenance()
+			defer held.mu.Unlock()
+		}
 		fn()
 	}()
 }

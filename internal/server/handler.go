@@ -411,6 +411,9 @@ type Handler struct {
 	// (e.g. during bootstrap) is held here so executeTurnJob can observe it.
 	cancelMu      sync.Mutex
 	pendingCancel map[string]bool
+	// askHooks holds the answer hook running for a session's ui ask, keyed by
+	// session id. Guarded by cancelMu. See handler_ui_ask.go.
+	askHooks map[string]*askHookRun
 	// peerPause holds sessions an external agent paused (peer_host.go).
 	peerPause peerPauses
 	// turnInFlight counts dispatched turn jobs that have not finished yet
@@ -1327,11 +1330,11 @@ func (h *Handler) wireHeadlessAgentCallbacks(sessionID string, ag *agent.Agent) 
 				Event:     "tool_result",
 				Data:      ToolResultEvent{Tool: "tool", CallID: m.ToolID, Output: m.Content, DurationMs: m.ToolDurationMs, MCPApp: m.MCPApp},
 			})
-			if prompts, ok := parseQuestionAsk(m.Content); ok {
+			if ev, ok := parseAskEvent(m.ToolID, m.Content); ok {
 				h.broadcastEvent(SSEEvent{
 					SessionID: sessionID,
 					Event:     "question",
-					Data:      QuestionEvent{RequestID: m.ToolID, Questions: prompts},
+					Data:      ev,
 				})
 			}
 			if req, ok := parsePermissionAsk(m.Content); ok {

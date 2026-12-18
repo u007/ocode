@@ -6,6 +6,7 @@ import { cn } from "../../lib/utils";
 import { useJumpToSession } from "../../lib/jumpToSession";
 import PermissionDialog, { type PermissionDecideResult } from "../Chat/PermissionDialog";
 import QuestionDialog from "../Chat/QuestionDialog";
+import GenUIAskDialog from "../Chat/genui/GenUIAskDialog";
 import {
   PulseStream,
   STATUS_META,
@@ -117,7 +118,9 @@ export function PulseFocusPane({ row, onClose }: { row: PulseRow; onClose: () =>
     }
   };
 
-  const answer = async (requestId: string, answers: QuestionAnswerPayload[]): Promise<boolean> => {
+  // A ui form posts its state object (pointer keyed), a question its answer list;
+  // the same union useChat's submitQuestionAnswers accepts.
+  const answer = async (requestId: string, answers: QuestionAnswerPayload[] | Record<string, unknown>): Promise<boolean> => {
     try {
       await api.answerQuestion(requestId, sessionId, answers);
       setActionError(null);
@@ -265,6 +268,7 @@ export function PulseFocusPane({ row, onClose }: { row: PulseRow; onClose: () =>
       {container &&
         askKind === "question" &&
         asks?.question &&
+        asks.question.questions[0]?.kind !== "ui" &&
         hiddenQuestionId !== asks.question.request_id && (
           <QuestionDialog
             key={asks.question.request_id}
@@ -272,6 +276,22 @@ export function PulseFocusPane({ row, onClose }: { row: PulseRow; onClose: () =>
             container={container}
             requestId={asks.question.request_id}
             questions={asks.question.questions}
+            onSubmit={answer}
+            onHide={setHiddenQuestionId}
+            onCancel={dismissQuestion}
+          />
+        )}
+      {container &&
+        askKind === "question" &&
+        asks?.question &&
+        asks.question.questions[0]?.kind === "ui" &&
+        hiddenQuestionId !== asks.question.request_id && (
+          <GenUIAskDialog
+            key={asks.question.request_id}
+            open={true}
+            container={container}
+            requestId={asks.question.request_id}
+            question={asks.question.questions[0]}
             onSubmit={answer}
             onHide={setHiddenQuestionId}
             onCancel={dismissQuestion}

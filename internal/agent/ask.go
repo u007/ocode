@@ -29,6 +29,8 @@ var btwAgentCounter atomic.Uint64
 // side-query semantics as the TUI, with one source of truth for the list.
 var BtwExcludedTools = []string{
 	"question",
+	"ui_render",
+	"ui_ask",
 	"task",
 	"task_status",
 	"agent_status",

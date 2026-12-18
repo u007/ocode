@@ -2566,7 +2566,11 @@ func (m *model) getInitialTools() ([]tool.Tool, *lsp.Manager) {
 	if m.config != nil && m.config.Ocode.ComputerUse.Enabled {
 		computerDriver, computerDriverErr = computer.New(m.supervisor)
 	}
-	tools := tool.InitBuiltinToolsWithComputerDriver(m.lspMgr, m.config, nil, computerDriver, computerDriverErr)
+	all := tool.InitBuiltinToolsWithComputerDriver(m.lspMgr, m.config, nil, computerDriver, computerDriverErr)
+	// The TUI has no renderer for a model-composed UI yet (TODO.md), so a ui ask
+	// would pause the turn with nothing to answer it. Leave the ui tools out. The
+	// shared helper returns a new slice, so no in-place filter over all.
+	tools := tool.DropUITools(all)
 	return tools, m.lspMgr
 }
 
@@ -19347,6 +19351,9 @@ func (m *model) renderMessageBlock(i int, msg message, toolNames map[string]stri
 	case roleAssistant:
 		if msg.raw != nil && msg.raw.Role == "tool" && msg.raw.ToolID != "" {
 			_, isQuestion := parseQuestionPrompt(msg.raw.Content)
+			// A ui ask (kind "ui") is not a question for the TUI, but its raw payload
+			// must not render as a tool block either.
+			isQuestion = isQuestion || strings.HasPrefix(msg.raw.Content, tool.SentinelQuestionPrompt)
 			isPermAsk := strings.HasPrefix(msg.raw.Content, tool.SentinelPermissionAsk)
 			if !isQuestion && !isPermAsk {
 				kind = blockKindTool

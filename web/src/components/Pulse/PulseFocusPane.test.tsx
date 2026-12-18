@@ -258,6 +258,53 @@ describe("PulseFocusPane pending question", () => {
   });
 });
 
+describe("PulseFocusPane pending ui form", () => {
+  it("mounts the GenUI form for a kind ui question and posts its state keyed by pointer", async () => {
+    mockGetSessionState.mockResolvedValue({
+      pending_asks: {
+        questions: [
+          {
+            request_id: "req_ui",
+            questions: [
+              {
+                kind: "ui",
+                header: "Book a room",
+                question: "",
+                options: [],
+                submit_label: "Save answers",
+                spec: {
+                  root: "root",
+                  elements: {
+                    root: { type: "Stack", props: {}, children: ["name"] },
+                    name: { type: "TextField", props: { label: "Guest name", value: { $bindState: "/name" } }, children: [] },
+                  },
+                  state: { name: "" },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    mockAnswerQuestion.mockResolvedValue({});
+    render(
+      <PulseFocusPane
+        row={makeRow({ status: "needs_question", pending_ask: { kind: "question", summary: "form: Book a room" } })}
+        onClose={() => {}}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Book a room")).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Ada" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save answers" }));
+
+    await waitFor(() =>
+      expect(mockAnswerQuestion).toHaveBeenCalledWith("req_ui", "ses_1", { "/name": "Ada" }),
+    );
+  });
+});
+
 describe("PulseFocusPane reply", () => {
   const textarea = () => screen.getByTestId("pulse-focus-reply") as HTMLTextAreaElement;
 

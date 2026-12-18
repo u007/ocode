@@ -99,13 +99,17 @@ export function parseQuestionFromMessage(msg: Message): QuestionRequest | null {
   if (idx === -1) return null;
   if (!msg.content.includes(SENTINEL_WAITING)) return null;
   let payload = msg.content.slice(idx + SENTINEL_QUESTION_PROMPT.length);
-  const waitIdx = payload.indexOf(SENTINEL_WAITING);
+  // Cut at the LAST marker, matching askPayloadBody (internal/server/handler_questions.go):
+  // a spec or question that quotes the marker text must not truncate its own JSON.
+  const waitIdx = payload.lastIndexOf(SENTINEL_WAITING);
   if (waitIdx !== -1) payload = payload.slice(0, waitIdx);
   payload = payload.trim();
   if (!payload) return null;
   try {
     const prompts = JSON.parse(payload) as QuestionPrompt[];
     if (!Array.isArray(prompts) || prompts.length === 0) return null;
+    // A kind "ui" element (ui_ask) is kept: App and PulseAssistantWindow pick the
+    // GenUI dialog for it by questions[0].kind, so it must reach pendingQuestion.
     const toolCallId = (msg.tool_call_id as string | undefined) ?? "";
     return { request_id: toolCallId || "", questions: prompts };
   } catch {

@@ -804,7 +804,14 @@ func contentGuardScanView(pm *PermissionManager, toolName, toolArgs, content str
 // the INSTRUCTION, not the credential it references, so masking costs the
 // guardrail nothing.
 func (a *Agent) scanContentGuard(ctx context.Context, toolName, toolArgs, content string) contentGuardResult {
-	src := contentGuardSourceFor(a, toolName, toolArgs)
+	return a.scanContentGuardSource(ctx, contentGuardSourceFor(a, toolName, toolArgs), toolName, toolArgs, content)
+}
+
+// scanContentGuardSource is scanContentGuard for an explicit source. It exists for
+// a result the tool dispatch never produced, such as an answered ui form's hook
+// output, which must be vetted without marking the tool as a guarded source (see
+// ScanUIAskResult). A nil src is unguarded, as in scanContentGuard.
+func (a *Agent) scanContentGuardSource(ctx context.Context, src *contentGuardSource, toolName, toolArgs, content string) contentGuardResult {
 	if src == nil || content == "" {
 		return contentGuardResult{}
 	}

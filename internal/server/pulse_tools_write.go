@@ -555,11 +555,20 @@ func (h *Handler) pulseQuestionAnswerTool(raw json.RawMessage) (string, error) {
 	if args.RequestID == "" {
 		return "", errors.New("request_id is required")
 	}
-	if t := bytes.TrimSpace(args.Answers); len(t) == 0 || t[0] != '[' {
-		return "", errors.New("answers must be a JSON array")
-	}
 	if err := h.pulseWriteTarget(args.SessionID); err != nil {
 		return "", err
+	}
+	// The kind check runs before the shape check, so a form given an object body
+	// is refused as a form. A kind that cannot be read is a retry, never a pass.
+	isUI, busy := h.pendingAskIsUI(args.SessionID, args.RequestID)
+	if isUI {
+		return "", errors.New(uiAskAnswerRefusal)
+	}
+	if busy {
+		return "", fmt.Errorf("session %s is busy; its pending ask could not be checked, retry", args.SessionID)
+	}
+	if t := bytes.TrimSpace(args.Answers); len(t) == 0 || t[0] != '[' {
+		return "", errors.New("answers must be a JSON array")
 	}
 	if _, err := pulseCall(http.MethodPost, "/api/questions",
 		map[string]any{"request_id": args.RequestID, "session_id": args.SessionID, "answers": args.Answers},

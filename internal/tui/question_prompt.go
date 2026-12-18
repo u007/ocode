@@ -20,7 +20,9 @@ func parseQuestionPrompt(content string) ([]tool.QuestionPrompt, bool) {
 		return nil, false
 	}
 	payload = strings.TrimSpace(payload)
-	if wait := strings.Index(payload, tool.SentinelWaitingForUser); wait >= 0 {
+	// Cut at the LAST marker, as server askPayloadBody does: a question or header
+	// that quotes the marker text must not truncate its own JSON.
+	if wait := strings.LastIndex(payload, tool.SentinelWaitingForUser); wait >= 0 {
 		payload = strings.TrimSpace(payload[:wait])
 	}
 	if payload == "" {
@@ -29,6 +31,13 @@ func parseQuestionPrompt(content string) ([]tool.QuestionPrompt, bool) {
 	var prompts []tool.QuestionPrompt
 	if err := json.Unmarshal([]byte(payload), &prompts); err != nil || len(prompts) == 0 {
 		return nil, false
+	}
+	// A kind "ui" element is a model-composed form (ui_ask). The TUI has no
+	// renderer for it, so it is not a question and must never open an empty dialog.
+	for _, p := range prompts {
+		if p.Kind != "" && p.Kind != tool.AskKindQuestion {
+			return nil, false
+		}
 	}
 	return prompts, true
 }
