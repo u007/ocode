@@ -277,14 +277,24 @@ func runHookProcess(parent context.Context, h hookCommand, pluginDir, projectRoo
 	if strings.TrimSpace(h.Command) == "" {
 		return "", -1, errEmptyHookCommand
 	}
-	ctx, cancel := context.WithTimeout(parent, hookTimeout(h))
+	out, code, err := execHookCommand(parent, hookTimeout(h), stdin, 0, func(ctx context.Context) *exec.Cmd {
+		return hookCmd(ctx, h, pluginDir, projectRoot)
+	})
+	return out.String(), code, err
+}
+
+// execHookCommand is the one exec path for plugin hooks and command hooks. It
+// runs the command build returns under parent, bounded by timeout, writes stdin
+// when non-nil and captures stdout (capped at maxStdout bytes when positive).
+// Captured, never inherited: a hook writing to the process's stdout or stderr
+// would paint over the TUI's alt-screen.
+func execHookCommand(parent context.Context, timeout time.Duration, stdin []byte, maxStdout int, build func(context.Context) *exec.Cmd) (*hookStdout, int, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	cmd := hookCmd(ctx, h, pluginDir, projectRoot)
-	// Captured, never inherited: a hook writing to the process's stdout or
-	// stderr would paint over the TUI's alt-screen.
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	cmd := build(ctx)
+	out := &hookStdout{max: maxStdout}
+	cmd.Stdout = out
 	cmd.Stderr = nil
 	cmd.Stdin = nil
 	if stdin != nil {
@@ -292,16 +302,16 @@ func runHookProcess(parent context.Context, h hookCommand, pluginDir, projectRoo
 	}
 	err := cmd.Run()
 	if err == nil {
-		return stdout.String(), 0, nil
+		return out, 0, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return stdout.String(), -1, ctxErr
+		return out, -1, ctxErr
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return stdout.String(), exitErr.ExitCode(), err
+		return out, exitErr.ExitCode(), err
 	}
-	return "", -1, err
+	return out, -1, err
 }
 
 // runHookCommand runs a SessionStart hook and returns the context it prints.

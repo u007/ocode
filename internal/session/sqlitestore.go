@@ -581,7 +581,7 @@ func appendSqliteSessionOnce(dir, id, title string, messages []agent.Message, me
 			if err != nil {
 				return false, fmt.Errorf("session: marshal message %d of %s: %w", i, id, err)
 			}
-			if string(got) != want {
+			if string(got) != want && !sameStoredMessage(messages[i], want) {
 				if replace {
 					rewrite = true
 					break
@@ -746,8 +746,8 @@ func rewriteAskResultRow(dir, id string, seq int, msg agent.Message) error {
 	if err := json.Unmarshal([]byte(data), &stored); err != nil {
 		return fmt.Errorf("session: rewrite ask result %s seq %d: decode row: %w", id, seq, err)
 	}
-	if stored.Role != "tool" || stored.ToolID != msg.ToolID || !(isAskSentinel(stored.Content) || tool.QuestionDismissed(stored.Content)) {
-		return fmt.Errorf("session: rewrite ask result %s seq %d: stored row is not a pending or dismissed ask for tool call %q", id, seq, msg.ToolID)
+	if stored.Role != "tool" || stored.ToolID != msg.ToolID || !(isAskSentinel(stored.Content) || tool.QuestionDismissed(stored.Content) || tool.UIAnswerHookRunning(stored.Content)) {
+		return fmt.Errorf("session: rewrite ask result %s seq %d: stored row is not a pending, dismissed or hook-running ask for tool call %q", id, seq, msg.ToolID)
 	}
 	out, err := json.Marshal(msg)
 	if err != nil {

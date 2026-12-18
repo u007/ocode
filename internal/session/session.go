@@ -649,8 +649,14 @@ func samePrefix(a, b []agent.Message, n int) bool {
 }
 
 // sameMessage reports byte-equal persistence form (the overlap check's
-// notion of identity).
+// notion of identity), with one exception: an interim ui-answer row and its
+// lost replacement (recoverStrandedUIAnswers) are the same unresolved hook result
+// for the same tool call. The loader shows the lost text while the stored row
+// still holds the interim one, and that must not read as a divergence.
 func sameMessage(a, b agent.Message) bool {
+	if sameUnresolvedUIAnswer(a, b) {
+		return true
+	}
 	ab, err := json.Marshal(a)
 	if err != nil {
 		return false
@@ -1154,7 +1160,7 @@ func loadFromDir(dir, id string) (*Session, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.Messages = removeIncompleteToolRequests(s.Messages)
+		s.Messages = recoverStrandedUIAnswers(removeIncompleteToolRequests(s.Messages))
 		cleanupMigrationOrphans(dir, candidate)
 		return s, nil
 	}
@@ -1168,7 +1174,7 @@ func loadFromDir(dir, id string) (*Session, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.Messages = removeIncompleteToolRequests(s.Messages)
+		s.Messages = recoverStrandedUIAnswers(removeIncompleteToolRequests(s.Messages))
 		return s, nil
 	}
 
@@ -1180,7 +1186,7 @@ func loadFromDir(dir, id string) (*Session, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("session file %s is corrupt: %w", path, err)
 	}
-	s.Messages = removeIncompleteToolRequests(s.Messages)
+	s.Messages = recoverStrandedUIAnswers(removeIncompleteToolRequests(s.Messages))
 	return &s, nil
 }
 
@@ -1293,6 +1299,57 @@ func removeIncompleteToolRequests(messages []agent.Message) []agent.Message {
 			}
 		}
 		out = append(out, msg)
+	}
+	return out
+}
+
+// isUnresolvedUIAnswer reports whether a tool result is one of the two texts an
+// answered ui form holds while its result is unresolved: the interim text, or the
+// lost text that replaces it (plus any answers appended after it).
+func isUnresolvedUIAnswer(content string) bool {
+	return tool.UIAnswerHookRunning(content) || strings.HasPrefix(content, tool.UIAnswerHookLostResult)
+}
+
+// sameUnresolvedUIAnswer reports whether a and b are the same unresolved ui-answer
+// row: two tool results for one tool call, each holding interim or lost text. It
+// is the only relaxation of byte identity, and it covers nothing else.
+func sameUnresolvedUIAnswer(a, b agent.Message) bool {
+	return a.Role == "tool" && b.Role == "tool" && a.ToolID != "" && a.ToolID == b.ToolID &&
+		isUnresolvedUIAnswer(a.Content) && isUnresolvedUIAnswer(b.Content)
+}
+
+// sameStoredMessage is the overlap check's comparison of one message against its
+// stored row (the row's JSON). Byte identity is tried first by the caller; this
+// adds only the unresolved-ui-answer rule, so a row that differs in any other way
+// still conflicts.
+func sameStoredMessage(m agent.Message, data string) bool {
+	var stored agent.Message
+	if err := json.Unmarshal([]byte(data), &stored); err != nil {
+		return false
+	}
+	return sameUnresolvedUIAnswer(m, stored)
+}
+
+// recoverStrandedUIAnswers is applied when a session is loaded from disk. A ui
+// form whose hook result was never recorded (the server stopped, or the session
+// stayed busy past its wait) still holds the interim "the result follows" text,
+// and nothing will ever replace it. The loaded transcript shows the lost text
+// instead. The stored row is not rewritten: sameMessage treats the two as the
+// same row, so the next save does not read the difference as a conflict.
+// Messages are copied only when a row changes.
+func recoverStrandedUIAnswers(messages []agent.Message) []agent.Message {
+	var out []agent.Message
+	for i, m := range messages {
+		if m.Role != "tool" || !tool.UIAnswerHookRunning(m.Content) {
+			continue
+		}
+		if out == nil {
+			out = append([]agent.Message(nil), messages...)
+		}
+		out[i].Content = tool.UIAnswerHookLostResult
+	}
+	if out == nil {
+		return messages
 	}
 	return out
 }

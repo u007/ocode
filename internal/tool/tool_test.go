@@ -67,6 +67,8 @@ var expectedBuiltinTools = []string{
 	"audiogen",
 	"preview_open",
 	"viewer_control",
+	"ui_render",
+	"ui_ask",
 }
 
 // ast and ast_grep are conditionally appended; they are tested separately

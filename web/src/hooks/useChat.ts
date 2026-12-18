@@ -424,13 +424,17 @@ export function useChat(sessionId: string | null, options?: UseChatOptions) {
   // ran); a 404/409 means the server already moved past it, so staying
   // dismissed is correct.
   const submitQuestionAnswers = useCallback(
-    async (requestId: string, answers: QuestionAnswerPayload[]) => {
+    async (requestId: string, answers: QuestionAnswerPayload[] | Record<string, unknown>) => {
       if (!sessionId) return false;
       // Echo the answers locally before dismissing the dialog so the chat
       // shows the questions + the selections that were sent to the LLM
       // immediately, without waiting for the continuation turn's snapshot
-      // (see QUESTION_ANSWERED in chatStore).
-      dispatch({ type: "QUESTION_ANSWERED", sessionId, requestId, answers });
+      // (see QUESTION_ANSWERED in chatStore). A ui ask's answers are a state
+      // object, not a question list, so it has no echo: its result view
+      // renders from the tool result once the continuation writes it.
+      if (Array.isArray(answers)) {
+        dispatch({ type: "QUESTION_ANSWERED", sessionId, requestId, answers });
+      }
       dispatch({ type: "QUESTION_RESOLVED", sessionId, requestId });
       try {
         const response = await api.answerQuestion(requestId, sessionId, answers, projectHost);

@@ -7,9 +7,8 @@
   - Execute validates structure only: JSON object, `root` present, `elements` map, root exists,
     children resolve, element count and byte caps. Reject with a plain error text on failure.
   - `Definition()` is a static literal. It lists catalog component names and action names. No per-turn content.
-- Sentinel: keep the existing JSON array. Add optional `kind`, `spec`, `hook` fields on the array element (absent kind = question).
-  `ui_ask` copies `spec`/`hook` from its args into the sentinel: every reader parses the result, not the tool call.
-  Every `QUESTION_PROMPT` consumer must handle kind `ui` or skip it.
+- Sentinel: carry kind in the ask payload (wrapper object `{kind, ...}`) so the `QUESTION_PROMPT:` prefix and
+  every prefix consumer stay unchanged. Extend `UnansweredAsk` (`internal/tool/ask_sentinel.go`) only if the prefix changes.
 - `internal/tool/tool.go` `initBuiltinTools`: register both. Registering is a one-time cache bust; note it in docs.
 - `internal/session/session.go` `isAskSentinel` / `isIncompleteToolResult`: confirm a ui ask is stripped on load like a question.
 - Permissions: `ui_render`/`ui_ask` allow-by-default in the same five places as `question`

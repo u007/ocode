@@ -52,7 +52,9 @@ func newSessionBridge(cfg *config.Config, cwd string) (*sessionBridge, error) {
 		session.SetWorkDir(cwd)
 	}
 
+	// ACP has no form renderer, so the ui tools are left out.
 	tools, lspMgr := tool.LoadBuiltins(cfg, nil)
+	tools = tool.DropUITools(tools)
 	// Plugin MCP servers of this session's cwd are merged into a copy of the
 	// config before the agent is built, so the agent loads its MCP tools from
 	// the merged config. The shared cfg (used by every session) is untouched.

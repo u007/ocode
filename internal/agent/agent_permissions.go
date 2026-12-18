@@ -27,7 +27,7 @@ func applyAgentPermissionsWithDiags(pm *PermissionManager, permissions map[strin
 		"webfetch":  {"webfetch"},
 		"websearch": {"websearch"},
 		"skill":     {"skill"},
-		"question":  {"question"},
+		"question":  {"question", "ui_render", "ui_ask"},
 		"lsp":       {"lsp"},
 	}
 

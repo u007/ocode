@@ -2231,7 +2231,7 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
                   // affordance — the committed path below stays unreachable while
                   // the ask is pending. Same QUESTION_SHOW dispatch.
                   onOpenQuestion={
-                    part.tool === "question" &&
+                    (part.tool === "question" || part.tool === "ui_ask") &&
                     slice.pendingQuestion &&
                     (part.callId == null || part.callId === slice.pendingQuestion.request_id)
                       ? () =>

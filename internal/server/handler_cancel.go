@@ -67,6 +67,9 @@ func (h *Handler) interruptSessionWork(id string) {
 		return
 	}
 	h.pendingCancel[id] = true
+	// A ui ask's answer hook runs outside as.mu and outside every turn
+	// goroutine, so Stop reaches it through its own cancel (handler_ui_ask.go).
+	h.cancelAskHookLocked(id)
 	h.cancelMu.Unlock()
 
 	as := h.lookupAgentSession(id)

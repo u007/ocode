@@ -212,6 +212,22 @@ function isNeedsYou(status: PulseStatus): boolean {
   return status === "needs_permission" || status === "needs_question";
 }
 
+/** The fields of a question event's first prompt that the board line reads. */
+interface QuestionSummaryInput {
+  kind?: "question" | "ui";
+  header?: string;
+  question?: string;
+}
+
+/** The board line for a pending question. A ui form (ui_ask) has no question
+ *  text, so it is named by its header instead. The shape matches the server's
+ *  reload path (handler_pulse.go pulseTailAsk): lowercase `form: <header>`, and
+ *  plain `form` when the header is empty. */
+function questionSummary(first: QuestionSummaryInput | undefined): string {
+  if (first?.kind === "ui") return first.header ? `form: ${first.header}` : "form";
+  return first?.question ?? "";
+}
+
 /** The task line implied by a row's plan, or null. */
 function todoTask(row: PulseRow): PulseRow["current_task"] {
   return row.todo?.current ? { kind: "todo", text: row.todo.current } : null;
@@ -286,11 +302,11 @@ export function applyPulseEvent(
       break;
     }
     case "question": {
-      const q = data as { questions?: { question?: string }[] } | null;
+      const q = data as { questions?: QuestionSummaryInput[] } | null;
       next = {
         ...row,
         status: "needs_question",
-        pending_ask: { kind: "question", summary: q?.questions?.[0]?.question ?? "" },
+        pending_ask: { kind: "question", summary: questionSummary(q?.questions?.[0]) },
         current_task: null,
         updated_at: now,
       };

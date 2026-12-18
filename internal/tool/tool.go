@@ -220,6 +220,8 @@ func initBuiltinTools(lspMgr *lsp.Manager, cfg *config.Config, svc any, computer
 		&SkillTool{},
 		&SkillAliasTool{},
 		&QuestionTool{},
+		&UIRenderTool{},
+		&UIAskTool{},
 		&WebFetchTool{},
 		&WebSearchTool{},
 		&RepoCloneTool{},

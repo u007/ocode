@@ -701,6 +701,34 @@ export interface QuestionPrompt {
   question: string;
   options: QuestionOption[];
   multiple?: boolean;
+  /** "ui" for a model-composed form (ui_ask); absent or "question" for a question. */
+  kind?: "question" | "ui";
+  /** json-render flat spec of a ui element (mirrors tool.QuestionPrompt.Spec). */
+  spec?: UISpec;
+  /** Name of the answer hook a ui element declared (ui_ask). */
+  hook?: string;
+  /** Submit button text for a ui element (ui_ask). */
+  submit_label?: string;
+}
+
+/** json-render flat spec: root id, elements keyed by id, initial state. */
+export interface UISpec {
+  root: string;
+  elements: Record<string, { type: string; props?: Record<string, unknown>; children?: string[]; on?: Record<string, unknown> }>;
+  state?: Record<string, unknown>;
+}
+
+/** Result a ui_ask tool call writes once the user submits: the answers keyed by
+ *  $bindState JSON pointer, plus the optional answer hook's outcome. Mirrors the
+ *  Go uiAnswerResult / uiHookResult in internal/server/handler_ui_ask.go. */
+export interface UIAskResult {
+  answers: Record<string, unknown>;
+  hook?: {
+    ok: boolean;
+    output?: string;
+    result_spec?: UISpec;
+    error?: string;
+  };
 }
 
 // `question` SSE frame emitted when the agent pauses on a question prompt.

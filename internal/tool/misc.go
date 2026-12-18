@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
+	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/skill"
 )
 
@@ -119,6 +122,14 @@ type QuestionPrompt struct {
 	Question string           `json:"question"`
 	Options  []QuestionOption `json:"options"`
 	Multiple bool             `json:"multiple"`
+	// Kind is "ui" for the one element of a model-composed UI ask (ui_ask), and
+	// absent or "question" for a question. Spec, Hook and SubmitLabel are set only
+	// on a ui element. All four are omitted when empty, so a question's bytes do
+	// not change. The `question` tool refuses them (see QuestionTool.Execute).
+	Kind        string          `json:"kind,omitempty"`
+	Spec        json.RawMessage `json:"spec,omitempty"`
+	Hook        string          `json:"hook,omitempty"`
+	SubmitLabel string          `json:"submit_label,omitempty"`
 }
 
 // QuestionOptionIsCustom reports whether a question option is the free-text
@@ -218,6 +229,13 @@ func (t QuestionTool) Execute(args json.RawMessage) (string, error) {
 	if len(params.Questions) == 0 {
 		return "", fmt.Errorf("at least one question is required")
 	}
+	// A ui element can only come from ui_ask. Letting the question tool set one
+	// would turn a question into a model-composed form with no validation.
+	for _, q := range params.Questions {
+		if (q.Kind != "" && q.Kind != AskKindQuestion) || len(q.Spec) > 0 || q.Hook != "" || q.SubmitLabel != "" {
+			return "", fmt.Errorf("question prompts cannot set kind, spec, hook or submit_label; use ui_ask for a model-composed form")
+		}
+	}
 
 	var b strings.Builder
 	b.WriteString(SentinelQuestionPrompt + "\n")
@@ -225,5 +243,306 @@ func (t QuestionTool) Execute(args json.RawMessage) (string, error) {
 	b.Write(data)
 	b.WriteString("\n\n" + SentinelWaitingForUser)
 
+	return b.String(), nil
+}
+
+// AskKindQuestion and AskKindUI tag the payload of a QUESTION_PROMPT ask. A
+// question's payload is the bare JSON array the `question` tool has always
+// written, so its bytes do not change; a ui ask's payload is a JSON object with
+// kind "ui". One sentinel serves both, so every consumer that keys on the prefix
+// (UnansweredAsk, the TUI, the web transcript filter) keeps seeing one ask family.
+const (
+	AskKindQuestion = "question"
+	AskKindUI       = "ui"
+)
+
+// UI spec limits. One validator (ValidateUISpec) applies them to ui_render,
+// ui_ask and any result_spec a hook returns.
+const (
+	UISpecMaxElements     = 200
+	UISpecMaxBytes        = 64 << 10
+	UITitleMaxBytes       = 200
+	UISubmitLabelMaxBytes = 64
+	UIHookNameMaxBytes    = 64
+)
+
+// UICatalogComponents and UICatalogActions are the vocabulary a model may use
+// in a ui spec. The web catalog (web/src/components/Chat/genui/catalog.ts) must
+// list exactly these names; catalog.drift.test.ts enforces it.
+var (
+	UICatalogComponents = []string{"Badge", "Button", "Card", "Checkbox", "Divider", "Heading", "Link", "Select", "Stack", "Text", "TextArea", "TextField"}
+	UICatalogActions    = []string{"open_link", "submit"}
+)
+
+// IsUIToolName reports whether name is one of the model-composed UI tools. Those
+// tools are main-agent only and are excluded from headless and side-query loops.
+func IsUIToolName(name string) bool {
+	return name == "ui_render" || name == "ui_ask"
+}
+
+// DropUITools returns tools without the model-composed UI tools. Every headless
+// agent builder (no web session to render a form) uses it, so the exclusion is
+// one rule rather than a copy per call site. The result is a new slice: the
+// caller's slice is never written to, so it can still be read after the call.
+func DropUITools(tools []Tool) []Tool {
+	kept := make([]Tool, 0, len(tools))
+	for _, t := range tools {
+		if !IsUIToolName(t.Name()) {
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}
+
+// uiSpecElement is the structural view of one element in a flat spec.
+type uiSpecElement struct {
+	Type     string                     `json:"type"`
+	Props    json.RawMessage            `json:"props"`
+	Children []string                   `json:"children"`
+	On       map[string]json.RawMessage `json:"on"`
+}
+
+// ValidateUISpec checks the structure of a json-render flat spec: a JSON object
+// whose root names an element, whose elements object holds at most
+// UISpecMaxElements entries, whose every element has a type and resolvable
+// children, whose reachable graph is acyclic, and whose bytes stay under
+// UISpecMaxBytes. It also checks the vocabulary: each element's type must be in
+// UICatalogComponents, each event's action in UICatalogActions, and a $bindState
+// on a bindable prop must not point at an initial state value of the wrong kind.
+// Anything the catalog cannot express is an error the model can fix.
+func ValidateUISpec(raw json.RawMessage) error {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return fmt.Errorf("spec is required")
+	}
+	if len(raw) > UISpecMaxBytes {
+		return fmt.Errorf("spec is %d bytes; the limit is %d", len(raw), UISpecMaxBytes)
+	}
+	var spec struct {
+		Root     string                     `json:"root"`
+		Elements map[string]json.RawMessage `json:"elements"`
+		State    json.RawMessage            `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return fmt.Errorf("spec must be a JSON object with root and elements: %w", err)
+	}
+	var state map[string]json.RawMessage
+	if len(spec.State) > 0 && strings.TrimSpace(string(spec.State)) != "null" {
+		if err := json.Unmarshal(spec.State, &state); err != nil {
+			return fmt.Errorf("spec.state must be an object: %w", err)
+		}
+	}
+	if len(spec.Elements) == 0 {
+		return fmt.Errorf("spec.elements must hold at least one element")
+	}
+	if len(spec.Elements) > UISpecMaxElements {
+		return fmt.Errorf("spec has %d elements; the limit is %d", len(spec.Elements), UISpecMaxElements)
+	}
+	if spec.Root == "" {
+		return fmt.Errorf("spec.root is required")
+	}
+	if _, ok := spec.Elements[spec.Root]; !ok {
+		return fmt.Errorf("spec.root %q names no element", spec.Root)
+	}
+	// Elements are visited in id order so the first error is the same every run.
+	for _, id := range slices.Sorted(maps.Keys(spec.Elements)) {
+		raw := spec.Elements[id]
+		if id == "" {
+			return fmt.Errorf("element ids must not be empty")
+		}
+		var el uiSpecElement
+		if err := json.Unmarshal(raw, &el); err != nil {
+			return fmt.Errorf("element %q: %w", id, err)
+		}
+		if el.Type == "" {
+			return fmt.Errorf("element %q has no type", id)
+		}
+		if !slices.Contains(UICatalogComponents, el.Type) {
+			return fmt.Errorf("element %q has type %q, which is not a catalog component (%s)", id, el.Type, strings.Join(UICatalogComponents, ", "))
+		}
+		var props map[string]json.RawMessage
+		if p := strings.TrimSpace(string(el.Props)); p != "" && p != "null" {
+			if err := json.Unmarshal(el.Props, &props); err != nil {
+				return fmt.Errorf("element %q: props must be an object: %w", id, err)
+			}
+		}
+		if err := checkUIElementBindings(id, el.Type, props, state); err != nil {
+			return err
+		}
+		if err := checkUIElementActions(id, el.On); err != nil {
+			return err
+		}
+		for _, child := range el.Children {
+			if _, ok := spec.Elements[child]; !ok {
+				return fmt.Errorf("element %q lists child %q, which is not in elements", id, child)
+			}
+		}
+	}
+	return validateUISpecAcyclic(spec.Root, spec.Elements)
+}
+
+// validateUISpecAcyclic rejects a cycle reachable from root. A cycle would make
+// the renderer recurse without end.
+func validateUISpecAcyclic(root string, elements map[string]json.RawMessage) error {
+	const (
+		inProgress = iota + 1
+		done
+	)
+	marks := make(map[string]int, len(elements))
+	var visit func(id string) error
+	visit = func(id string) error {
+		switch marks[id] {
+		case inProgress:
+			return fmt.Errorf("element %q is its own ancestor", id)
+		case done:
+			return nil
+		}
+		marks[id] = inProgress
+		var el uiSpecElement
+		if err := json.Unmarshal(elements[id], &el); err != nil {
+			return fmt.Errorf("element %q: %w", id, err)
+		}
+		for _, child := range el.Children {
+			if err := visit(child); err != nil {
+				return err
+			}
+		}
+		marks[id] = done
+		return nil
+	}
+	return visit(root)
+}
+
+// ValidUIHookName reports whether name is a legal ui hook name. It delegates to
+// config.ValidUIHookName, the rule that keys ui.hooks in the user's config, so
+// the name a model asks for and the name the config defines cannot disagree.
+func ValidUIHookName(name string) bool {
+	return config.ValidUIHookName(name)
+}
+
+// validateUIFields checks the non-spec arguments shared by ui_render and ui_ask.
+func validateUIFields(title, hook, submitLabel string) error {
+	if len(title) > UITitleMaxBytes {
+		return fmt.Errorf("title is %d bytes; the limit is %d", len(title), UITitleMaxBytes)
+	}
+	if len(submitLabel) > UISubmitLabelMaxBytes {
+		return fmt.Errorf("submit_label is %d bytes; the limit is %d", len(submitLabel), UISubmitLabelMaxBytes)
+	}
+	if hook != "" && !ValidUIHookName(hook) {
+		return fmt.Errorf("hook %q must be 1-%d characters of a-z, 0-9, '-' or '_'", hook, UIHookNameMaxBytes)
+	}
+	return nil
+}
+
+// uiSpecParameter is the schema of the spec argument. Built from the catalog
+// constants, so the description is deterministic and cacheable.
+func uiSpecParameter() map[string]interface{} {
+	return map[string]interface{}{
+		"type": "object",
+		"description": "A json-render flat spec: {\"root\": \"<element id>\", \"elements\": {\"<id>\": {\"type\": \"<component>\", \"props\": {...}, \"children\": [\"<id>\"]}}, \"state\": {\"<key>\": <initial value>}}. " +
+			"Components: " + strings.Join(UICatalogComponents, ", ") + ". Actions: " + strings.Join(UICatalogActions, ", ") + ". " +
+			"At most 200 elements and 64 KB; children must name existing elements; no cycles.",
+	}
+}
+
+// UIRenderTool shows a model-composed UI card in the chat. It does not pause the
+// turn: the spec lives in this call's arguments and the web renders it from the
+// assistant's tool call.
+type UIRenderTool struct{}
+
+func (t UIRenderTool) Name() string        { return "ui_render" }
+func (t UIRenderTool) Description() string { return "Render a model-composed UI card in the chat" }
+func (t UIRenderTool) Parallel() bool      { return true }
+func (t UIRenderTool) Definition() map[string]interface{} {
+	return map[string]interface{}{
+		"name":        "ui_render",
+		"description": "Show a small interactive UI (a json-render flat spec) in the chat without waiting for an answer. Use it to present a summary, a table, or a status card. The spec is checked for structure only.",
+		"parameters": map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"spec":  uiSpecParameter(),
+				"title": map[string]interface{}{"type": "string", "description": "Short heading shown above the card (max 200 bytes)."},
+			},
+			"required": []string{"spec"},
+		},
+	}
+}
+
+func (t UIRenderTool) Execute(args json.RawMessage) (string, error) {
+	var params struct {
+		Spec  json.RawMessage `json:"spec"`
+		Title string          `json:"title"`
+	}
+	if err := json.Unmarshal(args, &params); err != nil {
+		return "", err
+	}
+	if err := ValidateUISpec(params.Spec); err != nil {
+		return "", fmt.Errorf("ui_render: %w", err)
+	}
+	if err := validateUIFields(params.Title, "", ""); err != nil {
+		return "", fmt.Errorf("ui_render: %w", err)
+	}
+	return "UI rendered in the chat.", nil
+}
+
+// UIAskTool shows a model-composed UI and BLOCKS the turn until the user submits
+// it, the same way the question tool does. The result is the user's answers,
+// plus the output of the named answer hook when one is configured.
+type UIAskTool struct{}
+
+func (t UIAskTool) Name() string        { return "ui_ask" }
+func (t UIAskTool) Description() string { return "Ask the user through a model-composed UI form" }
+func (t UIAskTool) Parallel() bool      { return false }
+func (t UIAskTool) Definition() map[string]interface{} {
+	return map[string]interface{}{
+		"name":        "ui_ask",
+		"description": "Show an interactive form (a json-render flat spec whose state holds the input values) and wait for the user to submit it. Returns the submitted state. Use ui_render instead when no answer is needed.",
+		"parameters": map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"spec":         uiSpecParameter(),
+				"title":        map[string]interface{}{"type": "string", "description": "Short heading shown above the form (max 200 bytes)."},
+				"hook":         map[string]interface{}{"type": "string", "description": "Optional name of an answer hook configured by the user (a-z, 0-9, '-', '_'). The model cannot set the command."},
+				"submit_label": map[string]interface{}{"type": "string", "description": "Text for the submit button (max 64 bytes)."},
+			},
+			"required": []string{"spec"},
+		},
+	}
+}
+
+func (t UIAskTool) Execute(args json.RawMessage) (string, error) {
+	var params struct {
+		Spec        json.RawMessage `json:"spec"`
+		Title       string          `json:"title"`
+		Hook        string          `json:"hook"`
+		SubmitLabel string          `json:"submit_label"`
+	}
+	if err := json.Unmarshal(args, &params); err != nil {
+		return "", err
+	}
+	if err := ValidateUISpec(params.Spec); err != nil {
+		return "", fmt.Errorf("ui_ask: %w", err)
+	}
+	if err := validateUIFields(params.Title, params.Hook, params.SubmitLabel); err != nil {
+		return "", fmt.Errorf("ui_ask: %w", err)
+	}
+	// The payload stays the question tool's JSON array: one element, kind "ui".
+	// Every pending-ask reader parses this tool result, so the spec and hook
+	// travel here, copied from the arguments.
+	data, err := json.Marshal([]QuestionPrompt{{
+		Kind:        AskKindUI,
+		Header:      params.Title,
+		Options:     []QuestionOption{},
+		Spec:        params.Spec,
+		Hook:        params.Hook,
+		SubmitLabel: params.SubmitLabel,
+	}})
+	if err != nil {
+		return "", fmt.Errorf("ui_ask: %w", err)
+	}
+	var b strings.Builder
+	b.WriteString(SentinelQuestionPrompt + "\n")
+	b.Write(data)
+	b.WriteString("\n\n" + SentinelWaitingForUser)
 	return b.String(), nil
 }

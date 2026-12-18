@@ -15,6 +15,9 @@ import { BlockCopyControl } from "./BlockCopyControl";
 import { useAgentRuns } from "../../hooks/useAgentRuns";
 import RunNode from "../Agents/RunNode";
 import { McpAppView } from "./mcpApp/McpAppView";
+import { GenUIView } from "./genui/GenUIView";
+import { UIAskAnswerBlock } from "./genui/GenUIAskResult";
+import { UI_ASK_HOOK_RUNNING, UI_RENDER_OK, uiAskResultFromOutput, uiRenderSpecFromArgs } from "./genui/toolArgs";
 
 const TOOL_OUTPUT_PREVIEW_LINES = 20;
 
@@ -411,7 +414,7 @@ const PlainToolBlock = memo(function PlainToolBlock({
   // already filters the sentinel tool message, but the live stream can carry it
   // as the tool output until the authoritative snapshot lands.
   const suppressSentinel =
-    tool === "question" && (output ?? "").startsWith("QUESTION_PROMPT:");
+    (tool === "question" || tool === "ui_ask") && (output ?? "").startsWith("QUESTION_PROMPT:");
   const displayOutput =
     output !== undefined && !suppressSentinel
       ? stripTruncationFooter(output)
@@ -483,6 +486,16 @@ const PlainToolBlock = memo(function PlainToolBlock({
   if (tool === "question") {
     const answers = parseQuestionAnswers(output);
     if (answers) return <QuestionAnswerBlock answers={answers} />;
+  }
+  // Answered `ui_ask` call: the submitted values and the hook outcome, read-only.
+  // The interim "hook running" text gets the same view. Any other output (dismissed,
+  // cancelled) falls through to the plain block.
+  if (
+    tool === "ui_ask" &&
+    output !== undefined &&
+    (output.trim() === UI_ASK_HOOK_RUNNING || uiAskResultFromOutput(output) !== null)
+  ) {
+    return <UIAskAnswerBlock output={output} />;
   }
   // Bash: the header ellipsis-truncates a command that does not fit on one
   // line, so repeat the whole command in a code block below it. Short,
@@ -680,6 +693,23 @@ export const ToolBlock = memo(function ToolBlock({
     ) : (
       <PlainToolBlock {...block} />
     );
+  // A ui_render card renders inline under its tool block, but only once Go has
+  // accepted the spec (the exact success result). Streaming partial arguments and
+  // a rejected spec render nothing extra.
+  const uiSpec =
+    block.tool === "ui_render" && block.output?.trim() === UI_RENDER_OK
+      ? uiRenderSpecFromArgs(block.command)
+      : null;
+  if (uiSpec !== null) {
+    return (
+      <div className="w-full basis-full min-w-0">
+        {blockEl}
+        <div className="mt-2">
+          <GenUIView spec={uiSpec} mode="view" />
+        </div>
+      </div>
+    );
+  }
   if (!mcpApp || !sessionId || !toolCallId) return blockEl;
   return (
     <div className="w-full basis-full min-w-0">

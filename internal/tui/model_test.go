@@ -7856,10 +7856,13 @@ func TestGetInitialToolsMatchesCanonicalList(t *testing.T) {
 		tuiNames[i] = tt.Name()
 	}
 
+	// The TUI has no renderer for ui_render/ui_ask yet (TODO.md), so it leaves them out.
 	canonTools := tool.InitBuiltinTools(m.lspMgr, m.config, nil)
-	canonNames := make([]string, len(canonTools))
-	for i, tt := range canonTools {
-		canonNames[i] = tt.Name()
+	canonNames := make([]string, 0, len(canonTools))
+	for _, tt := range canonTools {
+		if !tool.IsUIToolName(tt.Name()) {
+			canonNames = append(canonNames, tt.Name())
+		}
 	}
 
 	if len(tuiNames) != len(canonNames) {

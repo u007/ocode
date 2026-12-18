@@ -1284,6 +1284,9 @@ var mainAgentOnlyTools = map[string]bool{
 	"todowrite":      true,
 	"todo_update":    true,
 	"viewer_control": true,
+	// A model-composed UI blocks on the user; only the main agent owns a dialog.
+	"ui_render": true,
+	"ui_ask":    true,
 }
 
 // agentOwnTools gives the named agent its own instance of every AgentScopedTool,

@@ -7786,3 +7786,19 @@ connector" card showing the target machine and device-scoped URL. Option B
   `/home/ck/.local/bin/chromium` → `~/.cache/ms-playwright/chromium-1259/chrome-linux64/chrome`.
   Fragile: a Playwright upgrade or cache cleanup removes that folder and the
   old error returns.
+## Generative UI (genui) — deferred items
+
+Open items only. Done work (web renderer, catalog drift test, headless filters, hook
+cwd default, result truncation and guard) is in `docs/concepts/generative-ui-ask.md`.
+
+- [ ] genui TUI renderer: `ui_render`/`ui_ask` are filtered out of the TUI toolset (`tool.IsUIToolName`, `internal/tui/model.go`) until a TUI renderer exists. Remove the filter when it lands.
+- [ ] genui Telegram form answers: a `ui_ask` sent to Telegram gets one plain message pointing at the web app (`sendQuestionPrompt`, `internal/telegram/bot.go`). Forms are answered in the web app only.
+- [ ] genui Settings UI to enable `ui.hooks` entries. Hooks are read only from the user's global `ocodeconfig.json` (`config.LoadUIHooks`).
+- [ ] genui project-local hook enable list. Project settings never contribute ui hooks by construction, which is stricter than the plan's wording. Revisit with an explicit per-project enable list.
+- ~~genui the no-hook answer path (`resumeWithAnswer` via `uiAnswerJSON(values, nil)` in `internal/server/handler_questions.go`) does not yet redact or truncate its recorded answers.~~ **FIXED 2026-12-15**: the no-hook branch of `HandleAnswerQuestion` now calls `recordUIAskResult` with a nil hook, so answers are redacted and budgeted (the content guard is skipped, since there is no hook). Covered by `TestUIAnswerWithoutHookIsRedacted` and `TestUIAnswerWithoutHookIsBudgeted`.
+- [ ] genui a hook output the content guardrail flags is withheld with a `hook.error` and the turn resumes. The normal content ask (approve or deny) cannot pause an answered form, because the continuation always steps. A reviewable ask for a withheld hook output is not built.
+- [ ] genui a hook result whose session lock stays busy past `uiAskRecordWait` is still not recorded, and nothing re-drives the turn (`internal/server/handler_ui_ask.go`, `claimUIAskTail`). **Partly fixed 2026-12-15**: every early return now publishes a terminal `turn_error` (or `ErrTurnCancelled`), so the web unblocks; a superseded row is rewritten to `UIAnswerHookLostResult`; and on the next load `recoverStrandedUIAnswers` shows the lost-result text. Open: the row stays on the interim text in memory until that load, and a recoverable resume that re-drives the turn is not built.
+- [ ] genui dismissed `ui` asks are not reopenable: the spec is not retained after dismissal. Related: a dismissed ui ask in the transcript loses its kind, because `ChatPanel` `dismissedQuestionFor` (`web/src/components/Chat/ChatPanel.tsx:99`) handles only `question`. Fix both together: keep the `ui` kind and spec on the dismissed row, and render a reopen action on its transcript card.
+- [ ] genui validate catalog props on the Go side. `ValidateUISpec` checks element types, action names and `$bindState` kinds, but not required props or enum-valued props. Those are checked only by the web zod schemas (`validateGenUISpec`). Either mirror the required fields and enums in Go, or add a drift test that reads the zod schemas and fails when the Go lists disagree.
+- [ ] genui scheduled (cron) runs keep the `question` tool. `cronAgentTools` drops only the ui tools, so a cron agent can still park a question nobody answers. The headless `run` path drops `question`; do the same for cron.
+- [ ] ui_ask: the renderer was checked in headless Chrome (2026-12-15: render, typing, select, checkbox, submit action, invalid-spec error card). Still unchecked: a real model calling ui_ask against a running server with a configured hook.

@@ -257,6 +257,29 @@ describe("pulseStore live event updates", () => {
     );
   });
 
+  it("summarises a ui form as form: <header>, matching the server reload path", async () => {
+    mount();
+    await waitFor(() => expect(latest.rows).toHaveLength(2));
+    emit("question", "a", {
+      questions: [{ kind: "ui", header: "Book a room", question: "", options: [] }],
+    });
+    await waitFor(() => expect(latest.rows[0].status).toBe("needs_question"));
+    expect(latest.rows[0].pending_ask).toEqual({
+      kind: "question",
+      summary: "form: Book a room",
+    });
+  });
+
+  it("summarises a headerless ui form as plain form, matching the server reload path", async () => {
+    mount();
+    await waitFor(() => expect(latest.rows).toHaveLength(2));
+    emit("question", "a", {
+      questions: [{ kind: "ui", header: "", question: "", options: [] }],
+    });
+    await waitFor(() => expect(latest.rows[0].status).toBe("needs_question"));
+    expect(latest.rows[0].pending_ask?.summary).toBe("form");
+  });
+
   it("question marks needs_question from the first prompt", async () => {
     mount();
     await waitFor(() => expect(latest.rows).toHaveLength(2));

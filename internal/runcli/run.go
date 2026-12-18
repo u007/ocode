@@ -248,7 +248,7 @@ func Run(args []string) error {
 
 	tools, lspMgr := tool.LoadBuiltins(cfg, nil)
 	// Headless runs have no UI to answer the question tool — drop it from the
-	// tool list so the model cannot call it at all.
+	// tool list so the model cannot call it at all. The ui tools go too.
 	filtered := tools[:0]
 	for _, t := range tools {
 		if t.Name() == "question" {
@@ -256,7 +256,7 @@ func Run(args []string) error {
 		}
 		filtered = append(filtered, t)
 	}
-	tools = filtered
+	tools = tool.DropUITools(filtered)
 	ag := agent.NewAgent(client, tools, cfg, lspMgr)
 	// Headless `run` has no UI to collect an elevation password; a leading
 	// sudo/su is refused with a clear error instead of parking an unanswerable ask.

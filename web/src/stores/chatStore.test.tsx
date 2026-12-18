@@ -8,6 +8,7 @@ import {
   getTurnState,
   initialState,
   isDismissedQuestionResult,
+  parseQuestionFromMessage,
   questionsFromToolCallArgs,
 } from "./chatStore";
 import type { LivePart, Message } from "../api/types";
@@ -16,6 +17,27 @@ import type { ChatState } from "./chatStore";
 function initial(): ChatState {
   return initialState;
 }
+
+describe("parseQuestionFromMessage waiting marker", () => {
+  it("cuts the payload at the LAST waiting marker so a spec that quotes it still parses", () => {
+    const prompts = [
+      {
+        header: "Marker",
+        question: "Should the text WAITING_FOR_USER_RESPONSE be kept?",
+        options: [{ label: "Yes" }],
+      },
+    ];
+    const msg = {
+      role: "tool",
+      tool_call_id: "req_marker",
+      content: `QUESTION_PROMPT:${JSON.stringify(prompts)}\nWAITING_FOR_USER_RESPONSE`,
+    } as Message;
+    const parsed = parseQuestionFromMessage(msg);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.request_id).toBe("req_marker");
+    expect(parsed?.questions).toEqual(prompts);
+  });
+});
 
 describe("chatStore per-session isolation", () => {
   it("ADD_MESSAGE only affects the targeted session", () => {

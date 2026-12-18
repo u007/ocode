@@ -91,6 +91,8 @@ type permissionEvent struct {
 type questionEvent struct {
 	RequestID string `json:"request_id"`
 	Questions []struct {
+		// Kind is "ui" for a model-composed form (ui_ask); absent for a question.
+		Kind     string `json:"kind"`
 		Header   string `json:"header"`
 		Question string `json:"question"`
 		Options  []struct {
@@ -638,11 +640,23 @@ func (b *Bot) sendPermissionPrompt(chatID int64, e rc.Entry, ev permissionEvent)
 	}
 }
 
+// isUI reports whether the event is a model-composed form (ui_ask). Telegram has
+// no form renderer, so a form is never offered as a list of answers here.
+func (ev questionEvent) isUI() bool {
+	return len(ev.Questions) > 0 && ev.Questions[0].Kind == "ui"
+}
+
 // sendQuestionPrompt posts an inline-keyboard question prompt. Each question's
 // options are buttons; the user toggles selections (multiple when allowed) and
 // taps ✅ Submit to send all answers at once — so multi-question and multi-select
 // prompts are answered correctly instead of resolving on the first tap.
 func (b *Bot) sendQuestionPrompt(chatID int64, e rc.Entry, ev questionEvent) {
+	if ev.isUI() {
+		// Nothing is registered in pendingQuestions, so no submit or "Other"
+		// callback can reach submitQuestion for a form.
+		_, _ = b.client.SendMessage(chatID, "This is a form, not a question. Answer it in the ocode web app; it cannot be answered from Telegram.", nil)
+		return
+	}
 	key := randKey()
 	lite := make([]questionPromptLite, 0, len(ev.Questions))
 	for _, q := range ev.Questions {

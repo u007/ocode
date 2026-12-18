@@ -2052,6 +2052,10 @@ func (h *Handler) autoContinueAnswerQuestion(sessionID string, as *agentSession,
 	if tailIsQuestionAsk(as.messages[:n-1]) {
 		return autoContinueFire{}, "", false
 	}
+	if _, isUI := parseUIAsk(last.Content); isUI {
+		// A model-composed form is answered by the user (or its hook), never by the judge.
+		return autoContinueFire{}, "", false
+	}
 	prompts, ok := parseQuestionAsk(last.Content)
 	if !ok {
 		return autoContinueFire{}, "", false

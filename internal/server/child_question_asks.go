@@ -336,7 +336,10 @@ func (h *Handler) parkedQuestionFor(sessionID, requestID string) (owner string, 
 	h.mu.Unlock()
 
 	for _, c := range candidates {
-		if got := c.as.childQuestions.get(requestID); got != nil {
+		// A parked question is always a `question` (agent.QuestionAsker). A ui
+		// ask is never parked, so a parked entry claiming kind ui is not one this
+		// bridge may resolve. Refuse it here rather than answer it as a question.
+		if got := c.as.childQuestions.get(requestID); got != nil && !isUIAskEvent(got.event) {
 			return c.id, c.as, got, false
 		}
 	}

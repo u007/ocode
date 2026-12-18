@@ -551,6 +551,12 @@ func (a *Agent) askAutoContinueQuestionJudge(client Decider, messages []Message,
 // The chat judge is never used here: a non-decision judge model returns
 // Answered=false without a call.
 func (a *Agent) AutoContinueQuestionJudgeSync(messages []Message, prompts []tool.QuestionPrompt, prior []string) (AutoContinueQuestionDecision, error) {
+	for _, p := range prompts {
+		if p.Kind == tool.AskKindUI {
+			// A model-composed form is answered by the user or its hook, never by the judge.
+			return AutoContinueQuestionDecision{Detail: "ui forms are never answered by the question judge"}, nil
+		}
+	}
 	if config.PromptDisabled("auto_continue_question_judge") {
 		return AutoContinueQuestionDecision{Detail: "auto-continue question judge prompt is disabled"}, nil
 	}

@@ -83,6 +83,7 @@ import { ensureArtifact, publishArtifact, unpublishArtifact, deleteArtifact } fr
 import ConfirmDialog from "./components/common/ConfirmDialog";
 import PermissionDialog from "./components/Chat/PermissionDialog";
 import QuestionDialog from "./components/Chat/QuestionDialog";
+import GenUIAskDialog from "./components/Chat/genui/GenUIAskDialog";
 import { useKeyboard } from "./hooks/useKeyboard";
 import { useTheme } from "./hooks/useTheme";
 import { useResizableSidebar } from "./hooks/useResizableSidebar";
@@ -2965,6 +2966,7 @@ function HomeApp() {
       {/* Question Dialog (agent `question` tool prompt) — same surface gate as
           the permission dialog above, plus the request-scoped local hide. */}
       {pendingQuestion &&
+        pendingQuestion.questions[0]?.kind !== "ui" &&
         hiddenQuestionRequestId !== pendingQuestion.request_id &&
         sessionAskVisible &&
         chatSurfaceEl && (
@@ -2974,6 +2976,23 @@ function HomeApp() {
           container={chatSurfaceEl}
           requestId={pendingQuestion.request_id}
           questions={pendingQuestion.questions}
+          onSubmit={submitQuestionAnswers}
+          onHide={hideQuestion}
+          onCancel={cancelQuestion}
+          context={askContext}
+        />
+      )}
+      {pendingQuestion &&
+        pendingQuestion.questions[0]?.kind === "ui" &&
+        hiddenQuestionRequestId !== pendingQuestion.request_id &&
+        sessionAskVisible &&
+        chatSurfaceEl && (
+        <GenUIAskDialog
+          key={pendingQuestion.request_id}
+          open={true}
+          container={chatSurfaceEl}
+          requestId={pendingQuestion.request_id}
+          question={pendingQuestion.questions[0]}
           onSubmit={submitQuestionAnswers}
           onHide={hideQuestion}
           onCancel={cancelQuestion}

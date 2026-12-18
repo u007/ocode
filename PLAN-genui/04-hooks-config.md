@@ -1,7 +1,7 @@
 # 04 — Hook config and runner
 
 - Config key (user-level `ocodeconfig.json`): `ui.hooks.<name> = { command, timeout_seconds, cwd? }`. Name is `[a-z0-9_-]+`.
-  Default deadline 30 s, hard cap 60 s (matches `runHookProcess`). Add the key to config types, validation and `.env.example` is NOT needed (no env var).
+  Default deadline 30 s, hard cap 60 s (runHookProcess clamps at 60 s). Add the key to config types, validation and `.env.example` is NOT needed (no env var).
 - Project-local `.ocode` hook entries are ignored unless the user config lists the project in an explicit enable list. Log a skip line.
 - Runner: new small function in `internal/agent` or `internal/server` that builds on `plugins.runHookProcess`
   (stdin bytes, stdout capture, `context.WithTimeout`, `WaitDelay`, kill on cancel). Do NOT use `internal/hooks.runHook`.
