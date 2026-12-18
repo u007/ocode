@@ -29,6 +29,9 @@ import type {
   TUIStatus,
   LSPStatus,
   MCPStatus,
+  MCPClientStatus,
+  MCPClientConnectResult,
+  MCPCloudStatus,
   ThemesListResponse,
   AppearanceThemesResponse,
   AppearanceSettings,
@@ -2149,6 +2152,18 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ hosts }),
     }),
+  getPermissionContentGuard: () =>
+    fetchJSON<{ allowed_urls: string[]; browser_enabled: boolean }>(
+      "/api/config/ocode/permissions-content-guard",
+    ),
+  setPermissionContentGuard: (cfg: { allowed_urls: string[]; browser_enabled: boolean }) =>
+    fetchJSON<{ allowed_urls: string[]; browser_enabled: boolean }>(
+      "/api/config/ocode/permissions-content-guard",
+      {
+        method: "PUT",
+        body: JSON.stringify(cfg),
+      },
+    ),
   getPermissionConcerns: () =>
     fetchJSON<{ concerns: RelaxableConcern[] }>(
       "/api/config/ocode/permissions-concerns",
@@ -2465,6 +2480,20 @@ export const api = {
     fetchJSON<{ enabled: boolean }>("/api/config/ocode/mcp-access"),
   setMCPAccessConfig: (enabled: boolean) =>
     fetchJSON<{ enabled: boolean }>("/api/config/ocode/mcp-access", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  getMCPClients: () =>
+    fetchJSON<{ clients: MCPClientStatus[] }>("/api/config/ocode/mcp-clients"),
+  connectMCPClient: (client: string) =>
+    fetchJSON<MCPClientConnectResult>(
+      `/api/config/ocode/mcp-clients/${encodeURIComponent(client)}/connect`,
+      { method: "POST" },
+    ),
+  getMCPCloudConfig: () =>
+    fetchJSON<MCPCloudStatus>("/api/config/ocode/mcp-cloud"),
+  setMCPCloudConfig: (enabled: boolean) =>
+    fetchJSON<MCPCloudStatus>("/api/config/ocode/mcp-cloud", {
       method: "PUT",
       body: JSON.stringify({ enabled }),
     }),
@@ -4735,6 +4764,13 @@ export const api = {
       status: string;
       browser_note?: string;
     }>("/api/mcp/elevenlabs/connect", { method: "POST" }, host),
+
+  connectOcodeMCP: (host?: string) =>
+    fetchJSON<{ name: string; type: string; enabled: boolean }>(
+      "/api/mcp/ocode/connect",
+      { method: "POST" },
+      host,
+    ),
 
   // ── Plugins ──
   listPlugins: () => fetchJSON<PluginInfo[]>("/api/plugins"),

@@ -24,6 +24,8 @@ vi.mock("../../api/client", () => ({
     getPermissionConcerns: vi.fn(),
     getAllowedHosts: vi.fn(),
     setAllowedHosts: vi.fn(),
+    getPermissionContentGuard: vi.fn(),
+    setPermissionContentGuard: vi.fn(),
     listAutoGrants: vi.fn(),
     revokeAutoGrant: vi.fn(),
   },

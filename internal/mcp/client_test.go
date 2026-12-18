@@ -732,3 +732,34 @@ func TestRemoteClientRejectsNonHTTPSMetadataOutsideLoopback(t *testing.T) {
 		t.Fatal("validateOAuthMetadataURL accepted insecure non-loopback metadata URL")
 	}
 }
+
+// TestLocalServerEnvSetsMCPChildMarker confirms the child marker is placed in
+// the environment of every local MCP server ocode starts, so `ocode mcp serve`
+// spawned by ocode's own agent hides the ask-resolving tools (agentStarted()).
+func TestLocalServerEnvSetsMCPChildMarker(t *testing.T) {
+	env := localServerEnv(map[string]string{"FOO": "bar"})
+	found := false
+	for _, e := range env {
+		if e == "OCODE_MCP_CHILD=1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("localServerEnv does not set %s=1; got %v", ChildEnvVar, env)
+	}
+	// The marker wins over a configured variable of the same name.
+	env = localServerEnv(map[string]string{ChildEnvVar: "0"})
+	if !contains(env, ChildEnvVar+"=1") {
+		t.Fatalf("localServerEnv marker overridden by config; got %v", env)
+	}
+}
+
+func contains(haystack []string, needle string) bool {
+	for _, s := range haystack {
+		if s == needle {
+			return true
+		}
+	}
+	return false
+}

@@ -79,6 +79,13 @@ export default function PermissionsForm() {
   const [hosts, setHosts] = useState<string[]>([]);
   const [loadedHosts, setLoadedHosts] = useState<string[]>([]);
   const [newHost, setNewHost] = useState("");
+  // Browser content-guardrail settings (permissions.content_guard). Staged the
+  // same way as allowed hosts: saved only when a URL or the toggle differs.
+  const [guardUrls, setGuardUrls] = useState<string[]>([]);
+  const [loadedGuardUrls, setLoadedGuardUrls] = useState<string[]>([]);
+  const [newGuardUrl, setNewGuardUrl] = useState("");
+  const [guardEnabled, setGuardEnabled] = useState(true);
+  const [loadedGuardEnabled, setLoadedGuardEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -136,12 +143,13 @@ export default function PermissionsForm() {
     setLoading(true);
     setError(null);
     try {
-      const [perms, autoCfg, defaultModeCfg, concernsCfg, hostsCfg] = await Promise.all([
+      const [perms, autoCfg, defaultModeCfg, concernsCfg, hostsCfg, guardCfg] = await Promise.all([
         api.getPermissions(),
         api.getAutoPermissionConfig(),
         api.getPermissionModeConfig(),
         api.getPermissionConcerns(),
         api.getAllowedHosts(),
+        api.getPermissionContentGuard(),
       ]);
       setSandboxSupported(perms.sandbox_supported ?? true);
       setDefaultMode(defaultModeCfg.mode || "normal");
@@ -150,6 +158,11 @@ export default function PermissionsForm() {
       setConcerns(concernsCfg?.concerns ?? []);
       setHosts(hostsCfg?.hosts ?? []);
       setLoadedHosts(hostsCfg?.hosts ?? []);
+      setGuardUrls(guardCfg?.allowed_urls ?? []);
+      setLoadedGuardUrls(guardCfg?.allowed_urls ?? []);
+      const guardOn = guardCfg?.browser_enabled ?? true;
+      setGuardEnabled(guardOn);
+      setLoadedGuardEnabled(guardOn);
       const rows = rowsFromResponse(perms.bash_rules);
       setBashRules(rows);
       setLoadedBashRules(rows);
@@ -191,6 +204,24 @@ export default function PermissionsForm() {
         setHosts(saved);
         setLoadedHosts(saved);
       }
+      const stagedGuardUrls = withAllowedHost(guardUrls, newGuardUrl);
+      const cleanGuardUrls = stagedGuardUrls.map((h) => h.trim()).filter((h) => h !== "");
+      if (
+        cleanGuardUrls.join("\n") !== loadedGuardUrls.join("\n") ||
+        guardEnabled !== loadedGuardEnabled
+      ) {
+        const res = await api.setPermissionContentGuard({
+          allowed_urls: cleanGuardUrls,
+          browser_enabled: guardEnabled,
+        });
+        const savedUrls = res?.allowed_urls ?? cleanGuardUrls;
+        const savedEnabled = res?.browser_enabled ?? guardEnabled;
+        setGuardUrls(savedUrls);
+        setLoadedGuardUrls(savedUrls);
+        setGuardEnabled(savedEnabled);
+        setLoadedGuardEnabled(savedEnabled);
+      }
+      setNewGuardUrl("");
       // Reached only once the host write (if any) succeeded, so a failed save
       // keeps the typed host in the input for a retry.
       setNewHost("");
@@ -279,6 +310,18 @@ export default function PermissionsForm() {
   };
   const removeHost = (index: number) => {
     setHosts((rows) => rows.filter((_, i) => i !== index));
+  };
+
+  const addGuardUrl = () => {
+    if (!newGuardUrl.trim()) return;
+    setGuardUrls((rows) => withAllowedHost(rows, newGuardUrl));
+    setNewGuardUrl("");
+  };
+  const updateGuardUrl = (index: number, value: string) => {
+    setGuardUrls((rows) => rows.map((row, i) => (i === index ? value : row)));
+  };
+  const removeGuardUrl = (index: number) => {
+    setGuardUrls((rows) => rows.filter((_, i) => i !== index));
   };
 
   const relaxedSet = new Set(auto.relaxed_concerns ?? []);
@@ -637,6 +680,66 @@ export default function PermissionsForm() {
                 if (e.key === "Enter") {
                   e.preventDefault();
                   addHost();
+                }
+              }}
+              className="h-7 text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="border-t border-border pt-4 space-y-2">
+          <div className="text-xs font-semibold text-foreground">Browser content guardrails</div>
+          <p className="text-xs text-muted-foreground">
+            Jev scans page content returned by browser reads and browser_run for prompt injection.
+            Turning this off delivers browser results unscanned; webfetch and other tools keep their
+            own scan.
+          </p>
+          <label className="flex items-start gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={guardEnabled}
+              aria-label="Enable browser content guardrails"
+              onChange={(e) => setGuardEnabled(e.target.checked)}
+            />
+            <span>Scan browser page content with Jev (off: deliver browser results unscanned)</span>
+          </label>
+          <p className="text-xs text-muted-foreground">
+            Allowed URLs skip only the browser content scan — not the permission prompt or the
+            request guard. Same host and prefix forms as allowed hosts;{" "}
+            <code className="font-mono">*.example.com</code> covers subdomains and{" "}
+            <code className="font-mono">example.com/docs</code> covers that path and below. Console,
+            network and tab listings stay scanned. Applies to sessions on this host; remote hosts
+            use their own settings.
+          </p>
+          <div className="space-y-1.5">
+            {guardUrls.map((url, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Input
+                  value={url}
+                  aria-label={`Content guard allowed URL ${url}`}
+                  onChange={(e) => updateGuardUrl(i, e.target.value)}
+                  className="h-7 text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  aria-label={`Remove content guard URL ${url}`}
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={() => removeGuardUrl(i)}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+            <Input
+              value={newGuardUrl}
+              aria-label="New content guard allowed URL"
+              placeholder="app.example.com, *.example.com or example.com/docs"
+              onChange={(e) => setNewGuardUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addGuardUrl();
                 }
               }}
               className="h-7 text-xs font-mono"

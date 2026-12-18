@@ -246,6 +246,14 @@ type PermissionManager struct {
 	// every subdomain of example.com but not example.com itself. A key with a
 	// path, "example.com/docs", covers only that URL path (see URLAllowed).
 	allowedHosts cowMap[string, bool]
+	// contentGuardAllowedURLs is the persisted
+	// permissions.content_guard.allowed_urls list, in the same normalised form
+	// as allowedHosts. It skips the content guard only, for the wider set of
+	// frame-less URL-carrying browser reads (see ContentGuardURLAllowed).
+	contentGuardAllowedURLs cowMap[string, bool]
+	// contentGuardBrowserDisabled is true when the user switched the browser
+	// content guardrail off. Zero value false = guard on.
+	contentGuardBrowserDisabled atomic.Bool
 	// autoPermissionEnabled and autoConfig are atomics because the auto-permission
 	// layer is process-wide policy that the Settings UI can change while a turn is
 	// running (PUT /api/config/ocode/permissions-auto pushes it to every live
@@ -2052,6 +2060,7 @@ func NewPermissionManager() *PermissionManager {
 	pm.pathPatterns.init(nil)
 	pm.webfetchDomains.init(nil)
 	pm.allowedHosts.init(nil)
+	pm.contentGuardAllowedURLs.init(nil)
 	pm.bashPrefixes.init(nil)
 	pm.bashAutoAllow.init(bashAutoAllowPrefixes)
 	pm.bashPrefixModes.init(bashAutoAllowDefaultModes)
@@ -2123,6 +2132,12 @@ func (pm *PermissionManager) LoadFromOcode(cfg config.PermissionConfig) {
 	}
 	pm.SetAutoPermissionConfig(cfg.Auto)
 	pm.SetAllowedHosts(cfg.AllowedHosts)
+	if cfg.ContentGuard != nil {
+		pm.SetContentGuardAllowedURLs(cfg.ContentGuard.AllowedURLs)
+	} else {
+		pm.SetContentGuardAllowedURLs(nil)
+	}
+	pm.SetContentGuardBrowserEnabled(cfg.ContentGuard.BrowserGuardEnabled())
 	for k, v := range cfg.Tools {
 		level := PermissionLevel(v)
 		if validPermissionLevel(level) {
@@ -7724,7 +7739,12 @@ func (pm *PermissionManager) AllowedHosts() []string {
 	if pm == nil {
 		return nil
 	}
-	m := pm.allowedHosts.load()
+	return sortedBoolKeys(pm.allowedHosts.load())
+}
+
+// sortedBoolKeys returns the sorted keys of a normalised host/URL entry set, or
+// nil when empty, for a stable judge state and API reply.
+func sortedBoolKeys(m map[string]bool) []string {
 	if len(m) == 0 {
 		return nil
 	}
@@ -7734,6 +7754,54 @@ func (pm *PermissionManager) AllowedHosts() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// SetContentGuardAllowedURLs replaces permissions.content_guard.allowed_urls.
+// Entries use the same normalisation as allowed_hosts; replace, not merge.
+func (pm *PermissionManager) SetContentGuardAllowedURLs(urls []string) {
+	if pm == nil {
+		return
+	}
+	next := make(map[string]bool, len(urls))
+	for _, raw := range urls {
+		if h := NormalizeAllowedHost(raw); h != "" {
+			next[h] = true
+		}
+	}
+	pm.contentGuardAllowedURLs.set(next)
+}
+
+// ContentGuardAllowedURLs returns the content-guard allowed URL list, sorted.
+func (pm *PermissionManager) ContentGuardAllowedURLs() []string {
+	if pm == nil {
+		return nil
+	}
+	return sortedBoolKeys(pm.contentGuardAllowedURLs.load())
+}
+
+// ContentGuardURLAllowed reports whether rawURL is covered by the content-guard
+// allowed URL list. It uses the same host, wildcard and plain path-prefix rules
+// as URLAllowed and fails closed on non-http(s), malformed or non-plain paths.
+func (pm *PermissionManager) ContentGuardURLAllowed(rawURL string) bool {
+	if pm == nil {
+		return false
+	}
+	return urlAllowedBy(pm.contentGuardAllowedURLs.load(), rawURL)
+}
+
+// SetContentGuardBrowserEnabled toggles the browser content guardrail. The
+// default (zero value, and a nil manager) is enabled.
+func (pm *PermissionManager) SetContentGuardBrowserEnabled(enabled bool) {
+	if pm == nil {
+		return
+	}
+	pm.contentGuardBrowserDisabled.Store(!enabled)
+}
+
+// ContentGuardBrowserEnabled reports whether the browser content guardrail is
+// on. A nil manager returns true (the default).
+func (pm *PermissionManager) ContentGuardBrowserEnabled() bool {
+	return pm == nil || !pm.contentGuardBrowserDisabled.Load()
 }
 
 // HostAllowed reports whether host is on the allowed-hosts list. Matching is
@@ -7776,6 +7844,13 @@ func (pm *PermissionManager) URLAllowed(rawURL string) bool {
 	if pm == nil {
 		return false
 	}
+	return urlAllowedBy(pm.allowedHosts.load(), rawURL)
+}
+
+// urlAllowedBy matches rawURL against one normalised host/URL-prefix entry set
+// using the URLAllowed rules. Shared by URLAllowed and ContentGuardURLAllowed so
+// the two lists cannot drift.
+func urlAllowedBy(entries map[string]bool, rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
@@ -7792,7 +7867,7 @@ func (pm *PermissionManager) URLAllowed(rawURL string) bool {
 		reqPath = path.Clean(u.Path)
 	}
 	plain := urlPathIsPlain(u.EscapedPath())
-	for entry := range pm.allowedHosts.load() {
+	for entry := range entries {
 		entryHost, entryPath := splitAllowedEntry(entry)
 		if !allowedHostMatches(entryHost, h) {
 			continue
@@ -7856,6 +7931,8 @@ func (pm *PermissionManager) Clone() *PermissionManager {
 	clone.patterns.set(pm.patterns.load())
 	clone.webfetchDomains.set(pm.webfetchDomains.load())
 	clone.allowedHosts.set(pm.allowedHosts.load())
+	clone.contentGuardAllowedURLs.set(pm.contentGuardAllowedURLs.load())
+	clone.contentGuardBrowserDisabled.Store(pm.contentGuardBrowserDisabled.Load())
 	clone.bashPrefixes.set(pm.bashPrefixSnapshot())
 	// The auto-allow and mode tables drop the internal in-root keys; the user
 	// tables keep everything (bashPrefixes filters them at read time).
@@ -8154,6 +8231,15 @@ func (pm *PermissionManager) ExportConfig() config.PermissionConfig {
 			auto = &config.AutoPermissionConfig{Enabled: true}
 		}
 	}
+	var contentGuard *config.PermissionContentGuardConfig
+	guardEnabled := pm.ContentGuardBrowserEnabled()
+	if urls := pm.ContentGuardAllowedURLs(); len(urls) > 0 || !guardEnabled {
+		contentGuard = &config.PermissionContentGuardConfig{AllowedURLs: urls}
+		if !guardEnabled {
+			enabled := false
+			contentGuard.BrowserEnabled = &enabled
+		}
+	}
 	return config.PermissionConfig{
 		Mode:  string(pm.Mode()),
 		Tools: tools,
@@ -8162,7 +8248,9 @@ func (pm *PermissionManager) ExportConfig() config.PermissionConfig {
 			AutoAllowPrefixes: autoAllow,
 			PrefixModes:       modes,
 		},
-		Auto: auto,
+		Auto:         auto,
+		AllowedHosts: pm.AllowedHosts(),
+		ContentGuard: contentGuard,
 	}
 }
 

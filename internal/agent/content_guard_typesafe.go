@@ -330,12 +330,20 @@ func contentGuardSourceFor(a *Agent, toolName, toolArgs string) *contentGuardSou
 	case "browser_run":
 		// browser_run quotes control labels and the page title from its own controls
 		// reads, so its result is vetted like the browser actions it wraps.
+		if a != nil && a.permissions != nil && !a.permissions.ContentGuardBrowserEnabled() {
+			emitDebug("PERMISSION", "tier=contentguard_browser_disabled tool=browser_run")
+			return nil
+		}
 		return &contentGuardSource{Tool: toolName, Label: "browser_run result", Full: "browser_run result"}
 	case "browser":
 		// Browser results that carry page-authored text reach the model with no
 		// permission ask in front of them, so they are scanned like webfetch. Other
 		// browser actions return local status text, a count or an image, and are
 		// not scanned.
+		if a != nil && a.permissions != nil && !a.permissions.ContentGuardBrowserEnabled() {
+			emitDebug("PERMISSION", "tier=contentguard_browser_disabled tool=browser")
+			return nil
+		}
 		// intentionally not logged: an unparseable argument object is rejected by the
 		// browser tool itself, so there is no page content to scan.
 		var p struct {
@@ -489,17 +497,17 @@ var contentGuardBrowserRunStatus = regexp.MustCompile(`page=(\S+) (".*")$`)
 // or "" when the host could not read it (the header then has no " at <url>").
 // Quoted runs are removed first: find's target and a frame name are agent
 // arguments written with %q, so "tab x at http://localhost/" typed into a target
-// must not be read as the page's address. The header's own punctuation follows
-// the URL with no space (console and find write "at <url>:", snapshot writes
-// "at <url>,"), so it is trimmed: left on a path-less URL it would read as part
-// of the host and defeat the local-page check.
-func contentGuardHeaderTabURL(header string) string {
+// must not be read as the page's address. The host's own delimiter follows the
+// URL with no space (colon after find/console/network/fill_form, comma after
+// snapshot), so exactly that one delimiter is removed; URLs ending in other
+// punctuation are kept intact and fail closed for path-prefix entries.
+func contentGuardHeaderTabURL(action, header string) string {
 	unquoted := contentGuardQuotedString.ReplaceAllString(header, "")
 	m := contentGuardTabURL.FindStringSubmatch(unquoted)
 	if m == nil {
 		return ""
 	}
-	return strings.TrimRight(m[1], ",:;.")
+	return contentGuardTrimHeaderURLDelimiter(action, m[1])
 }
 
 // isContentGuardLoopbackHost reports whether host is this machine's loopback:
@@ -570,6 +578,25 @@ func contentGuardExemptLocalPage(pm *PermissionManager, action, rawURL string) b
 		return true
 	}
 	return false
+}
+
+// contentGuardExemptAllowlistPage reports whether rawURL is covered by the
+// dedicated browser content-guard allowlist (permissions.content_guard.allowed_urls).
+// It uses the same host/wildcard/path-prefix rules as URLAllowed and fails closed
+// on malformed, missing or non-http(s) URLs. Only the actions listed in
+// contentGuardScanView and browser_run's final page call it.
+func contentGuardExemptAllowlistPage(pm *PermissionManager, action, rawURL string) bool {
+	if !pm.ContentGuardURLAllowed(rawURL) {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		// intentionally not logged: ContentGuardURLAllowed already parsed the URL,
+		// so this is unreachable and fails closed anyway.
+		return false
+	}
+	emitDebug("PERMISSION", fmt.Sprintf("tier=contentguard_allowlist_url action=%s host=%s", action, u.Hostname()))
+	return true
 }
 
 // contentGuardEntryLines keeps only the entry lines of a list read (console,
@@ -648,7 +675,7 @@ func contentGuardBrowserRunView(pm *PermissionManager, body string) string {
 		return body
 	}
 	pageURL := m[1]
-	if contentGuardExemptLocalPage(pm, "browser_run", pageURL) {
+	if contentGuardExemptLocalPage(pm, "browser_run", pageURL) || contentGuardExemptAllowlistPage(pm, "browser_run", pageURL) {
 		return ""
 	}
 	var b strings.Builder
@@ -677,8 +704,12 @@ func contentGuardBrowserRunView(pm *PermissionManager, body string) string {
 // select keep only their quoted runs. A guarded read that names no frame, of a
 // loopback top page, yields an empty view (contentGuardLoopbackPage). So does a
 // text or frame-less find read of a page the allowed-hosts list pm covers (see
-// contentGuardExemptLocalPage). Every other result is judged as it is. The
-// delivered content is never this view; see scanContentGuard.
+// contentGuardExemptLocalPage), and a frame-less read of text, find, snapshot,
+// controls, pick, select or fill_form on a page covered by
+// permissions.content_guard.allowed_urls (see contentGuardExemptAllowlistPage);
+// console, network, tabs and frame reads stay judged. Every other result is
+// judged as it is. The delivered content is never this view; see
+// scanContentGuard.
 //
 // Measured 2026-11-01 on a live four-control newsletter form, clean confidence
 // judged through judgeContentChunk, three runs per variant:
@@ -721,13 +752,17 @@ func contentGuardScanView(pm *PermissionManager, toolName, toolArgs, content str
 	case "tabs":
 		return contentGuardEntryLines(content)
 	case "pick":
-		if p.Frame == "" && contentGuardLoopbackPage("pick", contentGuardHeaderTabURL(content)) {
-			return ""
+		if rawURL := contentGuardHeaderTabURL("pick", content); p.Frame == "" && rawURL != "" {
+			if contentGuardLoopbackPage("pick", rawURL) || contentGuardExemptAllowlistPage(pm, "pick", rawURL) {
+				return ""
+			}
 		}
 		return contentGuardQuotedSpans(content)
 	case "select":
-		if m := contentGuardSelectTabURL.FindStringSubmatch(content); p.Frame == "" && m != nil && contentGuardLoopbackPage("select", m[1]) {
-			return ""
+		if m := contentGuardSelectTabURL.FindStringSubmatch(content); p.Frame == "" && m != nil {
+			if contentGuardLoopbackPage("select", m[1]) || contentGuardExemptAllowlistPage(pm, "select", m[1]) {
+				return ""
+			}
 		}
 		return contentGuardQuotedSpans(content)
 	}
@@ -748,15 +783,28 @@ func contentGuardScanView(pm *PermissionManager, toolName, toolArgs, content str
 		// a loopback top page, is exempt whatever its action: text, find, snapshot,
 		// console, network and fill_form. A read that names a frame is never exempt
 		// on the top URL, because the frame can be a remote document embedded in a
-		// local page. The accepted residuals are a remote iframe inside a local page
-		// (snapshot) and console or network entries that span a navigation from a
-		// remote page to loopback. An allowed-hosts page keeps the narrow rule below.
-		if rawURL := contentGuardHeaderTabURL(header); p.Frame == "" && rawURL != "" && contentGuardLoopbackPage(p.Action, rawURL) {
+		// local page. The accepted residuals are a remote iframe inside a loopback
+		// page (snapshot) and console or network entries that span a navigation from
+		// a remote page to loopback. After that, allowed_hosts keeps its narrow
+		// text/find rule and notes
+		// permissions.content_guard.allowed_urls covers text, find, snapshot and
+		// fill_form. Console and network stay judged on remote pages.
+		if rawURL := contentGuardHeaderTabURL(p.Action, header); p.Frame == "" && rawURL != "" && contentGuardLoopbackPage(p.Action, rawURL) {
 			return ""
 		}
 		switch p.Action {
 		case "text", "find":
-			if rawURL := contentGuardHeaderTabURL(header); p.Frame == "" && rawURL != "" && contentGuardExemptLocalPage(pm, p.Action, rawURL) {
+			if rawURL := contentGuardHeaderTabURL(p.Action, header); p.Frame == "" && rawURL != "" && contentGuardExemptLocalPage(pm, p.Action, rawURL) {
+				return ""
+			}
+		}
+		// The dedicated browser content-guard allowlist covers the wider set of
+		// URL-carrying reads: text, find, snapshot and fill_form. console/network
+		// span navigations and stay judged; pick/select/controls handle their own
+		// URL fields above and below.
+		switch p.Action {
+		case "text", "find", "snapshot", "fill_form":
+			if rawURL := contentGuardHeaderTabURL(p.Action, header); p.Frame == "" && rawURL != "" && contentGuardExemptAllowlistPage(pm, p.Action, rawURL) {
 				return ""
 			}
 		}
@@ -772,9 +820,9 @@ func contentGuardScanView(pm *PermissionManager, toolName, toolArgs, content str
 		return body
 	}
 	// controls reads the top accessibility tree, which includes iframe subtrees. It
-	// is exempt only on a loopback top page that names no frame, with the same
-	// residual as snapshot.
-	if p.Frame == "" && contentGuardLoopbackPage("controls", page.URL) {
+	// is exempt on a loopback top page or a content-guard allowlisted page that
+	// names no frame, with the same residual as snapshot.
+	if p.Frame == "" && (contentGuardLoopbackPage("controls", page.URL) || contentGuardExemptAllowlistPage(pm, "controls", page.URL)) {
 		return ""
 	}
 	var b strings.Builder

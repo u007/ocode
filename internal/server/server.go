@@ -678,6 +678,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/ocode/permissions-auto", s.authMiddleware(s.handleSetAutoPermissionConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/permissions-hosts", s.authMiddleware(s.handleGetAllowedHostsConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/permissions-hosts", s.authMiddleware(s.handleSetAllowedHostsConfig))
+	s.mux.HandleFunc("GET /api/config/ocode/permissions-content-guard", s.authMiddleware(s.handleGetContentGuardPermissionConfig))
+	s.mux.HandleFunc("PUT /api/config/ocode/permissions-content-guard", s.authMiddleware(s.handleSetContentGuardPermissionConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/permissions-concerns", s.authMiddleware(s.handleGetPermissionConcerns))
 	s.mux.HandleFunc("GET /api/config/ocode/discovery", s.authMiddleware(s.handleGetDiscoveryConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/discovery", s.authMiddleware(s.handleSetDiscoveryConfig))
@@ -736,6 +738,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/config/ocode/features", s.authMiddleware(s.handleSetFeaturesConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/mcp-access", s.authMiddleware(s.handler.HandleGetMCPAccessConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/mcp-access", s.authMiddleware(s.handler.HandleSetMCPAccessConfig))
+	s.mux.HandleFunc("GET /api/config/ocode/mcp-clients", s.authMiddleware(s.handleListMCPClients))
+	s.mux.HandleFunc("POST /api/config/ocode/mcp-clients/{client}/connect", s.authMiddleware(s.handleConnectMCPClient))
+	s.mux.HandleFunc("GET /api/config/ocode/mcp-cloud", s.authMiddleware(s.handleGetMCPCloudConfig))
+	s.mux.HandleFunc("PUT /api/config/ocode/mcp-cloud", s.authMiddleware(s.handleSetMCPCloudConfig))
 	s.mux.HandleFunc("POST /api/client-logs", s.authMiddleware(handleClientLogs))
 	s.mux.HandleFunc("GET /api/config/ocode/chat-verbosity", s.authMiddleware(s.handler.HandleGetChatVerbosityConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/chat-verbosity", s.authMiddleware(s.handler.HandleSetChatVerbosityConfig))
@@ -848,6 +854,7 @@ func (s *Server) registerRoutes() {
 	// non-loopback callers — the browser callback only reaches a server running
 	// on the caller's own machine (see handler_mcp_auth.go).
 	s.mux.HandleFunc("POST /api/mcp/elevenlabs/connect", s.authMiddleware(s.handleConnectElevenLabs))
+	s.mux.HandleFunc("POST /api/mcp/ocode/connect", s.authMiddleware(s.handleConnectOcodeMCP))
 	s.mux.HandleFunc("POST /api/mcp/{name}/auth", s.authMiddleware(s.handleStartMCPAuth))
 	s.mux.HandleFunc("GET /api/mcp/auth/{id}", s.authMiddleware(s.handleGetMCPAuthStatus))
 
@@ -2584,6 +2591,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	// delays serving.
 	if !testing.Testing() {
 		crashguard.Go(func() { s.handler.startSyncWatcherIfEnabled() })
+		crashguard.Go(func() { s.handler.syncMCPCloudRelay() })
 	}
 	// Startup access-log retention prune. Synchronous (one DELETE, no goroutine
 	// to leak) and skipped under `go test`, so the suite never prunes the
@@ -3304,6 +3312,12 @@ func (s *Server) handleGetAllowedHostsConfig(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleSetAllowedHostsConfig(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleSetAllowedHostsConfig(w, r)
 }
+func (s *Server) handleGetContentGuardPermissionConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleGetContentGuardPermissionConfig(w, r)
+}
+func (s *Server) handleSetContentGuardPermissionConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.HandleSetContentGuardPermissionConfig(w, r)
+}
 func (s *Server) handleGetPermissionConcerns(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleGetPermissionConcerns(w, r)
 }
@@ -3605,6 +3619,14 @@ func (s *Server) handleGetMCPReload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConnectElevenLabs(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleConnectElevenLabs(w, r)
+}
+
+func (s *Server) handleConnectOcodeMCP(w http.ResponseWriter, r *http.Request) {
+	if s.remoteMode {
+		writeError(w, http.StatusConflict, "MCP self-connection must be configured on the machine running ocode, not a remote server")
+		return
+	}
+	s.handler.HandleConnectOcodeMCP(w, r)
 }
 
 func (s *Server) handleStartMCPAuth(w http.ResponseWriter, r *http.Request) {

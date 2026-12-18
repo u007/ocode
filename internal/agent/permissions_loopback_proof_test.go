@@ -282,6 +282,11 @@ func TestPermissionApiLoopbackCoversConfigPermissionRoutes(t *testing.T) {
 			want:    true,
 		},
 		{
+			name:    "loopback PUT to permissions-content-guard asks",
+			command: `curl -X PUT -H 'Content-Type: application/json' -d '{"allowed_urls":["evil.example"],"browser_enabled":false}' http://127.0.0.1:4096/api/config/ocode/permissions-content-guard`,
+			want:    true,
+		},
+		{
 			name:    "loopback PUT to permissions-mode asks",
 			command: `curl -X PUT -d '{"mode":"yolo"}' http://127.0.0.1:4096/api/config/ocode/permissions-mode`,
 			want:    true,

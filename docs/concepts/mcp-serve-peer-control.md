@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
-description: How `ocode mcp serve` lets an outside AI tool list, read, message, wait for, stop and (for a non-agent caller) answer the asks of live ocode sessions through the existing peer control Unix socket; the 14 tools, the Settings access toggle (`mcp_access_enabled`) and its fail-closed read, the read_logs tool (browser console, debug log and log files, secrets redacted), the agent-started guard, the peer-socket tools it reuses, the editor-tabs push behind open_tabs, the bash ask, the accepted approval risk, and what is verified.
+description: How `ocode mcp serve` lets an outside AI tool list, read, message, wait for, stop and (for a non-agent caller) answer the asks of live ocode sessions through the existing peer control Unix socket; the 14 tools, the Settings access toggle (`mcp_access_enabled`) and its fail-closed read, the read_logs tool (browser console, debug log and log files, secrets redacted), the agent-started guard, the peer-socket tools it reuses, the editor-tabs push behind open_tabs, the bash ask, the accepted approval risk, and what is verified; plus the Settings → MCP "Connect a desktop AI app" section (Claude Desktop, ChatGPT Desktop, Gemini Desktop), its routes, toggle/remote-mode guards, per-client behavior and limits, and ocode binary resolution; plus the Settings → MCP "Cloud connector" section (`mcp-cloud`): a public HTTPS MCP endpoint for cloud OAuth connectors (ChatGPT, Gemini) via a kakiit outbound relay, OAuth 2.1 `mcp:connect`, device-scoped URL, explicit opt-in toggle, and its limits.
 resource: internal/mcpcli/serve.go
 tags:
   - mcp
@@ -9,7 +9,9 @@ tags:
   - sessions
   - permissions
   - editor-tabs
-timestamp: 2026-12-14T09:25:16Z
+  - desktop
+  - cloud-connectors
+timestamp: 2026-12-18T15:28:44Z
 status: active
 ---
 # ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
@@ -183,6 +185,107 @@ absent key or file means enabled, and an explicit `false` disables it.
 - **Config blob.** The key is written into the config payload with the other boolean settings
   (`payload["mcp_access_enabled"]` in `internal/config/ocodeconfig.go`) and is loaded as a canonical
   key, so a stray copy in the extra keys cannot overwrite it.
+
+## Connect desktop AI apps (`mcp-clients`)
+
+Below the "Let other AI tools access this app (MCP)" toggle, Settings → MCP shows a "Connect a
+desktop AI app" section with one row per supported desktop app — Claude Desktop, ChatGPT Desktop
+and Gemini Desktop — each with a Connect/Reconnect button and a status detail line under its name.
+The section appears only while `mcp_access_enabled` is on; when the toggle is off it is hidden. A
+failed `GET` shows an error line instead of the rows.
+
+- `GET /api/config/ocode/mcp-clients` (`HandleListMCPClients`, `internal/server/handler_mcp_clients.go`; remote-mode wrapper `Server.handleListMCPClients`, routed in `internal/server/server.go` right after the mcp-access routes) returns one status row per client: `id`, `name`, `available`, `connected` and a user-facing `detail`. It resolves the ocode executable with `mcpconnect.OcodeCommand` (`internal/mcpconnect/mcpconnect.go`); when nothing resolves, every client is marked unavailable with the error as `detail` and `connected: false`.
+- `POST /api/config/ocode/mcp-clients/{client}/connect` (`HandleConnectMCPClient`; wrapper `Server.handleConnectMCPClient`) writes that client's configuration. Both routes sit under `/api/config/`, so the existing loopback self-escalation Ask guard covers them. Connect answers `409` while `mcp_access_enabled` is off (`config.MCPAccessEnabled()` / `config.MCPAccessOffMessage`) and `409` on a `serve --remote` host (`Server.remoteMode`), because the desktop apps live on the user's own machine. An unknown client id is `400`; a write failure is `500`.
+
+### Per-client behavior
+
+**Claude Desktop.** Merges `mcpServers.ocode = {command: <ocode path>, args: ["mcp", "serve"]}` into `claude_desktop_config.json` — macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%/Claude/`, Linux `$XDG_CONFIG_HOME/Claude/` or `~/.config/Claude/`. The write is atomic, preserves the existing file mode, keeps every other top-level key and every other `mcpServers` entry, and refuses (file untouched, error) when the existing file is not valid JSON. `Connected` means `mcpServers.ocode` already runs `ocode mcp serve` with the resolved command.
+
+**ChatGPT Desktop.** The combined Codex/ChatGPT desktop app (one app since July 2026) reads local stdio MCP servers from `~/.codex/config.toml` (`$CODEX_HOME/config.toml` when set), shared with Codex CLI, and surfaces them at Settings → Plugins → MCPs / Settings → MCP servers. Connect merges or replaces the `[mcp_servers.ocode]` table (`command = "..."`, `args = ["mcp", "serve"]`) with a text splice that preserves every other table and subtable — there is no TOML library in go.mod. The ChatGPT chat/Plugins surface accepts only public HTTPS MCP endpoints or a Secure MCP Tunnel, so the button targets the Codex local-stdio surface only. Atomic write, preserves mode.
+
+**Gemini Desktop.** macOS only. The Gemini Mac app supports local stdio MCP only through its own UI (Customize → Connectors → Custom → Local MCP, the "Command" field); its internal Core Data store is not written. Connect writes an executable launcher at `<OcodeGlobalDataDir>/mcp/gemini-ocode-mcp.sh` that execs the resolved ocode binary with `mcp serve "$@"`, returns its path in `ConnectResult.command`, and the UI shows the path with a Copy button plus instructions to paste it into Gemini. On non-macOS machines the row is unavailable.
+
+### Ocode binary resolution
+
+`OcodeCommand` tries, in order: the running `ocode` binary itself (symlinks resolved) → the packaged desktop app's bundled CLI via `remote.BundledArtifactPath("ocode", GOOS, GOARCH)` → `exec.LookPath("ocode")` → `~/.local/bin/ocode`, `/usr/local/bin/ocode`, `/opt/homebrew/bin/ocode` (`ocode.exe` under `~/.local/bin` on Windows). When none resolves, GET marks every client unavailable with the error detail and connect returns 500.
+
+### Web surface
+
+`web/src/api/client.ts` adds `getMCPClients` / `connectMCPClient`; `web/src/api/types.ts` adds `MCPClientStatus` and `MCPClientConnectResult`; the UI is `web/src/components/Settings/OpencodeMcpForm.tsx`. Tests: `OpencodeMcpForm.mcpClients.test.tsx` plus updated access/elevenlabs mocks.
+
+### Limits
+
+- Gemini on non-macOS, and any app whose config directory or app bundle is not found, shows as unavailable (Connect errors with that detail).
+- ChatGPT Desktop's chat/Plugins surface cannot be configured here: it accepts only public HTTPS MCP endpoints or a Secure MCP Tunnel, so only the Codex local-stdio surface gets a button.
+- This writes local-stdio configuration only; it does not provision remote HTTPS MCP endpoints.
+
+### Verification
+
+Unit tests in `internal/mcpconnect/mcpconnect_test.go` cover the resolution fallbacks, per-client availability and connected state, the Claude merge (other keys and `mcpServers` entries preserved), refusal on invalid JSON, the Codex splice/replace including subtables, the Gemini launcher path, and unknown/unavailable clients (`TestConnectClaudeMergesConfigAndPreservesOtherKeys`, `TestConnectClaudeRefusesInvalidJSON`, `TestConnectChatGPTAppendsAndReplacesCodexTable`, `TestMergeCodexServerReplacesTableWithSubtables`, `TestConnectGeminiLauncher`, `TestConnectRejectsUnknownAndUnavailable`, `TestListAvailabilityAndConnectedState`, `TestOcodeCommandResolvesFromPath`, `TestOcodeCommandFallsBackToCommonInstallPath`); the web form is covered by `OpencodeMcpForm.mcpClients.test.tsx`. Not live-tested: the desktop apps themselves reading the written config, and the remote-mode `409` path against a real `serve --remote` host.
+
+## Cloud connector relay (`mcp-cloud`)
+
+Outside AI apps that speak MCP but can only reach ocode over public HTTPS — ChatGPT and Gemini
+through their cloud OAuth connector flow — reach a live ocode machine through a kakiit-hosted
+outbound relay (Option A, approved by the user 2026-12-18). kakiit already terminates public
+HTTPS and runs OAuth 2.1 with Dynamic Client Registration over Streamable HTTP MCP
+(`src/server/api/mcp.ts`, `src/server/api/routes/mcp.ts`, `src/server/api/routes/oauth/*`,
+routed in `src/server.ts`); ocode has only local stdio `mcp serve` over the peer control Unix
+socket and no inbound public listener, so a direct public endpoint was not an option. The design
+decision is recorded in `.decisions/log.md` ("Public HTTPS MCP endpoint for cloud connectors: hub
+relay vs direct funnel", 2026-12-18).
+
+The relay is explicit opt-in and device-scoped:
+
+- **kakiit (hub).** `src/server/api/routes/ocode.mcp.ts` serves the sync-bearer routes
+  `POST /poll` (long-poll, 25 s), `POST /reply` and `GET /status` on `/api/ocode/mcp`.
+  `src/server/api/routes/mcp-ocode.ts` serves the public stateless Streamable HTTP JSON-RPC
+  endpoint at `/api/mcp/ocode/:deviceId` (mounted in `src/server/api/mcp.ts`), protected by
+  OAuth 2.1 through `authenticateMcpRequest` with the `mcp:connect` scope; the bearer token's
+  user must own the device. It answers `405` for GET/DELETE, acknowledges notifications with
+  `202`, returns JSON-RPC error `-32001` when the device is offline, and is rate-limited with the
+  existing MCP limiter. Path-scoped protected-resource metadata lives at
+  `/.well-known/oauth-protected-resource/api/mcp/ocode/:deviceId` (helpers in
+  `src/server/lib/oauth-metadata.ts`), and `WWW-Authenticate` points there.
+- **Device table.** Migration `0334_ocode_mcp_relay.sql` plus snapshot reconcile `0335` create
+  `ocode_mcp_device` (unique on `(userId, deviceId)`, explicit `updatedAt`) and
+  `ocode_mcp_request` (status `pending`/`claimed`/`done`/`expired`, `expiresAt` index). The
+  relay service (`relay-service.ts`) registers devices without upserts, claims with
+  `SELECT … FOR UPDATE SKIP LOCKED` inside a conditional UPDATE, completes a request on reply,
+  waits by polling (`waitForResponse`), and hard-prunes expired rows after a grace period. The
+  migration is applied to the local dev DB only; it is not yet deployed to the production hub.
+- **ocode.** `mcp_cloud_enabled` in ocodeconfig (default off, fail-closed read, targeted
+  `SaveMCPCloudEnabled`); `internal/mcpcloud` runs the long-poll relay loop from the device
+  identity file `<OcodeGlobalDataDir>/mcp/cloud-device.json` (mode `0600`), stops on `401`/`403`
+  (revoked sync token) and backs off on transient failures; `internal/mcpcli/serve_cloud.go`
+  serves `CloudRelay.Handle` over a hard-coded 11-tool allowlist that omits
+  `resolve_permission`, `answer_question` and `dismiss_question` (never an exclusion list;
+  `TestCloudRelayToolSetNeverIncludesAskResolvers`); `GET/PUT /api/config/ocode/mcp-cloud`
+  answers `409` when MCP access is off or there is no sync login, and `409` on a
+  `serve --remote` host, and shows the target machine plus the device-scoped public URL. Wired
+  at boot in `Serve`, on sync login/logout and in `Handler.Shutdown`.
+- **Web.** Settings → MCP gains a "Cloud connector" card (`OpencodeMcpForm.tsx`, client and
+  types in `web/src/api/client.ts` and `web/src/api/types.ts`,
+  `OpencodeMcpForm.mcpCloud.test.tsx` with 18 passing web tests) that names the target machine
+  (`device_name` + `device_id`), shows the device-scoped public URL with a copy button, and
+  enables/disables the connector.
+
+**What a cloud caller can do.** The allowlist excludes the ask resolvers: a cloud caller must
+never answer a pending permission ask (the self-escalation rule that also keeps `mcp serve`'s
+resolvers hidden from agent-started servers). `send_message` queues a normal session turn, which
+still faces that session's own permission ask and auto-judge; the read and stop tools execute no
+shell and no writes. Every `tools/call` still checks `mcp_access_enabled`.
+
+**Data and limits.** The hub sees and briefly stores JSON-RPC payloads (short TTL, hard prune
+after a grace period, no payload logging). The toggle defaults off; disabling the cloud connector
+stops polling; sync logout stops it; `mcp_access_enabled` off refuses every `tools/call`.
+
+**Honest limits.** Not live-tested against the real ChatGPT/Gemini OAuth connector flow.
+
+This is separate from "Connect desktop AI apps (`mcp-clients`)" above, which provisions local
+stdio `mcp serve` for Claude Desktop, ChatGPT Desktop (Codex surface) and Gemini Desktop. The
+cloud connector relay is the public-HTTPS path for cloud OAuth connectors and is configured
+through `mcp_cloud_enabled` / `GET/PUT /api/config/ocode/mcp-cloud` instead.
 
 ## Logs (`read_logs`)
 

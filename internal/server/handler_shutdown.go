@@ -21,6 +21,7 @@ import (
 // terminal path is the headline case — interactive shells and their children
 // must not be killed with a bare SIGKILL on desktop exit.
 func (h *Handler) Shutdown(ctx context.Context) {
+	h.stopMCPCloudRelay()
 	h.shutdownAgentSessions(ctx)
 	// After the agents: no turn can start a box once they are down.
 	h.shutdownBoxes(ctx)

@@ -1191,6 +1191,10 @@ type OcodeConfig struct {
 	// Deliberately NOT part of ProfileDelta: it is a machine-level access
 	// setting, so switching profiles must never silently open or close it.
 	MCPAccessEnabled bool
+	// MCPCloudEnabled opts this machine into the public HTTPS cloud-connector
+	// relay (kakiit long-poll). Default OFF: an explicit opt-in, because tool
+	// calls then transit the hub. Enforced together with MCPAccessEnabled.
+	MCPCloudEnabled bool
 	// ProfileDebug toggles verbose profile debugging to the log tab, emitting
 	// the active profile and its effective overrides (model, provider, creds,
 	// mcp, etc.) when a session is built or the profile switches. Default
@@ -1466,11 +1470,44 @@ type PermissionConfig struct {
 	Auto  *AutoPermissionConfig `json:"auto,omitempty"`
 	// AllowedHosts is the user-maintained list of hosts or URL prefixes the agent
 	// may reach (fetch or open) without a permission prompt. A listed request is
-	// not sent to the outbound-request judge and its page is not content-scanned.
-	// Entries are normalised: a hostname, a leading "*." entry for every
-	// subdomain, or a host with a path prefix such as "example.com/docs" that
-	// covers only that path and below. Only the host part is lower-cased.
+	// not sent to the outbound-request judge; a text or frame-less find browser
+	// read of its page is not content-scanned (the wider browser reads are covered
+	// by ContentGuard.AllowedURLs). Entries are normalised: a hostname, a leading
+	// "*." entry for every subdomain, or a host with a path prefix such as
+	// "example.com/docs" that covers only that path and below. Only the host part
+	// is lower-cased.
 	AllowedHosts []string `json:"allowed_hosts,omitempty"`
+	// ContentGuard holds the browser content-guardrail controls.
+	ContentGuard *PermissionContentGuardConfig `json:"content_guard,omitempty"`
+}
+
+// PermissionContentGuardConfig holds permissions.content_guard. BrowserEnabled
+// is a pointer so an absent key defaults to enabled; nil means true. AllowedURLs
+// is a host/wildcard/URL-prefix list (same matching as allowed_hosts) that skips
+// the content guard only for frame-less URL-carrying browser reads; it never
+// grants permission or skips the outbound-network guard.
+type PermissionContentGuardConfig struct {
+	BrowserEnabled *bool    `json:"browser_enabled,omitempty"`
+	AllowedURLs    []string `json:"allowed_urls,omitempty"`
+}
+
+// BrowserGuardEnabled reports whether the browser content guardrail is on. An
+// absent config or absent BrowserEnabled defaults to true.
+func (c *PermissionContentGuardConfig) BrowserGuardEnabled() bool {
+	return c == nil || c.BrowserEnabled == nil || *c.BrowserEnabled
+}
+
+// Clone copies the config, including the pointer and URL list.
+func (c *PermissionContentGuardConfig) Clone() *PermissionContentGuardConfig {
+	if c == nil {
+		return nil
+	}
+	out := &PermissionContentGuardConfig{AllowedURLs: append([]string(nil), c.AllowedURLs...)}
+	if c.BrowserEnabled != nil {
+		v := *c.BrowserEnabled
+		out.BrowserEnabled = &v
+	}
+	return out
 }
 
 // AutoPermissionConfig holds the LLM auto-permission layer state, described in
@@ -1529,11 +1566,12 @@ type autoPermissionConfigFile struct {
 }
 
 type permissionConfigFile struct {
-	Mode         string                    `json:"mode,omitempty"`
-	Tools        map[string]string         `json:"tools,omitempty"`
-	Bash         BashPermissionConfig      `json:"bash,omitempty"`
-	Auto         *autoPermissionConfigFile `json:"auto,omitempty"`
-	AllowedHosts []string                  `json:"allowed_hosts,omitempty"`
+	Mode         string                        `json:"mode,omitempty"`
+	Tools        map[string]string             `json:"tools,omitempty"`
+	Bash         BashPermissionConfig          `json:"bash,omitempty"`
+	Auto         *autoPermissionConfigFile     `json:"auto,omitempty"`
+	AllowedHosts []string                      `json:"allowed_hosts,omitempty"`
+	ContentGuard *PermissionContentGuardConfig `json:"content_guard,omitempty"`
 }
 
 // AutoGrant is a typed, narrow, durable rule derived from a single tool/bash
@@ -1745,6 +1783,7 @@ type ocodeConfigFile struct {
 	PreferenceMemoryEnabled    *bool                       `json:"preference_memory_enabled,omitempty"`
 	AutoShareOnStart           *bool                       `json:"auto_share_on_start,omitempty"`
 	MCPAccessEnabled           *bool                       `json:"mcp_access_enabled,omitempty"`
+	MCPCloudEnabled            *bool                       `json:"mcp_cloud_enabled,omitempty"`
 	ProfileDebug               *bool                       `json:"profile_debug,omitempty"`
 	TerminalScrollbackLines    *int                        `json:"terminal_scrollback_lines,omitempty"`
 	TerminalFontFamily         string                      `json:"terminal_font_family,omitempty"`
@@ -2597,6 +2636,13 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 		delete(raw, "mcp_access_enabled")
 	}
 
+	if _, ok := raw["mcp_cloud_enabled"]; ok {
+		if file.MCPCloudEnabled != nil {
+			cfg.MCPCloudEnabled = *file.MCPCloudEnabled
+		}
+		delete(raw, "mcp_cloud_enabled")
+	}
+
 	if _, ok := raw["preference_memory_enabled"]; ok {
 		if file.PreferenceMemoryEnabled != nil {
 			cfg.PreferenceMemoryEnabled = *file.PreferenceMemoryEnabled
@@ -2833,6 +2879,7 @@ func applyPermissionConfig(dst *PermissionConfig, src permissionConfigFile) {
 	// Replace, not merge: the saver writes the full list, so a stale host
 	// left over from an earlier save must not survive a shorter one.
 	dst.AllowedHosts = append([]string(nil), src.AllowedHosts...)
+	dst.ContentGuard = src.ContentGuard.Clone()
 	if dst.Bash.PrefixModes == nil {
 		dst.Bash.PrefixModes = make(map[string]string)
 	}
@@ -3514,6 +3561,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	payload["preference_memory_enabled"] = cfg.PreferenceMemoryEnabled
 	payload["auto_share_on_start"] = cfg.AutoShareOnStart
 	payload["mcp_access_enabled"] = cfg.MCPAccessEnabled
+	payload["mcp_cloud_enabled"] = cfg.MCPCloudEnabled
 	payload["profile_debug"] = cfg.ProfileDebug
 	payload["terminal_scrollback_lines"] = NormalizeTerminalScrollbackLines(cfg.TerminalScrollbackLines)
 	if cfg.TerminalFontFamily != "" {
@@ -3572,7 +3620,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 		// Canonical keys are set either by the Extra loop (preserving raw
 		// on-disk values that failed normalization) or overridden afterward
 		// by the canonical setters below when a valid normalized value exists.
-		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" || k == "mcp_access_enabled" {
+		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" || k == "mcp_access_enabled" || k == "mcp_cloud_enabled" {
 			continue
 		}
 		payload[k] = v
@@ -3816,6 +3864,15 @@ func SaveOcodePermissions(permissions PermissionConfig) error {
 			// session wrote it). We hold no authoritative opinion on it — not even
 			// `enabled` — so preserve the disk block verbatim.
 			permissions.Auto = cfg.Permissions.Auto
+		}
+		// Preserve the disk blocks a stale snapshot does not carry, the same
+		// stale-snapshot protection as Auto: a caller exporting only tools/bash
+		// must not wipe content_guard or allowed_hosts.
+		if permissions.ContentGuard == nil {
+			permissions.ContentGuard = cfg.Permissions.ContentGuard
+		}
+		if permissions.AllowedHosts == nil {
+			permissions.AllowedHosts = cfg.Permissions.AllowedHosts
 		}
 		cfg.Permissions = permissions
 		return nil
@@ -5406,6 +5463,25 @@ func SaveOcodeAutoPermissionConfig(cfg AutoPermissionConfig) error {
 	})
 }
 
+// SaveOcodeContentGuardPermission replaces permissions.content_guard via
+// load-modify-write. Allowed URLs are normalised with NormalizeAllowedHostList
+// (same host/prefix rules as allowed_hosts). Entry validation lives in the agent
+// package, which callers run before saving.
+func SaveOcodeContentGuardPermission(cfg *PermissionContentGuardConfig) error {
+	var stored *PermissionContentGuardConfig
+	if cfg != nil {
+		stored = &PermissionContentGuardConfig{AllowedURLs: NormalizeAllowedHostList(cfg.AllowedURLs)}
+		if cfg.BrowserEnabled != nil {
+			v := *cfg.BrowserEnabled
+			stored.BrowserEnabled = &v
+		}
+	}
+	return withOcodeConfigLock(func(o *OcodeConfig) error {
+		o.Permissions.ContentGuard = stored
+		return nil
+	})
+}
+
 // SaveOcodeAllowedHosts replaces permissions.allowed_hosts via load-modify-write.
 // Entries are trimmed, normalised by NormalizeAllowedHostList (host lower-cased,
 // path case kept), de-duplicated, empty entries dropped and the result sorted.
@@ -5693,6 +5769,30 @@ func SaveMCPAccessEnabled(enabled bool) error {
 		c.MCPAccessEnabled = enabled
 		return nil
 	})
+}
+
+// SaveMCPCloudEnabled persists the public cloud-connector relay opt-in.
+func SaveMCPCloudEnabled(enabled bool) error {
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.MCPCloudEnabled = enabled
+		return nil
+	})
+}
+
+// MCPCloudEnabled reports whether this machine opted into the cloud relay. It
+// reads ocodeconfig.json fresh on every call. An absent file or key means
+// disabled; an unreadable/unparseable config returns the error and callers
+// must treat the relay as off (fail closed).
+func MCPCloudEnabled() (bool, error) {
+	path, err := getGlobalOcodeConfigPath()
+	if err != nil {
+		return false, err
+	}
+	cfg := defaultOcodeConfig()
+	if err := loadOcodeConfigFile(path, &cfg); err != nil {
+		return false, err
+	}
+	return cfg.MCPCloudEnabled, nil
 }
 
 // MCPAccessOffMessage is the refusal both enforcement points (`ocode mcp serve`

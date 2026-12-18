@@ -1763,6 +1763,86 @@ func (h *Handler) HandleSetAllowedHostsConfig(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, allowedHostsDTO{Hosts: reply})
 }
 
+// contentGuardPermissionDTO carries permissions.content_guard over the wire.
+// allowed_urls is the browser content-guard-only whitelist; browser_enabled
+// toggles the browser content guardrail (default true).
+type contentGuardPermissionDTO struct {
+	AllowedURLs    []string `json:"allowed_urls"`
+	BrowserEnabled bool     `json:"browser_enabled"`
+}
+
+// contentGuardPermissionRequest is the PUT body. BrowserEnabled is required so a
+// client that omits it cannot silently switch the guard off.
+type contentGuardPermissionRequest struct {
+	AllowedURLs    []string `json:"allowed_urls"`
+	BrowserEnabled *bool    `json:"browser_enabled"`
+}
+
+// HandleGetContentGuardPermissionConfig reports the persisted browser
+// content-guardrail settings, defaulting browser_enabled to true when unset.
+func (h *Handler) HandleGetContentGuardPermissionConfig(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	allowed := []string{}
+	enabled := true
+	if h.cfg != nil {
+		cg := h.cfg.Ocode.Permissions.ContentGuard
+		if cg != nil {
+			allowed = append(allowed, cg.AllowedURLs...)
+		}
+		enabled = cg.BrowserGuardEnabled()
+	}
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, contentGuardPermissionDTO{AllowedURLs: allowed, BrowserEnabled: enabled})
+}
+
+// HandleSetContentGuardPermissionConfig replaces permissions.content_guard. Each
+// URL entry uses the allowed-hosts normalization and is rejected by name when it
+// normalizes to nothing. The saved list and toggle are pushed to every live
+// agent, like allowed_hosts and the auto-permission config.
+func (h *Handler) HandleSetContentGuardPermissionConfig(w http.ResponseWriter, r *http.Request) {
+	var req contentGuardPermissionRequest
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.BrowserEnabled == nil {
+		writeError(w, http.StatusBadRequest, "browser_enabled is required")
+		return
+	}
+	normalised := make([]string, 0, len(req.AllowedURLs))
+	for _, raw := range req.AllowedURLs {
+		host := agent.NormalizeAllowedHost(raw)
+		if host == "" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid content guard allowed URL %q: expected a host or URL prefix such as app.example.com, *.example.com or example.com/docs", raw))
+			return
+		}
+		normalised = append(normalised, host)
+	}
+	saved := config.NormalizeAllowedHostList(normalised)
+	enabled := *req.BrowserEnabled
+	savedCfg := &config.PermissionContentGuardConfig{BrowserEnabled: &enabled, AllowedURLs: saved}
+	if err := config.SaveOcodeContentGuardPermission(savedCfg); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	if h.cfg != nil {
+		h.cfg.Ocode.Permissions.ContentGuard = savedCfg.Clone()
+	}
+	for _, a := range h.allAgents() {
+		if pm := a.Permissions(); pm != nil {
+			pm.SetContentGuardAllowedURLs(saved)
+			pm.SetContentGuardBrowserEnabled(enabled)
+		}
+	}
+	h.mu.Unlock()
+	reply := saved
+	if reply == nil {
+		reply = []string{}
+	}
+	writeJSON(w, http.StatusOK, contentGuardPermissionDTO{AllowedURLs: reply, BrowserEnabled: enabled})
+}
+
 // discoveryConfigDTO carries DiscoveryConfig over the wire. DiscoveryConfig has
 // no Go struct tags — the keys below match the hand-mapped discoveryMap keys in
 // writeOcodeConfigFile exactly.

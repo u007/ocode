@@ -29,6 +29,7 @@ import (
 	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/debuglog"
 	"github.com/u007/ocode/internal/lsp"
+	"github.com/u007/ocode/internal/mcpcloud"
 	"github.com/u007/ocode/internal/messaging"
 	"github.com/u007/ocode/internal/monaco"
 	"github.com/u007/ocode/internal/paths"
@@ -485,6 +486,11 @@ type Handler struct {
 	// syncEnabled is this machine's automatic-sync intent. Guarded by syncMu.
 	// Default true (auto-sync on); persisted beside the token by internal/sync.
 	syncEnabled bool
+
+	// mcpCloudMu guards the outbound cloud-connector relay pointer. Never let
+	// a Handler.mu-style lock wrap relay Stop (it waits for the poller).
+	mcpCloudMu sync.Mutex
+	mcpCloud   *mcpcloud.Relay
 
 	// lspMgrs holds one LSP manager per project root. Sessions bound to the
 	// same project share a manager (multiple tabs on one repo don't spawn

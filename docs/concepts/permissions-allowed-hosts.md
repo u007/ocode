@@ -11,7 +11,7 @@ tags:
   - config
   - network
   - architecture
-timestamp: 2026-11-15T10:45:00Z
+timestamp: 2026-12-18T08:48:36Z
 ---
 # Permissions allowed-hosts list (`permissions.allowed_hosts`)
 
@@ -105,6 +105,14 @@ The guard's state carries `allowed_hosts`, the sorted union of this list's host 
 ## What stays session-only
 
 The webfetch "always allow" click is **unchanged**. It is still held only in the in-session `webfetchDomains` cache and is not persisted. Only the Settings list is persisted.
+
+## The separate content-guard allowlist
+
+`permissions.allowed_hosts` is **not** widened by the browser content guardrail, and a page on it is exempt from the content guard only for `text`, frame-less `find` and the `browser_run` final page. The dedicated list `permissions.content_guard.allowed_urls` (`internal/config/ocodeconfig.go`, `PermissionContentGuardConfig.AllowedURLs`, JSON `allowed_urls`) uses the same normalisation and prefix matching as `allowed_hosts` (`agent.NormalizeAllowedHost`, `urlAllowedBy`) but is **content-guard-only**: it skips the browser content scan for frame-less URL-carrying reads (`text`, `find`, `snapshot`, `controls`, `pick`, `select`, `fill_form` and the `browser_run` final page) and nothing else. It does not grant permission, does not skip the outbound-network guard, and does not affect `Decide`. The two lists are independent: `allowed_hosts` never widens the content-guard allowlist and vice versa.
+
+**Scope and precedence.** `permissions.content_guard` is global-config only — it lives in `ocodeconfig.json`, and a project `.ocode/settings.json` cannot set or override it (`loadProjectSettings` reads only `extra_allowed_paths`; `ParsePermissionRules` reads only `permissions.tools` and `permissions.bash`). The allowlist and toggle apply to sessions on the host that owns the config; remote SSH/WSL projects use their own host's config.
+
+The block also carries `browser_enabled` (`BrowserEnabled *bool`, JSON `browser_enabled`, absent/nil defaults to true via `BrowserGuardEnabled()`), which switches the browser and `browser_run` content scans on or off entirely. See [Inbound Content Guardrail](inbound-content-guardrail.md) for the full exemption rules, the toggle behaviour, the GET/PUT `/api/config/ocode/permissions-content-guard` endpoints and the Settings UI.
 
 ## Tests
 

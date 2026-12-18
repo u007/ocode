@@ -43,5 +43,6 @@ func (h *Handler) HandleSetMCPAccessConfig(w http.ResponseWriter, r *http.Reques
 		h.cfg.Ocode.MCPAccessEnabled = *req.Enabled
 	}
 	h.mu.Unlock()
+	h.syncMCPCloudRelay()
 	writeJSON(w, http.StatusOK, map[string]bool{"enabled": *req.Enabled})
 }

@@ -1291,6 +1291,35 @@ export interface MCPStatus {
   enabled: boolean;
 }
 
+export interface MCPClientStatus {
+  id: "claude" | "chatgpt" | "gemini" | string;
+  name: string;
+  available: boolean;
+  connected: boolean;
+  detail: string;
+}
+
+export interface MCPClientConnectResult {
+  client: MCPClientStatus;
+  message: string;
+  command?: string;
+}
+
+export interface MCPCloudStatus {
+  enabled: boolean;
+  available: boolean;
+  device_id: string;
+  device_name: string;
+  public_url?: string;
+  relay: {
+    running: boolean;
+    last_error?: string;
+    last_poll_at?: string;
+    device_id: string;
+    device_name: string;
+  };
+}
+
 export interface ThemesListResponse {
   current: string;
   themes: { name: string; label: string }[];

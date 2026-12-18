@@ -23,6 +23,8 @@ vi.mock("../../api/client", () => ({
     getPermissionConcerns: vi.fn(),
     getAllowedHosts: vi.fn(),
     setAllowedHosts: vi.fn(),
+    getPermissionContentGuard: vi.fn(),
+    setPermissionContentGuard: vi.fn(),
     listAutoGrants: vi.fn(),
     revokeAutoGrant: vi.fn(),
   },
@@ -77,6 +79,10 @@ function setup(grants: typeof GRANTS = GRANTS) {
   vi.mocked(api.getPermissionModeConfig).mockResolvedValue({ mode: "normal" } as never);
   vi.mocked(api.getPermissionConcerns).mockResolvedValue({ concerns: [] } as never);
   vi.mocked(api.getAllowedHosts).mockResolvedValue({ hosts: [] } as never);
+  vi.mocked(api.getPermissionContentGuard).mockResolvedValue({
+    allowed_urls: [],
+    browser_enabled: true,
+  } as never);
   vi.mocked(api.listAutoGrants).mockResolvedValue({ grants } as never);
   vi.mocked(api.revokeAutoGrant).mockResolvedValue({ revoked: true, index: 0 } as never);
   vi.mocked(api.setAutoPermissionConfig).mockResolvedValue({} as never);

@@ -11,11 +11,21 @@ const getMCPAuthStatus = vi.fn();
 // tests are unaffected by it.
 const getMCPAccessConfig = vi.fn(async (..._args: unknown[]) => ({ enabled: true }));
 const setMCPAccessConfig = vi.fn();
+const getMCPClients = vi.fn(async (..._args: unknown[]) => ({ clients: [] }));
+const getMCPCloudConfig = vi.fn(async (..._args: unknown[]) => ({
+  enabled: false,
+  available: false,
+  device_id: "device-12345678",
+  device_name: "test-mac",
+  relay: { running: false, device_id: "device-12345678", device_name: "test-mac" },
+}));
 
 vi.mock("../../api/client", () => ({
   api: {
     getMCPAccessConfig: (...a: unknown[]) => getMCPAccessConfig(...a),
     setMCPAccessConfig: (...a: unknown[]) => setMCPAccessConfig(...a),
+    getMCPClients: (...a: unknown[]) => getMCPClients(...a),
+    getMCPCloudConfig: (...a: unknown[]) => getMCPCloudConfig(...a),
     getMCP: (...a: unknown[]) => getMCP(...a),
     setMCPEnabled: (...a: unknown[]) => setMCPEnabled(...a),
     reloadMCPAndWait: (...a: unknown[]) => reloadMCPAndWait(...a),

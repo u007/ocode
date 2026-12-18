@@ -338,6 +338,179 @@ func TestDecideAllowedURLPrefixCoversOnlyThatPath(t *testing.T) {
 	}
 }
 
+// TestExportConfigPreservesAllowedHostsAndContentGuard pins that a manager's
+// live allowlists/toggle survive ExportConfig -> LoadFromOcode (the TUI agent
+// rebuild path). Without this, every rebuild silently dropped them.
+func TestExportConfigPreservesAllowedHostsAndContentGuard(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.SetAllowedHosts([]string{"api.test"})
+	pm.SetContentGuardAllowedURLs([]string{"trusted.test/docs"})
+	pm.SetContentGuardBrowserEnabled(false)
+
+	exported := pm.ExportConfig()
+	if !reflect.DeepEqual(exported.AllowedHosts, []string{"api.test"}) {
+		t.Fatalf("exported allowed_hosts = %#v, want [api.test]", exported.AllowedHosts)
+	}
+	if exported.ContentGuard == nil {
+		t.Fatal("exported content_guard is nil")
+	}
+	if exported.ContentGuard.BrowserGuardEnabled() {
+		t.Fatal("exported content_guard lost browser_enabled=false")
+	}
+	if !reflect.DeepEqual(exported.ContentGuard.AllowedURLs, []string{"trusted.test/docs"}) {
+		t.Fatalf("exported content_guard.allowed_urls = %#v, want [trusted.test/docs]", exported.ContentGuard.AllowedURLs)
+	}
+
+	roundTrip := NewPermissionManager()
+	roundTrip.LoadFromOcode(exported)
+	if !reflect.DeepEqual(roundTrip.AllowedHosts(), []string{"api.test"}) {
+		t.Fatalf("round-trip allowed_hosts = %#v, want [api.test]", roundTrip.AllowedHosts())
+	}
+	if roundTrip.ContentGuardBrowserEnabled() {
+		t.Fatal("round-trip lost browser_enabled=false")
+	}
+	if !roundTrip.ContentGuardURLAllowed("https://trusted.test/docs/a") {
+		t.Fatalf("round-trip content_guard URLs = %#v", roundTrip.ContentGuardAllowedURLs())
+	}
+
+	// Enabled with URLs still exports a block (nil BrowserEnabled = on).
+	on := NewPermissionManager()
+	on.SetContentGuardAllowedURLs([]string{"trusted.test"})
+	onExport := on.ExportConfig()
+	if onExport.ContentGuard == nil || !onExport.ContentGuard.BrowserGuardEnabled() {
+		t.Fatalf("exported enabled content_guard = %#v", onExport.ContentGuard)
+	}
+	onRT := NewPermissionManager()
+	onRT.SetContentGuardBrowserEnabled(false)
+	onRT.LoadFromOcode(onExport)
+	if !onRT.ContentGuardBrowserEnabled() || !onRT.ContentGuardURLAllowed("https://trusted.test/x") {
+		t.Fatal("round-trip enabled content_guard was not restored")
+	}
+
+	// Fully default manager exports nil (a reload keeps defaults).
+	def := NewPermissionManager().ExportConfig()
+	if def.ContentGuard != nil {
+		t.Fatalf("default export content_guard = %#v, want nil", def.ContentGuard)
+	}
+}
+
+// TestContentGuardURLAllowedUsesSameMatching pins that the content-guard
+// allowlist shares URLAllowed's host, wildcard and plain path-prefix rules and
+// fails closed on malformed/non-http/non-plain URLs.
+func TestContentGuardURLAllowedUsesSameMatching(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.SetContentGuardAllowedURLs([]string{"*.example.com", "api.test", "example.com/docs", "host-only.test"})
+	cases := []struct {
+		url  string
+		want bool
+	}{
+		{"https://api.test/anything", true},
+		{"https://a.example.com/", true},
+		{"https://example.com/docs", true},
+		{"https://example.com/docs/a/b?x=1", true},
+		{"https://example.com/docsx", false},
+		{"https://example.com/doc", false},
+		{"https://example.com/", false},
+		{"https://example.com/Docs", false},
+		{"https://example.com/docs/../admin", false},
+		{"https://example.com/docs/%2e%2e/admin", false},
+		{"https://example.com/docs/..;/admin", false},
+		{"https://example.com/docs/%252e%252e/admin", false},
+		{"https://example.com/docs;x/a", false},
+		{"https://example.com/docs/a%20b", false},
+		{"https://host-only.test/a%20b/..;/c", true},
+		{"https://api.test@evil.test/x", false},
+		{"https://example.com@evil.test/docs", false},
+		{"ftp://api.test/docs", false},
+		{"file:///docs", false},
+		{"javascript:alert(1)", false},
+		{"https://example.com/docs/..\\admin", false},
+		{"", false},
+		{"://bad", false},
+		{"about:blank", false},
+	}
+	for _, c := range cases {
+		if got := pm.ContentGuardURLAllowed(c.url); got != c.want {
+			t.Errorf("ContentGuardURLAllowed(%q) = %t, want %t", c.url, got, c.want)
+		}
+	}
+
+	// The two lists are independent: allowed_hosts never widens the content guard
+	// allowlist, and the content guard allowlist never allows permission/request.
+	if pm.ContentGuardURLAllowed("https://permitted.test/x") {
+		t.Fatal("allowed_hosts leaked into ContentGuardURLAllowed")
+	}
+	pm.SetAllowedHosts([]string{"permitted.test"})
+	if pm.ContentGuardURLAllowed("https://permitted.test/x") {
+		t.Fatal("SetAllowedHosts widened ContentGuardURLAllowed")
+	}
+	if pm.URLAllowed("https://api.test/anything") {
+		t.Fatal("content guard allowlist leaked into URLAllowed")
+	}
+	if !pm.URLAllowed("https://permitted.test/x") {
+		t.Fatal("allowed_hosts entry missing from URLAllowed")
+	}
+}
+
+// TestSetContentGuardAllowedURLsReplacesAndClones pins replace-not-merge,
+// sorting, and that Clone copies both the list and the browser guard toggle.
+func TestSetContentGuardAllowedURLsReplacesAndClones(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.SetContentGuardAllowedURLs([]string{"https://Zed.test", "*.alpha.test", "", "zed.test", "*"})
+	want := []string{"*.alpha.test", "zed.test"}
+	if got := pm.ContentGuardAllowedURLs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ContentGuardAllowedURLs = %#v, want %#v", got, want)
+	}
+	pm.SetContentGuardBrowserEnabled(false)
+	if pm.ContentGuardBrowserEnabled() {
+		t.Fatal("toggle off did not take effect")
+	}
+	clone := pm.Clone()
+	if clone.ContentGuardBrowserEnabled() {
+		t.Fatal("Clone lost browser_enabled=false")
+	}
+	if got := clone.ContentGuardAllowedURLs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Clone ContentGuardAllowedURLs = %#v, want %#v", got, want)
+	}
+	pm.SetContentGuardAllowedURLs([]string{"other.test"})
+	if got := clone.ContentGuardAllowedURLs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Clone list mutated with parent: %#v", got)
+	}
+	var nilPM *PermissionManager
+	if !nilPM.ContentGuardBrowserEnabled() {
+		t.Fatal("nil manager must default browser guard to enabled")
+	}
+	if nilPM.ContentGuardURLAllowed("https://zed.test/") {
+		t.Fatal("nil manager allowed a content guard URL")
+	}
+}
+
+// TestLoadFromOcodeContentGuardDefaultsEnabled pins that a config without a
+// content_guard block leaves the guard on and clears any prior list/toggle.
+func TestLoadFromOcodeContentGuardDefaultsEnabled(t *testing.T) {
+	off := false
+	pm := NewPermissionManager()
+	pm.LoadFromOcode(config.PermissionConfig{
+		ContentGuard: &config.PermissionContentGuardConfig{
+			BrowserEnabled: &off,
+			AllowedURLs:    []string{"trusted.test/docs"},
+		},
+	})
+	if pm.ContentGuardBrowserEnabled() {
+		t.Fatal("LoadFromOcode did not apply browser_enabled=false")
+	}
+	if !pm.ContentGuardURLAllowed("https://trusted.test/docs/a") {
+		t.Fatal("LoadFromOcode did not apply allowed_urls")
+	}
+	pm.LoadFromOcode(config.PermissionConfig{})
+	if !pm.ContentGuardBrowserEnabled() {
+		t.Fatal("absent content_guard did not restore browser guard enabled")
+	}
+	if pm.ContentGuardURLAllowed("https://trusted.test/docs/a") {
+		t.Fatal("absent content_guard did not clear allowed_urls")
+	}
+}
+
 // TestDecideWebfetchExplicitDenyBeatsAllowedHost pins that an explicit
 // tools.webfetch deny wins over the allowed-hosts list: a listed host is not
 // allowed while the tool rule says deny.

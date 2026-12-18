@@ -703,6 +703,27 @@ Plan and rationale: `PLAN-peer-control/`.
   (`clearPeerPause`). `peer_pause` is a `sessionScopedEvents` entry only: a pause can be set
   on an idle session, so the turn-scoped replay buffer cannot carry it; a reload reads `/state`.
 
+## Cloud MCP relay (public HTTPS endpoint for cloud connectors)
+
+`mcp_cloud_enabled` (default off) opts a machine into the outbound relay to kakiit; Settings → MCP
+"Cloud connector" shows the device-scoped URL `https://<hub>/api/mcp/ocode/<deviceId>`. kakiit serves
+the public OAuth 2.1 Streamable HTTP endpoint (`mcp:connect` scope, token user must own the device)
+and queues short-lived JSON-RPC rows; ocode long-polls `/api/ocode/mcp/{poll,reply}` with its sync
+bearer (`internal/mcpcloud`). Nothing listens inbound on the ocode side.
+
+- **The relay tool set is a hard-coded allowlist excluding the ask resolvers**
+  (`resolve_permission`, `answer_question`, `dismiss_question`; `internal/mcpcli/serve_cloud.go`).
+  Never turn it into an exclusion list or add a resolver; `TestCloudRelayToolSetNeverIncludesAskResolvers` pins it.
+- **Every relayed `tools/call` checks `mcp_access_enabled`** through the shared `toolsCall`; the cloud
+  toggle is default off, fails closed on unreadable config and is refused on remote-mode servers.
+  Non-resolver act tools only queue/stop turns (no shell or write); a queued turn keeps the session's
+  normal permission ask/auto-judge.
+- **A revoked sync token stops the relay**: 401/403 ends the poll loop; sync logout stops it; boot and
+  login restart it when enabled. Turning `mcp_access_enabled` off also stops the relay. Hub rows expire
+  and are hard-pruned; payloads are never logged.
+- **Device scoping:** a hub user's token only reaches its own `(userId, deviceId)` row; the public URL
+  names the device and the Settings card shows the target machine (`device_name` + `device_id`).
+
 ## Web/Desktop Server: `Handler.mu` is a map lock, never a work lock
 `Handler.mu` guards the `h.agents` map and small config fields and is taken by every
 endpoint, so holding it across slow work freezes all sessions ("a session is stuck

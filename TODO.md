@@ -20,6 +20,10 @@
 - **TODO (M3): remote Windows `.exe` mismatch.** `RemoteVeloPath` always uses `velo`, while a Windows artifact is `velo-windows-amd64.exe`. This cannot bite today because `remote.DetectPlatform` only accepts `linux`/`darwin` (`unameToGoEnv`), so a Windows remote is never provisioned. Revisit if Windows remotes are added: append `.exe` in `RemoteVeloPath`/`activateArtifactAndVerify` and the sibling lookup together.
 - **TODO (M6): compaction can consume the one-shot `[ocode:velo]` notice.** A compaction pass that runs between a toggle and the next user turn calls `PrepareMessages`, so `injectVeloNotice` consumes the notice before the real turn sees it. Cosmetic since I2 now updates the cached `<env>` block via `SetVeloContext` (the durable state stays correct); a transcript-visible notice is lost at most. Upgrade: hold the notice until a non-compaction prepare, or move it to a stable tail block.
 
+## Open: MCP self-connect docs (blocked)
+
+- **TODO: document ocode connecting to its own MCP server.** `internal/server/handler_mcp_ocode.go` installs `ocode mcp serve` as ocode's own MCP server entry via `POST /api/mcp/ocode/connect`, gated on the `mcp_access_enabled` toggle (409 when off) and on remote-mode refusal. Update `docs/concepts/mcp-serve-peer-control.md` to cover: the Connect flow, the access-toggle requirement, the `OCODE_MCP_CHILD` resolver-hiding guarantee for ocode's own spawned server, and the pre-existing accepted risk that act tools (stop/send/wait) can target the calling session while resolver tools (`permission_resolve`, `question_answer`, `question_dismiss`) stay hidden from ocode's own agent. Blocked: the `okf:context-writer`/context agents resolve to dead models, so the docs update cannot be routed through the sole-writer path yet.
+
 ## Decided: 3D asset editor v1 scope (2026-12-11)
 
 - `.gltf` is OUT of v1 scope for `PLAN-3d-asset-notes.md`: it references separate `.bin`/texture files a single blob URL can't load, so the `model3d` preview kind covers `.glb/.stl/.obj/.fbx` only. `.gltf`, `.blend`, `.3ds` stay on the OS-open fallback. Notes live in `<asset>.notes.json` sidecars; see the plan for the storage/stale-detection design.
@@ -7731,3 +7735,54 @@ From the 10-finding `/code-review` pass. The advisor-review fix below is reverte
   runs in the project root when resumed in the TUI.
 - Limit: the folder must be inside a registered project root; the agent's
   snapshot store / Changes tab stay project-scoped.
+
+## Open: MCP desktop connectors beyond local stdio (2026-12-18)
+
+- [ ] Live-test the desktop connect buttons against the real Claude, ChatGPT
+  and Gemini desktop apps (not yet verified that each app loads the written
+  config/launcher). The ChatGPT Codex-merge and Gemini menu-path facts are
+  best-effort from public docs until tested live.
+- The remote connector (ChatGPT chat/Plugins, Gemini Apps) needs a public
+  HTTPS MCP endpoint; that work is tracked under "public HTTPS MCP endpoint via
+  kakiit relay" below.
+
+## Done: public HTTPS MCP endpoint via kakiit relay (2026-12-18)
+
+Decision: Option A (by user). Built in the working tree: kakiit migration 0334,
+`/api/ocode/mcp/{poll,reply,status}` and public `/api/mcp/ocode/:deviceId`
+(OAuth 2.1 `mcp:connect`); ocode `mcp_cloud_enabled`, `internal/mcpcloud`
+long-poll relay, cloud allowlist without ask resolvers
+(`TestCloudRelayToolSetNeverIncludesAskResolvers`), Settings → MCP "Cloud
+connector" card showing the target machine and device-scoped URL. Option B
+(Tailscale funnel) ruled out; Option C covers ChatGPT only.
+
+- [x] Exposure path: A (kakiit outbound relay, sync-bearer long-poll + OAuth).
+- [x] Relayed calls: resolver tools excluded from a hard-coded allowlist; other
+  acting calls only queue/stop turns (no shell/write), so turns keep the
+  session's normal permission ask/auto-judge.
+- [x] `TestCloudRelayToolSetNeverIncludesAskResolvers` pins the exclusion.
+- [x] Target machine shown explicitly in the Settings card (device name + id);
+  the public URL is device-scoped so a call cannot silently land elsewhere.
+- [x] Revocation/disconnect: revoked sync bearer → 401 stops the poller;
+  disconnected ocode → pending request expires / offline device returns a
+  JSON-RPC error; `mcp_access_enabled` off → ocode refuses every `tools/call`;
+  disabling the cloud connector stops polling.
+- [x] Short-TTL rows hard-pruned after grace; payloads never logged.
+- [ ] Deploy kakiit migration `0334_ocode_mcp_relay` to production hub.
+- [ ] Live-test the real ChatGPT / Gemini OAuth connector flow end to end
+  (not yet exercised against either cloud client).
+
+## Open: remote-host browser cannot find Chrome (2026-12-18)
+
+- [ ] `FindChrome` on Linux (`internal/browse/cdp/launch.go`) probes only
+  `chromium`/`chromium-browser`/`google-chrome`/`google-chrome-stable` on PATH,
+  so a remote host whose only Chromium is Playwright's
+  `~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome` fails the browser
+  tool/panel with `chrome not found — set browser.chrome_path`. Fix to pick:
+  keep `browser.chrome_path` per host by adding it to `machineLocalConfigKeys`
+  in `internal/remote/sync.go` (remote config sync currently overwrites a
+  host-side value on connect); probing the Playwright cache is the alternative.
+- Workaround on ck@217.216.72.49 (2026-12-18): symlink
+  `/home/ck/.local/bin/chromium` → `~/.cache/ms-playwright/chromium-1259/chrome-linux64/chrome`.
+  Fragile: a Playwright upgrade or cache cleanup removes that folder and the
+  old error returns.

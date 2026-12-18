@@ -239,6 +239,7 @@ func (h *Handler) HandleSyncLoginPoll(w http.ResponseWriter, r *http.Request) {
 		if enabled {
 			h.startSyncWatcher(client)
 		}
+		h.syncMCPCloudRelay()
 	}
 
 	writeJSON(w, http.StatusOK, SyncLoginPollResponse{Status: result.Status})
@@ -415,7 +416,11 @@ func (h *Handler) signOutSync(r *http.Request, token string) error {
 		defer cancel()
 		_ = client.Revoke(ctx, token) // best-effort; token is cleared locally either way
 	}
-	return ocodesync.ClearToken()
+	if err := ocodesync.ClearToken(); err != nil {
+		return err
+	}
+	h.stopMCPCloudRelay()
+	return nil
 }
 
 // startSyncWatcher pulls both blobs and (re)starts the background

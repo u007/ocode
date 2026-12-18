@@ -7,12 +7,16 @@ const LABEL = "Let other AI tools access this app (MCP)";
 const getMCP = vi.fn();
 const getMCPAccessConfig = vi.fn();
 const setMCPAccessConfig = vi.fn();
+const getMCPClients = vi.fn();
+const getMCPCloudConfig = vi.fn();
 
 vi.mock("../../api/client", () => ({
   api: {
     getMCP: (...a: unknown[]) => getMCP(...a),
     getMCPAccessConfig: (...a: unknown[]) => getMCPAccessConfig(...a),
     setMCPAccessConfig: (...a: unknown[]) => setMCPAccessConfig(...a),
+    getMCPClients: (...a: unknown[]) => getMCPClients(...a),
+    getMCPCloudConfig: (...a: unknown[]) => getMCPCloudConfig(...a),
   },
 }));
 
@@ -23,6 +27,14 @@ describe("OpencodeMcpForm MCP access toggle", () => {
     getMCP.mockReset().mockResolvedValue([]);
     getMCPAccessConfig.mockReset();
     setMCPAccessConfig.mockReset();
+    getMCPClients.mockReset().mockResolvedValue({ clients: [] });
+    getMCPCloudConfig.mockReset().mockResolvedValue({
+      enabled: false,
+      available: false,
+      device_id: "device-12345678",
+      device_name: "test-mac",
+      relay: { running: false, device_id: "device-12345678", device_name: "test-mac" },
+    });
     consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
