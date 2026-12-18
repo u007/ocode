@@ -55,7 +55,7 @@ The picker's **"Outside this project"** row is a SEPARATE `CommandGroup`, outsid
 Content-search results keep filesystem walk order on both surfaces. Sorting a streamed batch list would reorder rows mid-search, so the order is not changed while results arrive.
 
 - **TUI Ctrl+F** (`startContentSearchCmd`): rows are appended in walk order as batches arrive.
-- **Web/Desktop Content mode** (`contentResults` SSE stream, `web/src/components/Files/FileTree.tsx`): rows are appended in walk order. The list has no auto-follow-tail. Each new search resets the results viewport to the top once (`FileTree.tsx:1755`), and later batches never move the scroll position, so a user who scrolls down while results stream keeps their place.
+- **Web/Desktop Content mode** (`contentResults` SSE stream, `web/src/components/Files/FileTree.tsx`): rows are appended in walk order. The list has no auto-follow-tail. Each new search resets the results viewport to the top once (`FileTree.tsx:1836`), and later batches never move the scroll position, so a user who scrolls down while results stream keeps their place.
 
 ## What the index contains — and why a filter can return fewer matches than you expect
 

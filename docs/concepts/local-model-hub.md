@@ -106,7 +106,7 @@ The server side (`handler_localhub.go`) adds the rules that matter for trust:
 
 ## Mixture-of-experts label
 
-`GET /api/local/catalog/arch?repo=owner/name` returns `{"architecture": string, "moe": bool}` (`handleLocalCatalogArch`, `internal/server/handler_localhub.go:737`), registered at `internal/server/server.go:496` behind `authMiddleware`. A bad `repo` is 400. The SPA client is `api.getLocalCatalogArch` (`web/src/api/client.ts:2540`).
+`GET /api/local/catalog/arch?repo=owner/name` returns `{"architecture": string, "moe": bool}` (`handleLocalCatalogArch`, `internal/server/handler_localhub.go:737`), registered at `internal/server/server.go:496` behind `authMiddleware`. A bad `repo` is 400. The SPA client is `api.getLocalCatalogArch` (`web/src/api/client.ts:2601`).
 
 - **Architecture.** `HFClient.ModelArchitecture` reads `gguf.architecture` from `GET {apiRoot}/api/models/{repo}` (`internal/localhub/hf.go:433`). A repo with no `gguf` object, or no architecture in it, gives `""` with no error. Any other upstream failure is returned.
 - **Flag.** `moe` is `IsMoEArchitecture(arch)`, an allowlist of 25 names in `internal/localhub/moe.go`. The list is copied from the llama-b9777 model table, so it goes stale when the llama.cpp pin in `pinnedLlamaServer` (`internal/discovery/manifest.go`) moves. Update it then.

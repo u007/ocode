@@ -880,6 +880,10 @@ func (s *Server) registerRoutes() {
 	// forwards these paths unchanged).
 	s.mux.HandleFunc("GET /api/velo/status", s.authMiddleware(s.handler.HandleVeloStatus))
 	s.mux.HandleFunc("PUT /api/velo", s.authMiddleware(s.handler.HandleSetVelo))
+	s.mux.HandleFunc("GET /api/velo/file-history", s.authMiddleware(s.handler.HandleVeloFileHistory))
+	s.mux.HandleFunc("GET /api/velo/file-diff", s.authMiddleware(s.handler.HandleVeloFileDiff))
+	s.mux.HandleFunc("POST /api/velo/restore", s.authMiddleware(s.handler.HandleVeloRestore))
+	s.mux.HandleFunc("POST /api/velo/restore-chunk", s.authMiddleware(s.handler.HandleVeloRestoreChunk))
 
 	s.mux.HandleFunc("GET /api/commands", s.authMiddleware(s.handleListCommands))
 	s.mux.HandleFunc("GET /api/command-context/{name}", s.authMiddleware(s.handleCommandContext))

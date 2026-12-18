@@ -2,7 +2,7 @@
 type: Concept
 title: Web UI Global Keyboard Shortcuts
 description: 'Canonical reference for the ocode web/desktop keyboard shortcuts: app-level bindings in useKeyboard, the local chat find bar, the per-surface preview find and Cmd/Ctrl+S save exceptions (PDF/Markdown/Word/HTML/text), the Git commit-box chords, and the browser/desktop caveats.'
-resource: "web/src/hooks/useKeyboard.ts; web/src/App.tsx:1135-1220; web/src/components/Preview/findDom.ts; web/src/components/Preview/useTextFileSave.tsx (capture-phase Cmd/Ctrl+S save, used by TextViewer and the Markdown edit mode); web/src/components/Git/GitPanel.tsx (commit textarea onKeyDown, commit, commitAndPush, canCommit)"
+resource: "web/src/hooks/useKeyboard.ts; web/src/App.tsx:1191-1276; web/src/components/Preview/findDom.ts; web/src/components/Preview/useTextFileSave.tsx (capture-phase Cmd/Ctrl+S save, used by TextViewer and the Markdown edit mode); web/src/components/Git/GitPanel.tsx (commit textarea onKeyDown, commit, commitAndPush, canCommit)"
 tags:
   - web
   - keyboard
@@ -21,7 +21,7 @@ Canonical reference for the ocode web/desktop keyboard bindings. The source of t
 ## Where they live
 
 - **Dispatch:** `web/src/hooks/useKeyboard.ts` — a single `window` `keydown` listener created by `useKeyboard` (`useKeyboard.ts:35`) with one `useEffect` and an empty dep array; handlers are read through a ref so re-renders never rebind. This is the only place **app-level/global** shortcuts may be registered (the surface-local find listeners are the single documented exception, below).
-- **Wiring/semantics:** `web/src/App.tsx:1135-1220` — an `openNewChat` helper (`:1135-1139`) plus the top-level `useKeyboard({...})` call (`:1141-1220`), which supplies `onNewSession`, `onNewTerminal`, `onCommandPalette`, `onFilePicker`, `onSave`, `onEscape`, `onCloseSession`, `onCloseBrowserTab`, `onToggleCoworkSidebar`, and `focusedKind` / `activeBrowserId`.
+- **Wiring/semantics:** `web/src/App.tsx:1191-1276` — an `openNewChat` helper (`:1191-1195`) plus the top-level `useKeyboard({...})` call (`:1197-1276`), which supplies `onNewSession`, `onNewTerminal`, `onCommandPalette`, `onFilePicker`, `onSave`, `onEscape`, `onCloseSession`, `onCloseBrowserTab`, `onToggleCoworkSidebar`, and `focusedKind` / `activeBrowserId`.
 - **Component-local (not global):** chat find (`⌘/Ctrl+F`) lives inside `web/src/components/Chat/ChatPanel.tsx:1306-1320`, guarded to the visible chat tab (`offsetParent === null` → ignore). The `/search`, `/find` commands open the same bar via the `ocode:open-chat-search` window `CustomEvent` (`ChatPanel.tsx:1334`).
 - **Commit-box-local (not global):** the Git commit textarea in `web/src/components/Git/GitPanel.tsx` owns `⌘/Ctrl+Enter` and `⌘/Ctrl+Shift+Enter` in its React `onKeyDown`; there is no window listener, API, desktop-native, or terminal binding.
 - **Surface-local (not global):** in-document find in the PDF / Markdown / Word / HTML previews is owned by each viewer (`FindBar` + a window keydown gated to that surface). See the exception caveat and [preview-find.md](preview-find.md).
@@ -33,7 +33,7 @@ Canonical reference for the ocode web/desktop keyboard bindings. The source of t
 |---|---|
 | `⌘K` / `Ctrl+K` | Open CommandPalette (`onCommandPalette`) |
 | `⌘P` / `Ctrl+P` | Open FilePicker (`onFilePicker`) |
-| `⌘S` / `Ctrl+S` | Save the visible editor tab (`onSave`) — also exposed as a **header Save button** (`<Save />`, `aria-label="Save file"`, `FileEditor.tsx:1034-1050`) for touch devices that have no keyboard; both paths invoke the same `saveEditorTab` call (`App.tsx:1176-1180` keyboard path and `App.tsx:2164-2166` header button) |
+| `⌘S` / `Ctrl+S` | Save the visible editor tab (`onSave`) — also exposed as a **header Save button** (`<Save />`, `aria-label="Save file"`, `FileEditor.tsx:1034-1050`) for touch devices that have no keyboard; both paths invoke the same `saveEditorTab` call (`App.tsx:1232-1236` keyboard path and `App.tsx:2267-2269` header button) |
 | `⌘S` / `Ctrl+S` (preview) | Save the focused text preview's or Markdown edit mode's Monaco buffer directly (`PUT /api/files/content` via `api.saveFileContent`); no-op when clean. Markdown read mode does not save. Capture-phase and focus-gated in the shared `useTextFileSave` hook, used by `TextViewer` and the Markdown edit mode (surface-local, not the global hook) — see the caveat |
 | `⌘N` / `Ctrl+N` | New chat — reveals the merged **Sessions** view on the chat half, then opens (or reuses the blank) chat tab (`onNewSession` → `openNewChat`). Identical to the tab-bar "new chat" button |
 | `⌘T` / `Ctrl+T` | New terminal on the merged **Sessions** view; on any other view the same new-chat reveal (`onNewTerminal`) |
@@ -59,11 +59,11 @@ Both actions and both buttons share `canCommit = !busy && !opInProgress && stage
 
 ## Semantics of ⌘N, ⌘T and ⌘W
 
-**⌘N** (`App.tsx:1154-1159`, helper at `:1135-1139`): `openNewChat()` = `setActiveView("sessions"); setFocusedKind("chat"); openNewSessionTab(isNewSessionTabEmpty(activeTabId))`. It reveals the merged Sessions view on the chat half and opens (or reuses the blank) chat tab, so it works from any view (Files/Settings/…) exactly like the tab bar's "new chat" button (`UnifiedTabBar.tsx:1117-1119`). Before this change ⌘N only touched the tab stores, so pressed from a non-Sessions view the new tab landed behind the current view and the shortcut looked inert; the reveal is the fix. It is the sibling of ⌘T for a new terminal.
+**⌘N** (`App.tsx:1210-1215`, helper at `:1191-1195`): `openNewChat()` = `setActiveView("sessions"); setFocusedKind("chat"); openNewSessionTab(isNewSessionTabEmpty(activeTabId))`. It reveals the merged Sessions view on the chat half and opens (or reuses the blank) chat tab, so it works from any view (Files/Settings/…) exactly like the tab bar's "new chat" button (`UnifiedTabBar.tsx:1117-1119`). Before this change ⌘N only touched the tab stores, so pressed from a non-Sessions view the new tab landed behind the current view and the shortcut looked inert; the reveal is the fix. It is the sibling of ⌘T for a new terminal.
 
-**⌘T** (`App.tsx:1160-1173`): when `activeView === "sessions"` it focuses the terminal kind and calls `terminalRefs.current.get(proj)?.openTerminal()` — terminal handles are **project-scoped**, looked up by the active project path. On any other view it calls the same `openNewChat()` helper (it previously called `openNewSessionTab(...)` directly, i.e. added a chat tab without revealing it — now consistent with ⌘N).
+**⌘T** (`App.tsx:1216-1229`): when `activeView === "sessions"` it focuses the terminal kind and calls `terminalRefs.current.get(proj)?.openTerminal()` — terminal handles are **project-scoped**, looked up by the active project path. On any other view it calls the same `openNewChat()` helper (it previously called `openNewSessionTab(...)` directly, i.e. added a chat tab without revealing it — now consistent with ⌘N).
 
-**⌘W** (`App.tsx:1181-1215`, `useKeyboard.ts:61-75`): closes whatever is frontmost, mirroring the tab bar's X:
+**⌘W** (`App.tsx:1237-1271`, `useKeyboard.ts:61-75`): closes whatever is frontmost, mirroring the tab bar's X:
 1. Sessions view + terminal focused → `closeActiveTerminal()` (returns early on success), else bail.
 2. Files view → `requestCloseTab(visibleActiveEditorTabId)`.
 3. Sessions view + chat focused → the full session teardown: `closeSessionBackend` → `closeSessionTab` → `cancelLiveDeltas` → `clearQueue` → `clearInputHistory` → `dispatch({type:"RESET"})`.

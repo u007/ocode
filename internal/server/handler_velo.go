@@ -33,6 +33,10 @@ type VeloStatus struct {
 type VeloService interface {
 	Status(root string) VeloStatus
 	SetEnabled(ctx context.Context, root string, entry config.VeloProject) error
+	FileHistory(ctx context.Context, root, rel string, skip, limit int) (VeloFileHistory, error)
+	FileDiff(ctx context.Context, root, rel, snapshot, against string) (VeloFileDiff, error)
+	RestoreFile(ctx context.Context, root, rel, snapshot, currentHash string) error
+	RestoreChunk(ctx context.Context, root, rel, snapshot, currentHash string, hunk VeloChunkRange) error
 }
 
 // noVeloService is installed by default: no supervisor is wired, so reads

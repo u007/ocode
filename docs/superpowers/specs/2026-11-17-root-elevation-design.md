@@ -116,7 +116,7 @@ Add an elevation branch selected by the presence of the secret getter on the too
 
 ### 4.6 Remote and WSL
 
-The agent and `bash` run on the **execution host**: a remote ocode server reached through `Handler.HandleRemoteProxy` (`internal/server/handler_remote_proxy.go:26`), or a WSL target driven by `wsl.exe` (`internal/remote/wsl.go`, bare-host key). The resolve endpoint that receives the password is that **host's** server: the browser/local proxy forwards the body over the tunnel, where `NewAPIProxy` (`internal/remote/proxy.go:54`) and `InjectAuth` (`:121-153`) add the remote token. The secret crosses the SSH tunnel into remote-host memory only; the browser holds it transiently in the request body and the local proxy never logs or persists it. The remote server's `?token=` ban and websocket-subprotocol check (`internal/server/server.go:1002-1025`) are unchanged. The `ElevationManager` lives on the host-side **Agent** that owns the tool call (inside the WSL distro's server for WSL targets), not on a client-side `agentSession`.
+The agent and `bash` run on the **execution host**: a remote ocode server reached through `Handler.HandleRemoteProxy` (`internal/server/handler_remote_proxy.go:26`), or a WSL target driven by `wsl.exe` (`internal/remote/wsl.go`, bare-host key). The resolve endpoint that receives the password is that **host's** server: the browser/local proxy forwards the body over the tunnel, where `NewAPIProxy` (`internal/remote/proxy.go:54`) and `InjectAuth` (`:121-153`) add the remote token. The secret crosses the SSH tunnel into remote-host memory only; the browser holds it transiently in the request body and the local proxy never logs or persists it. The remote server's `?token=` ban and websocket-subprotocol check (`internal/server/server.go:1092-1113`) are unchanged. The `ElevationManager` lives on the host-side **Agent** that owns the tool call (inside the WSL distro's server for WSL targets), not on a client-side `agentSession`.
 
 ### 4.7 Security invariants
 
@@ -190,7 +190,7 @@ go test ./internal/server -run 'TestPermissionResolve|TestRemoteProxy|TestElevat
 | `internal/server/handler_permissions_resolve.go:16-33`, `:174-183`, `:42-120` | decision consts, resolve body struct (handler at `:173`), `PermissionEvent` SSE frame |
 | `internal/server/handler_remote_proxy.go:26` | `(*Handler).HandleRemoteProxy` |
 | `internal/remote/proxy.go:54`, `:121-153` | `NewAPIProxy`, `InjectAuth` (remote token never reaches the browser) |
-| `internal/server/server.go:1002-1025` | remote `?token=` ban + websocket subprotocol check |
+| `internal/server/server.go:1092-1113` | remote `?token=` ban + websocket subprotocol check |
 | `internal/remote/wsl.go` | WSL target via `wsl.exe`, bare-host key |
 | `internal/shell/session_unix.go:163`, `:428` | `pty.Start` precedent; `killProcessGroup` |
 | `internal/server/handler_terminal.go:541`; `internal/server/handler_terminal_windows.go` | PTY terminal precedent; Windows stub pattern |

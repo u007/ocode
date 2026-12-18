@@ -73,8 +73,8 @@ Operational rules:
 | Local Git reads | `internal/server/handler_git.go:121` (`gitProjectDir`) | Read endpoints resolve `?project=` through the resolver. |
 | Git mutations | `internal/server/handler_git.go:166` (`mutationProjectDir`) | A linked worktree is a valid mutation anchor only as an **exact** checkout root; a sub-path keeps the narrower saved-root anchor. |
 | File roots | `internal/server/handler_files.go:907`, `:2082` | A validated linked worktree is its own browsable root, checked before the saved root so a directory inside `worktrees/` anchors to the worktree. |
-| Chat binding | `internal/server/server.go:3780` (`ChatRequest.ProjectPath`) | A new chat binds its session to the resolved checkout. |
-| Session rows | `internal/server/server.go:3817` (`SessionInfo.ProjectPath`) | Optional `project_path` on each row tells the client which checkout a session was listed for. |
+| Chat binding | `internal/server/server.go:3799` (`ChatRequest.ProjectPath`) | A new chat binds its session to the resolved checkout. |
+| Session rows | `internal/server/server.go:3842` (`SessionInfo.ProjectPath`) | Optional `project_path` on each row tells the client which checkout a session was listed for. |
 
 Routes: `GET /api/git/worktrees` (`internal/server/server.go:474`) and `GET /api/projects/sessions` (`:893`), both behind `authMiddleware`.
 
@@ -102,7 +102,7 @@ Worktree discovery parses `git worktree list --porcelain`, marks the main checko
 
 ### Files panel
 
-`FileTree` extends its existing root selector (`FileTree` `root` prop, `web/src/components/Files/FileTree.tsx:185`) with the worktree roots. The selection affects only the Files panel.
+`FileTree` extends its existing root selector (`FileTree` root options, `web/src/components/Files/FileTree.tsx:1946-1955`) with the worktree roots. The selection affects only the Files panel.
 
 ### Worktree discovery
 

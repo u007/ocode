@@ -3,6 +3,8 @@
 // reloads. Clean content is always re-fetched from the server on restore;
 // only edits that differ from the last-saved state are stored as drafts.
 
+export type EditorTabKind = "velo-history";
+
 export interface PersistedEditorTab {
   path: string;
   projectRoot?: string;
@@ -13,6 +15,14 @@ export interface PersistedEditorTab {
   /** Chat-context opt-in. Absent in lists written before the default flipped;
    *  absent means excluded. */
   includeInContext?: boolean;
+  /** Set for the read-only Velo version-history tab; absent for file tabs. */
+  kind?: EditorTabKind;
+}
+
+/** The Velo history tab is a read-only view over another file's snapshots, not
+ *  an editor buffer: it has no content, never saves or attaches to context. */
+export function isVeloHistoryTab(tab: { kind?: string }): boolean {
+  return tab.kind === "velo-history";
 }
 
 /** Host-qualified identity of the project an editor tab belongs to. Mirrors
@@ -28,8 +38,8 @@ export function editorTabProjectKey(tab: { projectRoot?: string; projectHost?: s
 /** Whether an opened tab is opted into the chat/LLM context. Only an explicit
  *  true counts: an absent value (a tab persisted before the default flipped)
  *  stays excluded. */
-export function tabIncludedInContext(tab: { includeInContext?: boolean }): boolean {
-  return tab.includeInContext === true;
+export function tabIncludedInContext(tab: { includeInContext?: boolean; kind?: string }): boolean {
+  return tab.kind !== "velo-history" && tab.includeInContext === true;
 }
 
 /** The subset of editor tabs that belong to the active project. With no active
@@ -72,10 +82,11 @@ export function visibleEditorTabsWithGrants<T extends { path?: string; projectRo
  *  its granted folder, and its checkbox adds the absolute path to the active
  *  chat (see `bucketContextPaths`). No active project means nothing is hidden. */
 export function contextToggleHidden(
-  tab: { path?: string; projectRoot?: string; projectHost?: string },
+  tab: { path?: string; projectRoot?: string; projectHost?: string; kind?: string },
   activeProject: { path?: string; host?: string } | null | undefined,
   grantedRoots: ReadonlySet<string>,
 ): boolean {
+  if (tab.kind === "velo-history") return true;
   if (!activeProject?.path) return false;
   const activeKey = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
   const granted = grantedRoots.has(tab.projectRoot ?? "");

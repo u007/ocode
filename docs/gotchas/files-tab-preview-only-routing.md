@@ -339,12 +339,12 @@ capability** in `?media_token=`:
   `..`. Returns `{"token": "..."}`; a 500 (never a predictable token) if the
   system RNG fails.
 - **Grant validation happens at use time, in the middleware**, against the exact
-  triple (`server.go:1148`) — the token is a capability, never a substitute for
+  triple (`server.go:1167`) — the token is a capability, never a substitute for
   the raw handler's own anchoring/containment checks.
 
 ## `mediaAuthMiddleware` — the rejection policy is load-bearing
 
-`mediaAuthMiddleware` (`server.go:1148`) wraps `handleFileRaw` (`GET /api/files/raw`) and enforces
+`mediaAuthMiddleware` (`server.go:1167`) wraps `handleFileRaw` (`GET /api/files/raw`) and enforces
 three constraints that make the capability safe even if leaked:
 
 - **No cross-host reuse.** A token granted for `(path, root, host_A)` fails
@@ -370,17 +370,17 @@ access with no replay across resources.
 having **no editable buffer**, so it must not fetch `/api/files/content` for it.
 The viewers read their own bytes through `/api/files/raw`.
 
-- `handleOpenFile` skips the content fetch entirely for preview-only paths
-  (`useEditorTabs.ts:208`, inside `handleOpenFile` at `:149`), so a large binary is not transferred and
+- `loadEditorTab` skips the content fetch entirely for preview-only paths
+  (`useEditorTabs.ts:333`, called from `handleOpenFile` at `:452`), so a large binary is not transferred and
   JSON-decoded into a JS string a second time.
-- The module-scope helper `isPreviewOnlyPath` (`useEditorTabs.ts:95`, =
+- The module-scope helper `isPreviewOnlyPath` (`useEditorTabs.ts:123`, =
   `previewOnlyKindForPath(path) !== null || isLegacyOfficePath(path)`) guards
   **all three external-change watchers** so they do not re-download the whole
   binary just to compare an unused hash:
-  - `reloadTabFromDisk` — `useEditorTabs.ts:751-755`
+  - `reloadTabFromDisk` — `useEditorTabs.ts:1027-1031`
   - `checkAll` (the 10s / focus / visibilitychange poll) — the per-tab
-    `checkOne` early return at `useEditorTabs.ts:836` (`checkAll` at `:876`)
-  - the **activate-tab re-check effect** — `useEditorTabs.ts:904-911`
+    `checkOne` early return at `useEditorTabs.ts:1118` (`checkAll` at `:1159`)
+  - the **activate-tab re-check effect** — `useEditorTabs.ts:1187-1194`
 
 **These guards are load-bearing and must stay in sync with the open-time skip.**
 Without the activate-tab guard, switching to a preview tab re-ran the
@@ -426,7 +426,7 @@ path is the only option — there is no web player fallback. See the media
 section above for the streaming exception for native formats (`.mp4`, `.webm`,
 `.mp3`, `.wav`).
 
-`isPreviewOnlyPath` (`useEditorTabs.ts:95`) combines preview-only kinds
+`isPreviewOnlyPath` (`useEditorTabs.ts:123`) combines preview-only kinds
 (`previewOnlyKindForPath(path) !== null`) with the legacy Office fallback
 (`isLegacyOfficePath(path)`), so both groups skip the content fetch and the
 external-change watchers. The legacy group is binary and has no editor anyway.

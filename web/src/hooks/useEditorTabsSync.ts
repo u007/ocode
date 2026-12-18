@@ -27,7 +27,7 @@ export function editorTabsPayload(
   return {
     viewer_id: viewerId,
     tabs: tabs
-      .filter((t) => !t.projectHost)
+      .filter((t) => !t.projectHost && t.kind !== "velo-history")
       .map((t) => ({
         project: t.projectRoot ?? "",
         path: t.path,

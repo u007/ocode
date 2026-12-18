@@ -42,7 +42,7 @@ provider never opens an HTTP(S) URL directly.
    once alongside `SessionTabSync`
    (`web/src/components/Layout/AppBridge.tsx:11`,
    `web/src/components/Layout/AppBridge.tsx:12`), and `HomeApp` uses that bridge
-   (`web/src/App.tsx:1758`). The host validates again
+   (`web/src/App.tsx:1890`). The host validates again
    (`web/src/components/common/URLOpenChooserHost.tsx:33`), prevents the event
    (`web/src/components/common/URLOpenChooserHost.tsx:35`) and, when a chooser is
    already pending, sets `detail.refused = true` and returns without changing

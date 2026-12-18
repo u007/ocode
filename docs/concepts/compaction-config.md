@@ -55,7 +55,7 @@ So the semantics of an explicit `0` **for the two timeouts** are *"use the runti
 - A malformed summary that survives all attempts is returned as a **degraded success** (`compact.go:948-952`) — the batch and the pass succeed and the transcript shrinks, so (relevant to §5) a degraded success does **not** arm the stop-after-failure latch.
 - `runCompact` passes the resolved value through per batch (`agent.go:3558`).
 
-**API / UI:** `GET|PUT /api/config/ocode/compact` (`internal/server/server.go:671-672`) serve the raw persisted values; the web `CompactForm` (`web/src/components/Settings/CompactForm.tsx:23`, rows "First-token timeout (s)" / "Summary max retries" at `:18-19`) edits them through `api.getCompactConfig`/`setCompactConfig` (`web/src/api/client.ts:1950`, `:1956`).
+**API / UI:** `GET|PUT /api/config/ocode/compact` (`internal/server/server.go:671-672`) serve the raw persisted values; the web `CompactForm` (`web/src/components/Settings/CompactForm.tsx:23`, rows "First-token timeout (s)" / "Summary max retries" at `:18-19`) edits them through `api.getCompactConfig`/`setCompactConfig` (`web/src/api/client.ts:1997`, `:2003`).
 
 ## 2. Runtime data flow (one compaction pass)
 

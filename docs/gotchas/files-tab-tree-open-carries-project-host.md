@@ -36,10 +36,10 @@ Real problems: the caller has a known host, drops it, so the fallback runs, and 
 
 Latent only: these are correct today because they always pass the active project, so the lookup takes the active branch. A future caller that passes another project would hit the bug.
 
-- GitPanel: `web/src/App.tsx:2188` passes `onOpenFile={openFileAndShow}`. GitPanel calls `onOpenFile(path, projectPath)` at `web/src/components/Git/GitPanel.tsx:814`, `:1476` and `:1957`, and drops its `projectHost`.
-- FilePicker: `web/src/App.tsx:2882` passes `onOpenFile={openFileAndShow}`. FilePicker calls `onOpenFile(path, projectPath)` at `web/src/components/Files/FilePicker.tsx:395` and drops its `projectHost`.
+- GitPanel: `web/src/App.tsx:2293` passes `onOpenFile={openFileAndShow}`. GitPanel calls `onOpenFile(path, projectPath)` at `web/src/components/Git/GitPanel.tsx:814`, `:1476` and `:1957`, and drops its `projectHost`.
+- FilePicker: `web/src/App.tsx:2988` passes `onOpenFile={openFileAndShow}`. FilePicker calls `onOpenFile(path, projectPath)` at `web/src/components/Files/FilePicker.tsx:395` and drops its `projectHost`.
 
-Already explicit, not gaps: the session preview at `web/src/App.tsx:2474` (`resolveSessionHost`), the permission prompt's file open at `web/src/App.tsx:967-976` (active project host), and outside-project opens (`openPathOutsideProject`, active host).
+Already explicit, not gaps: the session preview at `web/src/App.tsx:2579` (`resolveSessionHost`), the permission prompt's file open at `web/src/App.tsx:1023-1033` (active project host), and outside-project opens (`openPathOutsideProject`, active host).
 
 ## Tests
 

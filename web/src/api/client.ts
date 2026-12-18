@@ -92,6 +92,8 @@ import type {
   VaultItemMeta,
   VaultStatus,
   VeloStatus,
+  VeloFileHistory,
+  VeloFileDiff,
   VaultGenOptions,
   UpstashAccount,
   UpstashAccountInput,
@@ -4845,6 +4847,57 @@ export const api = {
   ) =>
     fetchJSON<VeloStatus>("/api/velo", {
       method: "PUT",
+      body: JSON.stringify(input),
+    }, host),
+
+  // ── Velo file history (/api/velo/file-history, file-diff, restore) ──
+  // Same project + host contract as getVeloStatus: remote projects route to
+  // the host's own server through fetchJSON's remote base.
+  getVeloFileHistory: (
+    project: string,
+    path: string,
+    opts?: { skip?: number; limit?: number },
+    host?: string,
+  ) => {
+    const qs = new URLSearchParams({ project, path });
+    if (opts?.skip !== undefined) qs.set("skip", String(opts.skip));
+    if (opts?.limit !== undefined) qs.set("limit", String(opts.limit));
+    return fetchJSON<VeloFileHistory>(`/api/velo/file-history?${qs.toString()}`, undefined, host);
+  },
+  getVeloFileDiff: (
+    project: string,
+    path: string,
+    snapshot: string,
+    opts?: { against?: string },
+    host?: string,
+  ) => {
+    const qs = new URLSearchParams({ project, path, snapshot });
+    if (opts?.against) qs.set("against", opts.against);
+    return fetchJSON<VeloFileDiff>(`/api/velo/file-diff?${qs.toString()}`, undefined, host);
+  },
+  restoreVeloFile: (
+    input: { project: string; path: string; snapshot: string; current_hash: string },
+    host?: string,
+  ) =>
+    fetchJSON<{ restored: boolean }>("/api/velo/restore", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }, host),
+  restoreVeloChunk: (
+    input: {
+      project: string;
+      path: string;
+      snapshot: string;
+      current_hash: string;
+      old_start: number;
+      old_end: number;
+      new_start: number;
+      new_end: number;
+    },
+    host?: string,
+  ) =>
+    fetchJSON<{ restored: boolean }>("/api/velo/restore-chunk", {
+      method: "POST",
       body: JSON.stringify(input),
     }, host),
 

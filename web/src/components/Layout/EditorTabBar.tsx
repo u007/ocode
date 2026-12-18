@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Check, FileCode, FolderTree, X } from "lucide-react";
+import { Check, FileCode, FolderTree, History, X } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { tabIncludedInContext } from "../Files/editorTabsPersistence";
 
@@ -16,6 +16,8 @@ export interface EditorTabInfo {
   /** True for a tab granted from outside the active project. Its context
    *  checkbox is hidden: chat never matches such a tab to a session. */
   hideContextToggle?: boolean;
+  /** Read-only Velo version-history tab (never attaches to context). */
+  isHistory?: boolean;
 }
 
 interface Props {
@@ -83,7 +85,7 @@ export default function EditorTabBar({
                   }
                 }}
               >
-                {!et.hideContextToggle && (
+                {!et.hideContextToggle && !et.isHistory && (
                   <button
                     type="button"
                     role="checkbox"
@@ -107,9 +109,13 @@ export default function EditorTabBar({
                       ? "bg-blue-600/20 text-blue-400 border-blue-500/30"
                       : "border-border text-muted-foreground hover:text-foreground hover:bg-muted"
                   }`}
-                  title={et.path}
+                  title={et.isHistory ? `Version history — ${et.path}` : et.path}
                 >
-                  <FileCode className="w-3.5 h-3.5" />
+                  {et.isHistory ? (
+                    <History className="w-3.5 h-3.5" />
+                  ) : (
+                    <FileCode className="w-3.5 h-3.5" />
+                  )}
                   <span className="max-w-[120px] truncate">{fileNameFromPath(et.path)}</span>
                   {et.isDirty && (
                     <span className="w-1.5 h-1.5 rounded-full bg-muted shrink-0" title="Unsaved changes" />

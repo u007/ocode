@@ -28,7 +28,17 @@ type fakeVeloService struct {
 	err         error
 	// status, when set, is returned by Status instead of the running default.
 	// It lets a test model a start that is still in flight or has failed.
-	status *VeloStatus
+	status           *VeloStatus
+	historyRes       VeloFileHistory
+	historyErr       error
+	diffRes          VeloFileDiff
+	diffErr          error
+	restoreFileErr   error
+	restoreChunkErr  error
+	historyCall      *veloHistoryCall
+	diffCall         *veloDiffCall
+	restoreCall      *veloRestoreCall
+	restoreChunkCall *veloRestoreChunkCall
 }
 
 func (f *fakeVeloService) Status(root string) VeloStatus {

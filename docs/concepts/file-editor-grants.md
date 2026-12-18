@@ -85,7 +85,7 @@ Both handlers call `applyExtraAllowedPathsToRuntime` with the full effective lis
 (`tool.SetPersistentExtraAllowedPaths`, a full replace), so the permission scope and
 the file tools see the change without a restart. Both return
 `{"extra_allowed_paths": …}`. The web client is `addExtraAllowedPath` and
-`removeExtraAllowedPath` (`web/src/api/client.ts:2343`). Both take the
+`removeExtraAllowedPath` (`web/src/api/client.ts:2384-2390`). Both take the
 session host, so a remote (SSH/WSL) project writes the remote host's config. A
 remote host still running an older binary has no such routes and returns 404, so
 add and remove fail loudly until the host is restarted onto the new binary. See

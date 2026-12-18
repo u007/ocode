@@ -35,7 +35,7 @@ Registered in `internal/server/server.go:474-476` behind `s.authMiddleware`. Han
 
 A `?host=` on any of these answers 501 (`rejectRemoteWorktree`, `handler_git_worktrees.go:173`). A remote project reaches the same handlers on its host through the proxy instead; see [Remote projects](#remote-projects-sshwsl).
 
-`GitWorktree` is declared at `internal/server/handler_git_worktrees.go:19`. The TypeScript mirror is `web/src/api/types.ts:1019`. Client methods are `gitWorktrees`, `gitWorktreeCreate` and `gitWorktreeRemove(path, force, project?, host?)` in `web/src/api/client.ts:2879-2926`. When `host` is set, each call goes through `/api/remote/<host>` and `?host=` is never sent.
+`GitWorktree` is declared at `internal/server/handler_git_worktrees.go:19`. The TypeScript mirror is `web/src/api/types.ts:1019`. Client methods are `gitWorktrees`, `gitWorktreeCreate` and `gitWorktreeRemove(path, force, project?, host?)` in `web/src/api/client.ts:2883-2930`. When `host` is set, each call goes through `/api/remote/<host>` and `?host=` is never sent.
 
 Listing parses `git worktree list --porcelain` in `parseGitWorktreeList` (`handler_git_worktrees.go:84`) and then `gitWorktreesForDir` (`:130`). Bare entries are skipped. Git always prints the main checkout first, so `IsMain` marks the first record even when a later record is skipped. The result is sorted with the main checkout first, then by path. `IsCurrent` compares each path to `git rev-parse --show-toplevel` through `samePath` (`:156`).
 
@@ -72,7 +72,7 @@ The project **list** is the one place linked worktrees are grouped. `GET /api/pr
 - **Collapsed by default.** The `worktrees` key in `ocode.ui.git-panel.v1` defaults to `false` (`GitPanel.tsx`, `DEFAULT_SECTIONS`). The list is fetched only once the section is expanded, so projects that never use worktrees pay nothing.
 - **Keyed by project.** `GitPanel.tsx:1889` mounts the section with `key` set to the host and project path, so switching projects discards the old list instead of briefly showing it.
 - **Loaded separately.** The list is not part of the workspace refresh `Promise.all`. A failed list shows an inline error in the section and cannot break the Files or Changes panes.
-- **Open is optional.** `GitPanel` takes `onOpenWorktree` as an optional prop (`GitPanel.tsx:223`). When it is omitted the list still shows and the Open action is hidden. The app wires it at `web/src/App.tsx:2201` to `openProjectPath`, passing the active project's host and SSH port.
+- **Open is optional.** `GitPanel` takes `onOpenWorktree` as an optional prop (`GitPanel.tsx:223`). When it is omitted the list still shows and the Open action is hidden. The app wires it at `web/src/App.tsx:2299` to `openProjectPath`, passing the active project's host and SSH port.
 - **Open registers, then selects.** `openProjectPath` (`web/src/stores/projectStore.tsx:1739`) calls `POST /api/projects` for a local checkout, or `addRemoteProject` with the SSH port for a remote one (both idempotent on the server), reloads the project list, and selects the entry for that path. It rejects on failure instead of swallowing the error the way `addProject` does, so the section can show the reason.
 - Create and remove use a dialog and a `ConfirmDialog`. A rejected request keeps the dialog open with git's message.
 

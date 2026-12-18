@@ -1,13 +1,13 @@
 ---
 type: Concept
 title: Velo project snapshots
-description: Opt-in per-project velo support in ocode.app. A per-user toggle (never the repo) starts one supervised `velo watch` on a project root and stops it on disable. Covers the storage path, binary resolution, the velo install on remote connect, chat awareness, the strict read-only bash allowlist and its self-escalation guards, scanner hygiene, and the failure states.
+description: Opt-in per-project velo support in ocode.app. A per-user toggle (never the repo) starts one supervised `velo watch` on a project root and stops it on disable. Covers the storage path, binary resolution, the velo install on remote connect, chat awareness, the strict read-only bash allowlist and its self-escalation guards, scanner hygiene, failure states, and the file version history tab/API with its restore safety invariants.
 tags:
   - velo
   - snapshots
   - permissions
   - remote
-timestamp: 2026-12-12T18:19:19Z
+timestamp: 2026-12-18T06:10:00Z
 ---
 # Velo project snapshots
 
@@ -124,6 +124,70 @@ same way the tools normalize them.
 `show_hidden`), both grep fallback walkers, `rgrep`'s argv, the Changes bash
 walk, `md_discovery`, the repo overview and the secret scanner. A snapshot
 write must not appear as a source change.
+
+## File version history
+
+- Right-click a file in the Files tree (tree or columns view) → `History` opens a
+  read-only tab. The item appears only when the browsed root is the active
+  project and its Velo watcher is enabled; status is re-read on root change and
+  whenever a context menu opens (so a right-click already in flight when Velo is
+  enabled shows the item on the next open; there are no retries).
+- The tab (`VeloHistoryTab.tsx`) lists snapshots that touched the file, newest
+  first, 50 per page with `Load more versions`, with Added/Modified/Deleted/
+  Renamed status and tags. Selecting one compares that snapshot's copy of the
+  file with the current working file: `GET /api/velo/file-diff` returns
+  server-side deterministic line hunks (go-diff line mode, `DiffTimeout = 0`,
+  3 context lines; files over 2 MiB or 4000 lines report `too_large` and only
+  whole-file restore is offered; binary reports `binary`). Pagination dedupes
+  snapshot ids on append and tracks the server offset separately, so a new
+  snapshot arriving between pages cannot duplicate rows or keys.
+- A `Previous change` toggle compares the previous row in this file's own
+  history (never the project's previous snapshot, which may not touch the file)
+  with the selected version, showing what that version itself changed. It is
+  read-only: restore controls are disabled and the response carries
+  `against=<previousSnapshot>` with the against snapshot as the hunk old side
+  and the selected snapshot as the new side. The oldest loaded row has no
+  predecessor, so the toggle is disabled (with a "Load more versions" hint when
+  another page exists); switching from previous mode to a row without a
+  predecessor falls back to Compare with current.
+- `Restore file` replaces the whole working file with the snapshot's copy;
+  `Restore chunk` replaces the current lines in that hunk's change region with
+  the snapshot side's lines. Both go through a confirmation dialog, refresh the
+  diff/list after success, and reload matching clean editor tabs immediately;
+  dirty editor tabs keep their buffer and get the existing external-change
+  warning (a warning is shown before restoring too).
+- Endpoints (behind `authMiddleware`; remote projects proxy to the host's own
+  server; `/api/velo/*` stays Ask-guarded for agents):
+  `GET /api/velo/file-history?project=&path=&skip=&limit=` (a disabled project
+  returns `enabled:false` with empty versions),
+  `GET /api/velo/file-diff?project=&path=&snapshot=&against=` (`against` defaults
+  to `current`; a snapshot id compares that earlier version with `snapshot`),
+  `POST /api/velo/restore`, `POST /api/velo/restore-chunk`. An older remote host
+  answering 404 gets an "update and restart it" hint in the tab.
+- Safety invariants (`internal/velowatch/history.go`): list/diff use
+  `velo log`/`velo show`; the snapshot must contain an exact file entry (velo
+  restore matches paths by prefix, so a directory path cannot widen a restore).
+  Writes reject `..`, symlink final components and symlinked parents escaping
+  the root, and hold `saveLockFor(realTarget)`. Both restores require
+  `current_hash` (sha256 of raw working bytes, `"missing"` when absent) → 409 on
+  mismatch; missing snapshot/file → 404; disabled → 409. Before writing,
+  `velo once` snapshots the pre-restore state and the newest snapshot's copy is
+  hash-verified to equal the current bytes; a file velo skipped
+  (ignored/binary/oversize) or changed during the snapshot is refused rather
+  than overwritten, and the hash is re-checked after the snapshot and before
+  writing. The per-file `saveLockFor` lock only serializes ocode editor saves:
+  a terminal or agent tool write can still land in the tiny window between the
+  final hash re-check and the write. Chunk restore also requires the requested
+  range to match a freshly recomputed hunk, and preserves CRLF, a missing final
+  newline and file mode via atomic temp+rename. The pre-restore snapshot keeps
+  overwritten content recoverable in history.
+- Tab behavior: kind `velo-history` has its own host/project-qualified id
+  (`velo-history-<scope>::<path>`) so it coexists with the file tab; it is
+  persisted with `kind` and restored without fetching; never saved
+  (`saveEditorTab` is a no-op), never attaches to chat context, is skipped by
+  the external-change poll and editor-tabs sync, stays open when the file is
+  deleted (so a deleted file can still be restored), and renames with a
+  kind-aware id.
 
 ## Failure states
 

@@ -2339,3 +2339,50 @@ export interface VeloStatus {
    *  `binary`, which is the resolved version-specific path. */
   configured_binary?: string;
 }
+
+/** One snapshot touching a file, from GET /api/velo/file-history. */
+export interface VeloFileVersion {
+  snapshot: string;
+  date: string;
+  /** A, M, D or R (rename). */
+  status: string;
+  tags?: string[];
+}
+
+export interface VeloFileHistory {
+  enabled: boolean;
+  versions: VeloFileVersion[];
+  has_more: boolean;
+}
+
+export interface VeloDiffLine {
+  kind: string; // context | delete | insert
+  text: string;
+  old_line?: number;
+  new_line?: number;
+}
+
+/** Change ranges are 0-based half-open line ranges (old = snapshot, new = current). */
+export interface VeloDiffHunk {
+  old_start: number;
+  old_end: number;
+  new_start: number;
+  new_end: number;
+  lines: VeloDiffLine[];
+}
+
+export interface VeloFileDiff {
+  snapshot: string;
+  /** "current" (working file) or an earlier snapshot id. */
+  against: string;
+  status: "identical" | "diff" | "binary" | "too_large";
+  /** The selected snapshot contains the file. */
+  snapshot_exists: boolean;
+  /** The against side (working file or earlier snapshot) contains the file. */
+  against_exists: boolean;
+  /** Working-tree hash; set only when against is "current". */
+  current_hash: string;
+  is_binary: boolean;
+  message?: string;
+  hunks: VeloDiffHunk[];
+}

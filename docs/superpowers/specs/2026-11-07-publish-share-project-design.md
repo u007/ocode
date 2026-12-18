@@ -95,7 +95,7 @@ mode, never an automatic fallback from a failed hub publish.
 ## 5. References to existing ocode pieces (do not reinvent)
 
 - Auth: `Server.checkAuth` / `authMiddleware` / `mediaAuthMiddleware`
-  (`internal/server/server.go:952,992,1032`). Master credential is Bearer / `?token=`
+  (`internal/server/server.go:1087,1127,1167`). Master credential is Bearer / `?token=`
   (forbidden in `--remote`) / WS subprotocol / Basic. Remote mode accepts Bearer only.
 - Capability precedent: `mediaTokenStore` (`internal/server/media_tokens.go`) — 256-bit
   random, single file+root+host, 6h TTL, in-memory, dies on restart. Copy this shape

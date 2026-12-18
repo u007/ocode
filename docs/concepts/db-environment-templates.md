@@ -608,7 +608,7 @@ sealed connection keeps the master-password form. The add form mirrors the rule:
 connections in a warning (`DBPanel.tsx:699`). A failed connection-list load shows the
 error and a Retry instead of an endless spinner (the alert at `DBPanel.tsx:592`; the Retry button at `DBPanel.tsx:598`).
 
-The panel is no longer mounted when there is no active project (`web/src/App.tsx:2281` shows the empty state): it renders "Select
+The panel is no longer mounted when there is no active project (`web/src/App.tsx:2385` shows the empty state): it renders "Select
 a project to use the database connector." instead. The add form saves an env URL for
 a remote project too; it is resolved on the host when the connection is loaded.
 

@@ -23,7 +23,7 @@
 - **Modify:** `internal/server/server.go` — register `PUT /api/files/content` route.
 - **Create:** `internal/server/handler_files_test.go` — tests for the new write handler.
 - **Modify:** `web/src/api/client.ts` — add `api.saveFileContent(path, content)`.
-- **Create:** `web/src/hooks/useEditorTabs.ts` — shared hook: tab state, dirty tracking, open/close/save. `App.tsx` and `SessionPage.tsx` currently duplicate identical `EditorTab` state/handlers (`App.tsx:97-130`, `SessionPage.tsx:55-90`); this task set adds non-trivial new logic (dirty flags, save, confirm-gated close) to both call sites, so extracting the shared hook now avoids tripling that logic across three files. Behavior for existing callers (`FileTree`, `GitPanel` passing `onOpenFile`) is unchanged.
+- **Create:** `web/src/hooks/useEditorTabs.ts` — shared hook: tab state, dirty tracking, open/close/save. `App.tsx` and `SessionPage.tsx` currently duplicate identical `EditorTab` state/handlers (`App.tsx:624-650`, `SessionPage.tsx:55-90`); this task set adds non-trivial new logic (dirty flags, save, confirm-gated close) to both call sites, so extracting the shared hook now avoids tripling that logic across three files. Behavior for existing callers (`FileTree`, `GitPanel` passing `onOpenFile`) is unchanged.
 - **Create:** `web/src/components/Files/FilePicker.tsx` — Ctrl/Cmd+P fuzzy file picker.
 - **Create:** `web/src/components/Files/ConfirmCloseDialog.tsx` — Save/Discard/Cancel dialog.
 - **Modify:** `web/src/hooks/useKeyboard.ts` — add `onFilePicker` (Ctrl/Cmd+P) and `onSave` (Ctrl/Cmd+S) handlers.
@@ -240,7 +240,7 @@ In `internal/server/server.go`, add the route immediately after the existing `GE
 	s.mux.HandleFunc("PUT /api/files/content", s.authMiddleware(s.handleSaveFileContent))
 ```
 
-And add the thin wrapper in the same style as the other `handleFileContent`-style wrappers (near `handler_files.go`-backed wrappers in `server.go:2066`):
+And add the thin wrapper in the same style as the other `handleFileContent`-style wrappers (near `handler_files.go`-backed wrappers in `server.go:2308`):
 
 ```go
 func (s *Server) handleSaveFileContent(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +273,7 @@ git commit -m "feat(server): add PUT /api/files/content save endpoint with path-
 - Modify: `web/src/api/client.ts`
 
 **Interfaces:**
-- Consumes: `fetchJSON<T>(path, init)` (existing, `client.ts:637`).
+- Consumes: `fetchJSON<T>(path, init)` (existing, `client.ts:725`).
 - Produces: `api.saveFileContent(path: string, content: string): Promise<{path: string; saved: boolean}>`.
 
 - [ ] **Step 1: Add the method**
@@ -911,7 +911,7 @@ git commit -m "feat(web): wire Ctrl+P/Ctrl+S/dirty-close into SessionPage editor
 
 - [ ] **Step 1: Replace the inline editor-tab state in `HomeApp` with `useEditorTabs`**
 
-Remove the inline `EditorTab` interface, `editorTabs`/`openFileIdsRef` state, and `handleOpenFile`/`handleCloseEditorTab` callbacks (`App.tsx:97-130`). Replace with the same hook call as Task 8:
+Remove the inline `EditorTab` interface, `editorTabs`/`openFileIdsRef` state, and `handleOpenFile`/`handleCloseEditorTab` callbacks (`App.tsx:624-650`). Replace with the same hook call as Task 8:
 
 ```ts
   const {
@@ -930,7 +930,7 @@ Remove the inline `EditorTab` interface, `editorTabs`/`openFileIdsRef` state, an
   } = useEditorTabs("chat");
 ```
 
-Remove the old `const [activeTab, setActiveTab] = useState("chat");` (`App.tsx:95`) and add imports:
+Remove the old `const [activeTab, setActiveTab] = useState("chat");` (`web/src/hooks/useEditorTabs.ts:229`) and add imports:
 
 ```ts
 import { useEditorTabs } from "./hooks/useEditorTabs";
@@ -940,7 +940,7 @@ import ConfirmCloseDialog from "./components/Files/ConfirmCloseDialog";
 
 - [ ] **Step 2: Extend the existing `useKeyboard` call**
 
-Update the existing call (`App.tsx:182-186`):
+Update the existing call (`App.tsx:1197-1276`):
 
 ```ts
   const [filePickerOpen, setFilePickerOpen] = useState(false);
@@ -964,7 +964,7 @@ Update the existing call (`App.tsx:182-186`):
 
 - [ ] **Step 3: Update `TopTabs`, `FileEditor`, and add the new dialogs**
 
-Update the `TopTabs` usage (`App.tsx:1670-1675`):
+Update the `TopTabs` usage (`App.tsx:1949-1954`):
 
 ```tsx
           <TopTabs
@@ -975,7 +975,7 @@ Update the `TopTabs` usage (`App.tsx:1670-1675`):
           />
 ```
 
-Update the `FileEditor` usage (`App.tsx:283-290`):
+Update the `FileEditor` usage (`App.tsx:2244-2280`):
 
 ```tsx
                   <FileEditor
@@ -987,7 +987,7 @@ Update the `FileEditor` usage (`App.tsx:283-290`):
                   />
 ```
 
-Add alongside the existing dialogs near the end of `HomeApp`'s JSX (after `ModelDialog`, `App.tsx:2467-2473`):
+Add alongside the existing dialogs near the end of `HomeApp`'s JSX (after `ModelDialog`, `App.tsx:2917-2921`):
 
 ```tsx
       <FilePicker

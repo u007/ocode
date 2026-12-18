@@ -84,4 +84,19 @@ describe("EditorTabBar reveal in file tree", () => {
     await screen.findByText("deep.ts");
     expect(screen.queryByRole("menuitem", { name: "Show in file tree" })).toBeNull();
   });
+
+  it("renders a history tab without a chat-context checkbox and with a history title", () => {
+    render(
+      <EditorTabBar
+        editorTabs={[{ id: "h", path: "/proj/src/app.ts", projectRoot: "/proj", isHistory: true }]}
+        activeEditorTabId="h"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onToggleInclude={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTitle("Version history — /proj/src/app.ts")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
 });

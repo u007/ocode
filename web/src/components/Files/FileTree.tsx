@@ -40,6 +40,7 @@ import {
   FolderPlus,
   FolderSearch,
   GitCommit,
+  History,
   Link2,
   MessageSquare,
   List,
@@ -119,6 +120,11 @@ interface FileMenuActions {
    *  destination for the ⌘V shortcut and the node menu's Paste item. */
   setFocus: (node: { path: string; isDir: boolean }) => void;
   open: (p: string) => void;
+  /** Open (or focus) the Velo version-history tab for a file. Defined only
+   *  when the active root is the project and Velo is enabled for it. */
+  openHistory?: (p: string) => void;
+  /** Re-check whether the active project has Velo enabled (on menu open). */
+  refreshVelo?: () => void;
   copyPath: (p: string) => void;
   /** Reveal a path in the OS-native file manager (server host). */
   reveal: (p: string) => void;
@@ -157,6 +163,9 @@ interface FileMenuActions {
 
 interface FileTreeProps {
   onOpenFile: (path: string, projectRoot?: string, line?: number, query?: string) => void;
+  /** Opens the read-only Velo version-history tab for a file (shown in the
+   *  node context menu when the project has Velo enabled). */
+  onOpenVeloHistory?: (path: string, projectRoot?: string) => void;
   /** Opens the "open a file outside the project" dialog. The dialog itself
    *  lives in App (one instance serves the Files tab AND chat file links),
    *  so the tree only asks for it. When omitted the affordance is hidden. */
@@ -809,6 +818,7 @@ function TreeNode({
       : "text-muted-foreground hover:bg-muted";
 
   const openMenu = () => {
+    menu.refreshVelo?.();
     menu.setFocus({ path: node.path, isDir: node.is_dir });
     if (!menu.selectedPaths.has(node.path)) menu.setSelection([node.path]);
   };
@@ -845,6 +855,11 @@ function TreeNode({
       {menu.clipboard && (
         <ContextMenuItem onSelect={() => menu.paste(isDir ? requestPath : parentDir(requestPath))}>
           <Clipboard className="w-3.5 h-3.5 mr-2" /> Paste
+        </ContextMenuItem>
+      )}
+      {!isDir && menu.openHistory && (
+        <ContextMenuItem onSelect={() => menu.openHistory?.(node.path)}>
+          <History className="w-3.5 h-3.5 mr-2" /> History
         </ContextMenuItem>
       )}
       <ContextMenuItem onSelect={() => menu.duplicate(effectivePaths)}>
@@ -1191,6 +1206,7 @@ export default function FileTree(props: FileTreeProps) {
 
 function FileTreeView({
   onOpenFile,
+  onOpenVeloHistory,
   onRequestOpenOutsideProject,
   projectPath,
   projectHost,
@@ -1250,6 +1266,35 @@ function FileTreeView({
   // fetch resolves, which the label helper maps to a neutral "File Manager".
   const [serverPlatform, setServerPlatform] = useState<string | undefined>(undefined);
   const [activeRoot, setActiveRoot] = useState<string | undefined>(projectPath);
+  // Velo version history is a per-project setting: only offer History when
+  // the browsed root IS the active project (not an extra/granted folder) and
+  // the project's velo watcher is enabled. Refresh on root change and again
+  // whenever a context menu opens, so a toggle takes effect without reload.
+  const veloBrowseRoot =
+    onOpenVeloHistory && activeRoot && projectPath && sameTreeRoot(activeRoot, projectPath) ? activeRoot : undefined;
+  const [veloEnabled, setVeloEnabled] = useState(false);
+  const veloStatusSeqRef = useRef(0);
+  const refreshVeloStatus = useCallback(() => {
+    if (!onOpenVeloHistory || !veloBrowseRoot) {
+      setVeloEnabled(false);
+      return;
+    }
+    const seq = ++veloStatusSeqRef.current;
+    api
+      .getVeloStatus(veloBrowseRoot, projectHost)
+      .then((st) => {
+        if (seq === veloStatusSeqRef.current) setVeloEnabled(!!st?.enabled);
+      })
+      .catch((err) => {
+        if (seq === veloStatusSeqRef.current) {
+          console.warn("[file-tree] velo status lookup failed:", err);
+          setVeloEnabled(false);
+        }
+      });
+  }, [onOpenVeloHistory, veloBrowseRoot, projectHost]);
+  useEffect(() => {
+    refreshVeloStatus();
+  }, [refreshVeloStatus]);
   const [openFolderOpen, setOpenFolderOpen] = useState(false);
   // "Open folder…": grant the typed folder to the file editor (editor-only, in
   // memory on the server, same as the outside-project flow), then switch this
@@ -2325,6 +2370,11 @@ function FileTreeView({
     setSelection: (paths) => setSelectedPaths(new Set(paths)),
     setFocus: (node) => setFocusNode(node),
     open: (p) => onOpenFile(p, activeRoot),
+    refreshVelo: refreshVeloStatus,
+    openHistory:
+      veloEnabled && onOpenVeloHistory && veloBrowseRoot
+        ? (p) => onOpenVeloHistory(p, veloBrowseRoot)
+        : undefined,
     // Reveal runs on the LOCAL server host (no remote branch), so it is only
     // offered for a local project — see canReveal below.
     reveal: async (p) => {
@@ -3149,6 +3199,7 @@ function FileTreeView({
                                   key={node.path}
                                   onOpenChange={(open) => {
                                     if (open) {
+                                      menu.refreshVelo?.();
                                       if (!selectedPaths.has(node.path)) {
                                         setSelectedPaths(new Set([node.path]));
                                         setSelectedPath(node.path);
@@ -3216,6 +3267,11 @@ function FileTreeView({
                                           <ContextMenuItem onSelect={() => menu.open(node.path)}>
                                             <File className="w-3.5 h-3.5 mr-2" /> Open
                                           </ContextMenuItem>
+                                          {!isDir && menu.openHistory && (
+                                            <ContextMenuItem onSelect={() => menu.openHistory?.(node.path)}>
+                                              <History className="w-3.5 h-3.5 mr-2" /> History
+                                            </ContextMenuItem>
+                                          )}
                                           {!isDir && previewKindForPath(node.path) && (
                                             <ContextMenuItem onSelect={() => dispatchOpenPreview(node.path, 1, activeRoot, projectHost)}>
                                               <Eye className="w-3.5 h-3.5 mr-2" /> Preview in sidebar

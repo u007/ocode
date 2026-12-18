@@ -52,7 +52,7 @@ These came from explicit user answers during brainstorming, then an advisor cour
 
 ### ocode (`/Users/james/www/ocode`)
 
-- OAuth is local today: `handleLocalOAuth` (`web/src/components/Settings/CloudConnectorsForm.tsx:376`) → `api.startCloudOAuth` (`web/src/api/client.ts:5740`, called at `CloudConnectorsForm.tsx:383`) → `window.open(auth_url)`. The header **Connect Dropbox** button runs the kakiit flow instead (`handleConnect`, `:273`).
+- OAuth is local today: `handleLocalOAuth` (`web/src/components/Settings/CloudConnectorsForm.tsx:376`) → `api.startCloudOAuth` (`web/src/api/client.ts:5863`, called at `CloudConnectorsForm.tsx:383`) → `window.open(auth_url)`. The header **Connect Dropbox** button runs the kakiit flow instead (`handleConnect`, `:273`).
 - Start handler `internal/server/handler_cloudconnect_oauth.go:95-166`; callback `:168-247` builds `SecretBundle{ClientID, ClientSecret, AccessKey: accessToken, RefreshToken}` and calls `mgr.Register`. `oauthEndpoints` at `:71-82` maps `google-drive`, `onedrive` and `dropbox`. The Google Drive start also sends `access_type=offline` and `prompt=consent` (`:158-163`), so Google issues a refresh token on every consent.
 - Routes: `internal/server/server.go:335,342-343`.
 - Persistence: `internal/cloudconnect/manager.go:34-50` and `:127-151` — keychain service `ocode-cloud`, account `_all`, one JSON blob keyed by connector id; fallback encrypted file `<GlobalDataDir>/cloud-connectors/<id>/cloudconnect-secrets.enc` with `ENCv1` Argon2id+AES-GCM. Master password comes from `OCODE_CLOUD_MASTER_PASSWORD` (`internal/server/handler.go:791`); when empty the store is in-memory only.

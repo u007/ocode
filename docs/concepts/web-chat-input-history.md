@@ -43,9 +43,9 @@ The composer reads it imperatively on a key press and never renders from it, so 
 
 | Event | Action | Where |
 |---|---|---|
-| `new-*` → real session (first send) | `rekeyInputHistory(tempId, realId)` — old entries (chronologically older) are **prepended** | `sessionEvents.ts:226` (off `session_started`); `App.tsx:1115-1119` (`rekeySession`, first-send path) |
-| `/reset-id` | `rekeyInputHistory(oldId, newId)` — same prepend rule; re-key happens **before** return so the tab already points at the new id | `sessionEvents.ts:266` (off `session_rekeyed`); `App.tsx:1408` (reset-id caller of `rekeySession`) |
-| Tab close | `clearInputHistory(activeTabId)` | `App.tsx:1099` (`onCloseSession` / Cmd+W teardown) |
+| `new-*` → real session (first send) | `rekeyInputHistory(tempId, realId)` — old entries (chronologically older) are **prepended** | `sessionEvents.ts:226` (off `session_started`); `App.tsx:1284-1288` (`rekeySession`, first-send path) |
+| `/reset-id` | `rekeyInputHistory(oldId, newId)` — same prepend rule; re-key happens **before** return so the tab already points at the new id | `sessionEvents.ts:266` (off `session_rekeyed`); `App.tsx:1647` (reset-id caller of `rekeySession`) |
+| Tab close | `clearInputHistory(activeTabId)` | `App.tsx:1269` (`onCloseSession` / Cmd+W teardown) |
 
 ## Tests
 

@@ -49,6 +49,7 @@ import ChangesPanel from "./components/Changes/ChangesPanel";
 import FileTree from "./components/Files/FileTree";
 import CloudFileTree from "./components/Files/CloudFileTree";
 import FileTabContent from "./components/Files/FileTabContent";
+import VeloHistoryTab from "./components/Files/VeloHistoryTab";
 import type { TreeRevealRequest } from "./components/Files/FileTree";
 import LogPanel from "./components/Logs/LogPanel";
 const UmlPanel = lazy(() => import("./components/UML/UmlPanel"));
@@ -89,6 +90,7 @@ import { useEditorTabs } from "./hooks/useEditorTabs";
 import {
   bucketContextPaths,
   contextToggleHidden,
+  isVeloHistoryTab,
   resolveVisibleEditorTabId,
   tabIncludedInContext,
   visibleEditorTabsWithGrants,
@@ -624,6 +626,7 @@ function HomeApp() {
     activeEditorTabId,
     setActiveEditorTabId,
     handleOpenFile,
+    openVeloHistory,
     openOutsideProject,
     handleEditorChange,
     handleSelectionChange,
@@ -721,7 +724,10 @@ function HomeApp() {
   const effectiveActiveEditorContext = useMemo(() => {
     if (!activeEditorContext) return null;
     const tab = visibleEditorTabs.find(
-      (t) => t.path === activeEditorContext.path && (t.projectRoot ?? "") === (activeEditorContext.projectRoot ?? ""),
+      (t) =>
+        !isVeloHistoryTab(t) &&
+        t.path === activeEditorContext.path &&
+        (t.projectRoot ?? "") === (activeEditorContext.projectRoot ?? ""),
     );
     // Not opted in (the default), or hidden by a project switch: attach nothing.
     if (!tab || !tabIncludedInContext(tab)) return null;
@@ -936,6 +942,38 @@ function HomeApp() {
       void openFileAndShow(path, projectRoot, line, query, false, projectState.activeProject?.host ?? "");
     },
     [isMobile, openFileAndShow, projectState.activeProject?.host],
+  );
+
+  // Opens the read-only Velo history tab from the file tree's History item.
+  // The tree only offers the item for the active project root when its velo
+  // watcher is enabled; the tab re-checks and shows a notice if it was turned
+  // off in the meantime.
+  const openTreeVeloHistory = useCallback(
+    (path: string, projectRoot?: string) => {
+      if (isMobile) setMobileTreeOpen(false);
+      setActiveView("files");
+      openVeloHistory(
+        path,
+        projectRoot ?? projectState.activeProject?.path,
+        projectState.activeProject?.host ?? "",
+      );
+    },
+    [isMobile, openVeloHistory, projectState.activeProject?.path, projectState.activeProject?.host],
+  );
+
+  // After a Velo restore writes disk, reload matching CLEAN editor tabs right
+  // away instead of waiting for the external-change poll. Dirty tabs keep
+  // their buffer and surface the existing external-change warning.
+  const handleVeloRestored = useCallback(
+    (path: string, projectRoot?: string, projectHost?: string) => {
+      for (const t of editorTabs) {
+        if (isVeloHistoryTab(t) || t.isDirty) continue;
+        if (sameEditorFile(t, { path, projectRoot, projectHost })) {
+          void reloadTabFromDisk(t.id);
+        }
+      }
+    },
+    [editorTabs, reloadTabFromDisk],
   );
 
   // ── Open a file OUTSIDE the active project ─────────────────────────────
@@ -1701,6 +1739,7 @@ function HomeApp() {
       includeInContext: t.includeInContext,
       projectRoot: t.projectRoot,
       hideContextToggle: contextToggleHidden(t, activeProject, grantedRoots),
+      isHistory: isVeloHistoryTab(t),
     }));
   }, [visibleEditorTabs, projectState.activeProject, grantedRoots]);
 
@@ -2078,6 +2117,7 @@ function HomeApp() {
                   >
                     <FileTree
                       onOpenFile={openTreeFile}
+                      onOpenVeloHistory={openTreeVeloHistory}
                       onRequestOpenOutsideProject={() => requestOpenOutsideProject()}
                       projectPath={projectState.activeProject?.path}
                       projectHost={projectState.activeProject?.host}
@@ -2186,6 +2226,21 @@ function HomeApp() {
                           data-editor-pane={et.id}
                           className={et.id === visibleActiveEditorTabId ? "absolute inset-0" : "absolute inset-0 hidden"}
                         >
+                          {isVeloHistoryTab(et) ? (
+                            <VeloHistoryTab
+                              path={et.path}
+                              projectRoot={et.projectRoot}
+                              projectHost={et.projectHost}
+                              hasUnsavedEditor={editorTabs.some(
+                                (t) =>
+                                  t.id !== et.id &&
+                                  !isVeloHistoryTab(t) &&
+                                  t.isDirty &&
+                                  sameEditorFile(t, et),
+                              )}
+                              onRestored={handleVeloRestored}
+                            />
+                          ) : (
                           <FileTabContent
                             path={et.path}
                             projectRoot={et.projectRoot}
@@ -2223,6 +2278,7 @@ function HomeApp() {
                               unreg(tabId);
                             }}
                           />
+                          )}
                         </div>
                       );
                     })}
@@ -2986,6 +3042,27 @@ function SpeechProviderInsideProject({ children }: { children: ReactNode }) {
       {children}
     </SpeechProvider>
   );
+}
+
+/** Resolve an editor tab path to a comparable absolute form for the same
+ *  project (tree paths may be root-relative while picker/grant paths are
+ *  absolute). Used only to match a history tab to its dirty file editor tab. */
+function normalizedEditorPath(path: string | undefined, root: string | undefined): string {
+  if (!path) return "";
+  let out = path.replace(/\\/g, "/");
+  if (root && !out.startsWith("/") && !/^[A-Za-z]:\//.test(out)) {
+    out = `${root.replace(/\\/g, "/").replace(/\/+$/, "")}/${out.replace(/^\.\//, "")}`;
+  }
+  return out;
+}
+
+function sameEditorFile(
+  a: { path?: string; projectRoot?: string; projectHost?: string },
+  b: { path?: string; projectRoot?: string; projectHost?: string },
+): boolean {
+  if ((a.projectRoot ?? "") !== (b.projectRoot ?? "")) return false;
+  if ((a.projectHost ?? "") !== (b.projectHost ?? "")) return false;
+  return normalizedEditorPath(a.path, a.projectRoot) === normalizedEditorPath(b.path, b.projectRoot);
 }
 
 export default function App() {

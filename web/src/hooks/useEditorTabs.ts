@@ -7,6 +7,8 @@ import {
   loadEditorTabs,
   saveEditorDraft,
   saveEditorTabs,
+  isVeloHistoryTab,
+  type EditorTabKind,
   type PersistedEditorTab,
 } from "../components/Files/editorTabsPersistence";
 import { recordRecentFile } from "../components/Files/recentFilesPersistence";
@@ -20,6 +22,9 @@ import { noteDraftPersistFailure, noteDraftPersistPending, noteDraftPersistSucce
 export interface EditorTab {
   id: string;
   path: string;
+  /** Set only for the read-only Velo version-history tab. Absent means a
+   *  normal file editor tab. */
+  kind?: EditorTabKind;
   projectRoot?: string;
   /** Registered remote target (SSH/WSL) for this tab's project; routes the
    *  content fetch/save and git decorations to the remote host. Empty for
@@ -55,6 +60,8 @@ export interface UseEditorTabsResult {
   activeEditorTabId: string | null;
   setActiveEditorTabId: (id: string | null) => void;
   handleOpenFile: (path: string, projectRoot?: string, host?: string) => Promise<boolean>;
+  /** Opens (or focuses) the read-only Velo version-history tab for a file. */
+  openVeloHistory: (path: string, projectRoot?: string, host?: string) => void;
   /** Grants the file editor access to a path OUTSIDE any project root and
    *  opens it anchored to the granted directory. The grant is editor-only —
    *  it never widens the agent's file scope. */
@@ -129,6 +136,35 @@ function editorTabId(path: string, projectRoot?: string, host?: string): string 
   return scope ? `editor-${scope}::${path}` : `editor-${path}`;
 }
 
+/** Host/project-qualified id for a file's Velo history tab. Prefixed so it
+ *  can stay open beside the file's own editor tab. */
+function veloHistoryTabId(path: string, projectRoot?: string, host?: string): string {
+  const scope = [host || "", projectRoot || ""].filter(Boolean).join("::");
+  return scope ? `velo-history-${scope}::${path}` : `velo-history-${path}`;
+}
+
+function tabIdForKind(kind: EditorTabKind | undefined, path: string, projectRoot?: string, host?: string): string {
+  return kind === "velo-history" ? veloHistoryTabId(path, projectRoot, host) : editorTabId(path, projectRoot, host);
+}
+
+function newVeloHistoryTab(id: string, path: string, projectRoot?: string, host?: string): EditorTab {
+  return {
+    id,
+    kind: "velo-history",
+    path,
+    projectRoot,
+    projectHost: host,
+    content: "",
+    originalContent: "",
+    isBinary: false,
+    isDirty: false,
+    diffVersion: 0,
+    externalChange: false,
+    includeInContext: false,
+    baseHash: "",
+  };
+}
+
 // Runs one tab's external-change check unless a previous check for that tab is
 // still in flight. The poll, the focus/visibility re-check and the activation
 // re-check all go through this, so they cannot stack full downloads of one file.
@@ -154,6 +190,7 @@ interface RestoreSlot {
   projectRoot?: string;
   projectHost?: string;
   includeInContext: boolean;
+  kind?: EditorTabKind;
   /**
    * Cancelled or failed while holding unsaved edits: the tab is not open and
    * not loading, but it stays in the saved list while that draft exists, so the
@@ -439,6 +476,22 @@ export function useEditorTabs(): UseEditorTabsResult {
     setActiveEditorTabId(id);
   }, []);
 
+  // Opens the read-only Velo history tab for a file. Its id is separate from
+  // the file editor tab's, so both stay open; re-opening focuses the existing
+  // history tab instead of duplicating it.
+  const openVeloHistory = useCallback((path: string, projectRoot?: string, host?: string) => {
+    const id = veloHistoryTabId(path, projectRoot, host);
+    userChoseTabRef.current = true;
+    if (openFileIdsRef.current.has(id)) {
+      setActiveEditorTabId(id);
+      return;
+    }
+    openFileIdsRef.current.add(id);
+    const tab = newVeloHistoryTab(id, path, projectRoot, host);
+    setEditorTabs((prev) => (prev.some((t) => t.id === id) ? prev : [...prev, tab]));
+    setActiveEditorTabId(id);
+  }, []);
+
   // ── Out-of-project files ───────────────────────────────────────────────
   //
   // The server confines the file surfaces to the project roots, the extra
@@ -517,6 +570,24 @@ export function useEditorTabs(): UseEditorTabsResult {
         leave(false);
         return;
       }
+      if (slot.kind === "velo-history") {
+        const placed = newVeloHistoryTab(slot.id, slot.path, slot.projectRoot, slot.projectHost);
+        openFileIdsRef.current.add(slot.id);
+        restoreRanksRef.current.set(slot.id, slot.rank);
+        setEditorTabs((prev) =>
+          prev.some((t) => t.id === slot.id)
+            ? prev
+            : insertRanked(prev, placed, (t) => restoreRanksRef.current.get(t.id), slot.rank),
+        );
+        const takesFocus =
+          slot.id === savedActiveIdRef.current || (!restoreActivatedRef.current && activeEditorTabIdRef.current === null);
+        if (!userChoseTabRef.current && takesFocus) {
+          restoreActivatedRef.current = true;
+          setActiveEditorTabId(slot.id);
+        }
+        leave(false);
+        return;
+      }
       let tab: EditorTab | null;
       try {
         tab = await loadEditorTab(slot.path, slot.projectRoot, slot.projectHost, restoreGateRef.current);
@@ -562,11 +633,12 @@ export function useEditorTabs(): UseEditorTabsResult {
     savedActiveIdRef.current = saved.activeId;
     pendingRestoreRef.current = saved.tabs.map((t, rank) => ({
       rank,
-      id: editorTabId(t.path, t.projectRoot, t.projectHost),
+      id: tabIdForKind(t.kind, t.path, t.projectRoot, t.projectHost),
       path: t.path,
       projectRoot: t.projectRoot,
       projectHost: t.projectHost,
       includeInContext: t.includeInContext === true,
+      kind: t.kind,
       dormant: false,
     }));
     restoreDone.current = true;
@@ -586,7 +658,13 @@ export function useEditorTabs(): UseEditorTabsResult {
       return {
         id: t.id,
         rank: restoreRanksRef.current.get(t.id),
-        entry: { path: t.path, projectRoot: t.projectRoot, projectHost: t.projectHost, includeInContext: t.includeInContext },
+        entry: {
+          path: t.path,
+          projectRoot: t.projectRoot,
+          projectHost: t.projectHost,
+          includeInContext: t.includeInContext,
+          ...(t.kind ? { kind: t.kind } : {}),
+        },
       };
     });
     for (const slot of pendingRestoreRef.current) {
@@ -600,7 +678,13 @@ export function useEditorTabs(): UseEditorTabsResult {
         {
           id: slot.id,
           rank: slot.rank,
-          entry: { path: slot.path, projectRoot: slot.projectRoot, projectHost: slot.projectHost, includeInContext: slot.includeInContext },
+          entry: {
+            path: slot.path,
+            projectRoot: slot.projectRoot,
+            projectHost: slot.projectHost,
+            includeInContext: slot.includeInContext,
+            ...(slot.kind ? { kind: slot.kind } : {}),
+          },
         },
         (x) => x.rank,
         slot.rank,
@@ -628,7 +712,7 @@ export function useEditorTabs(): UseEditorTabsResult {
   // activated still records once it appears.
   const activeTab = editorTabs.find((t) => t.id === activeEditorTabId);
   const recentProjectKey =
-    activeTab?.projectRoot && !activeTab.path.startsWith("cloud://")
+    activeTab && !isVeloHistoryTab(activeTab) && activeTab.projectRoot && !activeTab.path.startsWith("cloud://")
       ? showHiddenFilesProjectKey(activeTab.projectRoot, activeTab.projectHost)
       : null;
   const recentPath = activeTab?.path ?? "";
@@ -731,6 +815,8 @@ export function useEditorTabs(): UseEditorTabsResult {
 
   const handleSelectionChange = useCallback(
     (sel: { startLine: number; endLine: number } | null) => {
+      const current = editorTabsRef.current.find((t) => t.id === activeEditorTabIdRef.current);
+      if (current && isVeloHistoryTab(current)) return;
       setActiveEditorContext((prev) => {
         if (prev) {
           return { ...prev, selection: sel ?? undefined };
@@ -762,7 +848,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     }
 
     const tab = editorTabs.find((t) => t.id === activeEditorTabId);
-    if (!tab) {
+    if (!tab || isVeloHistoryTab(tab)) {
       setActiveEditorContext(null);
       return;
     }
@@ -827,6 +913,9 @@ export function useEditorTabs(): UseEditorTabsResult {
     async (id: string, opts?: { force?: boolean }) => {
       const tab = editorTabs.find((t) => t.id === id);
       if (!tab) return;
+      // The Velo history tab is a read-only view: it has no editor buffer and
+      // saving it would write an empty string over the real file.
+      if (isVeloHistoryTab(tab)) return;
       // Cloud-backed tabs save through the cloud write endpoint.
       if (tab.path.startsWith("cloud://")) {
         const rest = tab.path.slice("cloud://".length);
@@ -938,7 +1027,7 @@ export function useEditorTabs(): UseEditorTabsResult {
   const reloadTabFromDisk = useCallback(
     async (id: string) => {
       const tab = editorTabsRef.current.find((t) => t.id === id);
-      if (!tab) return;
+      if (!tab || isVeloHistoryTab(tab)) return;
       if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
@@ -967,6 +1056,9 @@ export function useEditorTabs(): UseEditorTabsResult {
     const targets = paths.map(norm);
     setEditorTabs((prev) => {
       const keep = prev.filter((t) => {
+        // History tabs stay open when their file disappears: restoring a
+        // deleted file is exactly when the tab is most useful.
+        if (isVeloHistoryTab(t)) return true;
         if ((t.projectRoot ?? "") !== (projectRoot ?? "")) return true;
         // Host-qualified: deleting a file in a local project must not close a
         // remote project tab that happens to share the same absolute path.
@@ -998,11 +1090,13 @@ export function useEditorTabs(): UseEditorTabsResult {
       prev.map((t) => {
         if ((t.projectRoot ?? "") !== (projectRoot ?? "")) return t;
         if ((t.projectHost ?? "") !== (host ?? "")) return t;
-        if (t.path === normOld) return { ...t, path: normNew, id: editorTabId(normNew, projectRoot, host) };
+        if (t.path === normOld) {
+          return { ...t, path: normNew, id: tabIdForKind(t.kind, normNew, projectRoot, host) };
+        }
         if (t.path.startsWith(normOld + "/")) {
           const suffix = t.path.slice(normOld.length);
           const np = normNew + suffix;
-          return { ...t, path: np, id: editorTabId(np, projectRoot, host) };
+          return { ...t, path: np, id: tabIdForKind(t.kind, np, projectRoot, host) };
         }
         return t;
       }),
@@ -1020,6 +1114,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     let cancelled = false;
 
     const checkTab = async (tab: EditorTab) => {
+      if (isVeloHistoryTab(tab)) return;
       if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
@@ -1095,7 +1190,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     void runTabCheckOnce(checkInFlightRef.current, activeEditorTabId, async () => {
       if (document.hidden) return;
       const tab = editorTabsRef.current.find((t) => t.id === activeEditorTabId);
-      if (!tab) return;
+      if (!tab || isVeloHistoryTab(tab)) return;
       if (isPreviewOnlyPath(tab.path) || isCloudPath(tab.path)) return;
       try {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
@@ -1127,7 +1222,9 @@ export function useEditorTabs(): UseEditorTabsResult {
 
   const toggleIncludeInContext = useCallback((id: string) => {
     setEditorTabs((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, includeInContext: !t.includeInContext } : t)),
+      prev.map((t) =>
+        t.id === id && !isVeloHistoryTab(t) ? { ...t, includeInContext: !t.includeInContext } : t,
+      ),
     );
   }, []);
 
@@ -1136,6 +1233,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     activeEditorTabId,
     setActiveEditorTabId: selectEditorTab,
     handleOpenFile,
+    openVeloHistory,
     openOutsideProject,
     reloadTabFromDisk,
     dismissExternalChange,

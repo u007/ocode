@@ -52,7 +52,7 @@ other, and this asymmetry went undocumented long enough to be reported twice.
 `~`, so the match started at the slash *after* the tilde. The tilde stayed as
 plain text, the trailing slash was dropped, and the click opened a ROOT path the
 server refuses — `fallbackQuickOpen` in `openFileAndShow`
-(`web/src/App.tsx:879`) then offered a grant dialog pre-filled with a
+(`web/src/App.tsx:884`) then offered a grant dialog pre-filled with a
 `/Downloads/...` path that does not exist.
 
 ### Token shapes now recognised

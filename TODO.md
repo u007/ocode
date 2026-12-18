@@ -1,3 +1,8 @@
+## Open: velo version history QA and known limits (2026-12-18)
+
+- **TODO: real-browser QA for the Velo history tab.** Unit tests cover the History menu (tree + column), version list/pagination, Compare with current, Previous change, restore file/chunk, and tab persistence, but no real-browser pass has exercised them in the desktop/web UI. Verify once: right-click → History, Compare with current, Previous change, Restore chunk, Restore file, reload/resume the `velo-history` tab, and confirm clean editor tabs reload after restore.
+- **TODO: restore lock race window.** `saveLockFor(realTarget)` only serializes ocode editor saves. A terminal or agent tool write can still land between the final hash re-check and the restore write (both whole-file and chunk paths). The window is tiny and documented in `docs/concepts/velo-project-snapshots.md`; a fix would need OS-level advisory locking or re-checking under a filesystem lock accepted by other writers.
+
 ## Open: preview zoom live-verification gaps (2026-12-17)
 
 - **TODO: WebKit trackpad pinch for image/video zoom unverified live.** `useFitZoom` handles Safari/WKWebView `gesturestart/gesturechange` (anchored at the viewport centre; ctrl+wheel anchors at the cursor) with a cumulative-scale unit test (`ImageViewer.test.tsx`), but headless Chrome never emits gesture events. Verify once in Safari or the desktop app: pinch in/out on an image and a video in the Files preview.
