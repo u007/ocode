@@ -2487,6 +2487,18 @@ func (h *Handler) HandleCompactSession(w http.ResponseWriter, r *http.Request, i
 	// holding h.mu across it would freeze every other session's turn for its
 	// whole duration.
 	as.mu.Lock()
+	// Guard against compaction on a retired session: if the agent has been
+	// swapped out since this request started, drop the compact. Lock order:
+	// as.mu -> h.mu (allowed).
+	h.mu.Lock()
+	if h.agents[agentKey(id)] != as {
+		h.mu.Unlock()
+		as.mu.Unlock()
+		log.Printf("serve: manual compact for session %s dropped: agent was swapped", id)
+		writeError(w, http.StatusConflict, "session agent was swapped; retry the compact")
+		return
+	}
+	h.mu.Unlock()
 	if !h.beginCompaction(id) {
 		as.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, "unable to track compaction state")
@@ -2571,6 +2583,7 @@ func (h *Handler) HandleCompactSession(w http.ResponseWriter, r *http.Request, i
 	compacted = append(compacted, before...)
 	compacted = append(compacted, result.Summary)
 	compacted = append(compacted, after...)
+	orig := append([]agent.Message(nil), as.messages...)
 	as.messages = compacted
 
 	// Compaction SHRINKS the transcript, so it must persist through the
@@ -2581,7 +2594,22 @@ func (h *Handler) HandleCompactSession(w http.ResponseWriter, r *http.Request, i
 	// lost turns (ses_2026-10-02-205400-f1e06e02). Same contract as
 	// applyCompactResult, which already used replaceSession.
 	if err := h.replaceSession(id, "", as.messages, nil); err != nil {
+		// Disk write failed after memory was compacted: restore memory to
+		// its pre-splice contents so the next turn's save does not see a
+		// shorter in-memory transcript than disk and hit
+		// ErrTranscriptConflict.
 		log.Printf("serve: persisting compacted transcript for session %s: %v", id, err)
+		as.messages = orig
+	} else if as.liveReset != nil {
+		// Restart the live-persist view from the compacted transcript. Without
+		// this, `live` still holds the pre-compaction rows and every subsequent
+		// saveSessionAsync write fails the prefix check (stored is now compacted
+		// and differs from the stale snapshot), so all live writes are dropped,
+		// memory diverges from disk, and the turn-end save conflicts.
+		as.liveReset(as.messages)
+		if as.liveResetHook != nil {
+			as.liveResetHook(as.messages)
+		}
 	}
 
 	// Broadcast the compacted snapshot so the SSE mirror (and every connected

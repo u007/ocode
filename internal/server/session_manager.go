@@ -900,12 +900,18 @@ func (m *SessionManager) SetBootstrapStage(sessionID, stage string) {
 
 // validBootstrapTransition reports whether moving from one stage to another
 // is a forward progression. Jumping ahead (tools -> ready) is tolerated; only
-// backwards jumps and mutations of a terminal stage are illegal.
+// backwards jumps and mutations of a terminal stage are illegal. A transition
+// to "" (idle) is always allowed — it resets a failed or completed bootstrap
+// so a retry can proceed through model → tools → mcp → ready again.
 func validBootstrapTransition(from, to string) bool {
 	f, okF := bootstrapStageOrder[from]
 	t, okT := bootstrapStageOrder[to]
 	if !okF || !okT {
 		return false
+	}
+	if to == "" {
+		// Reset to idle: always valid, regardless of the current stage.
+		return true
 	}
 	return t > f
 }

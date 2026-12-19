@@ -57,6 +57,31 @@ func TestBootstrapStageTransitions(t *testing.T) {
 	if state.TurnActive {
 		t.Fatal("turn_active should be false after setTurnActive(false)")
 	}
+
+	// A transition to "" (idle) is always allowed: it resets a finished or
+	// failed bootstrap so a retry can proceed through model → tools → mcp →
+	// ready again. This is used by reconcileProfileAgent before rebuilding a
+	// resident agent at the terminal "ready" stage.
+	mgr.SetBootstrapStage(id, "")
+	state, _ = mgr.State(id)
+	if state.BootstrapStage != "" {
+		t.Fatalf("after reset to idle stage = %q, want empty", state.BootstrapStage)
+	}
+
+	// Reset from "" to "" is allowed (idempotent).
+	mgr.SetBootstrapStage(id, "")
+	state, _ = mgr.State(id)
+	if state.BootstrapStage != "" {
+		t.Fatalf("after double reset stage = %q, want empty", state.BootstrapStage)
+	}
+
+	// After reset, forward progression works again.
+	mgr.SetBootstrapStage(id, "model")
+	mgr.SetBootstrapStage(id, "ready")
+	state, _ = mgr.State(id)
+	if state.BootstrapStage != "ready" {
+		t.Fatalf("after re-bootstrap stage = %q, want ready", state.BootstrapStage)
+	}
 }
 
 // TestCompactionLifecycleTracksOverlappingOperations keeps the session-level

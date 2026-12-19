@@ -61,7 +61,7 @@ So the semantics of an explicit `0` **for the two timeouts** are *"use the runti
 
 ```
 web /compact  →  POST /api/sessions/{id}/compact  (server.go:596)
-  → HandleCompactSession (handler.go:2349)
+  → HandleCompactSession (handler.go:2470)
   → Agent.CompactWithFocus → runCompact (agent.go:3424)
        resolveCompactRuntime → chunkMiddleByBudget (batches)
        operationCtx = newCompactOperationContext()   ← fixed 30-min cap
@@ -81,7 +81,7 @@ Key properties (all implemented, tested):
 1. **Fresh inactivity context per batch** — `agent.go:3549` constructs the window *inside* the batch loop, so batch N gets a full deadline instead of the residual of batch N-1 (`TestRunCompactGivesEachBatchFreshTimeout`).
 2. **First-token window, then idle window** — `inactivityContextWithParent` (`compact.go:1140`) starts at `initial` (first-token timeout) and, after the first delta-driven `reset()`, switches to `idle` (`summary_timeout_seconds`) for subsequent gaps (`TestInactivityContextGivesFirstTokenItsOwnWindow`). Retries within a single batch share that batch's first-token window; the first successful streamed token switches that batch to the configured idle timeout, and a new batch gets a new first-token window.
 3. **Fixed 30-minute overall cap** — `compactOverallCap = 30 * time.Minute` (`compact.go:218`, a var so tests can shorten it) bound via `context.WithTimeoutCause(..., ErrCompactionTimeout)` (`compact.go:244`). It is an *operation* bound, not an idle bound: per-batch contexts are its children, so a batch that is **still receiving tokens** is aborted at the cap (`TestRunCompactOverallCapStopsAnActiveBatch`).
-4. **No partial mutation** — `runCompact` returns `CompactResult{OK:false, Err}` before any splice; `HandleCompactSession` only rewrites `as.messages` when `result.OK` (the `!result.OK` early return is `handler.go:2399`, the splice `handler.go:2432-2436`). Failed compaction leaves the transcript byte-identical (asserted by `TestCompactSessionTimeoutReturns504AndLeavesTranscriptUnchanged`).
+4. **No partial mutation** — `runCompact` returns `CompactResult{OK:false, Err}` before any splice; `HandleCompactSession` only rewrites `as.messages` when `result.OK` (the `!result.OK` early return is `handler.go:2533`, the splice `handler.go:2587-2588`). Failed compaction leaves the transcript byte-identical (asserted by `TestCompactSessionTimeoutReturns504AndLeavesTranscriptUnchanged`).
 
 ## 3. Delta-callback ownership
 
@@ -104,23 +104,23 @@ The same change also closes the **other** side of the race the 2026-09-25 fix co
 
 **`drainBufferedSummary` must only be called once `ctx.Done()` has already fired**, which is its sole call site. With a still-live context and an empty channel it returns `("", nil)` — `summaryContextErr` reports nothing to cancel — so a caller reaching it on a live context would read "no summary yet" as "no cancellation" and treat an empty string as a successful summary. `usableSummary` is deliberately conservative: it rejects a transport error, an error delivered alongside content, and content that is empty, whitespace-only, or missing required template sections — returning a malformed summary from the drain would bypass the retry the normal path would still have performed (`compact.go:924`). A summary that has not landed when the cancel fires is genuinely unavailable, and a buffered transport error loses to the cancellation cause, which explains more.
 
-`HandleCompactSession` (`handler.go:2349`) classifies **by sentinel identity only**, never by message text or by "is this a `context.Canceled`":
+`HandleCompactSession` (`handler.go:2470`) classifies **by sentinel identity only**, never by message text or by "is this a `context.Canceled`":
 
 | Condition | Status | Response written? | Notes |
 |---|---|---|---|
-| Session not found | 404 | yes | `handler.go:2337` |
-| Compaction disabled in config | 422 | yes | `!enabled` at `handler.go:2379-2380` |
-| Nothing to compact (`!OK`, `Err == nil`) | 422 | yes | `handler.go:2427-2427` |
-| `errors.Is(Err, ErrCompactionTimeout)` (batch idle/first-token expiry **or** 30-min cap) | **504** | yes, **if the request ctx is alive** | `"compaction timed out; transcript unchanged; retry the command"` (`handler.go:2434`); disconnect check at `:2381` |
-| Request already cancelled / client gone (`r.Context().Err() != nil`) | — | **no** | logged + `finish()` only; the client has disconnected, writing is pointless (timeout branch clears the banner at `handler.go:2389-2391`, otherwise `handler.go:2401-2402`) |
-| `errors.Is(Err, ErrCompactionCanceled)` (user's Cancel button or session Stop), request alive | **200** | yes | `handler.go:2406-2418`: `finish("")` clears the shared indicator with no error banner; body `{"cancelled": true, "original_len", "compacted_len"}`. Full semantics: `concepts/compaction-cancellation.md` |
-| Any other error, request alive | 500 | yes | `handler.go:2422-2422`; includes bare `context.Canceled` that is *not* the sentinel |
+| Session not found | 404 | yes | `handler.go:2473` |
+| Compaction disabled in config | 422 | yes | `!enabled` at `handler.go:2528-2531` |
+| Nothing to compact (`!OK`, `Err == nil`) | 422 | yes | `handler.go:2577` |
+| `errors.Is(Err, ErrCompactionTimeout)` (batch idle/first-token expiry **or** 30-min cap) | **504** | yes, **if the request ctx is alive** | `"compaction timed out; transcript unchanged; retry the command"` (`handler.go:2547`); disconnect check at `:2538` |
+| Request already cancelled / client gone (`r.Context().Err() != nil`) | — | **no** | logged + `finish()` only; the client has disconnected, writing is pointless (timeout branch clears the banner at `handler.go:2539-2541`, otherwise `handler.go:2551-2552`) |
+| `errors.Is(Err, ErrCompactionCanceled)` (user's Cancel button or session Stop), request alive | **200** | yes | `handler.go:2562-2568`: `finish("")` clears the shared indicator with no error banner; body `{"cancelled": true, "original_len", "compacted_len"}`. Full semantics: `concepts/compaction-cancellation.md` |
+| Any other error, request alive | 500 | yes | `handler.go:2572`; includes bare `context.Canceled` that is *not* the sentinel |
 | Success | 200 | yes | original/compacted lengths |
 
 Three classification gotchas, all intentional:
 
 - **After the split, a "timed out" message implies the sentinel class — but keep classifying by `errors.Is`.** `summaryContextErr` labels the sentinel class `timed out` and every other cause `cancelled`, so a `compact: summary timed out:` string now reliably corresponds to `ErrCompactionTimeout`; the old mislabel (a plain `context.Canceled` reported as a timeout) is gone. Because all four dead-context sites now share one rule, the message agrees with the class in **both** directions — the retry-backoff wait used to be the counter-example, wrapping any cause as `compact: context cancelled during retry` even when it was the sentinel, but it too goes through `summaryContextErr` (`compact.go:904`) now. Treat that agreement as informational, not load-bearing: text is not the contract, it is trivially editable, and it says nothing about causes that arrive as `lastErr` (transport failures, `compact: empty summary response`) which are not classified at all. Only `errors.Is` yields 504.
-- **Bare cancellation ≠ timeout.** A request disconnect or any non-sentinel cancellation must **not** become 504 (`handler.go:2401-2402` logs `"compaction request cancelled"` and writes nothing). Pre-existing 404/422 mappings are unchanged.
+- **Bare cancellation ≠ timeout.** A request disconnect or any non-sentinel cancellation must **not** become 504 (`handler.go:2551-2552` logs `"compaction request cancelled"` and writes nothing). Pre-existing 404/422 mappings are unchanged.
 - **A user cancel is a third class — neither timeout nor failure.** `ErrCompactionCanceled` is checked only after the timeout and dead-request branches and yields the clean 200 row above; it must never reach the 500 fallthrough nor populate `compaction_error`, while a *bare* provider `context.Canceled` with a live request must stay a 500 (`TestCompactSessionBareCancellationRemains500`). That asymmetry is deliberate — see `concepts/compaction-cancellation.md` §3.
 
 The transcript is never mutated on any of the failure rows, and `compaction_done` still fires with `ok:false` + the error via `finishCompaction` so clients reconcile. The user-cancel row mutates nothing either and fires `compaction_done` with `ok:true`.

@@ -202,8 +202,8 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   replayed (the replay carries message text only).
 - The marker is cleared when a new CLI session id is captured:
   `Handler.persistClaudeCodeSessionID`
-  (`internal/server/agent_session.go:3262`, marker delete via `agent.ClearClaudeCodeRewind` at
-  `internal/server/agent_session.go:3277`), the bridge `Save`
+  (`internal/server/agent_session.go:3322`, marker delete via `agent.ClearClaudeCodeRewind` at
+  `internal/server/agent_session.go:3337`), the bridge `Save`
   (`internal/session/claude_code_bridge.go:29`, marker delete at
   `internal/session/claude_code_bridge.go:36`), and the client capture path
   (`persistClaudeSessionID`,

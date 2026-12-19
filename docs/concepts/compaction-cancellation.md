@@ -50,7 +50,7 @@ Both entry points register: manual synchronous compaction goes through `runCompa
 
 - A cancellation nobody asked for (provider abort, transport teardown, a mis-routed context) is a *fault*: silently reporting it as a clean user cancel would discard a compaction the user still wants and hide the fault from every client. A user cancel is *intent*: it must clear the shared indicator with no error banner.
 - `summaryContextErr` wraps the cause so the class survives: a non-timeout cause becomes `compact: summary cancelled: %w` (`internal/agent/compact.go:1021`), and because it wraps with `%w`, `errors.Is(err, agent.ErrCompactionCanceled)` matches through the label. Classification is **by sentinel identity only, never by message text**.
-- In `HandleCompactSession` the ordering matters: the `ErrCompactionTimeout` branch (`internal/server/handler.go:2246-2257`) and the dead-request branch (`internal/server/handler.go:2249-2250`) are checked **before** the cancel-sentinel branch (`internal/server/handler.go:2421`); a bare `context.Canceled` that reaches neither falls through to the 500 (`internal/server/handler.go:2439`).
+- In `HandleCompactSession` the ordering matters: the `ErrCompactionTimeout` branch (`internal/server/handler.go:2535-2548`) and the dead-request branch (`internal/server/handler.go:2538-2541`) are checked **before** the cancel-sentinel branch (`internal/server/handler.go:2555`); a bare `context.Canceled` that reaches neither falls through to the 500 (`internal/server/handler.go:2571-2574`).
 
 ## 4. Context plumbing: parent cause, child deadline
 
@@ -74,13 +74,13 @@ To support this, `runCompact` was split: `runCompact` (`internal/agent/agent.go:
 
 ## 6. Server result classification
 
-### Manual path — `HandleCompactSession` (`internal/server/handler.go:2194`)
+### Manual path — `HandleCompactSession` (`internal/server/handler.go:2470`)
 
-On `errors.Is(result.Err, agent.ErrCompactionCanceled)` with a **live** request (`internal/server/handler.go:2421`): `finish("")` — a clean `compaction_done {ok:true}`, no error banner — then `200 {"cancelled": true, "original_len": result.OriginalLen, "compacted_len": len(as.messages)}` (`internal/server/handler.go:2430-2434`). The branch sits **after** the `ErrCompactionTimeout` and `r.Context().Err() != nil` branches, never before them.
+On `errors.Is(result.Err, agent.ErrCompactionCanceled)` with a **live** request (`internal/server/handler.go:2555`): `finish("")` — a clean `compaction_done {ok:true}`, no error banner — then `200 {"cancelled": true, "original_len": result.OriginalLen, "compacted_len": len(as.messages)}` (`internal/server/handler.go:2562-2568`). The branch sits **after** the `ErrCompactionTimeout` and `r.Context().Err() != nil` branches, never before them.
 
-### Automatic path — `applyCompactResult` (`internal/server/agent_session.go:2993`)
+### Automatic path — `applyCompactResult` (`internal/server/agent_session.go:3246`)
 
-Treats `ErrCompactionCanceled` as a clean cancel (`internal/server/agent_session.go:2994-3002`): `compactionErr` stays `""`, the failure log at `internal/server/agent_session.go:3009-3011` is skipped, and the deferred `finishCompaction` (`internal/server/agent_session.go:3006-3008`) still always retires the lifecycle slot. The terminal `compaction_done {ok:true}` therefore clears the shared indicator on **every** client, not just the one that pressed Cancel.
+Treats `ErrCompactionCanceled` as a clean cancel (`internal/server/agent_session.go:3251-3259`): `compactionErr` stays `""`, the failure log at `internal/server/agent_session.go:3264-3265` is skipped, and the deferred `finishCompaction` (`internal/server/agent_session.go:3259-3261`) still always retires the lifecycle slot. The terminal `compaction_done {ok:true}` therefore clears the shared indicator on **every** client, not just the one that pressed Cancel.
 
 ### Latch: a cancel never stops auto-compaction
 

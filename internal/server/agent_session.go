@@ -1050,13 +1050,45 @@ func (h *Handler) reconcileProfileAgent(id string, as *agentSession, model strin
 	if !modelChanged && !budgetChanged && cur == as.profile && curCredVersion == as.credVersion && !skillsChanged && !suggestedChanged && !styleChanged && !prefChanged && !mcpCacheChanged {
 		return as, nil
 	}
-	newAs, stage, err := h.buildAgentSession(id, model, as.messages, entry.ProjectRoot)
+	// Reset the bootstrap stage so buildAgentSession's model -> tools -> mcp ->
+	// ready progression is legal. A resident agent is at "ready" (terminal),
+	// and jumping back to "model" is an illegal transition that only produces
+	// an error log (the stage is diagnostic, not a gate), but resetting keeps
+	// the state endpoint clean.
+	h.sessions.SetBootstrapStage(id, "")
+	// Copy as.messages under as.mu so a concurrent HandleCompactSession or
+	// applyCompactResult (which hold as.mu between turns) can't race the read.
+	// Use TryLock: holding as.mu blocks runTurn and compaction for the duration
+	// of this function, and CLAUDE.md forbids HTTP handlers from blocking on
+	// a session lock (a manual compaction holds it through its whole LLM call).
+	// If we can't get the lock, skip the rebuild — it will be retried on the
+	// next turn.
+	if !as.mu.TryLock() {
+		return as, nil
+	}
+	msgs := append([]agent.Message(nil), as.messages...)
+	as.mu.Unlock()
+	newAs, stage, err := h.buildAgentSession(id, model, msgs, entry.ProjectRoot)
 	if err != nil {
 		log.Printf("serve error: rebuild agent for %s (stage %s): %v", id, stage, err)
 		return as, err
 	}
 	newAs.agent.SetParentAdvisorInFlight(as.agent.AdvisorGuard())
+	// Re-lock as.mu to copy any messages appended between the initial copy
+	// and the swap (e.g. a compaction that finished on the old `as` after we
+	// copied but before we swapped). Lock order: as.mu then h.mu is allowed.
+	// Holding as.mu across replaceAgentSession also prevents a concurrent
+	// compaction from landing on the retired `as` after the swap — compaction
+	// looks the session up fresh and would otherwise compact the old agent
+	// while disk already holds the new one. If we can't get the lock, discard
+	// the newly built agent; the rebuild will be retried on the next turn.
+	if !as.mu.TryLock() {
+		newAs.agent.Shutdown()
+		return as, nil
+	}
+	newAs.messages = append([]agent.Message(nil), as.messages...)
 	h.replaceAgentSession(id, newAs)
+	as.mu.Unlock()
 	log.Printf("agent: rebuilt session %s (profile %s -> %s, credVersion %d -> %d, model %s -> %s)", id, as.profile, cur, as.credVersion, curCredVersion, as.model, model)
 	return newAs, nil
 }
@@ -3118,13 +3150,19 @@ func (h *Handler) handleServerJobEvent(sessionID string, ag *agent.Agent, ev age
 // spliceCompactResultLocked splices a compaction summary into as.messages,
 // persists the compacted transcript and broadcasts the new snapshot. The caller
 // holds as.mu. It reports false (leaving the transcript untouched) when the
-// result no longer fits the transcript.
+// result no longer fits the transcript, or when the compacted transcript
+// could not be persisted to disk — in that case as.messages is restored to its
+// pre-splice contents so memory and disk stay in sync.
 func (h *Handler) spliceCompactResultLocked(sessionID string, as *agentSession, r agent.CompactResult) bool {
 	if len(as.messages) < r.OriginalLen || r.ReplaceFrom < 0 || r.ReplaceTo > len(as.messages) || r.ReplaceFrom > r.ReplaceTo {
 		log.Printf("serve: auto-compaction result for session %s dropped: transcript changed (len=%d, splice=[%d:%d), snapshot=%d)",
 			sessionID, len(as.messages), r.ReplaceFrom, r.ReplaceTo, r.OriginalLen)
 		return false
 	}
+	// Save the pre-splice transcript so we can restore memory exactly if the
+	// disk write fails. Re-reading from disk would drop mid-turn rows that
+	// have not been live-persisted yet.
+	orig := append([]agent.Message(nil), as.messages...)
 	compacted := make([]agent.Message, 0, r.ReplaceFrom+1+len(as.messages)-r.ReplaceTo)
 	compacted = append(compacted, as.messages[:r.ReplaceFrom]...)
 	compacted = append(compacted, r.Summary)
@@ -3132,7 +3170,23 @@ func (h *Handler) spliceCompactResultLocked(sessionID string, as *agentSession, 
 	as.messages = compacted
 
 	if err := h.replaceSession(sessionID, "", as.messages, nil); err != nil {
+		// Disk write failed after memory was compacted: restore memory to its
+		// pre-splice contents so the next turn's save does not see a shorter
+		// in-memory transcript than disk and hit ErrTranscriptConflict.
 		log.Printf("serve: persisting compacted transcript for session %s: %v", sessionID, err)
+		as.messages = orig
+		return false
+	}
+	// Restart the live-persist view from the compacted transcript. Without
+	// this, `live` still holds the pre-compaction rows and every subsequent
+	// saveSessionAsync write fails the prefix check (stored is now compacted
+	// and differs from the stale snapshot), so all live writes are dropped,
+	// memory diverges from disk, and the turn-end save conflicts.
+	if as.liveReset != nil {
+		as.liveReset(as.messages)
+	}
+	if as.liveResetHook != nil {
+		as.liveResetHook(as.messages)
 	}
 	if h.RCBridge() == nil {
 		h.broadcastEvent(SSEEvent{
@@ -3180,12 +3234,6 @@ func (h *Handler) compactBeforeResume(sessionID string, as *agentSession, headle
 	// against it. Rows before this point (including this turn's earlier rows)
 	// are summarised, so the reply text collected at turn end covers only what
 	// follows.
-	if as.liveReset != nil {
-		as.liveReset(as.messages)
-	}
-	if as.liveResetHook != nil {
-		as.liveResetHook(as.messages)
-	}
 	return append([]agent.Message(nil), as.messages...), len(as.messages)
 }
 
@@ -3225,7 +3273,18 @@ func (h *Handler) applyCompactResult(sessionID string, r agent.CompactResult) {
 		log.Printf("serve: auto-compaction result for unknown session %s dropped", sessionID)
 		return
 	}
+	// Guard against compaction landing on a retired session: if the agent has
+	// been swapped out since this compaction started, drop the result. Lock
+	// order: as.mu -> h.mu (allowed).
 	as.mu.Lock()
+	h.mu.Lock()
+	if h.agents[agentKey(sessionID)] != as {
+		h.mu.Unlock()
+		as.mu.Unlock()
+		log.Printf("serve: auto-compaction result for session %s dropped: agent was swapped", sessionID)
+		return
+	}
+	h.mu.Unlock()
 	if !h.spliceCompactResultLocked(sessionID, as, r) {
 		as.mu.Unlock()
 		return

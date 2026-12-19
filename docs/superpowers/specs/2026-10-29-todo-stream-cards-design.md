@@ -85,8 +85,8 @@ The recorder is server-side only. `wireHeadlessAgentCallbacks`
 - Created lazily when a session's callbacks are wired or its first block
   arrives. The project root comes from `h.sessions.SnapshotEntry(sessionID)`.
   Without a root the recorder stays in-memory and does not persist.
-- On agent release/eviction (`internal/server/agent_session.go:1026` and
-  `:1063`, where `h.toolOutput.dropSession` is called) flush, drop the map entry,
+- On agent release/eviction (`internal/server/agent_session.go:1289` and
+  `:1326`, where `h.toolOutput.dropSession` is called) flush, drop the map entry,
   and clear the open-call table.
 - `todo_output` carries `session_id`; add it to `sessionScopedEvents`
   (`internal/server/event_bus.go`) and the web `SESSION_SCOPED_EVENTS`

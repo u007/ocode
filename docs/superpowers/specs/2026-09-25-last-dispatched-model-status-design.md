@@ -46,8 +46,8 @@ timestamp: 2026-12-03T12:19:16Z
   (`web/src/lib/sessionEvents.ts:468-479`) and dispatches the same action;
   `turn_done` / `turn_error` handlers are untouched, so the value is retained.
 - **Server — `turn_started`:** `publishTurnStarted(sessionID, model string)`
-  (`internal/server/agent_session.go:890`) adds `data["model"]` when non-empty;
-  its only call site is `runTurn` (`agent_session.go:1141`). This is the
+  (`internal/server/agent_session.go:1238`) adds `data["model"]` when non-empty;
+  its only call site is `runTurn` (`agent_session.go:1612`). This is the
   **headless/server-event fallback** — see §5.1 and R1 for exactly which turns
   emit it.
 - **Server — rewind 202:** the tokenized-rewind 202 reports the model handed to
@@ -79,7 +79,7 @@ timestamp: 2026-12-03T12:19:16Z
   dispatched model" (`CHANGES.md:53`); `skills/ocode-web/SKILL.md`
   "Status-bar model semantics".
 - **R1 resolved (see §10):** `publishTurnStarted` is called only from `runTurn`
-  (`agent_session.go:1122`), and `runTurn` publishes `turn_started` regardless of
+  (`agent_session.go:1612`), and `runTurn` publishes `turn_started` regardless of
   an attached bridge — the bridge only suppresses the headless status-snapshot
   push. Turns the TUI executes through the RC channel never reach `runTurn` and
   emit **no** `turn_started`; they are covered by their 202, which reports
@@ -286,7 +286,7 @@ not a redefinition.
     `async: true`, so the synchronous 200 is never issued to the web client;
     it reports the same live-model value anyway, keeping every RC response
     branch consistent.
-- **`publishTurnStarted` (`agent_session.go:871`)** now accepts the model and
+- **`publishTurnStarted` (`agent_session.go:1238`)** now accepts the model and
   adds `"model": …` to the data map when non-empty; its call sites are
   `runTurn` and, since 2026-10-28, the headless permission/question continuations
   (`handler_permissions_resolve.go:449`, `handler_questions.go:309`), where
@@ -576,7 +576,7 @@ suite rather than relying on the reducer pins.
 ## 10. Open risks
 
 - **R1 — RC-bridged turns and `turn_started` (resolved, precise scope).**
-  `turn_started` is published only by `runTurn` (`agent_session.go:1122`) —
+  `turn_started` is published only by `runTurn` (`agent_session.go:1612`) —
   and `runTurn` publishes it even when a bridge is attached (the bridge only
   suppresses the headless status push; `TestBridgedTurnTimingStillFlowsOnBus`).
   The gap is RC-*channel* turns: web sends, rewinds and ask continuations on a

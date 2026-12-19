@@ -35,7 +35,7 @@ returned only a preamble and made no edit."*
 Not because nothing scans child transcripts — because **the parent's turn lock
 is held for the child's entire lifetime**.
 
-- `runTurn` takes `as.mu.Lock()` at `internal/server/agent_session.go:1099` and
+- `runTurn` takes `as.mu.Lock()` at `internal/server/agent_session.go:1544` and
   holds it for the whole turn (`defer as.mu.Unlock()`). A synchronous sub-agent
   dispatch blocks inside `Step` on that same goroutine
   (`internal/agent/subagent.go:871`), so the lock is held until the child ends.
