@@ -79,6 +79,13 @@ func (s *stubChrome) SetFailure(method, message string) {
 	s.failures[method] = message
 }
 
+// ClearFailure lets later calls to method succeed again (see SetFailure).
+func (s *stubChrome) ClearFailure(method string) {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	delete(s.failures, method)
+}
+
 // SetReplyGate installs a gate consulted for every command reply.
 func (s *stubChrome) SetReplyGate(gate func(method string, params json.RawMessage) <-chan struct{}) {
 	s.callsMu.Lock()

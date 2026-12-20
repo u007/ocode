@@ -1,5 +1,5 @@
 import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { AddressBar } from "./AddressBar";
 
 const base = {
@@ -81,5 +81,162 @@ describe("AddressBar vault key button", () => {
     rerender(<AddressBar {...base} onVaultClick={onVaultClick} />);
     fireEvent.click(screen.getByLabelText("Fill saved login"));
     expect(onVaultClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AddressBar mobile layout", () => {
+  // jsdom reports a zero-width viewport, so useIsMobile's matchMedia decides.
+  // Stub it per test: the overflow menu replaces the inline status chrome.
+  const originalMatchMedia = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia;
+  });
+  function setMobile(mobile: boolean) {
+    window.matchMedia = ((query: string) => ({
+      matches: mobile && query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  }
+
+  it("folds reload, zoom, vault and external into one overflow menu", () => {
+    setMobile(true);
+    const onReload = vi.fn();
+    const onResetZoom = vi.fn();
+    const onVaultClick = vi.fn();
+    const onOpenExternal = vi.fn();
+    render(
+      <AddressBar
+        {...base}
+        status={404}
+        zoom={1.25}
+        onReload={onReload}
+        onResetZoom={onResetZoom}
+        onVaultClick={onVaultClick}
+        onOpenExternal={onOpenExternal}
+      />,
+    );
+    // Inline chrome is gone; the address input and the menu remain.
+    expect(screen.queryByLabelText("Reload")).toBeNull();
+    expect(screen.queryByLabelText("Reset zoom")).toBeNull();
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("More browser actions"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reload" }));
+    expect(onReload).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Reset zoom/ }));
+    expect(onResetZoom).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fill saved login" }));
+    expect(onVaultClick).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open externally" }));
+    expect(onOpenExternal).toHaveBeenCalled();
+  });
+
+  it("stays inline on desktop", () => {
+    setMobile(false);
+    render(<AddressBar {...base} status={200} zoom={1.25} onResetZoom={vi.fn()} />);
+    expect(screen.getByLabelText("Reload")).toBeInTheDocument();
+    expect(screen.getByLabelText("Reset zoom")).toBeInTheDocument();
+    expect(screen.queryByLabelText("More browser actions")).toBeNull();
+  });
+
+  it("moves the device select, rotate and clear into the overflow menu", () => {
+    setMobile(true);
+    const onDeviceChange = vi.fn();
+    render(<AddressBar {...base} deviceId="iphone-se" landscape={false} onDeviceChange={onDeviceChange} />);
+    // Not inline: only the overflow trigger is in the bar.
+    expect(screen.queryByTestId("cdp-device-select")).toBeNull();
+    fireEvent.click(screen.getByLabelText("More browser actions"));
+    const select = screen.getByTestId("cdp-device-select") as HTMLSelectElement;
+    expect(select.value).toBe("iphone-se");
+    expect(screen.getByText("375×667")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rotate device" }));
+    expect(onDeviceChange).toHaveBeenLastCalledWith("iphone-se", true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Clear device" }));
+    expect(onDeviceChange).toHaveBeenLastCalledWith(null, false);
+    fireEvent.change(select, { target: { value: "pixel-7" } });
+    expect(onDeviceChange).toHaveBeenLastCalledWith("pixel-7", false);
+  });
+
+  it("omits the device controls from the overflow menu when device emulation is not offered", () => {
+    setMobile(true);
+    render(<AddressBar {...base} />);
+    fireEvent.click(screen.getByLabelText("More browser actions"));
+    expect(screen.queryByTestId("cdp-device-select")).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rotate device" })).toBeNull();
+  });
+});
+
+describe("AddressBar device control", () => {
+  it("is hidden when device emulation is not offered (local mode)", () => {
+    render(<AddressBar {...base} mode="local" />);
+    expect(screen.queryByTestId("cdp-device-select")).toBeNull();
+    expect(screen.queryByTestId("cdp-device-rotate")).toBeNull();
+  });
+
+  it("offers Responsive as the first option, then the presets", () => {
+    render(<AddressBar {...base} deviceId={null} onDeviceChange={vi.fn()} />);
+    const select = screen.getByTestId("cdp-device-select") as HTMLSelectElement;
+    expect(select.options[0]).toHaveTextContent("Responsive");
+    expect(select.options[0].value).toBe("");
+    expect(select.value).toBe("");
+    expect(select.options.length).toBeGreaterThan(1);
+    expect(screen.getByLabelText("Device size")).toBe(select);
+  });
+
+  it("selecting a preset passes its id with the current orientation", () => {
+    const onDeviceChange = vi.fn();
+    render(<AddressBar {...base} deviceId={null} landscape={false} onDeviceChange={onDeviceChange} />);
+    fireEvent.change(screen.getByTestId("cdp-device-select"), { target: { value: "iphone-se" } });
+    expect(onDeviceChange).toHaveBeenCalledWith("iphone-se", false);
+  });
+
+  it("selecting Responsive clears the preset", () => {
+    const onDeviceChange = vi.fn();
+    render(<AddressBar {...base} deviceId="pixel-7" landscape={false} onDeviceChange={onDeviceChange} />);
+    fireEvent.change(screen.getByTestId("cdp-device-select"), { target: { value: "" } });
+    expect(onDeviceChange).toHaveBeenCalledWith(null, false);
+  });
+
+  it("shows the size, rotate and clear controls only while a preset is active", () => {
+    const { rerender } = render(<AddressBar {...base} deviceId={null} onDeviceChange={vi.fn()} />);
+    expect(screen.queryByTestId("cdp-device-size")).toBeNull();
+    expect(screen.queryByTestId("cdp-device-rotate")).toBeNull();
+    expect(screen.queryByTestId("cdp-device-close")).toBeNull();
+
+    rerender(<AddressBar {...base} deviceId="pixel-7" landscape={false} onDeviceChange={vi.fn()} />);
+    expect(screen.getByTestId("cdp-device-size")).toHaveTextContent("412×915");
+    expect(screen.getByLabelText("Rotate device")).toBeInTheDocument();
+    expect(screen.getByLabelText("Clear device")).toBeInTheDocument();
+  });
+
+  it("rotates the preset to the other orientation", () => {
+    const onDeviceChange = vi.fn();
+    const { rerender } = render(<AddressBar {...base} deviceId="pixel-7" landscape={false} onDeviceChange={onDeviceChange} />);
+    fireEvent.click(screen.getByTestId("cdp-device-rotate"));
+    expect(onDeviceChange).toHaveBeenLastCalledWith("pixel-7", true);
+
+    rerender(<AddressBar {...base} deviceId="pixel-7" landscape={true} onDeviceChange={onDeviceChange} />);
+    expect(screen.getByTestId("cdp-device-size")).toHaveTextContent("915×412");
+    fireEvent.click(screen.getByLabelText("Rotate device"));
+    expect(onDeviceChange).toHaveBeenLastCalledWith("pixel-7", false);
+  });
+
+  it("clear returns to responsive mode in portrait", () => {
+    const onDeviceChange = vi.fn();
+    render(<AddressBar {...base} deviceId="pixel-7" landscape={true} onDeviceChange={onDeviceChange} />);
+    fireEvent.click(screen.getByTestId("cdp-device-close"));
+    expect(onDeviceChange).toHaveBeenCalledWith(null, false);
+  });
+
+  it("treats a stale persisted preset id as responsive", () => {
+    render(<AddressBar {...base} deviceId="a-removed-preset" onDeviceChange={vi.fn()} />);
+    const select = screen.getByTestId("cdp-device-select") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(screen.queryByTestId("cdp-device-size")).toBeNull();
   });
 });

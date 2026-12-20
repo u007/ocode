@@ -77,6 +77,40 @@ describe("browserStore", () => {
     expect(s.loading).toBe(false);
   });
 
+  it("applyNavEvent same-document chrome nav keeps title/scroll/history, changes only url", () => {
+    browserActions.open(KEY);
+    browserActions.navigate(KEY, "https://example.com/a");
+    const t0 = browserStore.state.byKey[KEY];
+    browserActions.applyNavEvent(KEY, {
+      state_key: KEY, url: "https://example.com/b", status: 200, mode: "chrome", kind: "same-document",
+    });
+    const t = browserStore.state.byKey[KEY];
+    // URL follows the page (SPA route change).
+    expect(t.url).toBe("https://example.com/b");
+    expect(t.status).toBe(200);
+    expect(t.loading).toBe(false);
+    // Same document: title, scroll preserved; current history entry updated so
+    // Back/Forward/reload land on the new address. Length and index unchanged.
+    expect(t.pageTitle).toBe(t0.pageTitle);
+    expect(t.scrollY).toBe(t0.scrollY);
+    expect(t.history.length).toBe(t0.history.length);
+    expect(t.historyIndex).toBe(t0.historyIndex);
+    expect(t.history[t.historyIndex]).toBe("https://example.com/b");
+    expect(t.dom).toBe(t0.dom);
+  });
+
+  it("applyNavEvent full-load chrome nav still resets title/scroll/history on url change", () => {
+    browserActions.open(KEY);
+    browserActions.navigate(KEY, "https://example.com/a");
+    browserActions.applyNavEvent(KEY, {
+      state_key: KEY, url: "https://other.com/c", status: 200, mode: "chrome",
+    });
+    const t = browserStore.state.byKey[KEY];
+    expect(t.url).toBe("https://other.com/c");
+    expect(t.pageTitle).toBeNull();
+    expect(t.dom).toBeNull();
+  });
+
   it("isPrivateHost matches localhost/*.localhost/loopback/RFC1918, rejects lookalikes", () => {
     expect(isPrivateHost("localhost")).toBe(true);
     expect(isPrivateHost("localhost:3000")).toBe(true);

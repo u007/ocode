@@ -47,6 +47,19 @@ type clientMsg struct {
 		X  float64 `json:"x"`
 		Y  float64 `json:"y"`
 	} `json:"points,omitempty"`
+	// Device is a mobile device preset (t:"device"); absent clears it back to
+	// responsive mode where the panel size is the viewport.
+	Device *struct {
+		W           int     `json:"w"`
+		H           int     `json:"h"`
+		DPR         float64 `json:"dpr"`
+		Mobile      bool    `json:"mobile"`
+		ScreenW     int     `json:"screenW,omitempty"`
+		ScreenH     int     `json:"screenH,omitempty"`
+		Orientation string  `json:"orientation,omitempty"`
+		UserAgent   string  `json:"userAgent,omitempty"`
+		Platform    string  `json:"platform,omitempty"`
+	} `json:"device,omitempty"`
 	// CDP request fields (DOM.getNodeForLocation / DOM.describeNode).
 	Method string                 `json:"method,omitempty"`
 	Params map[string]interface{} `json:"params,omitempty"`
@@ -482,6 +495,26 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 				dpr = 1
 			}
 			_ = target.Resize(context.Background(), cm.W, cm.H, dpr)
+		case "device":
+			// Optional method, like zoom/touch: the chromeTarget interface stays
+			// narrow so test fakes need not implement it.
+			if dt, ok := target.(interface {
+				SetDevice(context.Context, *cdp.DeviceViewport) error
+			}); ok {
+				var dev *cdp.DeviceViewport
+				if cm.Device != nil {
+					dev = &cdp.DeviceViewport{
+						W: cm.Device.W, H: cm.Device.H, DPR: cm.Device.DPR,
+						Mobile:  cm.Device.Mobile,
+						ScreenW: cm.Device.ScreenW, ScreenH: cm.Device.ScreenH,
+						Orientation: cm.Device.Orientation,
+						UserAgent:   cm.Device.UserAgent, Platform: cm.Device.Platform,
+					}
+				}
+				if err := dt.SetDevice(context.Background(), dev); err != nil {
+					s.log.Printf("browse cdp: device for %s: %v", stateKey, err)
+				}
+			}
 		case "mouse":
 			scale := socketInputScale(target)
 			input.pushMouse(target, cdp.MouseEvent{

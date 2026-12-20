@@ -687,7 +687,7 @@ func TestManager_NavigatedWithinDocument(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	found := false
 	for _, n := range nc.get() {
-		if n.URL == "https://example.com/#hash" && n.Status == 200 {
+		if n.URL == "https://example.com/#hash" && n.Status == 200 && n.Kind == "same-document" {
 			found = true
 		}
 	}

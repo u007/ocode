@@ -87,6 +87,12 @@ export interface NavEvent {
   status: number;
   mode: BrowseMode;
   error?: string;
+  /** Same-document navigation marker (Chrome pushState/replaceState/hashchange).
+   *  Empty = full page load. Chrome-mode URLs are server-trusted by `mode`,
+   *  not by this flag; same-document chrome nav updates the URL but preserves
+   *  title/scroll/history so the back/forward stack is never corrupted by a
+   *  guessed push/replace/traverse. */
+  kind?: string;
 }
 
 /** Server-authoritative page-title update (from the `browse_title` bus
@@ -171,6 +177,12 @@ export interface BrowserTabState {
    *  remount (e.g. switching tabs, which remounts ChromeViewport by key)
    *  reapplies it instead of silently dropping back to 100%. */
   zoom: number;
+  /** Chrome-mode device preset id (devicePresets.ts) or null for responsive
+   *  mode, where the panel size is the viewport. Persisted per surface with
+   *  the zoom, so a remount re-applies the same emulated device. */
+  deviceId: string | null;
+  /** Device orientation: true = landscape (width/height swapped). */
+  landscape: boolean;
   /** DOM inspector state (Chrome/CDP or local iframe). Never persisted. */
   dom?: DomInspectState | null;
 }
@@ -221,6 +233,8 @@ function defaultTab(persistedUrl = ""): BrowserTabState {
     perfMetrics: {},
     perfRecording: true,
     zoom: 1,
+    deviceId: null,
+    landscape: false,
     dom: null,
   };
 }
@@ -612,6 +626,13 @@ export const browserActions = {
     mutate(key, (t) => (t.zoom === factor ? t : { ...t, zoom: factor }));
   },
 
+  /** Persist the Chrome-mode device preset (null = responsive mode) and its
+   *  orientation for a surface. ChromeViewport applies it to the live CDP
+   *  target on mount and whenever it changes elsewhere. */
+  setDevice(key: StateKey, deviceId: string | null, landscape = false) {
+    mutate(key, (t) => (t.deviceId === deviceId && t.landscape === landscape ? t : { ...t, deviceId, landscape }));
+  },
+
   clearPerformance(key: StateKey) {
     mutate(key, (t) => ({ ...t, perfMetrics: {} }));
   },
@@ -677,18 +698,35 @@ export const browserActions = {
   applyNavEvent(key: string, ev: NavEvent) {
     mutate(key, (t) => {
       const url = ev.url || t.url;
+      // Chrome same-document navigation (pushState/replaceState/hashchange):
+      // the page is the same document, so the URL follows the page but the
+      // title, scroll and history are preserved — never treated as a full load,
+      // which would blank the title and leave history stale. Trust comes from
+      // ev.mode === "chrome" (server-stamped), not from ev.kind presence.
+      const sameDoc = ev.mode === "chrome" && !!ev.kind;
+      // Overwrite the current history entry so Back/Forward and reload land on
+      // the new address. This is not a push (no extra back step) and not a
+      // replace (kept at the same index) guess — just the current entry, which
+      // is the only thing Chrome can't tell us and the only thing we can set
+      // safely without corrupting the stack.
+      let history = t.history;
+      if (sameDoc) {
+        const next = t.history.slice();
+        next[t.historyIndex] = url;
+        history = next;
+      }
       return {
         ...t,
         url,
+        history,
+        historyIndex: t.historyIndex,
         status: ev.status,
         loading: ev.status === 0,
         mode: ev.mode,
         error: ev.error ?? null,
-        // A new document drops the previous page title; same-URL status
-        // updates (loading → loaded) keep it.
-        pageTitle: url !== t.url ? null : t.pageTitle,
-        scrollY: url !== t.url ? (t.scrollByUrl[url] ?? 0) : t.scrollY,
-        dom: url !== t.url ? null : t.dom,
+        pageTitle: sameDoc ? t.pageTitle : url !== t.url ? null : t.pageTitle,
+        scrollY: sameDoc ? t.scrollY : url !== t.url ? (t.scrollByUrl[url] ?? 0) : t.scrollY,
+        dom: sameDoc ? t.dom : url !== t.url ? null : t.dom,
       };
     });
   },

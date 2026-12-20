@@ -43,6 +43,7 @@ type fakeTarget struct {
 	selection     string
 	zooms         []float64
 	touches       []cdp.TouchEvent
+	devices       []*cdp.DeviceViewport
 	// inputScale simulates an applied page zoom (1 = 100%).
 	inputScale float64
 	// DOM inspector requests (DOM.getDocument / DOM.getBoxModel).
@@ -163,6 +164,12 @@ func (f *fakeTarget) Touch(_ context.Context, ev cdp.TouchEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.touches = append(f.touches, ev)
+	return nil
+}
+func (f *fakeTarget) SetDevice(_ context.Context, dev *cdp.DeviceViewport) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devices = append(f.devices, dev)
 	return nil
 }
 
@@ -1075,6 +1082,46 @@ func TestCDP_ZoomAndTouchForwarded(t *testing.T) {
 	}
 	if len(target.touches) != 1 || target.touches[0].Kind != "start" || len(target.touches[0].Points) != 2 || target.touches[0].Points[1].ID != 2 || target.touches[0].Points[1].X != 30 {
 		t.Fatalf("touches = %+v", target.touches)
+	}
+}
+
+// TestCDP_DevicePresetForwardedAndCleared pins the device wire message: a
+// preset reaches the target with every field, and an absent device clears it
+// back to responsive mode (nil, not a zero-value preset).
+func TestCDP_DevicePresetForwardedAndCleared(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant := s.MintGrant("tab:x", "http://example.com")
+	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	target := fake.targetFor("tab:x")
+	if target == nil {
+		t.Fatal("no target")
+	}
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"device","device":{"w":393,"h":852,"dpr":3,"mobile":true,"screenW":393,"screenH":852,"orientation":"portrait","userAgent":"Mozilla/5.0 (iPhone)","platform":"iPhone"}}`))
+	time.Sleep(50 * time.Millisecond)
+	target.mu.Lock()
+	if len(target.devices) != 1 || target.devices[0] == nil {
+		target.mu.Unlock()
+		t.Fatalf("devices = %+v", target.devices)
+	}
+	got := *target.devices[0]
+	target.mu.Unlock()
+	if got.W != 393 || got.H != 852 || got.DPR != 3 || !got.Mobile || got.Orientation != "portrait" || got.UserAgent != "Mozilla/5.0 (iPhone)" || got.Platform != "iPhone" {
+		t.Fatalf("device = %+v", got)
+	}
+	// A resize after the preset keeps it (the panel size is separate).
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"resize","w":800,"h":600,"dpr":2}`))
+	// No device field clears it.
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"device"}`))
+	time.Sleep(50 * time.Millisecond)
+	target.mu.Lock()
+	defer target.mu.Unlock()
+	if len(target.devices) != 2 || target.devices[1] != nil {
+		t.Fatalf("devices after clear = %+v", target.devices)
 	}
 }
 

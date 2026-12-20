@@ -4,6 +4,20 @@
 // internal/browse/cdpsocket.go and docs/superpowers/specs/
 // 2026-08-31-browser-chrome-cdp-design.md § Transport.
 
+/** One emulated mobile device, as sent on the wire. Mirrors
+ *  cdp.DeviceViewport in internal/browse/cdp/target.go. */
+export interface DeviceViewport {
+  w: number;
+  h: number;
+  dpr: number;
+  mobile: boolean;
+  screenW?: number;
+  screenH?: number;
+  orientation?: "portrait" | "landscape";
+  userAgent?: string;
+  platform?: string;
+}
+
 /** Client→server command union. Exactly one message per JSON object. */
 export type CdpClientMessage =
   | CdpRequest
@@ -18,6 +32,9 @@ export type CdpClientMessage =
   /** Ask the server for the page's live scroll offset (replies {t:"scroll"}). */
   | { t: "getScroll" }
   | { t: "resize"; w: number; h: number; dpr: number }
+  /** Mobile device preset. Omitted device metadata (no `device` field) clears
+   *  it back to responsive mode, where the panel size is the viewport. */
+  | { t: "device"; device?: DeviceViewport }
   /** User dismissed the file picker opened for a {t:"fileChooser"}. */
   | { t: "fileChooserCancel" }
   | { t: "getResponseBody"; requestId: string }

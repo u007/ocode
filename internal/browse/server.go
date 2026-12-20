@@ -25,6 +25,12 @@ type NavEvent struct {
 	Status   int    `json:"status"`
 	Mode     string `json:"mode"` // "local" | "chrome"
 	Error    string `json:"error,omitempty"`
+	// Kind is set for same-document navigations (Chrome pushState/replaceState/
+	// hashchange). Empty = full page load. The SPA trusts chrome-mode URLs by
+	// Mode === "chrome" (server-stamped), not by Kind presence. Same-document
+	// chrome nav updates the URL but preserves title/scroll/history so the
+	// back/forward stack is never corrupted by a guessed push/replace/traverse.
+	Kind string `json:"kind,omitempty"`
 }
 
 // TitleEvent is a page-title update for one browser surface. Titles change
@@ -337,7 +343,7 @@ func (s *Server) initManager(opts Options) {
 		Dialer:            NewSafeDialer(false),
 		Log:               s.log,
 		EmitNav: func(ev cdp.NavEvent) {
-			s.emitNav(NavEvent{StateKey: ev.StateKey, URL: ev.URL, Status: ev.Status, Mode: "chrome", Error: ev.Error})
+			s.emitNav(NavEvent{StateKey: ev.StateKey, URL: ev.URL, Status: ev.Status, Mode: "chrome", Error: ev.Error, Kind: ev.Kind})
 		},
 		EmitTitle: func(ev cdp.TitleEvent) {
 			s.emitTitle(TitleEvent{StateKey: ev.StateKey, Title: ev.Title, URL: ev.URL})

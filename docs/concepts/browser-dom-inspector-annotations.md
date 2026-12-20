@@ -404,3 +404,4 @@ same-document keep.
 
 - [Browser DevConsole network capture (local vs CDP)](browser-dev-console-network-capture.md) — the sibling DevConsole panel and the same two-surface split.
 - [Embedded Browser — Chrome Mode Streams Over the Main Origin for Non-Local Clients](browse-stream-via-main-origin.md) — how Chrome mode reaches a non-local client.
+- [Chrome-mode device emulation](browser-device-emulation.md) — mobile-device presets, touch/UA follow-through and the letterbox fit mapping behind the Chrome/CDP screencast canvas.

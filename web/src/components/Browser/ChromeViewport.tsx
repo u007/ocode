@@ -9,6 +9,7 @@ import { uploadBrowseFiles } from "../../api/client";
 import { ContextMenu, type ContextMenuItem } from "../Layout/ContextMenu";
 import { openExternalURL } from "../../lib/externalLinks";
 import { createTerminalInputGuard } from "../Terminal/terminalInputGuard";
+import { devicePayload, findDevicePreset } from "./devicePresets";
 
 /** CDP modifier bitmask (Input.dispatchMouseEvent/KeyEvent convention). */
 const MOD_ALT = 1;
@@ -63,6 +64,31 @@ function zoomShortcut(e: { code: string; key: string; altKey: boolean; ctrlKey: 
 /** CDP `buttons` bitmask for a PointerEvent.button. */
 function buttonBit(b: number): number {
   return b === 2 ? 2 : b === 1 ? 4 : 1;
+}
+
+/** Where the page canvas sits inside the panel when a device preset is active.
+ *  The page is shown at its CSS size, scaled down to fit if the panel is
+ *  smaller, and centred (letterboxed) otherwise. `scale` converts panel CSS px
+ *  to page CSS px: 1/scale is the page size in panel px. */
+export interface CanvasFit {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/** Fit a page of pageW×pageH CSS px into a panel of panelW×panelH CSS px.
+ *  Never scales up past 1: a phone page in a wide panel stays phone-sized
+ *  instead of being blown up. */
+export function fitCanvas(pageW: number, pageH: number, panelW: number, panelH: number): CanvasFit {
+  if (pageW <= 0 || pageH <= 0 || panelW <= 0 || panelH <= 0) {
+    return { scale: 1, offsetX: 0, offsetY: 0 };
+  }
+  const scale = Math.min(1, panelW / pageW, panelH / pageH);
+  return {
+    scale,
+    offsetX: Math.max(0, (panelW - pageW * scale) / 2),
+    offsetY: Math.max(0, (panelH - pageH * scale) / 2),
+  };
 }
 
 /** Browser-chrome shortcuts never reach the page renderer through
@@ -178,6 +204,9 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
   // the socket, so its actual zoom is unknown on (re)connect; the sync effect
   // below sends the surface value on every open.
   const zoom = useRef(1);
+  // The fit of the page canvas inside the panel, derived from the active device
+  // preset (1:1 in responsive mode).
+  const [canvasFit, setCanvasFit] = useState<CanvasFit>({ scale: 1, offsetX: 0, offsetY: 0 });
   // Active touch contacts by pointerId; the remote page gets real touch
   // events (native scroll/pinch) instead of synthesized mouse presses.
   const touches = useRef(new Map<number, { id: number; x: number; y: number }>());
@@ -354,7 +383,9 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     }
   }, [findOpen]);
 
-  // Frames → backing store + paint.
+  // Frames → backing store + paint. The backing store is the page's device
+  // pixels; CSS size and position come from the fit, so a device preset shows
+  // letterboxed inside the panel.
   useEffect(() => {
     return onFrame((bitmap, w, h) => {
       const canvas = canvasRef.current;
@@ -449,10 +480,52 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     });
   };
 
-  // Container resize → Emulation.setDeviceMetricsOverride via the socket.
+  // Device preset sync. The surface's preset (id + orientation) is applied to
+  // the live target on mount and whenever it changes, like zoom: a target
+  // outlives the socket, so a reconnect can find another viewer's preset. The
+  // cleared state is sent too (an absent device), for the same reason zoom
+  // sends 100% on every open. Unknown ids (a stale persisted preset) fall back
+  // to responsive mode.
+  const deviceId = surface?.deviceId ?? null;
+  const landscape = surface?.landscape ?? false;
+  const device = findDevicePreset(deviceId);
+  useEffect(() => {
+    if (status !== "open") return;
+    send({ t: "device", device: device ? devicePayload(device, landscape) : undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, deviceId, landscape]);
+
+  // The page canvas is laid out inside the panel: at the page's CSS size when a
+  // device preset is active (scaled down to fit, centred), or filling it in
+  // responsive mode. Kept in state because canvasPos, the frame paint and the
+  // DOM highlight all depend on it.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (!device) {
+        setCanvasFit({ scale: 1, offsetX: 0, offsetY: 0 });
+        return;
+      }
+      const pw = landscape ? device.h : device.w;
+      const ph = landscape ? device.w : device.h;
+      setCanvasFit(fitCanvas(pw, ph, rect.width, rect.height));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [device, landscape]);
+
+  // Container resize → Emulation.setDeviceMetricsOverride via the socket. In
+  // device mode the emulated size is fixed, so the panel size is not sent: the
+  // server keeps the preset across a resize anyway (Target.Resize only updates
+  // the panel size it would use in responsive mode).
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!active || !canvas || typeof ResizeObserver === "undefined") return;
+    if (!active || !canvas || device || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0].contentRect;
       const w = Math.round(rect.width);
@@ -463,16 +536,19 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     });
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [active, send]);
+  }, [active, send, device]);
 
+  // Panel CSS px → page CSS px. In device mode the canvas is letterboxed, so a
+  // point is first moved into the canvas box, then divided by the fit scale.
   const canvasPos = useCallback((e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     const clientX = Number.isFinite(e.clientX) ? e.clientX : 0;
     const clientY = Number.isFinite(e.clientY) ? e.clientY : 0;
-    return { x: clientX - rect.left, y: clientY - rect.top };
-  }, []);
+    const { scale } = canvasFit;
+    return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
+  }, [canvasFit]);
 
   const closeContextMenu = useCallback(() => {
     contextRequestRef.current += 1;
@@ -627,10 +703,10 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
         if (!rect) throw new Error("the element has no layout box");
         const z = zoomFactor || 1;
         image = await cropScreencast(canvas, {
-          left: rect.left * z,
-          top: rect.top * z,
-          width: rect.width * z,
-          height: rect.height * z,
+          left: rect.left * z * canvasFit.scale,
+          top: rect.top * z * canvasFit.scale,
+          width: rect.width * z * canvasFit.scale,
+          height: rect.height * z * canvasFit.scale,
         });
       } catch (err) {
         // The note is still useful without a picture; say so in the console
@@ -653,7 +729,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     }
     // Nothing received the note: keep the popover (and the typed text) open.
     setAnnotation((cur) => (cur && seq === annotationSeqRef.current ? { ...cur, busy: false, error: ANNOTATION_NO_CHAT_ERROR } : cur));
-  }, [actions, annotation, getBoxModel, pageUrl, stateKey, surface?.pageTitle, zoomFactor]);
+  }, [actions, annotation, getBoxModel, pageUrl, stateKey, surface?.pageTitle, zoomFactor, canvasFit]);
 
   const hoverId = surface?.dom?.hoverId ?? null;
   useEffect(() => {
@@ -666,8 +742,9 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     getBoxModel(Number(hoverId)).then((box) => {
       if (highlightSeq.current !== seq) return;
       const rect = quadRect(box?.model?.content);
+      const k = z * canvasFit.scale;
       setDomHighlight(rect
-        ? { left: rect.left * z, top: rect.top * z, width: rect.width * z, height: rect.height * z }
+        ? { left: rect.left * k + canvasFit.offsetX, top: rect.top * k + canvasFit.offsetY, width: rect.width * k, height: rect.height * k }
         : null);
     }).catch(() => {
       if (highlightSeq.current === seq) setDomHighlight(null);
@@ -675,7 +752,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     return () => {
       highlightSeq.current++;
     };
-  }, [getBoxModel, hoverId, zoomFactor]);
+  }, [getBoxModel, hoverId, zoomFactor, canvasFit]);
 
   const pickOn = surface?.dom?.pick === true;
   useEffect(() => {
@@ -840,6 +917,19 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     longPressScreenOrigin.current = null;
   };
 
+  // Real touch always acts as touch. With a mobile preset, a left-button mouse
+  // does too, matching Chrome's device mode where the mouse drives the touch
+  // page (a desktop user testing an iPhone page needs tap/scroll, not hover).
+  // The wheel and right-click stay mouse events: they are still a desktop's
+  // way to scroll and to open the context menu. A press that went out as a
+  // mouse press (`held`) finishes as a mouse, so its button is always released.
+  const actsAsTouch = (e: React.PointerEvent<HTMLCanvasElement>, kind: "down" | "move" | "up" | "cancel") => {
+    if (e.pointerType === "touch") return true;
+    if (!device || !device.mobile || e.pointerType !== "mouse") return false;
+    if (kind === "down") return e.button === 0;
+    return !held.current;
+  };
+
   const onTouchDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const { x, y } = canvasPos(e);
     touches.current.set(e.pointerId, { id: e.pointerId, x, y });
@@ -933,12 +1023,13 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
       return;
     }
     keyboardRef.current?.focus({ preventScroll: true });
-    if (e.pointerType === "touch") {
+    // Keep receiving move/up after the cursor leaves the canvas mid-drag
+    // (a real touch is already captured by the OS gesture stream).
+    if (e.pointerType !== "touch") e.currentTarget.setPointerCapture(e.pointerId);
+    if (actsAsTouch(e, "down")) {
       onTouchDown(e);
       return;
     }
-    // Keep receiving move/up after the cursor leaves the canvas mid-drag.
-    e.currentTarget.setPointerCapture(e.pointerId);
     const { x, y } = canvasPos(e);
     // Double/triple-click: within 500ms and 5px of the previous click.
     const now = Date.now();
@@ -973,7 +1064,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    if (e.pointerType === "touch") {
+    if (actsAsTouch(e, "up")) {
       onTouchUp(e, "end");
       return;
     }
@@ -986,7 +1077,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
   // Host cancelled the pointer stream (touch cancel, window drag, OS gesture):
   // the remote page must not be left with a stuck-down button.
   const onPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === "touch") {
+    if (actsAsTouch(e, "cancel")) {
       onTouchUp(e, "cancel");
       return;
     }
@@ -998,7 +1089,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     // Picking must not move the remote page's cursor around under the pointer.
     if (pickOn) return;
-    if (e.pointerType === "touch") {
+    if (actsAsTouch(e, "move")) {
       onTouchMove(e);
       return;
     }
@@ -1215,10 +1306,20 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
   };
 
   return (
-    <div className="absolute inset-0">
+    <div ref={panelRef} className="absolute inset-0">
       <canvas
         ref={canvasRef}
-        className={`block w-full h-full outline-none touch-none${pickOn ? " cursor-crosshair" : ""}`}
+        className={`absolute outline-none touch-none${pickOn ? " cursor-crosshair" : ""}`}
+        style={
+          device
+            ? {
+                left: canvasFit.offsetX,
+                top: canvasFit.offsetY,
+                width: (landscape ? device.h : device.w) * canvasFit.scale,
+                height: (landscape ? device.w : device.h) * canvasFit.scale,
+              }
+            : { left: 0, top: 0, width: "100%", height: "100%" }
+        }
         onPointerDown={onPointerDown}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}

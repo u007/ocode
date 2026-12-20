@@ -687,6 +687,9 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
         canForward={s.historyIndex < s.history.length - 1}
         zoom={effectiveMode === "chrome" ? s.zoom : undefined}
         onResetZoom={() => actions.setZoom(stateKey, 1)}
+        deviceId={effectiveMode === "chrome" ? s.deviceId : undefined}
+        landscape={effectiveMode === "chrome" ? s.landscape : undefined}
+        onDeviceChange={effectiveMode === "chrome" ? (id, land) => actions.setDevice(stateKey, id, land) : undefined}
         onNavigate={(url) => {
           setPendingLogin(null);
           try {

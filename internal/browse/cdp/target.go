@@ -18,6 +18,26 @@ import (
 	"github.com/u007/ocode/internal/crashguard"
 )
 
+// DeviceViewport is one emulated mobile device: the CSS viewport, its pixel
+// ratio and whether the page sees a mobile (touch) device. The SPA sends it
+// from its preset list; a zero value (or nil on the Target) means responsive
+// mode, where the panel size is the viewport.
+type DeviceViewport struct {
+	W, H   int
+	DPR    float64
+	Mobile bool
+	// ScreenW/ScreenH are the device's physical screen in CSS px (usually equal
+	// to W/H in portrait and swapped when rotated).
+	ScreenW, ScreenH int
+	// Orientation is "portrait" or "landscape"; empty when unknown.
+	Orientation string
+	// UserAgent overrides the browser's user agent while the preset is active
+	// ("" keeps the browser default).
+	UserAgent string
+	// Platform is the navigator.platform the page should see ("" keeps it).
+	Platform string
+}
+
 // Target represents one browser context + page target for a stateKey.
 // NodeLocation is the result of DOM.getNodeForLocation.
 type NodeLocation struct {
@@ -187,6 +207,13 @@ type Target struct {
 	// touchEmulated is set once Emulation.setTouchEmulationEnabled ran; only
 	// hosts that actually send touch contacts turn it on.
 	touchEmulated bool
+	// device is the mobile device preset the panel selected (nil = responsive:
+	// the panel size is the viewport). Applied in place of vpW/vpH/vpDPR and
+	// kept across resize/zoom, so a panel drag never clears it.
+	device *DeviceViewport
+	// uaOverride is the mobile user agent currently installed by a device
+	// preset ("" = none). Clearing the preset restores the browser default.
+	uaOverride string
 
 	// main frame tracking
 	mainFrameID string
@@ -692,7 +719,7 @@ func (t *Target) handleNavigatedWithinDocument(ch <-chan json.RawMessage) {
 		if mainID != "" && ev.FrameID != mainID {
 			continue
 		}
-		t.manager.emitNav(NavEvent{StateKey: t.stateKey, URL: ev.URL, Status: 200})
+		t.manager.emitNav(NavEvent{StateKey: t.stateKey, URL: ev.URL, Status: 200, Kind: "same-document"})
 	}
 }
 
@@ -1394,7 +1421,7 @@ func (t *Target) SetZoom(ctx context.Context, factor float64) error {
 		t.mu.Unlock()
 		return nil
 	}
-	if t.vpW == 0 || t.vpH == 0 {
+	if (t.vpW == 0 || t.vpH == 0) && t.device == nil {
 		// Nothing is laid out yet; Resize applies this factor later.
 		t.zoom = factor
 		t.mu.Unlock()
@@ -1404,13 +1431,137 @@ func (t *Target) SetZoom(ctx context.Context, factor float64) error {
 	return t.applyViewportAt(ctx, factor)
 }
 
+// SetDevice selects a mobile device preset (nil clears it back to responsive
+// mode) and re-applies the viewport. A preset survives resize and zoom; the
+// touch emulation and the user agent follow it: a mobile preset turns both on,
+// clearing it turns both off. A failed metrics call rolls the preset back. A
+// failed touch or user-agent call keeps the new layout and preset and returns
+// the error; the next SetDevice with the same preset retries that step.
+func (t *Target) SetDevice(ctx context.Context, dev *DeviceViewport) error {
+	t.mu.Lock()
+	if t.deviceAppliedLocked(dev) {
+		// The SPA re-sends its device on every socket open. Re-applying an
+		// unchanged preset would restart the screencast, and clearing it would
+		// switch off touch emulation that a touch host turned on.
+		t.mu.Unlock()
+		return nil
+	}
+	prev := t.device
+	t.device = dev
+	zoom := t.zoom
+	t.mu.Unlock()
+	if err := t.applyViewportAt(ctx, zoom); err != nil {
+		t.mu.Lock()
+		t.device = prev
+		t.mu.Unlock()
+		return err
+	}
+	return t.applyDeviceExtras(ctx, dev)
+}
+
+// deviceAppliedLocked reports whether dev is already fully in force: the same
+// preset, the user agent it wants, and, for a mobile preset, touch emulation on.
+// A nil dev does not check touch emulation, since a touch host may have turned
+// it on. Caller holds t.mu.
+func (t *Target) deviceAppliedLocked(dev *DeviceViewport) bool {
+	if (t.device == nil) != (dev == nil) {
+		return false
+	}
+	wantUA := ""
+	if dev != nil {
+		if *t.device != *dev {
+			return false
+		}
+		wantUA = dev.UserAgent
+		if t.touchEmulated != dev.Mobile {
+			return false
+		}
+	}
+	return t.uaOverride == wantUA
+}
+
+// applyDeviceExtras turns touch emulation and the user-agent override on for
+// a mobile preset and off when it is cleared. They are separate CDP commands
+// from device metrics, so a failure here does not undo the layout.
+func (t *Target) applyDeviceExtras(ctx context.Context, dev *DeviceViewport) error {
+	mobile := dev != nil && dev.Mobile
+	if err := t.SetTouchEmulation(ctx, mobile); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	prevUA := t.uaOverride
+	nextUA, platform := "", ""
+	if dev != nil {
+		nextUA, platform = dev.UserAgent, dev.Platform
+	}
+	t.mu.Unlock()
+	if nextUA == "" && prevUA == "" {
+		return nil
+	}
+	params := map[string]any{"userAgent": nextUA}
+	if nextUA != "" {
+		// Chrome rejects a PARTIAL userAgentMetadata (-32602 Invalid
+		// parameters) and only the full shape updates
+		// navigator.userAgentData.mobile, so every field is sent. The
+		// top-level platform is separate: it is what navigator.platform reads
+		// (metadata.platform does not change it). Verified against real Chrome.
+		meta := map[string]any{
+			"mobile": mobile, "brands": []any{}, "fullVersion": "120.0.0.0",
+			"platform": "", "platformVersion": "", "architecture": "", "model": "",
+		}
+		if platform != "" {
+			meta["platform"] = platform
+			params["platform"] = platform
+		}
+		params["userAgentMetadata"] = meta
+	}
+	if err := t.conn.Call(ctx, t.sessionID, "Emulation.setUserAgentOverride", params, nil); err != nil {
+		// Commit the override only once Chrome accepted it, so uaOverride keeps
+		// describing what the page really has and a retry is not skipped.
+		return err
+	}
+	t.mu.Lock()
+	t.uaOverride = nextUA
+	t.mu.Unlock()
+	return nil
+}
+
+// SetTouchEmulation enables or disables touch emulation. Disabling also clears
+// the "already enabled" flag, so a later touch re-enables it.
+func (t *Target) SetTouchEmulation(ctx context.Context, enabled bool) error {
+	t.mu.Lock()
+	changed := t.touchEmulated != enabled
+	t.touchEmulated = enabled
+	t.mu.Unlock()
+	if !changed {
+		return nil
+	}
+	params := map[string]any{"enabled": enabled}
+	if enabled {
+		params["maxTouchPoints"] = 5
+	}
+	if err := t.conn.Call(ctx, t.sessionID, "Emulation.setTouchEmulationEnabled", params, nil); err != nil {
+		t.mu.Lock()
+		t.touchEmulated = !enabled
+		t.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
 // applyViewportAt lays the stored viewport out at zoom and keeps the screencast
 // at full pixel size. It commits the factor the moment device metrics are
 // accepted, so InputScale matches the layout even if the screencast restart
-// afterwards fails.
+// afterwards fails. A device preset replaces the panel size as the layout.
 func (t *Target) applyViewportAt(ctx context.Context, zoom float64) error {
 	t.mu.Lock()
 	w, h, dpr := t.vpW, t.vpH, t.vpDPR
+	var dev *DeviceViewport
+	if t.device != nil {
+		d := *t.device
+		dev = &d
+		w, h, dpr = d.W, d.H, d.DPR
+	}
 	t.mu.Unlock()
 	if zoom == 0 {
 		zoom = 1
@@ -1423,12 +1574,24 @@ func (t *Target) applyViewportAt(ctx context.Context, zoom float64) error {
 	if maxH == 0 {
 		maxH = h
 	}
-	if err := t.conn.Call(ctx, t.sessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
+	params := map[string]any{
 		"width":             int(math.Round(float64(w) / zoom)),
 		"height":            int(math.Round(float64(h) / zoom)),
 		"deviceScaleFactor": dpr * zoom,
-		"mobile":            false,
-	}, nil); err != nil {
+		"mobile":            dev != nil && dev.Mobile,
+	}
+	if dev != nil {
+		sw, sh := dev.ScreenW, dev.ScreenH
+		if sw == 0 || sh == 0 {
+			sw, sh = dev.W, dev.H
+		}
+		params["screenWidth"] = sw
+		params["screenHeight"] = sh
+		if dev.Orientation != "" {
+			params["screenOrientation"] = screenOrientation(dev.Orientation)
+		}
+	}
+	if err := t.conn.Call(ctx, t.sessionID, "Emulation.setDeviceMetricsOverride", params, nil); err != nil {
 		return err
 	}
 	t.mu.Lock()
@@ -1438,22 +1601,20 @@ func (t *Target) applyViewportAt(ctx context.Context, zoom float64) error {
 	return t.restartScreencastWith(ctx, maxW, maxH)
 }
 
+// screenOrientation is the CDP ScreenOrientation for an orientation name.
+func screenOrientation(orientation string) map[string]any {
+	if orientation == "landscape" {
+		return map[string]any{"type": "landscapePrimary", "angle": 90}
+	}
+	return map[string]any{"type": "portraitPrimary", "angle": 0}
+}
+
 // Touch forwards touch contacts (Input.dispatchTouchEvent), enabling touch
 // emulation on first use so Chrome accepts them and the page sees a
 // touch-capable device.
 func (t *Target) Touch(ctx context.Context, ev TouchEvent) error {
-	t.mu.Lock()
-	enabled := t.touchEmulated
-	t.touchEmulated = true
-	t.mu.Unlock()
-	if !enabled {
-		if err := t.conn.Call(ctx, t.sessionID, "Emulation.setTouchEmulationEnabled",
-			map[string]any{"enabled": true, "maxTouchPoints": 5}, nil); err != nil {
-			t.mu.Lock()
-			t.touchEmulated = false
-			t.mu.Unlock()
-			return err
-		}
+	if err := t.SetTouchEmulation(ctx, true); err != nil {
+		return err
 	}
 	var typ string
 	switch ev.Kind {
@@ -1828,6 +1989,9 @@ func (t *Target) DetachSink(sink FrameSink) {
 func (t *Target) restartScreencast(ctx context.Context) error {
 	t.mu.Lock()
 	w, h, dpr := t.vpW, t.vpH, t.vpDPR
+	if t.device != nil {
+		w, h, dpr = t.device.W, t.device.H, t.device.DPR
+	}
 	t.mu.Unlock()
 	maxW, maxH := 1280, 800
 	if w > 0 && h > 0 {

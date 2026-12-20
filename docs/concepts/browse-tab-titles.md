@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Embedded Browser — Tab-Strip Page Titles (local vs Chrome mode)
-description: How the embedded browser's tab-strip title is fed in both rendering modes — local mode's capture.js MutationObserver posting ocode:browse:title to the SPA, and Chrome/CDP mode's immediate Page.loadEventFired probe plus a per-target Target.getTargetInfo poll backstop (Chrome no longer emits targetInfoChanged for a document.title change), the title+URL change gate that re-emits on same-title navigation, TitleEvent, browse.Server.emitTitle and the global browse_title SSE event — plus the stale-event URL guard, why the emitted event omits the URL, the measured load/tick latency, and what to re-check if Chrome starts reporting titles again.
+description: How the embedded browser's tab-strip title is fed in both rendering modes — local mode's capture.js MutationObserver posting ocode:browse:title to the SPA, and Chrome/CDP mode's immediate Page.loadEventFired probe plus a per-target Target.getTargetInfo poll backstop (Chrome no longer emits targetInfoChanged for a document.title change), the title+URL change gate that re-emits on same-title navigation, TitleEvent, browse.Server.emitTitle and the global browse_title SSE event — plus the stale-event URL guard, why the emitted event omits the URL, the measured load/tick latency, and what to re-check if Chrome starts reporting titles again; and Chrome-mode same-document navigation (pushState/replaceState/hashchange), which preserves the tab title, scroll and history by overwriting only the current history entry instead of resetting the tab as a full load.
 resource: internal/browse/cdp/target.go
 tags:
   - browser
@@ -10,7 +10,7 @@ tags:
   - chrome
   - titles
   - sse
-timestamp: 2026-12-05T13:59:00Z
+timestamp: 2026-12-20T05:33:29Z
 status: active
 ---
 
@@ -24,7 +24,7 @@ own channel because it changes without a navigation.
 There are two producers, one per rendering mode (`BrowseMode` in
 `web/src/lib/browserStore.ts:115`: `local` = reverse-proxy iframe for private
 hosts, `chrome` = headless-Chrome screencast for public hosts). Both end at the
-same store action, `browserStore.setPageTitle` (`web/src/lib/browserStore.ts:461`).
+same store action, `browserStore.setPageTitle` (`web/src/lib/browserStore.ts:469`).
 
 ## Local mode: capture.js MutationObserver
 
@@ -110,12 +110,13 @@ entries are Chrome's own pre-`<title>` placeholder reported by
   types.
 - `emitTitleIfChanged(title, url)` (`target.go`) is the single change gate:
   it keeps **both** `lastTitle` and `lastURL` under `titleMu` and emits when
-  either differs. The URL is part of the gate because the SPA's
-  `browserStore.applyNavEvent` sets `pageTitle: null` on every URL change, so
-  navigating between pages that share one title (most SPA routes, e.g. every
-  route titled "Dashboard") would otherwise leave the tab on its fallback
-  forever. `titleMu`, not `mu`, so the probe never queues behind a
-  renderer-bound command holding `mu`.
+  either differs. The URL is part of the gate because a full page load's
+  `applyNavEvent` blanks `pageTitle` on a URL change, so navigating between
+  pages that share one title (most SPA routes, e.g. every route titled
+  "Dashboard") would otherwise leave the tab on its fallback forever.
+  Same-document chrome navs keep the title ("Same-page Chrome navigation"),
+  so they never need that re-emit. `titleMu`, not `mu`, so the probe never
+  queues behind a renderer-bound command holding `mu`.
 - The emitted `TitleEvent` still carries **no URL** — the URL is used only for
   change detection (see below). An empty title is emitted **once** as an
   explicit clear; a fresh `about:blank`'s `""` equals the initial `lastTitle`
@@ -144,9 +145,45 @@ Delivery chain:
 still carries URL changes, and a Chrome build that reports a title there would
 still deliver it through `emitTargetTitle` (`internal/browse/cdp/manager.go`) **with** a URL.
 
+### Same-page Chrome navigation (pushState / replaceState / hashchange)
+
+A Chrome-mode `Page.navigatedWithinDocument` event — SPA pushState,
+replaceState or hashchange moving within the same document — is no longer
+treated as a full page load. `Target.handleNavigatedWithinDocument`
+(`internal/browse/cdp/target.go`) emits it as a server `NavEvent` with
+`Kind: "same-document"` and `Status: 200`, and the server's nav adapter
+(`internal/browse/server.go`) copies `Kind` through and stamps `Mode: "chrome"`
+on every Chrome-mode nav event.
+
+SPA side, `browserStore.applyNavEvent` (`web/src/lib/browserStore.ts`)
+detects it with `ev.mode === "chrome" && !!ev.kind`. Trust is the
+server-stamped `mode`, not the presence of `Kind`: a full load is also
+`mode: "chrome"` but carries an empty `kind`. On a same-document nav it:
+
+1. updates `url` so the address bar follows the page,
+2. overwrites only the current history entry
+   (`history[historyIndex] = url`), so Back/Forward and reload land on the new
+   address — no extra back step (not a push) and no index move (not a
+   replace), so the stack is never corrupted by guessing push/replace/traverse,
+3. preserves `pageTitle`, `scrollY` and `dom` — the title and scroll are not
+   reset and the DOM tree is not dropped the way a full load resets them.
+
+Full loads still reset `pageTitle`, `scrollY`, `dom` and rebuild history as
+before.
+
+Title updates still arrive after an SPA route change:
+`Target.watchTitle`/`probeTitle` polls `Target.getTargetInfo` →
+`emitTitleIfChanged` → `Server.emitTitle` → `publishBrowseTitle` → the bus
+`browse_title` event → `sessionEvents.ts:502` → `setPageTitle`. The poll's
+event carries no URL, so it skips `setPageTitle`'s stale-event URL guard and
+is applied directly; a URL-bearing title event is applied once its URL matches
+the surface URL that `applyNavEvent` updated first. Either way the tab does
+not show a stale title after a same-document nav, and a JS title change shows
+up within `titlePollInterval` (2 s).
+
 ## The stale-event URL guard, and why the poll omits the URL
 
-`setPageTitle` (`web/src/lib/browserStore.ts:461`) applies an event carrying a
+`setPageTitle` (`web/src/lib/browserStore.ts:469`) applies an event carrying a
 URL only when `normalizeBrowseURL(url) === t.url`; otherwise it drops the update
 as stale (closed-tab echo, or a title from before the current navigation) —
 clears included. The contract is documented on `TitleEvent` in
@@ -195,6 +232,15 @@ the poll's URL-less event would not.
   effect of `Server.emitTitle`.
 - `internal/server/browse_title_test.go` pins `browse_title` as a global-scoped
   bus event.
+- `web/src/lib/browserStore.test.ts` — same-document chrome nav keeps
+  title/scroll/history and overwrites only `history[historyIndex]`; a full
+  load still resets them.
+- `internal/browse/cdp/manager_test.go` `TestManager_NavigatedWithinDocument`
+  — `Page.navigatedWithinDocument` on the main frame emits `Kind:
+  "same-document"`.
+- `internal/browse/emitnav_test.go`
+  `TestEmitNavAdapterStampsSameDocumentKind` — `Kind` survives the server
+  adapter into the SPA-facing `NavEvent`.
 - Local mode is covered indirectly through `useBrowserMessages` / `browserStore`
   tests. `internal/browse/capture_test.go` only asserts injected markers and the
   route-base helpers in `capture.js`; the title observer has no test of its own.

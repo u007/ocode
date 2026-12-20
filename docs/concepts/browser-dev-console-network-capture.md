@@ -18,7 +18,7 @@ and they have very different fidelity. In **Chrome/CDP mode** the browser's own
 network stack reports `cdp.NetworkEvent` values (`internal/browse/cdp/manager.go:67`)
 with request/response headers, post data, size and content type, and response
 **bodies are fetched lazily** via `Network.getResponseBody` (`Target.GetResponseBody`,
-`internal/browse/cdp/target.go:989`) only when a row is expanded. In **local mode**
+`internal/browse/cdp/target.go:1016`) only when a row is expanded. In **local mode**
 (the reverse-proxy iframe) there is no CDP session at all, so
 `internal/browse/capture.js`, injected into the page, is the only source: it wraps
 `fetch`/`XMLHttpRequest`, reports response bodies (fetch: as a follow-up message;
@@ -117,21 +117,21 @@ display state pushed to `browserStore`; nothing is persisted.
   `responseType` `""`/`text` (`capture.js:759`). An opaque cross-origin response is
   reported with status and timing and NO headers/body — never invented.
 - **Bounds and redaction** (header rule mirrors the CDP side,
-  `target.go:394` `redactHeaders`; local copy `redactHeader`, `capture.js:205`):
+  `target.go:421` `redactHeaders`; local copy `redactHeader`, `capture.js:205`):
   20 headers per side, 200-char values, and
   `authorization`/`proxy-authorization`/`cookie`/`set-cookie`/`x-api-key`/
   `x-auth-token`/`x-csrf-token` → `[redacted]`. Request bodies cap at 64K
   characters (`MAX_POST_DATA`, `capture.js:198`), response bodies at 256K
   characters (`MAX_BODY`, `capture.js:195`). Characters are JavaScript string
   length (UTF-16 code units), not bytes.
-- **Body retention in `browserStore`** (`retainBodies`, `web/src/lib/browserStore.ts:254`,
-  run by `pushNetwork` at `:517`):
+- **Body retention in `browserStore`** (`retainBodies`, `web/src/lib/browserStore.ts:262`,
+  run by `pushNetwork` at `:525`):
   - a local body (`local-` request id, `isLocalRequestId`) is kept only for the
-    newest `NETWORK_BODY_CAP` (20) local rows (`browserStore.ts:193`);
+    newest `NETWORK_BODY_CAP` (20) local rows (`browserStore.ts:199`);
   - any other body (CDP, fetched on demand through `setResponseBody`) is kept
     while its row is still in the `NETWORK_CAP` (1000) ring buffer
-    (`browserStore.ts:186`);
-  - `setResponseBody` (`:553`) does not prune. A fetch body that arrives after its
+    (`browserStore.ts:192`);
+  - `setResponseBody` (`:561`) does not prune. A fetch body that arrives after its
     row can sit above the local cap until the next `pushNetwork`;
   - `clearNetwork` drops rows and bodies together.
 - **Trust boundary is page → parent SPA only.** `capture.js` posts only to

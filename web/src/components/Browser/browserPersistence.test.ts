@@ -36,6 +36,8 @@ function surface(overrides: Partial<BrowserTabState>): BrowserTabState {
     perfMetrics: {},
     perfRecording: true,
     zoom: 1,
+    deviceId: null,
+    landscape: false,
     ...overrides,
   };
 }

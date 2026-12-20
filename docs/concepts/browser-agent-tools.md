@@ -1057,4 +1057,4 @@ open.
 
 Related: [web-server-project-scoping](web-server-project-scoping.md) (session
 project roots), [pulse-assistant](pulse-assistant.md) (the other agent surface that
-reads server state through tools), [inbound-content-guardrail](inbound-content-guardrail.md).
+reads server state through tools), [inbound-content-guardrail](inbound-content-guardrail.md), [Chrome-mode device emulation](browser-device-emulation.md).

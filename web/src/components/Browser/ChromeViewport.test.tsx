@@ -72,9 +72,10 @@ vi.mock("./useCdpSocket", () => ({
   useCdpSocket: () => mockApi,
 }));
 
-import { ChromeViewport, type VaultFillSender } from "./ChromeViewport";
+import { ChromeViewport, fitCanvas, type VaultFillSender } from "./ChromeViewport";
 import { browserStore, browserActions } from "../../lib/browserStore";
 import { BROWSER_ANNOTATION_EVENT, type BrowserAnnotationDetail } from "./annotation";
+import { devicePayload, findDevicePreset } from "./devicePresets";
 
 // Minimal ImageBitmap double (jsdom has neither createImageBitmap nor
 // ImageBitmap; the component only uses .width/.height/.close() + drawImage).
@@ -528,6 +529,170 @@ describe("ChromeViewport", () => {
     expect(mockApi.send).toHaveBeenCalledWith({ t: "zoom", factor: 1 });
   });
 
+  // Device preset tests.
+  it("fitCanvas letterboxes without scaling up", () => {
+    // A 393x852 phone in a 1000x600 panel: height is the constraint, and the
+    // page is centred horizontally.
+    const fit = fitCanvas(393, 852, 1000, 600);
+    expect(fit.scale).toBeCloseTo(600 / 852, 5);
+    expect(fit.offsetY).toBeCloseTo(0, 5);
+    expect(fit.offsetX).toBeCloseTo((1000 - 393 * (600 / 852)) / 2, 5);
+    // A small page in a big panel is not blown up.
+    expect(fitCanvas(393, 852, 2000, 2000)).toEqual({ scale: 1, offsetX: (2000 - 393) / 2, offsetY: (2000 - 852) / 2 });
+    // Degenerate sizes fall back to 1:1.
+    expect(fitCanvas(0, 852, 1000, 600)).toEqual({ scale: 1, offsetX: 0, offsetY: 0 });
+  });
+
+  it("sends the device preset on open and maps clicks through the letterbox", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "iphone-12-pro", false);
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const preset = findDevicePreset("iphone-12-pro")!;
+    expect(mockApi.send).toHaveBeenCalledWith({ t: "device", device: devicePayload(preset, false) });
+    // No panel resize in device mode: the emulated size owns the layout.
+    const roCb = (globalThis as unknown as { __roCb?: ResizeObserverCallback }).__roCb!;
+    mockApi.send.mockClear();
+    act(() => {
+      roCb([{ contentRect: { width: 1000, height: 600 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    });
+    expect(mockApi.send).not.toHaveBeenCalledWith(expect.objectContaining({ t: "resize" }));
+    // A tap at a panel point maps to page CSS px through the fit: the canvas is
+    // 393*scale wide and centred, so subtract the offset and divide by scale.
+    const canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    // jsdom has no layout: give the panel the rect the fit was measured from,
+    // and the canvas the rect the fit places it at.
+    const fit = fitCanvas(preset.w, preset.h, 1000, 600);
+    const panel = canvas.parentElement as HTMLElement;
+    panel.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 600 }) as DOMRect;
+    canvas.getBoundingClientRect = () =>
+      ({ left: fit.offsetX, top: fit.offsetY, width: preset.w * fit.scale, height: preset.h * fit.scale }) as DOMRect;
+    act(() => {
+      // Device mode creates only the fit observer, so this is its callback.
+      (globalThis as unknown as { __roCb: ResizeObserverCallback }).__roCb([], {} as ResizeObserver);
+    });
+    mockApi.send.mockClear();
+    fireEvent.pointerDown(canvas, {
+      clientX: fit.offsetX + 100 * fit.scale,
+      clientY: fit.offsetY + 200 * fit.scale,
+      button: 0,
+      pointerId: 1,
+    });
+    expect(mockApi.send).toHaveBeenCalledWith(expect.objectContaining({ t: "touch", kind: "start" }));
+    // The contact's page coordinate went through the fit: offset removed,
+    // divided by the scale (a mouse acts as touch on a mobile preset).
+    const sent = mockApi.send.mock.calls.map((c) => c[0]).find((m) => m.t === "touch");
+    expect(Math.round(sent.points[0].x)).toBe(100);
+    expect(Math.round(sent.points[0].y)).toBe(200);
+  });
+
+  it("clears the device back to responsive mode and resumes resize", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "pixel-7", true);
+    render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const preset = findDevicePreset("pixel-7")!;
+    // Landscape swaps the preset's dimensions.
+    expect(mockApi.send).toHaveBeenCalledWith({ t: "device", device: devicePayload(preset, true) });
+    mockApi.send.mockClear();
+    act(() => {
+      browserActions.setDevice("tab:abc", null, false);
+    });
+    // An absent device clears the emulation server-side.
+    expect(mockApi.send).toHaveBeenCalledWith({ t: "device", device: undefined });
+    // Responsive mode sends the panel size again.
+    mockApi.send.mockClear();
+    const roCb = (globalThis as unknown as { __roCb?: ResizeObserverCallback }).__roCb!;
+    act(() => {
+      roCb([{ contentRect: { width: 1000, height: 600 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    });
+    expect(mockApi.send).toHaveBeenCalledWith(expect.objectContaining({ t: "resize", w: 1000, h: 600 }));
+  });
+
+  it("falls back to responsive mode for a stale persisted device id", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "a-removed-preset", false);
+    render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    // No device message is sent for an id that no longer exists; the panel
+    // resize path stays active instead of crashing on a missing preset.
+    expect(mockApi.send).toHaveBeenCalledWith({ t: "device", device: undefined });
+  });
+
+  it("turns a mouse press into touch while a mobile preset is active", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "iphone-12-pro", false);
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 600 }) as DOMRect;
+    act(() => fireFrame());
+    mockApi.send.mockClear();
+    // A desktop user testing a phone page drives it with the mouse: a left
+    // press must reach the page as a touch contact, like Chrome's device mode.
+    fireEvent.pointerDown(canvas, { clientX: 10, clientY: 20, pointerId: 3, pointerType: "mouse", button: 0 });
+    const msgs = mockApi.send.mock.calls.map((c) => c[0] as { t: string; kind?: string });
+    expect(msgs.some((m) => m.t === "touch" && m.kind === "start")).toBe(true);
+    expect(msgs.some((m) => m.t === "mouse" && m.kind === "down")).toBe(false);
+    // The wheel stays a mouse wheel: it is still how a desktop scrolls.
+    mockApi.send.mockClear();
+    fireEvent.wheel(canvas, { deltaX: 0, deltaY: 100 });
+    expect(mockApi.send.mock.calls.map((c) => (c[0] as { t: string }).t)).toContain("mouse");
+  });
+
+  it("releases a right-click press as a mouse button while a mobile preset is active", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "iphone-12-pro", false);
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 600 }) as DOMRect;
+    act(() => fireFrame());
+    mockApi.send.mockClear();
+    // The right button is a mouse press even on a mobile preset. Its release
+    // must also be a mouse event, or the remote page keeps the button down.
+    fireEvent.pointerDown(canvas, { clientX: 10, clientY: 20, pointerId: 4, pointerType: "mouse", button: 2 });
+    fireEvent.pointerUp(canvas, { clientX: 10, clientY: 20, pointerId: 4, pointerType: "mouse", button: 2 });
+    const msgs = mockApi.send.mock.calls.map((c) => c[0] as { t: string; kind?: string; button?: string });
+    expect(msgs).toContainEqual(expect.objectContaining({ t: "mouse", kind: "down", button: "right" }));
+    expect(msgs).toContainEqual(expect.objectContaining({ t: "mouse", kind: "up", button: "right" }));
+    expect(msgs.some((m) => m.t === "touch")).toBe(false);
+  });
+
+  it("sends a left-button mouse press and release as touch start and end on a mobile preset", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "iphone-12-pro", false);
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 600 }) as DOMRect;
+    act(() => fireFrame());
+    mockApi.send.mockClear();
+    fireEvent.pointerDown(canvas, { clientX: 10, clientY: 20, pointerId: 5, pointerType: "mouse", button: 0 });
+    fireEvent.pointerUp(canvas, { clientX: 10, clientY: 20, pointerId: 5, pointerType: "mouse", button: 0 });
+    const msgs = mockApi.send.mock.calls.map((c) => c[0] as { t: string; kind?: string });
+    expect(msgs.some((m) => m.t === "touch" && m.kind === "start")).toBe(true);
+    expect(msgs.some((m) => m.t === "touch" && m.kind === "end")).toBe(true);
+    expect(msgs.some((m) => m.t === "mouse")).toBe(false);
+  });
+
+  it("does not render a device control over the page", () => {
+    browserActions.open("tab:abc");
+    browserActions.setDevice("tab:abc", "iphone-12-pro", false);
+    render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    // The device control lives in the address bar now, never on the canvas.
+    expect(screen.queryByTestId("cdp-device-bar")).toBeNull();
+    expect(screen.queryByTestId("cdp-device-select")).toBeNull();
+  });
+
   it("forwards touch contacts as touch events, not mouse presses", () => {
     const { container } = render(
       <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
@@ -964,7 +1129,7 @@ describe("ChromeViewport find-in-page", () => {
           url: "https://example.com/", status: 200, loading: false, mode: "chrome", userMode: null, error: null,
           history: ["https://example.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: "Example", scrollY: 0, scrollByUrl: {},
-          perfMetrics: {}, perfRecording: true, zoom: 1,
+          perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false,
           ...surface,
           dom: {
             mode: "chrome", status: "ready", error: null, truncated: false, selectedId: null, hoverId: null, pick: false, gen: 1,

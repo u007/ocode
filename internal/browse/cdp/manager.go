@@ -33,6 +33,13 @@ type NavEvent struct {
 	URL      string
 	Status   int
 	Error    string
+	// Kind marks a same-document navigation (pushState/replaceState/hashchange).
+	// Empty means a full page load. Chrome cannot reliably report push vs
+	// replace from Page.navigatedWithinDocument alone, so a single sentinel is
+	// used and the SPA treats any same-document chrome nav as "URL changes,
+	// preserve title/scroll/history" — never a guessed push/replace/traverse
+	// that could corrupt the back/forward stack.
+	Kind string
 }
 
 // TitleEvent is a cdp-local page-title update (maps to browse.TitleEvent).

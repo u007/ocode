@@ -404,3 +404,260 @@ func TestTargetSetZoomCommitsFactorBeforeScreencastRestart(t *testing.T) {
 		t.Fatalf("InputScale after metrics applied at zoom 4 = %v, want 0.25", got)
 	}
 }
+
+// TestTargetDevicePresetSurvivesResizeAndZoom pins that a device preset owns
+// the layout: the panel size is remembered but not applied, and a resize or a
+// zoom re-emits the preset's metrics, not the panel's.
+func TestTargetDevicePresetSurvivesResizeAndZoom(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	if err := tgt.Resize(ctx, 1000, 600, 1); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	dev := &DeviceViewport{W: 393, H: 852, DPR: 3, Mobile: true, Orientation: "portrait", UserAgent: "Mozilla/5.0 (iPhone)", Platform: "iPhone"}
+	if err := tgt.SetDevice(ctx, dev); err != nil {
+		t.Fatalf("SetDevice: %v", err)
+	}
+	p := lastParams(stub.Calls(), "Emulation.setDeviceMetricsOverride")
+	if p["width"] != float64(393) || p["height"] != float64(852) || p["deviceScaleFactor"] != float64(3) || p["mobile"] != true {
+		t.Fatalf("device metrics %v", p)
+	}
+	if p["screenWidth"] != float64(393) || p["screenHeight"] != float64(852) {
+		t.Fatalf("device screen %v", p)
+	}
+	orient, _ := p["screenOrientation"].(map[string]any)
+	if orient["type"] != "portraitPrimary" || orient["angle"] != float64(0) {
+		t.Fatalf("orientation %v", p["screenOrientation"])
+	}
+	if n := len(stub.CallsFor("Emulation.setTouchEmulationEnabled")); n != 1 {
+		t.Fatalf("touch emulation calls = %d, want 1", n)
+	}
+	ua := lastParams(stub.Calls(), "Emulation.setUserAgentOverride")
+	if ua["userAgent"] != "Mozilla/5.0 (iPhone)" {
+		t.Fatalf("user agent %v", ua)
+	}
+	// navigator.platform comes from the top-level field, and the metadata must
+	// be the FULL shape: real Chrome rejects a partial one with -32602 and only
+	// the full shape updates navigator.userAgentData.mobile.
+	if ua["platform"] != "iPhone" {
+		t.Fatalf("platform %v", ua)
+	}
+	meta, _ := ua["userAgentMetadata"].(map[string]any)
+	if meta["mobile"] != true {
+		t.Fatalf("metadata %v", meta)
+	}
+	for _, k := range []string{"brands", "fullVersion", "platform", "platformVersion", "architecture", "model"} {
+		if _, ok := meta[k]; !ok {
+			t.Fatalf("metadata is missing %q: %v", k, meta)
+		}
+	}
+	// A panel resize keeps the preset as the layout.
+	if err := tgt.Resize(ctx, 1200, 700, 2); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	p = lastParams(stub.Calls(), "Emulation.setDeviceMetricsOverride")
+	if p["width"] != float64(393) || p["deviceScaleFactor"] != float64(3) {
+		t.Fatalf("metrics after resize %v", p)
+	}
+	// Zoom still scales the preset's layout.
+	if err := tgt.SetZoom(ctx, 2); err != nil {
+		t.Fatalf("SetZoom: %v", err)
+	}
+	p = lastParams(stub.Calls(), "Emulation.setDeviceMetricsOverride")
+	if p["width"] != float64(197) || p["deviceScaleFactor"] != float64(6) {
+		t.Fatalf("zoomed device metrics %v", p)
+	}
+	if got := tgt.InputScale(); got != 0.5 {
+		t.Fatalf("InputScale at zoom 2 = %v, want 0.5", got)
+	}
+}
+
+// TestTargetClearDeviceRestoresDesktop pins that clearing the preset goes back
+// to the panel viewport, disables touch and the user-agent override.
+func TestTargetClearDeviceRestoresDesktop(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	if err := tgt.Resize(ctx, 1000, 600, 1); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	if err := tgt.SetDevice(ctx, &DeviceViewport{W: 393, H: 852, DPR: 3, Mobile: true, UserAgent: "Mozilla/5.0 (iPhone)"}); err != nil {
+		t.Fatalf("SetDevice: %v", err)
+	}
+	if err := tgt.SetDevice(ctx, nil); err != nil {
+		t.Fatalf("clear device: %v", err)
+	}
+	p := lastParams(stub.Calls(), "Emulation.setDeviceMetricsOverride")
+	if p["width"] != float64(1000) || p["height"] != float64(600) || p["mobile"] != false {
+		t.Fatalf("metrics after clear %v", p)
+	}
+	touch := stub.CallsFor("Emulation.setTouchEmulationEnabled")
+	if len(touch) != 2 {
+		t.Fatalf("touch emulation calls = %d, want enable+disable", len(touch))
+	}
+	var off map[string]any
+	_ = json.Unmarshal(touch[1].Params, &off)
+	if off["enabled"] != false {
+		t.Fatalf("touch disable params %v", off)
+	}
+	// The empty-string override is what restores the browser default.
+	ua := lastParams(stub.Calls(), "Emulation.setUserAgentOverride")
+	if ua["userAgent"] != "" {
+		t.Fatalf("user agent after clear %v", ua)
+	}
+	tgt.mu.Lock()
+	emulated := tgt.touchEmulated
+	tgt.mu.Unlock()
+	if emulated {
+		t.Fatal("touchEmulated still set after clearing the device")
+	}
+}
+
+// TestTargetDeviceFailureKeepsPreviousPreset pins rollback: a rejected metrics
+// call leaves the old preset in force instead of half-applying the new one.
+func TestTargetDeviceFailureKeepsPreviousPreset(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	first := &DeviceViewport{W: 393, H: 852, DPR: 3, Mobile: true}
+	if err := tgt.SetDevice(ctx, first); err != nil {
+		t.Fatalf("SetDevice: %v", err)
+	}
+	stub.SetFailure("Emulation.setDeviceMetricsOverride", "Target closed")
+	if err := tgt.SetDevice(ctx, &DeviceViewport{W: 412, H: 915, DPR: 2.6, Mobile: true}); err == nil {
+		t.Fatal("SetDevice swallowed the metrics failure")
+	}
+	tgt.mu.Lock()
+	got := tgt.device
+	tgt.mu.Unlock()
+	if got == nil || got.W != 393 {
+		t.Fatalf("device after failed apply = %+v, want the previous 393-wide preset", got)
+	}
+}
+
+// TestTargetSetDeviceSamePresetIsNoOp pins the no-op guard: the SPA re-sends its
+// device on every socket open, so an unchanged preset must send no CDP command.
+func TestTargetSetDeviceSamePresetIsNoOp(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	if err := tgt.Resize(ctx, 1000, 600, 1); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	dev := &DeviceViewport{W: 393, H: 852, DPR: 3, Mobile: true, UserAgent: "Mozilla/5.0 (iPhone)"}
+	if err := tgt.SetDevice(ctx, dev); err != nil {
+		t.Fatalf("SetDevice: %v", err)
+	}
+	before := len(stub.Calls())
+	// A equal copy, not the same pointer: presets compare by value.
+	again := *dev
+	if err := tgt.SetDevice(ctx, &again); err != nil {
+		t.Fatalf("repeated SetDevice: %v", err)
+	}
+	if got := len(stub.Calls()); got != before {
+		t.Fatalf("CDP calls after a repeated preset = %d new, want 0: %+v", got-before, stub.Calls()[before:])
+	}
+}
+
+// TestTargetSetDeviceNilOnFreshTargetIsNoOp pins the guard for the cleared
+// state: nil on a target with no preset has nothing to undo, so it sends nothing.
+func TestTargetSetDeviceNilOnFreshTargetIsNoOp(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := tgt.SetDevice(ctx, nil); err != nil {
+			t.Fatalf("SetDevice(nil) #%d: %v", i+1, err)
+		}
+	}
+	if calls := stub.Calls(); len(calls) != 0 {
+		t.Fatalf("CDP calls for nil on a fresh target = %+v, want none", calls)
+	}
+}
+
+// TestTargetSetDeviceNilKeepsTouchEmulation pins that clearing an already
+// cleared device does not switch off touch emulation a touch host enabled.
+func TestTargetSetDeviceNilKeepsTouchEmulation(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	if err := tgt.SetTouchEmulation(ctx, true); err != nil {
+		t.Fatalf("SetTouchEmulation: %v", err)
+	}
+	if err := tgt.SetDevice(ctx, nil); err != nil {
+		t.Fatalf("SetDevice(nil): %v", err)
+	}
+	if err := tgt.SetDevice(ctx, nil); err != nil {
+		t.Fatalf("repeated SetDevice(nil): %v", err)
+	}
+	if n := len(stub.CallsFor("Emulation.setTouchEmulationEnabled")); n != 1 {
+		t.Fatalf("touch emulation calls = %d, want only the enable", n)
+	}
+	tgt.mu.Lock()
+	emulated := tgt.touchEmulated
+	tgt.mu.Unlock()
+	if !emulated {
+		t.Fatal("touch emulation was switched off by clearing an already cleared device")
+	}
+}
+
+// TestTargetClearDeviceUserAgentFailureRetries pins the bookkeeping: a rejected
+// user-agent clear must not commit uaOverride, so the next clear sends the
+// clear again instead of being skipped as a no-op.
+func TestTargetClearDeviceUserAgentFailureRetries(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	if err := tgt.Resize(ctx, 1000, 600, 1); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	const iphoneUA = "Mozilla/5.0 (iPhone)"
+	if err := tgt.SetDevice(ctx, &DeviceViewport{W: 393, H: 852, DPR: 3, Mobile: true, UserAgent: iphoneUA}); err != nil {
+		t.Fatalf("SetDevice: %v", err)
+	}
+	stub.SetFailure("Emulation.setUserAgentOverride", "Target closed")
+	if err := tgt.SetDevice(ctx, nil); err == nil {
+		t.Fatal("SetDevice(nil) swallowed the user-agent failure")
+	}
+	tgt.mu.Lock()
+	ua := tgt.uaOverride
+	tgt.mu.Unlock()
+	if ua != iphoneUA {
+		t.Fatalf("uaOverride after a rejected clear = %q, want the still-installed %q", ua, iphoneUA)
+	}
+	stub.ClearFailure("Emulation.setUserAgentOverride")
+	before := len(stub.CallsFor("Emulation.setUserAgentOverride"))
+	if err := tgt.SetDevice(ctx, nil); err != nil {
+		t.Fatalf("retried SetDevice(nil): %v", err)
+	}
+	uaCalls := stub.CallsFor("Emulation.setUserAgentOverride")
+	if len(uaCalls) != before+1 {
+		t.Fatalf("user-agent calls = %d, want the clear retried (%d)", len(uaCalls), before+1)
+	}
+	var params map[string]any
+	_ = json.Unmarshal(uaCalls[len(uaCalls)-1].Params, &params)
+	if params["userAgent"] != "" {
+		t.Fatalf("retried user agent = %v, want the empty clear", params["userAgent"])
+	}
+	tgt.mu.Lock()
+	ua = tgt.uaOverride
+	tgt.mu.Unlock()
+	if ua != "" {
+		t.Fatalf("uaOverride after the accepted clear = %q, want empty", ua)
+	}
+}
+
+// TestTargetSetDeviceRetriesFailedUserAgentOnSamePreset pins the retry branch of
+// the guard: a mobile preset whose user-agent call failed is applied again when
+// the same preset is selected, not skipped.
+func TestTargetSetDeviceRetriesFailedUserAgentOnSamePreset(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	dev := &DeviceViewport{W: 393, H: 852, DPR: 3, Mobile: true, UserAgent: "Mozilla/5.0 (iPhone)"}
+	stub.SetFailure("Emulation.setUserAgentOverride", "Target closed")
+	if err := tgt.SetDevice(ctx, dev); err == nil {
+		t.Fatal("SetDevice swallowed the user-agent failure")
+	}
+	stub.ClearFailure("Emulation.setUserAgentOverride")
+	if err := tgt.SetDevice(ctx, dev); err != nil {
+		t.Fatalf("retried SetDevice: %v", err)
+	}
+	ua := lastParams(stub.Calls(), "Emulation.setUserAgentOverride")
+	if ua["userAgent"] != "Mozilla/5.0 (iPhone)" {
+		t.Fatalf("retried user agent = %v, want the iPhone UA", ua["userAgent"])
+	}
+}

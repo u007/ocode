@@ -35,6 +35,31 @@ func TestEmitNavAdapterStampsChromeMode(t *testing.T) {
 	}
 }
 
+// TestEmitNavAdapterStampsSameDocumentKind: a same-document chrome nav carries
+// a non-empty Kind through the adapter so the SPA can treat it as same-document
+// (preserve title/scroll/history) rather than a full page load.
+func TestEmitNavAdapterStampsSameDocumentKind(t *testing.T) {
+	s := New("apitoken", nil)
+	var got []NavEvent
+	s.SetNavPublisher(func(_ string, ev NavEvent) { got = append(got, ev) })
+
+	s.initManager(Options{})
+	mgr, ok := s.cdp.(*realManagerAdapter)
+	if !ok || mgr == nil || mgr.Manager == nil {
+		t.Fatalf("cdp manager not initialized as *realManagerAdapter")
+	}
+
+	want := cdp.NavEvent{StateKey: "tab:nav", URL: "https://example.com/x", Status: 200, Kind: "same-document"}
+	mgr.Manager.EmitNavForTest(want)
+	if len(got) != 1 {
+		t.Fatalf("adapter emitted %d events, want 1", len(got))
+	}
+	wantNav := NavEvent{StateKey: "tab:nav", URL: "https://example.com/x", Status: 200, Mode: "chrome", Kind: "same-document"}
+	if got[0] != wantNav {
+		t.Fatalf("adapter output = %+v, want %+v", got[0], wantNav)
+	}
+}
+
 // TestConfigureZeroOptionsInstallsManager: Configure with zero-value Options
 // must still install the manager (and thus the EmitNav adapter); a nil
 // manager would silently drop all chrome nav events.
