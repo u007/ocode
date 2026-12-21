@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { registerFileLinkProvider, registerUrlLinkProvider } from "./terminalLinkProvider";
+import {
+  registerFileLinkProvider,
+  registerUrlLinkProvider,
+  urlAtPoint,
+} from "./terminalLinkProvider";
 import { OPEN_FILE_EVENT, type OpenFileDetail } from "../../lib/fileLinks";
 import type { ILink, ILinkProvider, Terminal } from "ghostty-web";
 
@@ -7,7 +11,9 @@ interface FakeLine {
   translateToString: (trim: boolean) => string;
   isWrapped: boolean;
   length: number;
-  getCell: (col: number) => { getChars: () => string; getWidth: () => number } | undefined;
+  getCell: (
+    col: number,
+  ) => { getChars: () => string; getWidth: () => number } | undefined;
 }
 
 interface MockTerminal {
@@ -16,10 +22,15 @@ interface MockTerminal {
   provider: () => ILinkProvider;
 }
 
-function makeMockTerminal(lines: string[], wrapped: boolean[] = [], widthMap?: Map<string, number>): MockTerminal {
+function makeMockTerminal(
+  lines: string[],
+  wrapped: boolean[] = [],
+  widthMap?: Map<string, number>,
+): MockTerminal {
   const bufferLines: FakeLine[] = lines.map((content, idx) => {
     const line: FakeLine = {
-      translateToString: (trim: boolean) => (trim ? content.trimEnd() : content),
+      translateToString: (trim: boolean) =>
+        trim ? content.trimEnd() : content,
       isWrapped: wrapped[idx] ?? false,
       length: content.length,
       getCell: (col: number) => {
@@ -36,7 +47,8 @@ function makeMockTerminal(lines: string[], wrapped: boolean[] = [], widthMap?: M
   const term = {
     buffer: {
       active: {
-        getLine: (idx: number) => (idx >= 0 && idx < bufferLines.length ? bufferLines[idx] : undefined),
+        getLine: (idx: number) =>
+          idx >= 0 && idx < bufferLines.length ? bufferLines[idx] : undefined,
       },
     },
     registerLinkProvider: vi.fn((p: ILinkProvider) => {
@@ -90,7 +102,9 @@ describe("registerFileLinkProvider", () => {
     registerFileLinkProvider(m.term, "/my/proj");
     const links = linksAt(m, 0)!;
     expect(links.length).toBe(1);
-    const events = captureOpenFile(() => links[0].activate(new MouseEvent("click", { ctrlKey: true })));
+    const events = captureOpenFile(() =>
+      links[0].activate(new MouseEvent("click", { ctrlKey: true })),
+    );
     expect(events).toHaveLength(1);
     expect(events[0].detail.path).toBe("web/src/App.tsx");
     expect(events[0].detail.line).toBe(42);
@@ -101,7 +115,9 @@ describe("registerFileLinkProvider", () => {
     const m = makeMockTerminal(["open file web/src/App.tsx:42"]);
     registerFileLinkProvider(m.term, "/my/proj");
     const links = linksAt(m, 0)!;
-    const events = captureOpenFile(() => links[0].activate(new MouseEvent("click", { metaKey: true })));
+    const events = captureOpenFile(() =>
+      links[0].activate(new MouseEvent("click", { metaKey: true })),
+    );
     expect(events).toHaveLength(1);
   });
 
@@ -109,7 +125,9 @@ describe("registerFileLinkProvider", () => {
     const m = makeMockTerminal(["open file web/src/App.tsx:42"]);
     registerFileLinkProvider(m.term, "/my/proj");
     const links = linksAt(m, 0)!;
-    const events = captureOpenFile(() => links[0].activate(new MouseEvent("click")));
+    const events = captureOpenFile(() =>
+      links[0].activate(new MouseEvent("click")),
+    );
     expect(events).toHaveLength(0);
   });
 
@@ -117,7 +135,9 @@ describe("registerFileLinkProvider", () => {
     const m = makeMockTerminal(["open file web/src/App.tsx:42"]);
     registerFileLinkProvider(m.term, "/my/proj", () => true);
     const links = linksAt(m, 0)!;
-    const events = captureOpenFile(() => links[0].activate(new MouseEvent("click", { ctrlKey: true })));
+    const events = captureOpenFile(() =>
+      links[0].activate(new MouseEvent("click", { ctrlKey: true })),
+    );
     expect(events).toHaveLength(0);
   });
 
@@ -125,7 +145,9 @@ describe("registerFileLinkProvider", () => {
     const m = makeMockTerminal(["open file a/b.ts:1"]);
     registerFileLinkProvider(m.term, undefined);
     const links = linksAt(m, 0)!;
-    const events = captureOpenFile(() => links[0].activate(new MouseEvent("click", { ctrlKey: true })));
+    const events = captureOpenFile(() =>
+      links[0].activate(new MouseEvent("click", { ctrlKey: true })),
+    );
     expect(events[0].detail.projectRoot).toBeUndefined();
   });
 
@@ -146,7 +168,10 @@ describe("registerFileLinkProvider", () => {
 
   it("handles wrapped lines as single link", () => {
     // Row 1 is a soft-wrapped continuation of row 0, so the path spans both rows.
-    const m = makeMockTerminal(["prefix src/very/lo", "ng/path/to/file.ts:123 suffix"], [false, true]);
+    const m = makeMockTerminal(
+      ["prefix src/very/lo", "ng/path/to/file.ts:123 suffix"],
+      [false, true],
+    );
     registerFileLinkProvider(m.term, "/proj");
     // Row 0 expands downward into its wrapped successor.
     const links = linksAt(m, 0)!;
@@ -237,32 +262,38 @@ describe("registerUrlLinkProvider", () => {
     expect(links).toHaveLength(1);
     expect(links[0].text).toBe("https://example.com/a?b=1");
     expect(links[0].range.start).toEqual({ x: 6, y: 0 });
-    expect(links[0].range.end).toEqual({ x: 6 + "https://example.com/a?b=1".length - 1, y: 0 });
+    expect(links[0].range.end).toEqual({
+      x: 6 + "https://example.com/a?b=1".length - 1,
+      y: 0,
+    });
   });
 
-  it("opens on a plain left click", () => {
+  it("does not open on a plain left click", () => {
     const m = makeMockTerminal(["see http://localhost:3510/x ok"]);
     const open = vi.fn();
     registerUrlLinkProvider(m.term, open);
     linksAt(m, 0)![0].activate(new MouseEvent("click", { button: 0 }));
-    expect(open).toHaveBeenCalledWith("http://localhost:3510/x");
+    expect(open).not.toHaveBeenCalled();
   });
 
-  it("opens on ctrl/cmd left click too", () => {
+  it("opens on ctrl/cmd left click", () => {
     const m = makeMockTerminal(["see http://localhost:3510/x ok"]);
     const open = vi.fn();
     registerUrlLinkProvider(m.term, open);
     const link = linksAt(m, 0)![0];
-    link.activate(new MouseEvent("click", { ctrlKey: true }));
-    link.activate(new MouseEvent("click", { metaKey: true }));
+    link.activate(new MouseEvent("click", { button: 0, ctrlKey: true }));
+    link.activate(new MouseEvent("click", { button: 0, metaKey: true }));
     expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledWith("http://localhost:3510/x");
   });
 
   it("does not open when the guard reports a drag", () => {
     const m = makeMockTerminal(["see http://localhost:3510/x ok"]);
     const open = vi.fn();
     registerUrlLinkProvider(m.term, open, () => true);
-    linksAt(m, 0)![0].activate(new MouseEvent("click", { button: 0 }));
+    linksAt(m, 0)![0].activate(
+      new MouseEvent("click", { button: 0, ctrlKey: true }),
+    );
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -270,7 +301,9 @@ describe("registerUrlLinkProvider", () => {
     const m = makeMockTerminal(["see http://localhost:3510/x ok"]);
     const open = vi.fn();
     registerUrlLinkProvider(m.term, open);
-    linksAt(m, 0)![0].activate(new MouseEvent("click", { button: 2 }));
+    linksAt(m, 0)![0].activate(
+      new MouseEvent("click", { button: 2, ctrlKey: true }),
+    );
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -283,7 +316,7 @@ describe("registerUrlLinkProvider", () => {
     expect(link.text).toBe("https://example.com/path");
     expect(link.range.start.x).toBe(5);
     expect(link.range.end.x).toBe(5 + "https://example.com/path".length - 1);
-    link.activate(new MouseEvent("click", { button: 0 }));
+    link.activate(new MouseEvent("click", { button: 0, ctrlKey: true }));
     expect(open).toHaveBeenCalledWith("https://example.com/path");
   });
 
@@ -297,7 +330,10 @@ describe("registerUrlLinkProvider", () => {
     // Row 0 ends with a printed space; translateToString(true) trims it, so a
     // plain join would turn "road-bearing (102ms)" into "road-bearing(102ms)".
     const m = makeMockTerminal(
-      ["200 POST https://localhost:3510/api/admin/site-facing-playground/road-bearing ", "(102ms)"],
+      [
+        "200 POST https://localhost:3510/api/admin/site-facing-playground/road-bearing ",
+        "(102ms)",
+      ],
       [false, true],
     );
     registerUrlLinkProvider(m.term, vi.fn());
@@ -307,7 +343,10 @@ describe("registerUrlLinkProvider", () => {
   });
 
   it("joins a url wrapped across rows into one link", () => {
-    const m = makeMockTerminal(["see https://exa", "mple.com/long done"], [false, true]);
+    const m = makeMockTerminal(
+      ["see https://exa", "mple.com/long done"],
+      [false, true],
+    );
     registerUrlLinkProvider(m.term, vi.fn());
     const link = linksAt(m, 0)![0];
     expect(link.text).toBe("https://example.com/long");
@@ -329,9 +368,113 @@ describe("registerUrlLinkProvider", () => {
   it("finds several urls on one row and none when absent", () => {
     const m = makeMockTerminal(["http://a.io and https://b.io"]);
     registerUrlLinkProvider(m.term, vi.fn());
-    expect(linksAt(m, 0)!.map((l) => l.text)).toEqual(["http://a.io", "https://b.io"]);
+    expect(linksAt(m, 0)!.map((l) => l.text)).toEqual([
+      "http://a.io",
+      "https://b.io",
+    ]);
     const none = makeMockTerminal(["nothing here"]);
     registerUrlLinkProvider(none.term, vi.fn());
     expect(linksAt(none, 0)).toBeUndefined();
+  });
+});
+
+// A tap never reaches ghostty-web's click path (the fork's canvas touchend
+// only focuses), so the panel hit-tests with urlAtPoint: same computeMatches
+// the mouse path uses, over fork-style cell math (metrics + viewportY).
+describe("urlAtPoint", () => {
+  const CELL_W = 8;
+  const CELL_H = 15;
+
+  // Canvas stub: 200x300 CSS px at (100, 50); element/rows/cols/getViewportY
+  // ride on the mock terminal so the resolver's fork-mirrored math has inputs.
+  function makePointTerminal(
+    lines: string[],
+    wrapped: boolean[] = [],
+    rows: number,
+    viewportY = 0,
+  ) {
+    const m = makeMockTerminal(lines, wrapped);
+    // The resolver mirrors the fork's handleClick row math, which reads the
+    // buffer length (scrollback + viewport rows); the base mock only
+    // implements getLine, so length is the total line count.
+    (
+      m.term as unknown as { buffer: { active: { length: number } } }
+    ).buffer.active.length = lines.length;
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () => new DOMRect(100, 50, 200, 300);
+    const element = document.createElement("div");
+    element.appendChild(canvas);
+    const term = m.term as unknown as Record<string, unknown>;
+    term.element = element;
+    term.rows = rows;
+    term.cols = 80;
+    term.getViewportY = () => viewportY;
+    term.renderer = { getMetrics: () => ({ width: CELL_W, height: CELL_H }) };
+    const cell = (col: number, row: number) => ({
+      x: 100 + col * CELL_W + 4,
+      y: 50 + row * CELL_H + 7,
+    });
+    return { term: m.term, cell };
+  }
+
+  it("resolves a tap on a URL and misses beside it", () => {
+    const { term, cell } = makePointTerminal(
+      ["see https://example.com/x ok"],
+      [],
+      24,
+    );
+    const onUrl = cell(10, 0);
+    expect(urlAtPoint(term, onUrl.x, onUrl.y)).toBe("https://example.com/x");
+    const beside = cell(2, 0);
+    expect(urlAtPoint(term, beside.x, beside.y)).toBeNull();
+  });
+
+  it("resolves a wrapped URL from either row", () => {
+    const { term, cell } = makePointTerminal(
+      ["see https://exa", "mple.com/long done"],
+      [false, true],
+      24,
+    );
+    const first = cell(6, 0);
+    expect(urlAtPoint(term, first.x, first.y)).toBe("https://example.com/long");
+    const second = cell(2, 1);
+    expect(urlAtPoint(term, second.x, second.y)).toBe(
+      "https://example.com/long",
+    );
+  });
+
+  it("strips trailing punctuation at the tap point too", () => {
+    const { term, cell } = makePointTerminal(
+      ["go https://example.com/path). now"],
+      [],
+      24,
+    );
+    const onUrl = cell(6, 0);
+    expect(urlAtPoint(term, onUrl.x, onUrl.y)).toBe("https://example.com/path");
+    // The closing paren cell is past the stripped range: no hit.
+    const parenCol = 3 + "https://example.com/path".length;
+    const onParen = cell(parenCol, 0);
+    expect(urlAtPoint(term, onParen.x, onParen.y)).toBeNull();
+  });
+
+  it("resolves taps in scrollback when the viewport is scrolled back", () => {
+    // Fork handleClick: absolute = scrollback + viewportRow - viewportY, with
+    // scrollback = buffer.length - rows. 30 absolute rows, 24-row viewport,
+    // scrolled 5 into scrollback: scrollback = 6, so viewport row 0 is
+    // absolute row 1 and viewport row 4 is absolute row 5 (the URL row).
+    const lines = Array.from({ length: 30 }, (_, i) =>
+      i === 5 ? "old https://old.example/x here" : `row ${i}`,
+    );
+    const { term, cell } = makePointTerminal(lines, [], 24, 5);
+    const onUrl = cell(8, 4);
+    expect(urlAtPoint(term, onUrl.x, onUrl.y)).toBe("https://old.example/x");
+    // Viewport row 10 is absolute row 11, which has no URL.
+    const miss = cell(8, 10);
+    expect(urlAtPoint(term, miss.x, miss.y)).toBeNull();
+  });
+
+  it("returns null without a canvas or metrics", () => {
+    const m = makeMockTerminal(["see https://example.com/x ok"]);
+    expect(urlAtPoint(m.term, 100, 50)).toBeNull();
   });
 });

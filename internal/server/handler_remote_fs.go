@@ -127,6 +127,7 @@ func (h *Handler) fsCopyRemote(w http.ResponseWriter, r *http.Request, host stri
 				writeError(w, http.StatusInternalServerError, "copy failed: "+err.Error())
 				return
 			}
+			clearRemoteGitStatusCache(rw.Target, rw.Path)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 		return
@@ -169,6 +170,7 @@ func (h *Handler) fsMoveRemote(w http.ResponseWriter, r *http.Request, host stri
 				writeError(w, http.StatusInternalServerError, "move failed: "+err.Error())
 				return
 			}
+			clearRemoteGitStatusCache(rw.Target, rw.Path)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 		return
@@ -199,6 +201,7 @@ func (h *Handler) fsDeleteRemote(w http.ResponseWriter, r *http.Request, host st
 				return
 			}
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 		return
 	}
@@ -232,6 +235,7 @@ func (h *Handler) fsRenameRemote(w http.ResponseWriter, r *http.Request, host st
 			writeError(w, http.StatusInternalServerError, "rename failed: "+err.Error())
 			return
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "path": dst})
 		return
 	}
@@ -263,6 +267,7 @@ func (h *Handler) fsNewFileRemote(w http.ResponseWriter, r *http.Request, host s
 			writeError(w, http.StatusInternalServerError, "failed to create file: "+err.Error())
 			return
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "path": target})
 		return
 	}
@@ -286,6 +291,7 @@ func (h *Handler) fsNewFolderRemote(w http.ResponseWriter, r *http.Request, host
 			writeError(w, http.StatusInternalServerError, "failed to create folder: "+err.Error())
 			return
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "path": target})
 		return
 	}
@@ -310,6 +316,7 @@ func (h *Handler) fsDuplicateRemote(w http.ResponseWriter, r *http.Request, host
 			writeError(w, http.StatusInternalServerError, "duplicate failed: "+err.Error())
 			return
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "path": dst})
 		return
 	}

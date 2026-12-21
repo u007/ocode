@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/projects"
 	"github.com/u007/ocode/internal/remote"
 )
@@ -239,7 +240,15 @@ func hostParam(r *http.Request) string {
 // timed out) are wrapped in *remoteTransportError so HTTP handlers can
 // map them to 5xx instead of 400 — see isRemoteTransportError.
 func remoteRun(ctx context.Context, rw remoteWork, command string) (string, error) {
-	return remoteRunRaw(ctx, rw, command)
+	return remoteRunRaw(ctx, rw, command, remoteExecForeground)
+}
+
+// remoteRunGit is remoteRun for git commands (status, diff, log, mutations).
+// Git competes for the git sub-cap (remoteExecGitSlotsPerHost) plus a
+// whole-pool slot, so slow git on a remote repo cannot fill every slot and
+// starve file edits.
+func remoteRunGit(ctx context.Context, rw remoteWork, command string) (string, error) {
+	return remoteRunRaw(ctx, rw, command, remoteExecGit)
 }
 
 // remoteTransportError marks transport-level remote failures: the ssh
@@ -268,8 +277,9 @@ func isRemoteTransportError(err error) bool {
 }
 
 // remoteRunRaw is remoteRun without output trimming (the raw stdout), for
-// commands whose payload shape matters byte-for-byte (diffs).
-func remoteRunRaw(ctx context.Context, rw remoteWork, command string) (string, error) {
+// commands whose payload shape matters byte-for-byte (diffs). kind selects
+// which exec sub-cap the command competes for.
+func remoteRunRaw(ctx context.Context, rw remoteWork, command string, kind remoteExecKind) (string, error) {
 	cmd, err := remote.ExecCommand(rw.Target, command)
 	if err != nil {
 		return "", &remoteTransportError{msg: err.Error()}
@@ -277,7 +287,7 @@ func remoteRunRaw(ctx context.Context, rw remoteWork, command string) (string, e
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := runWithContext(ctx, rw.Target, cmd); err != nil {
+	if err := runWithContext(ctx, rw.Target, cmd, kind); err != nil {
 		return "", remoteExecError(err, &stdout, &stderr)
 	}
 	return stdout.String(), nil
@@ -317,18 +327,19 @@ func remoteRunGitOperation(ctx context.Context, rw remoteWork, command string) (
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := runBounded(ctx, rw.Target, cmd, gitOperationTimeout, remoteExecForeground); err != nil {
+	if err := runBounded(ctx, rw.Target, cmd, gitOperationTimeout, remoteExecGit); err != nil {
 		return strings.TrimSpace(out.String()), err
 	}
 	return strings.TrimSpace(out.String()), nil
 }
 
-// runWithContext runs cmd, aborting it when ctx is done. Context support is
-// attached at start time (CommandContext) so an abandoned web request can't
-// leave an ssh child running; without a deadline (plain requests) the exec
-// is bounded by remoteExecTimeout anyway.
-func runWithContext(ctx context.Context, t remote.Target, cmd *exec.Cmd) error {
-	return runBounded(ctx, t, cmd, remoteExecTimeout, remoteExecForeground)
+// runWithContext runs cmd, aborting it when ctx is done. kind selects which
+// exec sub-cap the command competes for. Context support is attached at start
+// time (CommandContext) so an abandoned web request can't leave an ssh child
+// running; without a deadline (plain requests) the exec is bounded by
+// remoteExecTimeout anyway.
+func runWithContext(ctx context.Context, t remote.Target, cmd *exec.Cmd, kind remoteExecKind) error {
+	return runBounded(ctx, t, cmd, remoteExecTimeout, kind)
 }
 
 // remoteShellResult is the outcome of running one shell command on a remote
@@ -587,8 +598,8 @@ const remoteExecSlotsPerHost = 8
 
 // remoteExecLongRunningSlotsPerHost is the sub-cap for LONG-RUNNING work
 // (remote shell commands, which a user can leave running for minutes). A share
-// of the cap is held back for short-lived FOREGROUND work — git status, diff,
-// file reads — because starving those is far more damaging. The git_status
+// of the cap is held back for short-lived foreground work — git, file reads,
+// file writes — because starving those is far more damaging. The git_status
 // emitter polls every 10s per viewed project, so a pool held entirely by long
 // commands makes the whole Git panel for that host go stale while every starved
 // poll burns its own 30s bound.
@@ -596,18 +607,34 @@ const remoteExecSlotsPerHost = 8
 // The reserve is a SUB-CAP layered on the same pool, not a second pool: total
 // concurrency still cannot exceed remoteExecSlotsPerHost (and so sshd's
 // MaxSessions). The reserve only decides who may take the last slots.
-const remoteExecLongRunningSlotsPerHost = 6
+//
+// 5 long-running + 2 git = 7 slots, leaving at least one whole-pool slot for
+// foreground file edits even when both sub-caps are full.
+const remoteExecLongRunningSlotsPerHost = 5
+
+// remoteExecGitSlotsPerHost caps concurrent git operations per connection.
+// Git status/diff/log on a slow remote repo can hold a foreground slot for up
+// to remoteExecTimeout each; without this sub-cap, N slow git operations can
+// fill all 8 slots and block file reads and writes. Capping git at 2 leaves
+// room for file edits even when every git slot is busy. Git competes for these
+// 2 slots plus a whole-pool slot; file reads and writes are plain foreground
+// and can use any free slot.
+const remoteExecGitSlotsPerHost = 2
 
 // remoteExecKind selects which side of the cap a command competes for.
 type remoteExecKind int
 
 const (
 	// remoteExecForeground is short-lived work the user is waiting on right now
-	// (git status/diff, file reads, the shell probe). May use every slot.
+	// (file reads, file writes, the shell probe). May use every slot.
 	remoteExecForeground remoteExecKind = iota
 	// remoteExecLongRunning is a command that may legitimately occupy its slot
 	// for minutes, and is capped at remoteExecLongRunningSlotsPerHost.
 	remoteExecLongRunning
+	// remoteExecGit is git work (status, diff, log, mutations). Capped at
+	// remoteExecGitSlotsPerHost so slow git on a remote repo cannot fill every
+	// slot and starve file edits.
+	remoteExecGit
 )
 
 var (
@@ -625,6 +652,10 @@ type remoteSlotPools struct {
 	// remoteExecLongRunningSlotsPerHost. It gates admission; the token is held
 	// for the command's lifetime so the sub-cap is a true occupancy limit.
 	long chan struct{}
+	// git counts git-operation holders, up to remoteExecGitSlotsPerHost. It
+	// gates admission; the token is held for the command's lifetime so slow git
+	// on a remote repo cannot fill every slot and starve file edits.
+	git chan struct{}
 }
 
 // remoteSlotKey is the per-connection identity for the exec slot pools: user,
@@ -658,6 +689,7 @@ func acquireRemoteExecSlot(ctx context.Context, t remote.Target, timeout time.Du
 		pools = &remoteSlotPools{
 			all:  make(chan struct{}, remoteExecSlotsPerHost),
 			long: make(chan struct{}, remoteExecLongRunningSlotsPerHost),
+			git:  make(chan struct{}, remoteExecGitSlotsPerHost),
 		}
 		remoteExecSlots[key] = pools
 	}
@@ -686,6 +718,28 @@ func acquireRemoteExecSlot(ctx context.Context, t remote.Target, timeout time.Du
 		}
 	}
 
+	if kind == remoteExecGit {
+		// Git work queues for its own sub-cap slot instead of failing
+		// immediately, then takes a whole-pool slot. This keeps slow git from
+		// filling all 8 slots while still letting a burst of git share the 2
+		// git slots. Release both on the way out.
+		select {
+		case pools.git <- struct{}{}:
+		case <-ctx.Done():
+			return nil, remoteSlotWaitErr(ctx, key, timeout)
+		}
+		select {
+		case pools.all <- struct{}{}:
+			return func() {
+				<-pools.all
+				<-pools.git
+			}, nil
+		case <-ctx.Done():
+			<-pools.git
+			return nil, remoteSlotWaitErr(ctx, key, timeout)
+		}
+	}
+
 	select {
 	case pools.all <- struct{}{}:
 		return func() { <-pools.all }, nil
@@ -701,6 +755,186 @@ func remoteSlotWaitErr(ctx context.Context, key string, timeout time.Duration) e
 		return &remoteTransportError{msg: "remote command cancelled while waiting for a free " + key + " exec slot"}
 	}
 	return &remoteTransportError{msg: fmt.Sprintf("remote command timed out after %s waiting for a free %s exec slot", timeout, key)}
+}
+
+// remoteGitStatusTTL is how long a cached remote git status map is trusted.
+// A stale map is returned immediately with badges that may be a few seconds
+// behind; a background refresh updates it.
+const remoteGitStatusTTL = 10 * time.Second
+
+// remoteGitStatusCacheEntry is one cached git status map for one repo on one
+// connection. refreshing marks an in-flight run so concurrent callers don't
+// each start their own slow git status and consume an exec slot.
+type remoteGitStatusCacheEntry struct {
+	status     map[string]string
+	updated    time.Time
+	refreshing bool
+}
+
+// remoteGitStatusCache caches git status maps per connection+repo so that
+// concurrent file-tree requests share one slow git status run instead of each
+// starting its own and consuming an exec slot.
+var (
+	remoteGitStatusCacheMu sync.Mutex
+	remoteGitStatusCache   = map[string]*remoteGitStatusCacheEntry{}
+
+	// runRemoteGitStatusMu guards runRemoteGitStatusFn, which is only
+	// overridden in tests. All callers read it via runRemoteGitStatusLocked.
+	runRemoteGitStatusMu sync.Mutex
+	// runRemoteGitStatusFn is the seam used to run git status on the remote.
+	// It defaults to runRemoteGitStatus but can be overridden in tests to
+	// simulate slow or failing git without ssh.
+	runRemoteGitStatusFn = runRemoteGitStatus
+)
+
+// runRemoteGitStatusLocked returns the current git status function, safe for
+// concurrent use by tests that swap the seam.
+func runRemoteGitStatusLocked() func(context.Context, remoteWork) (map[string]string, error) {
+	runRemoteGitStatusMu.Lock()
+	defer runRemoteGitStatusMu.Unlock()
+	return runRemoteGitStatusFn
+}
+
+// remoteGitStatusCacheKey identifies one repo on one connection.
+func remoteGitStatusCacheKey(rw remoteWork) string {
+	return remoteSlotKey(rw.Target) + ":" + rw.Path
+}
+
+// runRemoteGitStatus runs one `git status --short` on the remote and returns
+// the parsed badge map. An empty repo (no changes) returns an empty map, not
+// an error, so clean repos are cached too and never re-run git status.
+// Used both by the foreground path and the background refresher.
+func runRemoteGitStatus(ctx context.Context, rw remoteWork) (map[string]string, error) {
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path,
+		"-c", "core.quotepath=false", "status", "--short"))
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		code := strings.TrimSpace(line[:2])
+		p := strings.TrimSpace(line[3:])
+		if idx := strings.LastIndex(p, " -> "); idx >= 0 {
+			p = p[idx+4:]
+		}
+		badge := "M"
+		if strings.Contains(code, "?") {
+			badge = "?"
+		} else if strings.Contains(code, "A") {
+			badge = "A"
+		} else if strings.Contains(code, "D") {
+			badge = "D"
+		} else if strings.Contains(code, "R") {
+			badge = "R"
+		}
+		m[p] = badge
+	}
+	return m, nil
+}
+
+// remoteGitStatusMap returns the git status badge map for rw, using a
+// per-connection+repo cache. A fresh cache entry is returned immediately. A
+// stale entry is returned immediately and refreshed in the background. A cache
+// miss blocks on one git status run; concurrent callers while that run is in
+// flight get the stale/empty result and wait for the next tick. This prevents
+// N slow git status calls from filling every exec slot and blocking file edits.
+func remoteGitStatusMap(ctx context.Context, rw remoteWork) (map[string]string, error) {
+	key := remoteGitStatusCacheKey(rw)
+
+	remoteGitStatusCacheMu.Lock()
+	entry, ok := remoteGitStatusCache[key]
+	if ok && time.Since(entry.updated) < remoteGitStatusTTL {
+		status := entry.status
+		remoteGitStatusCacheMu.Unlock()
+		return status, nil
+	}
+
+	// Stale entry with a refresh in flight: return its stale status, no new run.
+	if ok && entry.refreshing {
+		status := entry.status
+		remoteGitStatusCacheMu.Unlock()
+		return status, nil
+	}
+
+	// Stale entry, no refresh running: return stale immediately and refresh
+	// in the background so the next request gets fresh badges.
+	if ok && entry.status != nil {
+		status := entry.status
+		entry.refreshing = true
+		remoteGitStatusCacheMu.Unlock()
+		crashguard.Go(func() { refreshRemoteGitStatus(key, rw, entry) })
+		return status, nil
+	}
+
+	// Cache miss (no entry or nil status): block on one git status run.
+	entry = &remoteGitStatusCacheEntry{refreshing: true}
+	remoteGitStatusCache[key] = entry
+	remoteGitStatusCacheMu.Unlock()
+
+	status, err := runRemoteGitStatusLocked()(ctx, rw)
+
+	remoteGitStatusCacheMu.Lock()
+	// Only replace our own entry: if another caller cleared the cache and
+	// started a newer run while we were blocked, leave that entry alone.
+	cur := remoteGitStatusCache[key]
+	if cur == entry {
+		delete(remoteGitStatusCache, key)
+		if err == nil && status != nil {
+			remoteGitStatusCache[key] = &remoteGitStatusCacheEntry{
+				status:  status,
+				updated: time.Now(),
+			}
+		}
+	}
+	remoteGitStatusCacheMu.Unlock()
+
+	return status, err
+}
+
+// refreshRemoteGitStatus refreshes a stale cache entry in the background, so
+// the next file-tree request gets fresh badges without blocking. entry is the
+// exact cache entry this run owns; it writes its result only if that entry is
+// still the current one for key, so an old refresh can never clobber a newer
+// entry created after a cache clear.
+func refreshRemoteGitStatus(key string, rw remoteWork, entry *remoteGitStatusCacheEntry) {
+	defer func() {
+		remoteGitStatusCacheMu.Lock()
+		if cur := remoteGitStatusCache[key]; cur == entry {
+			cur.refreshing = false
+		}
+		remoteGitStatusCacheMu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), remoteExecTimeout)
+	defer cancel()
+
+	status, err := runRemoteGitStatusLocked()(ctx, rw)
+	if err != nil {
+		log.Printf("[remote] git status refresh failed for %s: %v", key, err)
+	}
+
+	remoteGitStatusCacheMu.Lock()
+	if cur := remoteGitStatusCache[key]; cur == entry && err == nil && status != nil {
+		remoteGitStatusCache[key] = &remoteGitStatusCacheEntry{
+			status:  status,
+			updated: time.Now(),
+		}
+	}
+	remoteGitStatusCacheMu.Unlock()
+}
+
+// clearRemoteGitStatusCache evicts the cached git status for one repo on one
+// connection. Called after git mutations (stage, commit, discard, write) so
+// badges refresh on the next file-tree request instead of staying stale up to
+// remoteGitStatusTTL.
+func clearRemoteGitStatusCache(target remote.Target, path string) {
+	key := remoteSlotKey(target) + ":" + path
+	remoteGitStatusCacheMu.Lock()
+	delete(remoteGitStatusCache, key)
+	remoteGitStatusCacheMu.Unlock()
 }
 
 // remoteExecTimeout bounds every remote exec. Git status/diff on a modest
@@ -1058,13 +1292,14 @@ func remoteWriteStdin(ctx context.Context, rw remoteWork, script string, data []
 	cmd.Stdin = bytes.NewReader(data)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := runWithContext(ctx, rw.Target, cmd); err != nil {
+	if err := runWithContext(ctx, rw.Target, cmd, remoteExecForeground); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
 		return fmt.Errorf("%s", msg)
 	}
+	clearRemoteGitStatusCache(rw.Target, rw.Path)
 	return nil
 }
 

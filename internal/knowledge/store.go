@@ -184,10 +184,9 @@ func (s *Store) Search(query string, tags []string, docType string, page, pageSi
 // Write creates or updates a document in the bundle. It enforces:
 //   - type is required (error if empty)
 //   - path must be within the bundle root
-//   - path must not be reserved (index.md, log.md)
+//   - path must not be reserved (index.md)
 //   - path traversal ("..") is rejected
 //   - timestamp is set to the current time
-//   - log.md is updated via AppendLog
 //   - index.md is regenerated via GenerateIndex
 //
 // All operations happen under WithBundleLock.
@@ -269,16 +268,6 @@ func (s *Store) Write(relPath, docType, title, description, resource string, tag
 			return fmt.Errorf("knowledge: write file %s: %w", relPath, err)
 		}
 
-		// Determine action for log.
-		action := "Creation"
-		if existingDoc != nil {
-			action = "Update"
-		}
-
-		if err := AppendLog(s.bundle, action, relPath, title); err != nil {
-			slog.Error("knowledge: append log after write", "path", relPath, "err", err)
-		}
-
 		if err := GenerateIndex(s.bundle); err != nil {
 			slog.Error("knowledge: regenerate index after write", "err", err)
 		}
@@ -288,7 +277,7 @@ func (s *Store) Write(relPath, docType, title, description, resource string, tag
 }
 
 // Deprecate sets status to "deprecated" with the given reason on a doc.
-// Updates log.md and regenerates index.md. All under WithBundleLock.
+// Regenerates index.md. All under WithBundleLock.
 func (s *Store) Deprecate(relPath, reason string) error {
 	if err := validateDocPath(relPath); err != nil {
 		return fmt.Errorf("knowledge: deprecate %s: %w", relPath, err)
@@ -322,15 +311,6 @@ func (s *Store) Deprecate(relPath, reason string) error {
 			return fmt.Errorf("knowledge: deprecate write %s: %w", relPath, err)
 		}
 
-		summary := reason
-		if title := doc.Title; title != "" {
-			summary = title + ": " + reason
-		}
-
-		if err := AppendLog(s.bundle, "Deprecation", relPath, summary); err != nil {
-			slog.Error("knowledge: append log after deprecation", "path", relPath, "err", err)
-		}
-
 		if err := GenerateIndex(s.bundle); err != nil {
 			slog.Error("knowledge: regenerate index after deprecation", "err", err)
 		}
@@ -341,7 +321,7 @@ func (s *Store) Deprecate(relPath, reason string) error {
 
 // validateDocPath checks that a bundle-relative path is valid for writing:
 // non-empty, bundle-relative (never absolute), no path traversal (".."),
-// and not reserved (index.md, log.md).
+// and not reserved (index.md).
 func validateDocPath(relPath string) error {
 	// Reject empty paths.
 	if relPath == "" {
@@ -361,9 +341,12 @@ func validateDocPath(relPath string) error {
 		return fmt.Errorf("path contains \"..\"")
 	}
 
-	// Reject reserved files.
+	// Reject reserved files. index.md is reserved because it carries the
+	// bundle marker; log.md is intentionally NOT reserved so users are free
+	// to maintain their own change log. The bundle scanner still skips both
+	// names (see Bundle.Docs), so a leftover log.md is never indexed as a doc.
 	base := filepath.Base(relPath)
-	if base == "index.md" || base == "log.md" {
+	if base == "index.md" {
 		return fmt.Errorf("path %q is reserved", relPath)
 	}
 

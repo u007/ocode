@@ -254,8 +254,9 @@ func (b *Bundle) Docs() ([]*Doc, error) {
 }
 
 // InitBundle creates a new OKF knowledge bundle at docs/ in the given
-// workDir. It creates docs/ if it does not exist, writes index.md with
-// okf_version: "0.1" frontmatter, and creates an empty log.md.
+// workDir. It creates docs/ if it does not exist and writes index.md with
+// okf_version: "0.1" frontmatter. log.md is no longer created or maintained
+// by the bundle; users may keep their own change log at docs/log.md if desired.
 // It errors if the bundle marker (okf_version in index.md) already exists.
 //
 // The operation acquires the bundle lock to prevent concurrent init races (M1).
@@ -284,14 +285,6 @@ func InitBundle(workDir string) error {
 		// it. This is a belt-and-suspenders check.
 		return fmt.Errorf("knowledge: bundle already initialized at %s", docsDir)
 	}
-
-	logPath := filepath.Join(docsDir, "log.md")
-	if existing, err := os.ReadFile(logPath); err == nil {
-		if !hasOKFVersion(existing) {
-			return fmt.Errorf("knowledge: %s already exists as a non-OKF file. Move or rename it first.", logPath)
-		}
-	}
-
 	// Write the bundle files under the lock to prevent concurrent init races (M1).
 	indexContent := `---
 okf_version: "0.1"
@@ -301,15 +294,9 @@ okf_version: "0.1"
 
 _No documents yet. Use /docs init to annotate existing files or add docs via the context sub-agent._
 `
-	logContent := `# Directory Update Log
-
-`
 	return WithBundleLock(docsDir, func() error {
 		if err := os.WriteFile(indexPath, []byte(indexContent), 0644); err != nil {
 			return fmt.Errorf("knowledge: write index.md: %w", err)
-		}
-		if err := os.WriteFile(logPath, []byte(logContent), 0644); err != nil {
-			return fmt.Errorf("knowledge: write log.md: %w", err)
 		}
 		slog.Debug("knowledge: initialized bundle", "docsDir", docsDir)
 		return nil

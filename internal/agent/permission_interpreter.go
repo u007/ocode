@@ -22,9 +22,10 @@ import (
 
 // maxInterpreterSourceBytes is the per-source byte ceiling for any source shown
 // to a judge (interpreter body or executed script). 48 KiB lets a ~1000-line
-// script through whole. Two such sources exceed the 64 KB shared decision-state
-// budget (decisionStateBudgetBytes), so projection clips them to flagged
-// previews; a state over that budget is never sent over budget.
+// script through whole. Two such sources exceed the 64 KB default decision-state
+// budget (decisionStateBudgetBytes), so on a default-budget model projection clips
+// them to flagged previews. jev-1.16.0 has a 256 KB budget (decisionBudgetFor) and
+// sends them whole. A state over the model's budget is never sent over budget.
 const maxInterpreterSourceBytes = 49152
 
 type interpreterEffects struct {

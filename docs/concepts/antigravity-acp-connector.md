@@ -56,11 +56,11 @@ do not run inside those turns. This is not the ocode-as-ACP-server work for Zed
   - `Agent.RekeySession` (`agent.go:155`, hook at `:171`), the `/reset-id` path.
   - `Agent.RekeyOpenCodeSession` (`agent.go:185`, hook at `:197`).
   - `Agent.SetOpenCodeSessionID` (`agent.go:292`, hook at `:305`).
-  - Client replacement in `applySpecModel` (`agent.go:6931` calls
+  - Client replacement in `applySpecModel` (`agent.go:6936` calls
     `closeAntigravityOnSwap`, defined at `antigravity_client.go:376`). A swap
     keeps the process only when the new client is the same antigravity model and
     conversation.
-  - `Agent.Shutdown` (`agent.go:7118`, call at `:7111`). Its comment covers
+  - `Agent.Shutdown` (`agent.go:7123`, call at `:7111`). Its comment covers
     `/new`, `/clear`, idle eviction and the reset-id release.
   - `closeAntigravityOnRekey` (`antigravity_client.go:367`) kills only when the
     conversation key actually moved.

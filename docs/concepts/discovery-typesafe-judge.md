@@ -3,7 +3,7 @@ type: Concept
 title: "Discovery TypeSafe Relevance Judge"
 description: TypeSafe relevance judge that vets discovery candidates per-turn (fail-open attach, shared with doc_search) plus the fail-closed auto-injection of the top-scoring skill body with its own 0.8 floor; score plumbing, selection, dedupe, bounding, user-role injection.
 tags: [discovery, typesafe, skills, architecture, observability, auto-inject]
-timestamp: 2026-10-31T18:02:24Z
+timestamp: 2026-12-21T04:35:13Z
 resource: internal/agent/discovery_glue.go
 ---
 # Discovery TypeSafe Relevance Judge
@@ -20,7 +20,7 @@ Since 2026-10-01 the judge's raw per-candidate scores also drive a second, **fai
 
 There is no separate config flag. `discoveryJudgeClient()` in `internal/agent/discovery_typesafe.go` returns a `Decider` only when `resolveDecider(slotDiscovery)` yields a client with a non-empty API key. A nil config, a non-decision factory result, or a keyless client all mean "no judge", and discovery behaves exactly as before (every candidate is seeded).
 
-`discoveryJudgeClient` is the **connected check** for the discovery relevance judge. It resolves through `resolveDecider(slotDiscovery)` (`internal/agent/decider.go`), which reads the `discovery.judge_model` config key (default `typesafe/jev-latest`). The result is cached per discovery state (`discoveryState.judge`, guarded by `judgeMu`), keyed on the slot's model id. A nil client is deliberately NOT cached, so connecting a provider mid-session takes effect on the next judge call without requiring a `/discovery toggle` or restart.
+`discoveryJudgeClient` is the **connected check** for the discovery relevance judge. It resolves through `resolveDecider(slotDiscovery)` (`internal/agent/decider.go`), which reads the `discovery.judge_model` config key (default `typesafe/jev-1.16.0`). The result is cached per discovery state (`discoveryState.judge`, guarded by `judgeMu`), keyed on the slot's model id. A nil client is deliberately NOT cached, so connecting a provider mid-session takes effect on the next judge call without requiring a `/discovery toggle` or restart.
 
 ## Confidence floor
 
@@ -154,7 +154,7 @@ Once staged, the blocks are re-rendered on every subsequent request of the sessi
 
 ## How to observe
 
-`/discovery` status shows `judge: typesafe/jev-latest (vetoed N this session)` only when TypeSafe is connected (`DiscoveryStatusInfo.Judge` / `JudgeVetoed` in `internal/agent/discovery_glue.go`).
+`/discovery` status shows `judge: typesafe/jev-1.16.0 (vetoed N this session)` only when TypeSafe is connected (`DiscoveryStatusInfo.Judge` / `JudgeVetoed` in `internal/agent/discovery_glue.go`).
 
 **Turn-rank line (primary entry point).** Every turn that selects new candidates emits one line to the debug log (kind `DISCOVERY`):
 
@@ -168,7 +168,7 @@ The `[<judgeNote>]` token at the end is the single place to look when answering 
 - `[judge=<model> error (fail-open)]` — the `Decide` call failed (transport, decode, etc.); every candidate was seeded.
 - `[judge=<model> kept N/M]` — the judge succeeded; N of M candidates survived the vet.
 
-Example (success): `turn rank: 2 newly attached, 5 total [judge=jev-latest kept 4/5] (q="...")`
+Example (success): `turn rank: 2 newly attached, 5 total [judge=jev-1.16.0 kept 4/5] (q="...")`
 
 This line is always present when `Select` returns candidates (an empty candidate set produces no line at all). It is emitted to the debug log, not to stdout.
 
@@ -203,16 +203,16 @@ Auto-injection adds **no extra `Decide`** — it reuses the same turn's score ma
 
 **The `Decider` interface.** A new file `internal/agent/decider.go` introduces a `Decider` interface with exactly four methods: `DecideCtx`, `Decide`, `GetProvider`, `GetModel`. It is deliberately narrower than `LLMClient` so a decision-only backend cannot reach the chat, compaction, small-model or interpreter-effects paths. `*TypesafeClient` satisfies it unchanged. `isDecisionModel(modelID)` (`internal/agent/decider.go`) is the single place that decides which provider/model ids route to a decision backend (currently `typesafe/*` and Cloudflare Workers AI clef models).
 
-**Per-judge model configuration.** Five new config keys, each `omitempty`, each defaulting to `typesafe/jev-latest`:
+**Per-judge model configuration.** Five new config keys, each `omitempty`, each defaulting to `typesafe/jev-1.16.0`:
 - `discovery.judge_model`
 - `doc_search.judge_model`
 - `search.judge_model`
 - `network_guard.judge_model`
 - `content_guard.judge_model`
 
-`permission` and `auto_continue` keep their existing keys (`permissions.auto.model` and `auto_continue_model`) — they were not moved or renamed. The default `typesafe/jev-latest` lives in one place: `defaultJudgeModel` in `internal/config/ocodeconfig.go`.
+`permission` and `auto_continue` keep their existing keys (`permissions.auto.model` and `auto_continue_model`) — they were not moved or renamed. The default `typesafe/jev-1.16.0` lives in one place: `defaultJudgeModel` in `internal/config/ocodeconfig.go`. The `permission` default is conditional, not fixed: with `permissions.auto.model` unset it is `typesafe/jev-1.16.0` only while TypeSafe has a usable credential, and the small model otherwise (2026-12-21; see [Auto-Permission Enforced Categories](auto-permission-enforced-categories.md)).
 
-**The three hardcoded constants are deleted.** `discoveryJudgeModel`, `networkGuardJudgeModel`, and `contentGuardJudgeModel` no longer exist. The default `typesafe/jev-latest` lives in `defaultJudgeModel` (`internal/config/ocodeconfig.go`).
+**The three hardcoded constants are deleted.** `discoveryJudgeModel`, `networkGuardJudgeModel`, and `contentGuardJudgeModel` no longer exist. The default `typesafe/jev-1.16.0` lives in `defaultJudgeModel` (`internal/config/ocodeconfig.go`).
 
 **doc_search and code search are now independent of discovery.** Previously all three relevance judges called the single `discoveryJudgeClient()` and shared one client, so setting one model moved all three. Each is now its own slot with its own key. The `code_search` SLOT reads the `search` KEY, because `search` is also a tool name and naming the slot to match would read as though the tool itself were configured.
 

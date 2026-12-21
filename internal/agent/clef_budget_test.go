@@ -174,7 +174,7 @@ func TestJudgePayloadBudgets(t *testing.T) {
 		// the bulky fields and the result fits. Both are acceptable; sending the
 		// original over-budget bytes is not.
 		if tc.expectGuard {
-			prepared, projected, err := prepareDecisionState(tc.state)
+			prepared, projected, err := prepareDecisionState(tc.state, decisionStateBudgetBytes)
 			if err != nil {
 				t.Logf("%s: refused (%v)", tc.name, err)
 				continue
@@ -272,7 +272,7 @@ func TestJudgePayloadBudgets_RefusalIsReachable(t *testing.T) {
 	} else if size <= decisionStateBudgetBytes {
 		t.Skipf("fixture is only %d bytes, under the %d budget; the refusal path would be vacuous", size, decisionStateBudgetBytes)
 	}
-	_, projected, err := prepareDecisionState(state)
+	_, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err == nil {
 		t.Fatalf("an unprojectable oversized state was accepted (projected=%v); the budget guard is not firing", projected)
 	}

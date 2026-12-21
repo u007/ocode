@@ -355,6 +355,7 @@ func remoteStreamFile(ctx context.Context, rw remoteWork, abs string, src io.Rea
 		if !created {
 			return false, errors.New("remote create reported success without CREATED marker")
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		return true, nil
 	}
 	if isRemoteTransportError(runErr) {

@@ -445,7 +445,7 @@ func TestFitTypesafeTranscriptNeverDropsPinnedOrUnscored(t *testing.T) {
 	build := func(tail []Message) map[string]any {
 		return map[string]any{"transcript_tail": typesafeTranscriptEntries(tail)}
 	}
-	tail, err := fitTypesafeTranscript(kept, build)
+	tail, err := fitTypesafeTranscript(kept, build, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("fit: %v", err)
 	}
@@ -762,7 +762,7 @@ func TestFitTypesafeTranscriptMatchesGreedyDropWithTies(t *testing.T) {
 	got, err := fitTypesafeTranscript(kept, func(tail []Message) map[string]any {
 		calls++
 		return build(tail)
-	})
+	}, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("fit: %v", err)
 	}

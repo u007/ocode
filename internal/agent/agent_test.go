@@ -2478,6 +2478,9 @@ func TestHandleToolCallAutoPermissionPreservesInterpreterSummaryOnAsk(t *testing
 }
 
 func TestAutoPermissionModelFallbackUsesRawModelID(t *testing.T) {
+	// No TypeSafe credential: the unset judge falls back to the small model.
+	setHomeTree(t, t.TempDir())
+	t.Setenv("TYPESAFE_API_KEY", "")
 	cfg := &config.Config{}
 	cfg.Ocode.Permissions.Auto = &config.AutoPermissionConfig{Enabled: true}
 	a := NewAgent(nil, nil, cfg, nil)
@@ -2500,6 +2503,9 @@ func TestAutoPermissionModelFallbackUsesRawModelID(t *testing.T) {
 }
 
 func TestHandleToolCallAutoPermissionUsesResolvedSmallModelFallback(t *testing.T) {
+	// No TypeSafe credential: the unset judge falls back to the small model.
+	setHomeTree(t, t.TempDir())
+	t.Setenv("TYPESAFE_API_KEY", "")
 	mockTool := &MockTool{name: "ask_tool", result: "executed"}
 	cfg := &config.Config{}
 	cfg.Ocode.Permissions.Auto = &config.AutoPermissionConfig{Enabled: true}

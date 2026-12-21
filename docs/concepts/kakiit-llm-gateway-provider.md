@@ -213,7 +213,7 @@ The gateway returns HTTP 402 with an OpenAI-shaped envelope whose code is
   hub.mercstudio.com (or ask your site admin)*. Surfaced through
   `UserFacingLLMError` (`client_kakiit.go:160-168`), consumed by the TUI
   `streamDoneMsg` error line (`internal/tui/model.go:5643`), by
-  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6805`), and by the
+  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6810`), and by the
   web/desktop server's `publishTurnError`
   (`internal/server/agent_session.go:1184`), which publishes
   `agent.UserFacingLLMError(err)` as the `turn_error` payload's `error` field
@@ -246,7 +246,7 @@ The gateway answers `409` with an OpenAI-shaped envelope whose code is
   running) — send it again to start a new attempt*. It rides the same
   `UserFacingLLMError` (`client_kakiit.go:160-168`) path as the top-up line:
   the TUI `streamDoneMsg` error line (`internal/tui/model.go:5643`),
-  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6805`), and the
+  `Agent.StepLimitHitDetail` (`internal/agent/agent.go:6810`), and the
   web/desktop `publishTurnError` banner
   (`internal/server/agent_session.go:1184`, `agent.UserFacingLLMError(err)` at
   `:1200`).

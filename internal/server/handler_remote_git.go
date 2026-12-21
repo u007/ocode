@@ -55,7 +55,7 @@ func remoteGitStatus(ctx context.Context, rw remoteWork) (GitStatus, error) {
 		// is_repo:false rather than an entirely empty status. Appending new
 		// sections before it is required, not stylistic.
 		remoteGitCommand(rw.Path, "rev-parse", "--is-inside-work-tree") + " 2>/dev/null || echo not-a-repo\n"
-	out, err := remoteRun(ctx, rw, script)
+	out, err := remoteRunGit(ctx, rw, script)
 	if err != nil {
 		// Never answer an unreachable or timed-out host with an empty status:
 		// it reads as "clean repository" everywhere the UI shows git state.
@@ -143,7 +143,7 @@ func remoteGitStatus(ctx context.Context, rw remoteWork) (GitStatus, error) {
 		break
 	}
 	if branchLine == "" || !strings.Contains(branchLine, "# branch.ab") {
-		upOut, upErr := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--abbrev-ref", "@{upstream}"))
+		upOut, upErr := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--abbrev-ref", "@{upstream}"))
 		if isRemoteTransportError(upErr) {
 			return GitStatus{}, fmt.Errorf("remote git upstream probe: %w", upErr)
 		}
@@ -154,7 +154,7 @@ func remoteGitStatus(ctx context.Context, rw remoteWork) (GitStatus, error) {
 	}
 	// A non-zero exit here means "not a repository"; only a transport failure
 	// is an error.
-	_, repoErr := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--is-inside-work-tree"))
+	_, repoErr := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--is-inside-work-tree"))
 	if isRemoteTransportError(repoErr) {
 		return GitStatus{}, fmt.Errorf("remote git repo probe: %w", repoErr)
 	}
@@ -310,7 +310,7 @@ func remoteDiffFiles(ctx context.Context, rw remoteWork, staged bool, pathFilter
 
 // remoteRunTrimOrEmpty runs the script and returns stdout with the
 func remoteRunTrimOrEmpty(ctx context.Context, rw remoteWork, script string) string {
-	out, err := remoteRun(ctx, rw, script)
+	out, err := remoteRunGit(ctx, rw, script)
 	if err != nil {
 		return ""
 	}
@@ -350,7 +350,7 @@ func remoteSpecIsSafe(p string) bool {
 
 // remoteGitLog is HandleGitLog's commit list over the transport.
 func remoteGitLog(ctx context.Context, rw remoteWork, opts gitLogOptions) ([]GitCommit, error) {
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, gitLogArgs(opts)...))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, gitLogArgs(opts)...))
 	if err != nil {
 		// Not a repo or no commits yet → empty list (never null).
 		return []GitCommit{}, nil
@@ -372,7 +372,7 @@ func remoteGitShow(ctx context.Context, rw remoteWork, rev string) ([]GitDiffFil
 	// git invocation and executes arbitrary shell on the remote host
 	// (remoteGitCommand joins args verbatim — only the dir is quoted).
 	quoted := remote.ShellQuote(revTrim) + "^{commit}"
-	resolved, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--verify", quoted))
+	resolved, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--verify", quoted))
 	if err != nil || strings.TrimSpace(resolved) == "" {
 		return nil, fmt.Errorf("unknown commit")
 	}
@@ -383,7 +383,7 @@ func remoteGitShow(ctx context.Context, rw remoteWork, rev string) ([]GitDiffFil
 	if !isHexHash(resolvedTrim) {
 		return nil, fmt.Errorf("unknown commit")
 	}
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "show", "--no-color", "--format=", remote.ShellQuote(resolvedTrim)))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "show", "--no-color", "--format=", remote.ShellQuote(resolvedTrim)))
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +410,7 @@ func isHexHash(s string) bool {
 
 // remoteGitDiff is HandleGitDiff's file list over the transport.
 func remoteGitDiff(ctx context.Context, rw remoteWork, staged bool, pathFilter string) ([]GitDiffFile, error) {
-	if _, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--git-dir")); err != nil {
+	if _, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--git-dir")); err != nil {
 		return []GitDiffFile{}, nil
 	}
 	return remoteDiffFiles(ctx, rw, staged, pathFilter), nil
@@ -432,7 +432,7 @@ func clampGitLogLimit(limit int) int {
 // never null; a transport failure is returned so the caller does not render
 // an unreachable host as "no stashes".
 func remoteGitStashList(ctx context.Context, rw remoteWork) ([]GitStash, error) {
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "stash", "list", "--format="+gitStashListFormat))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "stash", "list", "--format="+gitStashListFormat))
 	if err != nil {
 		if isRemoteTransportError(err) {
 			return nil, err
@@ -450,11 +450,11 @@ func remoteGitStashShow(ctx context.Context, rw remoteWork, index int) ([]GitDif
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--verify", remote.ShellQuote(rev)+"^{commit}"))
+	resolved, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--verify", remote.ShellQuote(rev)+"^{commit}"))
 	if err != nil || strings.TrimSpace(resolved) == "" {
 		return nil, fmt.Errorf("unknown stash")
 	}
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "stash", "show", "-p", "--no-color", "--include-untracked", remote.ShellQuote(rev)))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "stash", "show", "-p", "--no-color", "--include-untracked", remote.ShellQuote(rev)))
 	if err != nil {
 		return nil, err
 	}

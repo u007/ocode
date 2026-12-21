@@ -93,9 +93,11 @@ const PREFETCHED_SESSION_ID = "sess-prefetched";
 const roInstances: ResizeObserverMock[] = [];
 class ResizeObserverMock {
   el: Element | null = null;
+  targets = new Set<Element>();
   constructor(private cb: (entries: unknown[]) => void) {}
   observe(el: Element) {
     this.el = el;
+    this.targets.add(el);
     roInstances.push(this);
     const rect = (el as HTMLElement).getBoundingClientRect();
     this.cb([
@@ -106,17 +108,24 @@ class ResizeObserverMock {
       },
     ]);
   }
-  unobserve() {}
+  unobserve(el?: Element) {
+    if (el) this.targets.delete(el);
+  }
   disconnect() {
+    this.targets.clear();
     const i = roInstances.indexOf(this);
     if (i >= 0) roInstances.splice(i, 1);
   }
   /** Fire the callback with a fake content-box of the given height. */
   fire(height = 96) {
+    if (this.el) this.fireFor(this.el, height);
+  }
+  /** Fire the callback for one observed element (one observer watches many rows). */
+  fireFor(el: Element, height = 96) {
     const rect = makeRect(400, height);
     this.cb([
       {
-        target: this.el,
+        target: el,
         contentRect: rect,
         borderBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
       },
@@ -732,6 +741,81 @@ describe("ChatPanel", () => {
       act(() => observerForEl(list).fire());
       await advanceFrame();
       expect(f.get()).toBe(0);
+    });
+  });
+
+  describe("virtualized row measurement", () => {
+    async function renderRows(sessionId: string) {
+      let captured: ((a: unknown) => void) | null = null;
+      const messages = [mk("user", "row 0"), mk("assistant", "row 1"), mk("user", "row 2"), mk("assistant", "row 3")];
+      const utils = render(
+        <ChatProvider>
+          <DispatchCapture onCapture={(d) => (captured = d)} />
+          <LiveSeed sessionId={sessionId} messages={messages} hasMore />
+          <ChatPanel sessionId={sessionId} />
+        </ChatProvider>,
+      );
+      await tick();
+      act(() => {
+        hoisted.resolve.current({ messages: [], total: 0, title: "" });
+      });
+      await tick();
+      await advanceFrame();
+      const scrollEl = scrollElOf(utils.container);
+      const list = scrollEl.querySelector('div[style*="height"]') as HTMLElement;
+      return { ...utils, dispatch: (a: unknown) => captured!(a), list };
+    }
+
+    it("ignores a zero ResizeObserver reading instead of collapsing the row", async () => {
+      const { container, list } = await renderRows("sess-row-zero");
+      const row = container.querySelector('[data-index="1"]') as HTMLElement;
+      const row2 = container.querySelector('[data-index="2"]') as HTMLElement;
+      expect(row).toBeTruthy();
+      const beforeHeight = list.style.height;
+      const beforeTransform = row2.style.transform;
+      const obs = roInstances.find((o) => o.targets.has(row));
+      expect(obs).toBeTruthy();
+      act(() => obs!.fireFor(row, 0));
+      await advanceFrame();
+      expect(list.style.height).toBe(beforeHeight);
+      expect(row2.style.transform).toBe(beforeTransform);
+    });
+
+    it("re-measures mounted rows when the entry list changes", async () => {
+      const { container, list, dispatch } = await renderRows("sess-row-remeasure");
+      const row = container.querySelector('[data-index="2"]') as HTMLElement;
+      const before = parseInt(list.style.height, 10);
+      // The row grew without any ResizeObserver notification (e.g. a tool
+      // block expanded while its observer stayed quiet).
+      Object.defineProperty(row, "offsetHeight", {
+        configurable: true,
+        get: () => 180,
+      });
+      act(() => {
+        dispatch({ type: "ADD_MESSAGE", sessionId: "sess-row-remeasure", message: mk("assistant", "new") });
+      });
+      await advanceFrame();
+      // One new row at the 96px stub plus the 84px growth on row 2.
+      expect(parseInt(list.style.height, 10)).toBe(before + 96 + 84);
+    });
+
+    it("re-measures when entries regroup at an unchanged row count", async () => {
+      const { container, list, dispatch } = await renderRows("sess-row-regroup");
+      const row = container.querySelector('[data-index="1"]') as HTMLElement;
+      const before = parseInt(list.style.height, 10);
+      Object.defineProperty(row, "offsetHeight", {
+        configurable: true,
+        get: () => 140,
+      });
+      act(() => {
+        dispatch({
+          type: "QUESTION_REQUEST",
+          sessionId: "sess-row-regroup",
+          question: { request_id: "req-regroup", questions: [] },
+        });
+      });
+      await advanceFrame();
+      expect(parseInt(list.style.height, 10)).toBe(before + 44);
     });
   });
 

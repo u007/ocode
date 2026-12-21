@@ -34,11 +34,17 @@ const typesafeRequestTimeout = 30 * time.Second
 // it that way — adding a method to Decider would break the narrowness that stops
 // a decision backend reaching a chat path.
 //
-// On state size: TypeSafe documents Jev's limits as "64k tokens per request; 32k
-// tokens for `state` plus the longest question". That 32k is STRICTER than
-// Cloudflare clef's flat 65,536, so a shared pre-flight state budget must be
-// sized to this number, not clef's. Nothing enforces it here — an oversized
-// `state` is simply sent, and what the API then does with it is unverified.
+// On state size: by default TypeSafe documents Jev's limits as "64k tokens per
+// request; 32k tokens for `state` plus the longest question". That 32k is
+// STRICTER than Cloudflare clef's flat 65,536, so the default pre-flight state
+// budget (decisionStateBudgetBytes) is sized to this number, not clef's. The
+// default applies to jev-1.14.0 and jev-latest. jev-1.16.0 (supportsLongContext)
+// takes the TypeSafe-Danger-Zone-Long-Context header and a 262k per-request
+// limit, so its state budget is decisionBudgetFor's 256 KB. decide sends the
+// header only when the request (images excluded) is over one of the two default
+// limits (see needsLongContext), so a smaller request is sent unchanged.
+// Enforcement lives in prepareDecisionState: a state over the
+// model's budget is projected or refused there, never sent as is.
 type TypesafeClient struct {
 	APIKey  string
 	Model   string
@@ -82,6 +88,12 @@ type TypesafeAsset struct {
 // TypesafeImagesHeader opts a request in to image assets. It is sent only with a
 // request that carries assets.
 const TypesafeImagesHeader = "TypeSafe-Danger-Zone-Images"
+
+// TypesafeLongContextHeader opts a request in to TypeSafe's long-context mode,
+// which lifts the per-request and per-question limit to 262k tokens. It is sent
+// only to a model that supportsLongContext, and only when needsLongContext says
+// the request is over a default limit, so every smaller request is unchanged.
+const TypesafeLongContextHeader = "TypeSafe-Danger-Zone-Long-Context"
 
 type TypesafeUsage struct {
 	InputTokens  int64 `json:"input_tokens"`
@@ -135,7 +147,7 @@ func (c *TypesafeClient) decide(ctx context.Context, state any, questions map[st
 		ctx, cancel = context.WithTimeout(ctx, typesafeRequestTimeout)
 		defer cancel()
 	}
-	body, err := c.marshalRequestBody(state, questions, assets)
+	body, longContext, err := c.marshalRequestBody(state, questions, assets)
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +160,9 @@ func (c *TypesafeClient) decide(ctx context.Context, state any, questions map[st
 	req.Header.Set("Accept", "application/json")
 	if len(assets) > 0 {
 		req.Header.Set(TypesafeImagesHeader, "true")
+	}
+	if longContext {
+		req.Header.Set(TypesafeLongContextHeader, "true")
 	}
 
 	// No http.Client.Timeout: the request context governs the deadline (with
@@ -173,37 +188,78 @@ func (c *TypesafeClient) decide(ctx context.Context, state any, questions map[st
 	return &out, nil
 }
 
-// marshalRequestBody builds the System One request body.
+// marshalRequestBody builds the System One request body. It also reports whether
+// the request needs the long-context header: only a supportsLongContext model for
+// which needsLongContext is true. Every other request keeps the bytes and the
+// headers it had before long context existed.
 //
 // It is extracted from DecideCtx so the wire contract can be asserted against
 // clef's buildBody directly: clef is meant to be a drop-in replacement, and the
 // only thing that may legitimately differ between the two bodies is the model
 // selector. See ClefClient.buildBody for why that selector differs.
-func (c *TypesafeClient) marshalRequestBody(state any, questions map[string]TypesafeQuestion, assets map[string]TypesafeAsset) ([]byte, error) {
+func (c *TypesafeClient) marshalRequestBody(state any, questions map[string]TypesafeQuestion, assets map[string]TypesafeAsset) ([]byte, bool, error) {
 	// Same shared guard as ClefClient.buildBody — one definition, so the two
-	// backends cannot drift on what counts as an acceptable state.
-	prepared, projected, err := prepareDecisionState(state)
+	// backends cannot drift on what counts as an acceptable state. The budget is
+	// this model's, so jev-1.16.0 gets the long-context budget.
+	budget := decisionBudgetFor(c.Model)
+	prepared, projected, err := prepareDecisionState(state, budget)
 	if err != nil {
-		return nil, fmt.Errorf("typesafe: %w", err)
+		return nil, false, fmt.Errorf("typesafe: %w", err)
 	}
 	if projected {
-		emitDebug("AGENT", fmt.Sprintf("typesafe: projected bulky state fields down to fit the %d byte decision budget", decisionStateBudgetBytes))
+		emitDebug("AGENT", fmt.Sprintf("typesafe: projected bulky state fields down to fit the %d byte decision budget", budget))
 	}
 	req := map[string]any{
 		"state":     prepared,
 		"model":     c.Model,
 		"questions": questions,
 	}
-	// The assets key is added only with images, so a text request's body keeps
-	// the bytes it had before images existed.
-	if len(assets) > 0 {
-		req["assets"] = assets
-	}
+	// Measured without the assets key: image bytes are not token count, so the
+	// long-context decision looks at the text request only.
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, fmt.Errorf("typesafe: marshal request: %w", err)
+		return nil, false, fmt.Errorf("typesafe: marshal request: %w", err)
 	}
-	return body, nil
+	longContext := false
+	if supportsLongContext(c.Model) {
+		longContext, err = needsLongContext(prepared, questions, len(body))
+		if err != nil {
+			return nil, false, fmt.Errorf("typesafe: %w", err)
+		}
+	}
+	// The assets key is added only with images, so a text request's body keeps
+	// the bytes it had before images existed, and is marshalled once.
+	if len(assets) > 0 {
+		req["assets"] = assets
+		body, err = json.Marshal(req)
+		if err != nil {
+			return nil, false, fmt.Errorf("typesafe: marshal request: %w", err)
+		}
+	}
+	return body, longContext, nil
+}
+
+// needsLongContext reports whether a text request is over one of TypeSafe's two
+// default limits, so it must carry the long-context header: the state plus the
+// LONGEST single question over longContextStateQuestionBytes, or the whole body
+// (bodyBytes, marshalled without the assets key) over longContextBodyBytes.
+func needsLongContext(state any, questions map[string]TypesafeQuestion, bodyBytes int) (bool, error) {
+	if bodyBytes > longContextBodyBytes {
+		return true, nil
+	}
+	stateBytes, err := marshalledDecisionStateSize(state)
+	if err != nil {
+		return false, err
+	}
+	longestQuestion := 0
+	for _, q := range questions {
+		n, err := marshalledDecisionStateSize(q)
+		if err != nil {
+			return false, err
+		}
+		longestQuestion = max(longestQuestion, n)
+	}
+	return stateBytes+longestQuestion > longContextStateQuestionBytes, nil
 }
 
 // Chat always fails: see ErrTypesafeDecisionOnly.

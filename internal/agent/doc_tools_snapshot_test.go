@@ -56,19 +56,14 @@ func TestDocWriteTrackedInSnapshotStore(t *testing.T) {
 	if !found {
 		t.Fatalf("expected %s in ChangedFiles, got %v", fullPath, store.ChangedFiles())
 	}
-	logPath := filepath.Join(td, "docs", "log.md")
+
 	indexPath := filepath.Join(td, "docs", "index.md")
-	hasLog, hasIndex := false, false
+	hasIndex := false
 	for _, f := range store.ChangedFiles() {
-		if f == logPath {
-			hasLog = true
-		}
 		if f == indexPath {
 			hasIndex = true
+			break
 		}
-	}
-	if !hasLog {
-		t.Fatalf("expected log.md in ChangedFiles, got %v", store.ChangedFiles())
 	}
 	if !hasIndex {
 		t.Fatalf("expected index.md in ChangedFiles, got %v", store.ChangedFiles())
@@ -114,9 +109,9 @@ func TestDocDeprecateTrackedInSnapshotStore(t *testing.T) {
 	if _, err := depTool.ExecuteCtx(ctx2, args2); err != nil {
 		t.Fatalf("deprecate ExecuteCtx: %v", err)
 	}
-	// Should have 2*3 snapshots (write + deprecate)
-	if store.Len() != 6 {
-		t.Fatalf("expected 6 snapshots (write*3+deprecate*3), got %d, snaps=%v", store.Len(), store.Snapshots())
+	// Should have 2*2 snapshots (write + deprecate)
+	if store.Len() != 4 {
+		t.Fatalf("expected 4 snapshots (write*2+deprecate*2), got %d, snaps=%v", store.Len(), store.Snapshots())
 	}
 }
 
@@ -185,7 +180,6 @@ func TestDocWriteInvalidPathNoOrphanSnapshot(t *testing.T) {
 	cases := []string{
 		"../outside.md",
 		"index.md",
-		"log.md",
 		"decisions/../traversal.md",
 	}
 	for _, bad := range cases {
@@ -205,8 +199,8 @@ func TestDocWriteInvalidPathNoOrphanSnapshot(t *testing.T) {
 	if _, err := writeTool.ExecuteCtx(ctx2, args); err != nil {
 		t.Fatalf("valid write after invalid: %v", err)
 	}
-	if store.Len() != 3 {
-		t.Fatalf("expected 3 snapshots for valid write, got %d", store.Len())
+	if store.Len() != 2 {
+		t.Fatalf("expected 2 snapshots for valid write (doc + index), got %d", store.Len())
 	}
 }
 
@@ -234,10 +228,8 @@ func TestDocWriteUndoRestoresTrio(t *testing.T) {
 	if writeTool == nil {
 		t.Fatal("doc_write not found")
 	}
-	// Capture pre-write content of log/index
-	logPath := filepath.Join(td, "docs", "log.md")
+	// Capture pre-write content of index
 	indexPath := filepath.Join(td, "docs", "index.md")
-	logBefore, _ := os.ReadFile(logPath)
 	indexBefore, _ := os.ReadFile(indexPath)
 
 	ctx := snapshot.WithStore(context.Background(), store)
@@ -255,17 +247,13 @@ func TestDocWriteUndoRestoresTrio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UndoByToolCallID: %v", err)
 	}
-	if len(restored) != 3 {
-		t.Fatalf("expected 3 restored files, got %d: %v", len(restored), restored)
+	if len(restored) != 2 {
+		t.Fatalf("expected 2 restored files (doc + index), got %d: %v", len(restored), restored)
 	}
 	if _, err := os.Stat(docPath); !os.IsNotExist(err) {
 		t.Fatalf("expected doc deleted after undo, got err %v", err)
 	}
-	logAfter, _ := os.ReadFile(logPath)
 	indexAfter, _ := os.ReadFile(indexPath)
-	if string(logAfter) != string(logBefore) {
-		t.Fatalf("log.md not restored: before %q after %q", string(logBefore), string(logAfter))
-	}
 	if string(indexAfter) != string(indexBefore) {
 		t.Fatalf("index.md not restored: before %q after %q", string(indexBefore), string(indexAfter))
 	}

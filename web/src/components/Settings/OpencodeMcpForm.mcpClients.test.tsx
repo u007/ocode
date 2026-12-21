@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import OpencodeMcpForm from "./OpencodeMcpForm";
-import type { MCPClientStatus } from "../../api/types";
+import type { MCPCloudStatus } from "../../api/types";
 
 const getMCP = vi.fn();
 const getMCPAccessConfig = vi.fn();
@@ -9,6 +9,7 @@ const setMCPAccessConfig = vi.fn();
 const getMCPClients = vi.fn();
 const connectMCPClient = vi.fn();
 const getMCPCloudConfig = vi.fn();
+const openExternalURL = vi.fn();
 
 vi.mock("../../api/client", () => ({
   api: {
@@ -21,31 +22,32 @@ vi.mock("../../api/client", () => ({
   },
 }));
 
-const clients: MCPClientStatus[] = [
-  {
-    id: "claude",
-    name: "Claude Desktop",
-    available: true,
-    connected: false,
-    detail: "Adds ocode as a local MCP server in claude_desktop_config.json.",
-  },
-  {
-    id: "chatgpt",
-    name: "ChatGPT Desktop",
-    available: true,
-    connected: false,
-    detail: "Adds ocode to ChatGPT Desktop's Codex MCP settings (~/.codex/config.toml).",
-  },
-  {
-    id: "gemini",
-    name: "Gemini Desktop",
-    available: false,
-    connected: false,
-    detail: "Gemini desktop app was not found on this machine.",
-  },
-];
+vi.mock("../../lib/externalLinks", () => ({
+  openExternalURL: (...a: unknown[]) => openExternalURL(...a),
+}));
 
-describe("OpencodeMcpForm desktop AI app connections", () => {
+const PUBLIC_URL = "https://hub.mercstudio.com/api/mcp/ocode/device-12345678";
+const CLAUDE_LINK =
+  "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ocode&connectorUrl=https%3A%2F%2Fhub.mercstudio.com%2Fapi%2Fmcp%2Focode%2Fdevice-12345678";
+
+const cloudWithURL: MCPCloudStatus = {
+  enabled: true,
+  available: true,
+  device_id: "device-12345678",
+  device_name: "james-mac",
+  public_url: PUBLIC_URL,
+  relay: { running: true, device_id: "device-12345678", device_name: "james-mac" },
+};
+
+const cloudWithoutURL: MCPCloudStatus = {
+  enabled: false,
+  available: true,
+  device_id: "device-12345678",
+  device_name: "james-mac",
+  relay: { running: false, device_id: "device-12345678", device_name: "james-mac" },
+};
+
+describe("OpencodeMcpForm desktop AI app connectors", () => {
   let consoleError: ReturnType<typeof vi.spyOn>;
   const writeText = vi.fn();
 
@@ -53,15 +55,10 @@ describe("OpencodeMcpForm desktop AI app connections", () => {
     getMCP.mockReset().mockResolvedValue([]);
     getMCPAccessConfig.mockReset().mockResolvedValue({ enabled: true });
     setMCPAccessConfig.mockReset();
-    getMCPClients.mockReset().mockResolvedValue({ clients });
+    getMCPClients.mockReset().mockResolvedValue({ clients: [] });
     connectMCPClient.mockReset();
-    getMCPCloudConfig.mockReset().mockResolvedValue({
-      enabled: false,
-      available: false,
-      device_id: "device-12345678",
-      device_name: "test-mac",
-      relay: { running: false, device_id: "device-12345678", device_name: "test-mac" },
-    });
+    getMCPCloudConfig.mockReset().mockResolvedValue(cloudWithURL);
+    openExternalURL.mockReset();
     writeText.mockReset().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -74,17 +71,60 @@ describe("OpencodeMcpForm desktop AI app connections", () => {
     consoleError.mockRestore();
   });
 
-  it("shows a Connect button for each desktop app once MCP access is on", async () => {
+  it("disables every Connect button and explains why when there is no public URL", async () => {
+    getMCPCloudConfig.mockResolvedValue(cloudWithoutURL);
     render(<OpencodeMcpForm />);
 
-    expect(await screen.findByText("Claude Desktop")).toBeTruthy();
-    expect(screen.getByText("ChatGPT Desktop")).toBeTruthy();
-    expect(screen.getByText("Gemini Desktop")).toBeTruthy();
+    expect(await screen.findByText("Disabled")).toBeTruthy();
+    expect(screen.getByText("Enable the cloud connector above to connect an app.")).toBeTruthy();
     const buttons = screen.getAllByRole("button", { name: "Connect" });
     expect(buttons).toHaveLength(3);
-    // Gemini is unavailable in this fixture, so its button is disabled.
-    expect((buttons[2] as HTMLButtonElement).disabled).toBe(true);
+    for (const button of buttons) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it("opens Claude's add-connector page with the public URL and does not write a local config", async () => {
+    render(<OpencodeMcpForm />);
+    await screen.findByText(PUBLIC_URL);
+
+    const buttons = screen.getAllByRole("button", { name: "Connect" });
     expect((buttons[0] as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(buttons[0]);
+
+    await waitFor(() => expect(openExternalURL).toHaveBeenCalledWith(CLAUDE_LINK));
+    expect(connectMCPClient).not.toHaveBeenCalled();
+    expect(await screen.findByText("Confirm the connector in Claude, then sign in.")).toBeTruthy();
+  });
+
+  it("copies the public URL for ChatGPT, opens its settings and shows the steps", async () => {
+    render(<OpencodeMcpForm />);
+    await screen.findByText(PUBLIC_URL);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[1]);
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(PUBLIC_URL));
+    expect(openExternalURL).toHaveBeenCalledWith("https://chatgpt.com/#settings/Connectors");
+    expect(
+      await screen.findByText(
+        "MCP address copied. Settings → Apps → Advanced settings → turn on Developer mode, then create a connector, paste the URL and choose OAuth.",
+      ),
+    ).toBeTruthy();
+    expect(connectMCPClient).not.toHaveBeenCalled();
+  });
+
+  it("still opens the app when the clipboard write fails, and shows and logs the error", async () => {
+    writeText.mockRejectedValue(new Error("clipboard denied"));
+    render(<OpencodeMcpForm />);
+    await screen.findByText(PUBLIC_URL);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[2]);
+
+    await waitFor(() =>
+      expect(screen.getByText(/Could not copy the MCP address/)).toBeTruthy(),
+    );
+    expect(openExternalURL).toHaveBeenCalledWith("https://gemini.google.com/");
+    expect(consoleError).toHaveBeenCalledWith("copy MCP connector URL failed", expect.any(Error));
   });
 
   it("hides the desktop app section while MCP access is off", async () => {
@@ -94,65 +134,5 @@ describe("OpencodeMcpForm desktop AI app connections", () => {
     await screen.findByRole("switch", { name: "Let other AI tools access this app (MCP)" });
     await waitFor(() => expect(screen.queryByText("Connect a desktop AI app")).toBeNull());
     expect(getMCPClients).not.toHaveBeenCalled();
-  });
-
-  it("connects Claude Desktop and updates its row to Reconnect", async () => {
-    connectMCPClient.mockResolvedValue({
-      client: { ...clients[0], connected: true, detail: "Connected to Claude Desktop (restart it if it was open)." },
-      message: "Added ocode to Claude Desktop. Quit and reopen Claude Desktop to load it.",
-    });
-    render(<OpencodeMcpForm />);
-    await screen.findByText("Claude Desktop");
-
-    fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[0]);
-
-    await waitFor(() => expect(connectMCPClient).toHaveBeenCalledWith("claude"));
-    expect(await screen.findByText(/Quit and reopen Claude Desktop/)).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Reconnect" })).toHaveLength(1);
-  });
-
-  it("shows the Gemini launcher path with a working Copy button", async () => {
-    getMCPClients.mockResolvedValue({
-      clients: clients.map((c) =>
-        c.id === "gemini"
-          ? { ...c, available: true, detail: "Prepares a launcher path for Gemini." }
-          : c,
-      ),
-    });
-    connectMCPClient.mockResolvedValue({
-      client: { ...clients[2], available: true, connected: true },
-      message:
-        "Launcher ready. In Gemini: Customize → Connectors → Custom → Local MCP, choose Command, and paste the path below.",
-      command: "/Users/test/.local/share/ocode/mcp/gemini-ocode-mcp.sh",
-    });
-    render(<OpencodeMcpForm />);
-    await screen.findByText("Gemini Desktop");
-
-    const geminiButton = screen.getAllByRole("button", { name: "Connect" })[2];
-    fireEvent.click(geminiButton);
-
-    await waitFor(() => expect(connectMCPClient).toHaveBeenCalledWith("gemini"));
-    expect(
-      await screen.findByText("/Users/test/.local/share/ocode/mcp/gemini-ocode-mcp.sh"),
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(
-        "/Users/test/.local/share/ocode/mcp/gemini-ocode-mcp.sh",
-      ),
-    );
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
-  });
-
-  it("shows and logs a connect error", async () => {
-    connectMCPClient.mockRejectedValue(new Error("disk full"));
-    render(<OpencodeMcpForm />);
-    await screen.findByText("Claude Desktop");
-
-    fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[0]);
-
-    await waitFor(() => expect(screen.getByText("disk full")).toBeTruthy());
-    expect(consoleError).toHaveBeenCalledWith("connect MCP desktop client failed", expect.any(Error));
   });
 });

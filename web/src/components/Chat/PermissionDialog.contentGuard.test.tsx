@@ -121,6 +121,40 @@ describe("PermissionDialog content-guardrail ask", () => {
     expect(screen.queryByRole("button", { name: /Always allow/i })).not.toBeInTheDocument();
   });
 
+  it("offers the content-check skip for a webfetch ask with a valid https url", () => {
+    const { onDecide } = renderDialog({
+      ...contentProps,
+      tool: "webfetch",
+      args: { url: "https://docs.example.com/guide" },
+    });
+    const button = screen.getByRole("button", {
+      name: "Always skip content check for docs.example.com",
+    });
+    fireEvent.click(button);
+    expect(onDecide).toHaveBeenCalledWith("call-1", "always_content_url");
+  });
+
+  it("does not offer the content-check skip for an MCP content ask", () => {
+    renderDialog({
+      ...contentProps,
+      args: { url: "https://docs.example.com/guide" },
+    });
+    expect(
+      screen.queryByRole("button", { name: /Always skip content check/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not offer the content-check skip for a non-http url", () => {
+    renderDialog({
+      ...contentProps,
+      tool: "webfetch",
+      args: { url: "file:///etc/passwd" },
+    });
+    expect(
+      screen.queryByRole("button", { name: /Always skip content check/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("submitting resolves the ask with allow and withholds with deny", () => {
     const { onDecide, unmount } = renderDialog(contentProps);
     fireEvent.click(screen.getByRole("button", { name: /Deliver to model/i }));

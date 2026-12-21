@@ -173,7 +173,7 @@ func parseUpstreamTrack(track string) (ahead, behind int, gone bool) {
 // shell would read as a subshell, so it is single-quoted.
 func remoteGitBranches(ctx context.Context, rw remoteWork) (GitBranches, error) {
 	args := gitBranchArgs()
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, append([]string{args[0], remote.ShellQuote(args[1])}, args[2:]...)...))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, append([]string{args[0], remote.ShellQuote(args[1])}, args[2:]...)...))
 	if err != nil {
 		// Same as local: no repository → empty list.
 		return emptyGitBranches(), nil

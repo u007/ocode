@@ -7,7 +7,7 @@ tags:
   - knowledge
   - doc_search
   - architecture
-timestamp: 2026-10-04T12:33:27Z
+timestamp: 2026-12-20T17:45:17Z
 ---
 # Doc Search Relevance Judge
 
@@ -21,7 +21,7 @@ The judge shares its lenient core and confidence floor with the [discovery relev
 
 There is no separate config flag. `Agent.docSearchJudge()` (`internal/agent/doc_search_typesafe.go:127`) returns the `DocSearchJudge` callback only when `discoveryJudgeClient()` yields a keyed `Decider`. A nil config, a non-decision factory result, or a keyless client all mean "no judge" and every doc_search result is shown as before.
 
-**Since 2026-10-04, doc_search is independent of discovery.** Previously both judges called the same `discoveryJudgeClient()` and shared one client, so setting one model moved both. Now doc_search resolves through `resolveDecider(slotDocSearch)` and reads its own `doc_search.judge_model` config key (default `typesafe/jev-latest`). Setting `discovery.judge_model` no longer silently changes the doc_search judge.
+**Since 2026-10-04, doc_search is independent of discovery.** Previously both judges called the same `discoveryJudgeClient()` and shared one client, so setting one model moved both. Now doc_search resolves through `resolveDecider(slotDocSearch)` and reads its own `doc_search.judge_model` config key (default `typesafe/jev-1.16.0`). Setting `discovery.judge_model` no longer silently changes the doc_search judge.
 
 ## Injection seam
 
@@ -83,7 +83,7 @@ The judge can only ever **hide** results — it never makes doc_search return fe
 
 ## Side usage
 
-`judgeRelevanceQuestions` records the decide-call tokens as side usage via `RecordSideUsage(resp.Usage.InputTokens, resp.Usage.OutputTokens, 0, 0, deciderLabel(client))`. The label is provider-qualified (e.g. `typesafe/jev-latest`), so the usage ledger attributes spend to the backend that actually answered.
+`judgeRelevanceQuestions` records the decide-call tokens as side usage via `RecordSideUsage(resp.Usage.InputTokens, resp.Usage.OutputTokens, 0, 0, deciderLabel(client))`. The label is provider-qualified (e.g. `typesafe/jev-1.16.0`), so the usage ledger attributes spend to the backend that actually answered.
 
 ## Debug lines
 

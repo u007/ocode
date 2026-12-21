@@ -43,9 +43,9 @@ assignments, a loopback URL in a later fragment cannot see the assignment its
 A curl cookie jar is not a target. The value of `-c` or `--cookie-jar`, or a
 short bundle whose last letter is `c` (`-sc jar`), is the file curl writes
 cookies to. The loopback walk skips that next word when it is a plain file name
-(`curlCookieJarValueIndexes` and `isCookieJarFilename`, `internal/agent/permission_interpreter.go:961` and `:1088`; the skip is at `:933`), so
+(`curlCookieJarValueIndexes` and `isCookieJarFilename`, `internal/agent/permission_interpreter.go:962` and `:1089`; the skip is at `:934`), so
 `curl -c jar http://localhost/` stays loopback. The skip also needs
-`curlCookieJarOptionProvable` (`permission_interpreter.go:1043`): the word before
+`curlCookieJarOptionProvable` (`permission_interpreter.go:1044`): the word before
 the `-c` must be unable to take a value. That is a non-dash word, a long `--x=y`
 (its value is attached), or a known boolean flag; a short bundle is provable only
 when the letters before its `c` are all boolean. Any other word before it may be
@@ -74,7 +74,7 @@ The carve-out is a shared premise, not one check:
 | Layer | Where | Effect |
 |---|---|---|
 | Exfiltration risk | `isExfiltrationRiskCommandWithVars` | Secrets in headers or data sent to loopback are never "harmful"; returns `false` before the curl/wget/httpie risk tables. |
-| Interpreter effects | `permission_interpreter.go:553` | A network subprocess is skipped when `subprocessTargetsLocalhost` holds, so `verifyInterpreterEffects` does not deny it. Pinned by the `loopback network targets auto-allow` subtest of `TestVerifyInterpreterEffects`. |
+| Interpreter effects | `permission_interpreter.go:554` | A network subprocess is skipped when `subprocessTargetsLocalhost` holds, so `verifyInterpreterEffects` does not deny it. Pinned by the `loopback network targets auto-allow` subtest of `TestVerifyInterpreterEffects`. |
 | Outbound-network guard | `network_guard_typesafe.go:28` | Scope is **non-loopback only**: a request that provably stays on this host is never escalated to the judge. Pinned by `TestNetworkGuardBashLoopbackIsNotJudged`. |
 
 A connection-redirecting flag (`--proxy`, `--resolve`, `-x`, `--connect-to`, …)
@@ -186,7 +186,7 @@ A curl `-c` or `--cookie-jar` jar, next word or attached (`-cPATH`,
 `--cookie-jar=PATH`), is a write as well. When it names a permission-defining
 file from the list above or the cloud connector store, `escalationWriteTarget`
 asks (`curlCookieJarAttached`,
-`internal/agent/permission_interpreter.go:1065`). The same jar on a plain file
+`internal/agent/permission_interpreter.go:1066`). The same jar on a plain file
 name does not ask on this path.
 
 For the full sandbox-mode treatment of this guard, see
@@ -198,7 +198,7 @@ For the full sandbox-mode treatment of this guard, see
 curl sends the request to `evil.com`. The walk skips `-d` as the value of `-H`,
 then skips `evil.com` as the value of the `-d` that follows, because both `-H`
 and `-d` are in `loopbackDataValueFlags`
-(`internal/agent/permission_interpreter.go:1162`). The bug predates this doc and
+(`internal/agent/permission_interpreter.go:1163`). The bug predates this doc and
 is an open item in `TODO.md` ("Loopback proof: `curl -H -d <host>` hides a
 remote host"). Until it is fixed, a loopback allow does not prove the destination
 for a line that puts `-H` or `--header` before a data flag.

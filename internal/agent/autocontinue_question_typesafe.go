@@ -501,7 +501,7 @@ func (a *Agent) askAutoContinueQuestionJudge(client Decider, messages []Message,
 		}
 		return state
 	}
-	tail, err := fitTypesafeTranscript(selected, buildState)
+	tail, err := fitTypesafeTranscript(selected, buildState, deciderStateBudget(client))
 	if err != nil {
 		return AutoContinueQuestionDecision{Detail: model + " question judge failed: " + err.Error()}, err
 	}

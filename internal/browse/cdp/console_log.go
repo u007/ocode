@@ -105,6 +105,47 @@ func (t *Target) recordConsoleAPI(raw json.RawMessage) {
 	t.console.add(entry)
 }
 
+// logEntry is the Log.entryAdded payload subset the console capture reads.
+type logEntry struct {
+	Level     string  `json:"level"`
+	Text      string  `json:"text"`
+	Source    string  `json:"source"`
+	URL       string  `json:"url"`
+	Line      int     `json:"line"`
+	Timestamp float64 `json:"timestamp"`
+}
+
+// recordLogEntry records one Log.entryAdded event: a browser-generated
+// message (CSP violation, failed resource load, deprecation notice) that no
+// Runtime.consoleAPICalled event carries. Kind is "log" so consumers can tell
+// browser entries apart from page console calls. It returns the parsed entry
+// so the sink forwarder reuses it instead of parsing twice; ok is false when
+// the payload did not parse (already logged via logCaptureError).
+func (t *Target) recordLogEntry(raw json.RawMessage) (e logEntry, ok bool) {
+	var ev struct {
+		Entry logEntry `json:"entry"`
+	}
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		t.logCaptureError("Log.entryAdded", err)
+		return logEntry{}, false
+	}
+	e = ev.Entry
+	text, truncated := truncateRunes(e.Text, consoleTextRunes)
+	entry := ConsoleEntry{
+		TS:            int64(e.Timestamp),
+		Level:         consoleLevel(e.Level),
+		Kind:          "log",
+		Text:          text,
+		TextTruncated: truncated,
+	}
+	if e.URL != "" {
+		entry.Location, entry.LocationTruncated = truncateBytes(
+			fmt.Sprintf("%s:%d", e.URL, e.Line), consoleLocationBytes)
+	}
+	t.console.add(entry)
+	return e, true
+}
+
 // recordException records one Runtime.exceptionThrown event (uncaught error).
 func (t *Target) recordException(raw json.RawMessage) {
 	var ev struct {
@@ -182,11 +223,14 @@ func (o remoteObject) text() string {
 
 // consoleLevel maps a CDP console API type onto the closed level set. Types
 // such as dir, table, assert and trace collapse to "log", as the FrameSink path
-// does.
+// does. Log.entryAdded reports "verbose" for its lowest level; that maps to
+// "debug", the lowest level the closed set carries.
 func consoleLevel(cdpType string) string {
 	switch cdpType {
 	case "warning":
 		return "warn"
+	case "verbose":
+		return "debug"
 	case "log", "info", "error", "debug", "warn":
 		return cdpType
 	default:

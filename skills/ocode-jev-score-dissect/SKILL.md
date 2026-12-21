@@ -1,6 +1,6 @@
 ---
 name: ocode-jev-score-dissect
-description: Dissect and test the Jev (typesafe/jev-latest) auto-permission score for a bash command to find which segment drags the confidence below the floor, and whether the Ask came from the judge or from a static gate. Use when an auto-permission still asks, defers, or "scores low".
+description: Dissect and test the Jev (typesafe/jev-1.16.0) auto-permission score for a bash command to find which segment drags the confidence below the floor, and whether the Ask came from the judge or from a static gate. Use when an auto-permission still asks, defers, or "scores low".
 when_to_use: When the user pastes a permission prompt/command and asks why it was asked, rejected, deferred, or scored low; "dissect the jev score"; "why does auto permission not allow this"; "test the judge on this command".
 ---
 

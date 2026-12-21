@@ -102,7 +102,8 @@ describe("WorktreesSection", () => {
     await screen.findByText("feature/x");
     expect(mocks.gitWorktrees).toHaveBeenCalledWith("/proj", { host: undefined });
     expect(screen.getAllByText("main").length).toBeGreaterThan(0);
-    expect(screen.getByText("open")).toBeTruthy();
+    const badge = screen.getByTestId("worktree-current-badge");
+    expect(badge.textContent).toContain("Current");
     expect(screen.getByText("(2)")).toBeTruthy();
   });
 
@@ -113,14 +114,51 @@ describe("WorktreesSection", () => {
     expect(screen.getByRole("button", { name: `Remove worktree ${linked.path}` })).toBeTruthy();
   });
 
-  it("disables Open on the checkout the project is already on", async () => {
+  it("marks the checkout the project is already on and offers no Open button there", async () => {
     renderSection();
     const row = (await screen.findByText("feature/x")).closest("div.group") as HTMLElement;
     const mainRow = screen.getByText("/proj").closest("div.group") as HTMLElement;
-    const openMain = within(mainRow).getByRole("button", { name: "Open" });
-    expect((openMain as HTMLButtonElement).disabled).toBe(true);
+    // The open checkout (main here) carries the Current badge + aria-current
+    // and no Open button; the linked row has neither badge nor aria-current
+    // and keeps an enabled Open button.
+    expect(within(mainRow).getByTestId("worktree-current-badge").textContent).toContain("Current");
+    expect(mainRow.getAttribute("data-current")).toBe("true");
+    expect(mainRow.getAttribute("aria-current")).toBe("true");
+    expect(within(mainRow).queryByRole("button", { name: "Open" })).toBeNull();
+    expect(within(row).queryByTestId("worktree-current-badge")).toBeNull();
+    expect(row.getAttribute("aria-current")).toBeNull();
     const openLinked = within(row).getByRole("button", { name: "Open" });
     expect((openLinked as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("marks a linked checkout as current when it is the open project", async () => {
+    mocks.gitWorktrees.mockResolvedValue([
+      { ...main, path: "/home/u/app", is_current: false },
+      { ...linked, path: "/home/u/app/.worktrees/feature/x", is_current: true },
+    ]);
+    renderSection({ projectPath: "~/app/.worktrees/feature/x", projectHost: "devbox" });
+    const linkedRow = (await screen.findByText("feature/x")).closest("div.group") as HTMLElement;
+    const mainRow = screen.getByText("/home/u/app").closest("div.group") as HTMLElement;
+    expect(within(linkedRow).getByTestId("worktree-current-badge")).toBeTruthy();
+    expect(linkedRow.getAttribute("aria-current")).toBe("true");
+    expect(within(linkedRow).queryByRole("button", { name: "Open" })).toBeNull();
+    expect(within(mainRow).queryByTestId("worktree-current-badge")).toBeNull();
+    expect(mainRow.getAttribute("aria-current")).toBeNull();
+    expect((within(mainRow).getByRole("button", { name: "Open" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("disables Open on the other rows while a worktree is opening", async () => {
+    mocks.gitWorktrees.mockResolvedValue([
+      { ...main, is_current: false },
+      { ...linked, is_current: false },
+    ]);
+    renderSection({ onOpenWorktree: vi.fn(() => new Promise<void>(() => {})) });
+    const row = (await screen.findByText("feature/x")).closest("div.group") as HTMLElement;
+    const mainRow = screen.getByText("/proj").closest("div.group") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect((within(mainRow).getByRole("button", { name: "Open" }) as HTMLButtonElement).disabled).toBe(true),
+    );
   });
 
   it("opens a linked checkout through the handler", async () => {

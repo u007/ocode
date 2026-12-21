@@ -3,7 +3,7 @@ type: Gotcha
 title: Auto-Permission Judge — Credential Material Is Withheld from the Judge Context
 description: |-
   buildPermissionContext never embeds credential-bearing file contents in the LLM permission judge's prompt: a sensitive target file gets a "(contents withheld: sensitive file)" marker, while executed custom scripts and referenced files are skipped entirely. Documents the full judge context inventory (project_context), the withholding invariant, and the side-task-client redaction chokepoint Agent.bindSideClient (nine call sites, the askPermissionModel registry-gated exception, the open permission_interpreter.go leak).
-resource: internal/agent/agent.go:5745; internal/agent/agent.go:4919
+resource: internal/agent/agent.go:5750; internal/agent/agent.go:4919
 timestamp: 2026-12-12T06:20:44Z
 tags:
   - security
@@ -22,7 +22,7 @@ tags:
 The auto-permission judge is an **LLM**. Shipping a credential-bearing file
 (`.env`, `auth.json`, SSH keys, …) into its prompt is the exact exposure the
 permission layer exists to prevent. `buildPermissionContext`
-(`internal/agent/agent.go:5745`) therefore assembles the judge's
+(`internal/agent/agent.go:5750`) therefore assembles the judge's
 `project_context` while refusing to embed sensitive file contents — the same
 predicate family `scanToolResult` uses for tool results, but here the raw
 content never reaches the judge at all.
@@ -64,7 +64,7 @@ sensitiveContextFile := func(p string) bool {
 }
 ```
 
-`internal/agent/agent.go:5697`. `redact.IsSensitiveFile`
+`internal/agent/agent.go:5702`. `redact.IsSensitiveFile`
 (`internal/redact/sensitive.go:55`) and `isSecretMaterialPath`
 (`internal/agent/permissions.go:4087`) cover `.env` / `.env.*` (except the
 committed `.env.example|.sample|.template|.dist`), `*.pem|*.key|*.p12|*.pfx|
@@ -80,9 +80,9 @@ Behaviour differs by section, deliberately:
 
 | Section | Sensitive file behaviour | Code |
 |---|---|---|
-| Target file (path-scoped tools) | Path still shown; contents replaced by `(contents withheld: sensitive file)`. The parent-directory listing is still emitted. | `agent.go:5853` |
-| Executed custom script | Skipped entirely — no `Executed custom script:` section is added. | `agent.go:5946-5948` |
-| Referenced file | Skipped entirely — no `Referenced file:` section. | `agent.go:5979` |
+| Target file (path-scoped tools) | Path still shown; contents replaced by `(contents withheld: sensitive file)`. The parent-directory listing is still emitted. | `agent.go:5858` |
+| Executed custom script | Skipped entirely — no `Executed custom script:` section is added. | `agent.go:5951-5953` |
+| Referenced file | Skipped entirely — no `Referenced file:` section. | `agent.go:5984` |
 | Non-sensitive file | Included as before. | positive control |
 
 The target-file marker exists so the judge does not misread a withheld file as
@@ -125,7 +125,7 @@ Nine side-task sites route through it:
 | Memory maintenance | `memoryMaintenanceClient` | `memory_maintenance.go:205` |
 | Task contract | `TaskTool.verifierClient` | `task_contract.go:98` |
 
-(The spec-model swap, `applySpecModel` at `agent.go:6823`, also binds on its
+(The spec-model swap, `applySpecModel` at `agent.go:6828`, also binds on its
 freshly-built client *before* installing it as the main client — its old
 hand-rolled "re-wire the hook onto `a.client`" block was removed.)
 
@@ -142,7 +142,7 @@ attaches the hook itself only when `a.judgeMaskRegistry() != nil`
 is load-bearing, not a shortcut.
 
 **Open leak (TODO.md, 2026-09-29 — not fixed).**
-`internal/agent/permission_interpreter.go:343` still builds its client with
+`internal/agent/permission_interpreter.go:344` still builds its client with
 `bindOpenCodeSessionID` only, yet it sends the command plus interpreter source
 to the auto-permission model. Whether it becomes `bindSideClient` (privacy) or
 stays intentionally unmasked (the judge needs raw text to judge exfiltration) is

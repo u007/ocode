@@ -107,7 +107,7 @@ func assertDocsInitPass(t *testing.T, prompt string) {
 	if prompt == "" {
 		t.Fatal("expected a context-agent prompt, got none")
 	}
-	for _, want := range []string{`task agent=context`, "Part 2: document existing code features", "doc_search", "doc_write", "Never cite line numbers", "Do NOT edit index.md or log.md"} {
+	for _, want := range []string{`task agent=context`, "Part 2: document existing code features", "doc_search", "doc_write", "Never cite line numbers", "Do NOT edit index.md. doc_write maintains it."} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("init prompt missing %q:\n%s", want, prompt)
 		}

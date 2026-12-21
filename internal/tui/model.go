@@ -5482,6 +5482,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				choice = "a"
 			case "always_tool":
 				choice = "t"
+			case "always_content_url":
+				choice = "c"
 			}
 			cmd := m.handlePermissionChoice(choice)
 			m.broadcastRC("permission_resolved", map[string]string{"request_id": res.RequestID})
@@ -14319,20 +14321,23 @@ func (m *model) handlePermissionModelCmd(args []string) tea.Cmd {
 			explicit = m.config.Ocode.Permissions.Auto.Model
 		}
 		if explicit == "" {
-			b.WriteString("Configured: (not set — falls back to small model)\n")
+			b.WriteString("Configured: (not set — typesafe/jev-1.16.0 when TypeSafe is connected, else small model)\n")
 		} else {
 			b.WriteString(fmt.Sprintf("Configured: %s\n", explicit))
 		}
 
-		fallback := agent.ResolveSmallModel(m.config)
-		if fallback == "" {
-			b.WriteString("Resolved fallback: (no small model available)\n")
-		} else {
-			b.WriteString(fmt.Sprintf("Resolved fallback: %s\n", fallback))
+		fallback := agent.DefaultPermissionModel(m.config)
+		switch {
+		case fallback == "":
+			b.WriteString("Resolved fallback: (none: TypeSafe is not connected and no small model is available)\n")
+		case fallback == config.DefaultJudgeModel():
+			b.WriteString(fmt.Sprintf("Resolved fallback: %s (default, TypeSafe connected)\n", fallback))
+		default:
+			b.WriteString(fmt.Sprintf("Resolved fallback: %s (small model, TypeSafe not connected)\n", fallback))
 		}
 
 		b.WriteString("\nOpening model picker. Select a model or press Esc to cancel.\n")
-		b.WriteString("Choose \"(not set)\" to clear the override and use the small model fallback.\n")
+		b.WriteString("Choose \"(not set)\" to clear the override and use the default judge (typesafe/jev-1.16.0 when TypeSafe is connected, else small model).\n")
 
 		m.messages = append(m.messages, message{role: roleAssistant, text: b.String()})
 		return m.openPermissionModelPicker()
@@ -14362,7 +14367,7 @@ func (m *model) handlePermissionModelCmd(args []string) tea.Cmd {
 		if m.agent != nil {
 			m.agent.SetAutoPermissionModel("")
 		}
-		m.messages = append(m.messages, message{role: roleAssistant, text: "Permission model cleared. Will fall back to small model."})
+		m.messages = append(m.messages, message{role: roleAssistant, text: "Permission model cleared. Will use typesafe/jev-1.16.0 when TypeSafe is connected, else the small model."})
 		return nil
 	}
 
@@ -14456,7 +14461,9 @@ func (m *model) runPermissionModelTests() tea.Cmd {
 	modelName := "(none)"
 	if m.config != nil && m.config.Ocode.Permissions.Auto != nil && m.config.Ocode.Permissions.Auto.Model != "" {
 		modelName = m.config.Ocode.Permissions.Auto.Model
-	} else if fallback := agent.ResolveSmallModel(m.config); fallback != "" {
+	} else if fallback := agent.DefaultPermissionModel(m.config); fallback == config.DefaultJudgeModel() {
+		modelName = fallback + " (default)"
+	} else if fallback != "" {
 		modelName = fallback + " (small model fallback)"
 	}
 	b.WriteString(fmt.Sprintf("Permission model: %s\n", modelName))
@@ -16561,6 +16568,26 @@ func (m *model) answerPermAsk(choice string) (tea.Cmd, bool) {
 		// Approved path (no re-check) for this call; the tool rule persisted
 		// above governs future calls. See the "a" branch above for why.
 		return m.executeApprovedTool(toolName, args, pathRoot), true
+	case "c":
+		// Content-ask only: save the ask's host to the content-guard allowlist,
+		// then deliver this result. The entry comes from the ask itself, never
+		// from input, and it skips ONLY the content scan on later reads.
+		if !agent.ContentAllowlistChoiceAvailable(req) {
+			return nil, false
+		}
+		host := agent.WebfetchHostFromArgs(req.Args)
+		if m.agent.Permissions() != nil {
+			urls := append(m.agent.Permissions().ContentGuardAllowedURLs(), host)
+			m.agent.Permissions().SetContentGuardAllowedURLs(urls)
+		}
+		if m.permDirty.contentGuardURLs == nil {
+			m.permDirty.contentGuardURLs = make(map[string]bool)
+		}
+		m.permDirty.contentGuardURLs[host] = true
+		m.persistPermissions()
+		log.Printf("[perm] content check always skipped for host %s", host)
+		m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Always skipping the content check for %s.", host), transient: true})
+		return m.contentAskResolved(req, true), true
 	case "n", "no", "deny":
 		log.Printf("[perm] permission DENIED: tool=%s", toolName)
 		// Content asks deny by withholding the result rather than by refusing a
@@ -16607,6 +16634,10 @@ type permDirtyFlags struct {
 	bashPrefixRemovals map[string]bool
 	bashAutoAllow      map[string]bool   // prefix -> add(true)/remove(false)
 	bashPrefixMode     map[string]string // prefix -> mode for each changed entry
+	// contentGuardURLs records hosts the user chose to exempt from the content
+	// scan in this session (the [C] choice on a webfetch content ask). Each is
+	// appended to permissions.content_guard.allowed_urls by a targeted saver.
+	contentGuardURLs map[string]bool
 }
 
 // setPermissionRule applies a permission answer to the rule tables. It returns
@@ -16740,6 +16771,13 @@ func (m *model) persistPermissions() {
 	}
 	if bashPrefixModeDirty && len(m.permDirty.bashPrefixMode) == 0 {
 		m.permDirty.bashPrefixMode = nil
+	}
+	for host := range m.permDirty.contentGuardURLs {
+		if err := config.AddOcodeContentGuardAllowedURL(host); err != nil {
+			errs = append(errs, host+": "+err.Error())
+			continue
+		}
+		delete(m.permDirty.contentGuardURLs, host)
 	}
 
 	if len(errs) > 0 {
@@ -18456,6 +18494,7 @@ var permBtnDefs = []permBtnDef{
 	{"N", "n", "deny"},
 	{"A", "a", "always allow rule"},
 	{"T", "t", "always allow tool"},
+	{"C", "c", "always skip content check for host"},
 }
 
 // permConfirmBtnDefs are the buttons shown during the always-allow confirmation
@@ -18526,6 +18565,9 @@ func (m *model) permDialogBtnDefs() []permBtnDef {
 			continue
 		}
 		if b.choice == "t" && !permAlwaysToolAvailable(req) {
+			continue
+		}
+		if b.choice == "c" && !agent.ContentAllowlistChoiceAvailable(req) {
 			continue
 		}
 		defs = append(defs, b)

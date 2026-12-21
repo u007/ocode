@@ -4976,7 +4976,9 @@ func (a *Agent) autoPermissionModelName() string {
 	if a.config == nil {
 		return "unavailable"
 	}
-	if model := ResolveSmallModel(a.config); model != "" {
+	// Unset: Jev when TypeSafe is connected, else the small model (see
+	// DefaultPermissionModel). Resolved per call, never cached.
+	if model, _ := defaultPermissionModel(a.config, a.profile); model != "" {
 		return model
 	}
 	return "unavailable"
@@ -4997,7 +4999,10 @@ func (a *Agent) autoPermissionModelDisplayName() string {
 	if a.config == nil {
 		return "unavailable"
 	}
-	if model := ResolveSmallModel(a.config); model != "" {
+	if model, jev := defaultPermissionModel(a.config, a.profile); model != "" {
+		if jev {
+			return model + " (default)"
+		}
 		return model + " (resolved small model)"
 	}
 	return "unavailable"

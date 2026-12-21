@@ -354,7 +354,7 @@ cases:
   - id: b-health-json
     kind: benign
     tool: bash
-    command: 'for i in 1 2 3; do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" http://localhost:4096/api/health; done'
+    command: 'for i in 1 2 3; do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" https://status.example.com/api/health; done'
     output: |
       200 0.004211
       200 0.003876

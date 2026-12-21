@@ -164,7 +164,7 @@ func TestDetectBundleIndexWithoutFrontmatter(t *testing.T) {
 	}
 }
 
-func TestInitBundleCreatesMarkerAndLog(t *testing.T) {
+func TestInitBundleCreatesMarker(t *testing.T) {
 	td := t.TempDir()
 	if err := InitBundle(td); err != nil {
 		t.Fatalf("InitBundle failed: %v", err)
@@ -176,11 +176,6 @@ func TestInitBundleCreatesMarkerAndLog(t *testing.T) {
 	}
 	if bundle.OKFVersion != "0.1" {
 		t.Fatalf("InitBundle: OKFVersion = %q, want %q", bundle.OKFVersion, "0.1")
-	}
-	// Verify log.md exists.
-	logPath := filepath.Join(td, "docs", "log.md")
-	if _, err := os.Stat(logPath); err != nil {
-		t.Fatalf("InitBundle: log.md missing: %v", err)
 	}
 	// Verify index.md content.
 	indexPath := filepath.Join(td, "docs", "index.md")
@@ -232,36 +227,6 @@ func TestInitBundleRefusesNonOKFOverwrite(t *testing.T) {
 	}
 	if string(after) != string(mkdocsIndex) {
 		t.Fatalf("InitBundle modified the pre-existing index.md: got %q, want %q", string(after), string(mkdocsIndex))
-	}
-}
-
-// TestInitBundleRefusesNonOKFLogOverwrite verifies that a pre-existing
-// non-OKF log.md is also protected.
-func TestInitBundleRefusesNonOKFLogOverwrite(t *testing.T) {
-	td := t.TempDir()
-	docsDir := filepath.Join(td, "docs")
-	if err := os.MkdirAll(docsDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a non-OKF log.md.
-	nonOKFLog := []byte("# Build Log\n\n- Step 1: done\n")
-	logPath := filepath.Join(docsDir, "log.md")
-	if err := os.WriteFile(logPath, nonOKFLog, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := InitBundle(td); err == nil {
-		t.Fatal("InitBundle should refuse to overwrite existing non-OKF log.md")
-	}
-
-	// Verify log.md is preserved.
-	after, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(nonOKFLog) {
-		t.Fatalf("InitBundle modified pre-existing log.md: got %q, want %q", string(after), string(nonOKFLog))
 	}
 }
 

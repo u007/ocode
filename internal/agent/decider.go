@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/u007/ocode/internal/config"
 )
 
 // judgeSlot names one decision-judge call site. Each slot resolves to its own
@@ -33,10 +35,11 @@ const (
 )
 
 // defaultJudgeModel is what every slot resolves to when nothing is configured.
-// It is deliberately identical to the three hardcoded judge constants
-// (discoveryJudgeModel, networkGuardJudgeModel, contentGuardJudgeModel), so
-// replacing them with slot lookups changes no behaviour.
-const defaultJudgeModel = "typesafe/jev-latest"
+// It is the pinned versioned id, not the movable "jev-latest" alias, so an
+// upstream alias bump cannot move every judge's model (and the confidence
+// floors tuned for it) silently. Read from config rather than repeated here so
+// the two packages cannot drift.
+var defaultJudgeModel = config.DefaultJudgeModel()
 
 // Decider is a decision backend: it answers typed questions (noul / choice /
 // score) and never generates text.

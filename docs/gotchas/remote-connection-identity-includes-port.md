@@ -1,7 +1,7 @@
 ---
 type: Gotcha
-title: 'Remote connection identity is user+host+port, never Target.String() - port-blind cache keys, the per-connection exec-slot pool, and the 6-of-8 foreground reserve'
-description: 'Gotcha: remote.Target.String() omits the SSH port, so every cache keyed on it collapses distinct connections onto one entry - the ssh ControlPath hash (a command aimed at port 2222 can execute on port 22 multiplexed master), the exec-slot pool, and the still-unfixed host registry. The pool now keys on user+host+port and reserves 6 of its 8 slots for short-lived foreground work so a host full of long remote shell commands cannot starve the 10s git_status poll; long commands are refused at the sub-cap rather than queued, and the refusal message reaches the client verbatim.'
+title: 'Remote connection identity is user+host+port, never Target.String() - port-blind cache keys, the per-connection exec-slot pool, and the 5-long-running + 2-git slot split'
+description: 'Gotcha: remote.Target.String() omits the SSH port, so every cache keyed on it collapses distinct connections onto one entry - the ssh ControlPath hash (a command aimed at port 2222 can execute on port 22 multiplexed master), the exec-slot pool, and the still-unfixed host registry. The pool now keys on user+host+port and splits its 8 slots into 5 long-running and 2 git, leaving at least 1 whole-pool slot for foreground file edits (reads/writes) even when both sub-caps are full; git work queues for its sub-cap slot, long-running work is refused at the sub-cap, and the refusal message reaches the client verbatim. A per-connection+repo git status cache (10s TTL, cleared on mutations via clearRemoteGitStatusCache) serves fresh entries immediately and stale entries with a background refresh.'
 resource: internal/server/handler_remote_work.go; internal/remote/execcmd.go; internal/remote/target.go; internal/server/remote_hosts.go
 tags:
   - gotcha
@@ -11,7 +11,7 @@ tags:
   - exec-slots
   - controlpath
   - git
-timestamp: 2026-09-29T11:26:38Z
+timestamp: 2026-12-21T07:47:19Z
 ---
 
 # Remote connection identity is user+host+port, never `Target.String()`
@@ -79,28 +79,44 @@ connection share a master with an explicit `-p 22` command. The safe direction i
 more keys: splitting duplicates a master, whereas merging runs commands on the
 wrong connection.
 
-## The 8-slot pool, and why 6 of 8
+## The 8-slot pool, and why 5 long-running + 2 git
 
 The pool caps concurrent execs per connection because sshd's `MaxSessions`
 (default 10) otherwise refuses new sessions outright. 8 leaves headroom.
 
-A sub-cap reserves 6 of the 8 for short-lived **foreground** work (git status,
-diff, file reads, the shell probe) and caps **long-running** work (remote shell
-commands, git network ops) at 6. Rationale: the `git_status` emitter polls every
-10s per viewed project, so a pool held entirely by long commands stales the whole
-Git panel for that host while every starved poll burns its own 30s bound.
+The 8 slots split into a 5-slot long-running sub-cap and a 2-slot git sub-cap:
+5 long-running + 2 git = 7, leaving at least 1 whole-pool slot for foreground
+file edits (reads/writes) even when both sub-caps are full.
 
-Two properties matter, and both are mutation-verified:
+- The sub-caps are on the same pool, not separate pools. Total concurrency
+  still cannot exceed 8, so sshd's `MaxSessions` is still respected.
+- Git work (status, diff, log, add, commit, apply, etc.) routes through
+  `remoteRunGit` with the `remoteExecGit` kind and **queues** for its sub-cap
+  slot rather than refusing immediately; once granted it takes a whole-pool slot.
+- A long-running command (remote shell, git network ops) is **refused** at the
+  sub-cap, not queued. Refusing keeps the sub-caps intact. The refusal is a
+  normal outcome, not a transport fault, and its message reaches the client
+  verbatim in the `error` field of the `/api/shell` response.
 
-- The reserve is a **sub-cap on the same pool**, not a second pool. Total
-  concurrency still cannot exceed 8, so sshd's `MaxSessions` is still respected;
-  the reserve only decides who may take the last slots.
-- A long-running command is **refused** at the sub-cap, not queued behind
-  foreground work. Queueing would let N long commands reclaim the whole pool the
-  moment foreground work drained — the starvation would just be delayed, not
-  prevented. Refusing keeps the reserve intact. The refusal is a normal outcome,
-  not a transport fault, and its message reaches the client verbatim in the
-  `error` field of the `/api/shell` response.
+## The git status cache
+
+`remoteGitStatusCache` is a per-connection+repo cache for `git status` output:
+
+- TTL of 10 seconds (`remoteGitStatusTTL`). Fresh entries are returned
+  immediately; stale entries are returned immediately with a background refresh.
+- Clean repos (empty `git status`) are cached as empty maps and never re-run.
+- Errors are not cached.
+- The cache is cleared on git mutations (stage, commit, discard, write) via
+  `clearRemoteGitStatusCache`.
+- Concurrent callers during an in-flight run share the single run
+  (singleflight).
+- On the very first load (cache miss), concurrent file-tree requests get no
+  badges while the first git status run completes; the next poll fills them in.
+  Badges are optional visual indicators, so missing them briefly is acceptable.
+- A failed background refresh leaves the stale entry in place with refreshing
+  cleared, so the next tree request starts a new run (only one at a time). A host
+  that keeps failing retries on every tree request; errors are logged via
+  log.Printf.
 
 Mutation-testing caveat: a third variant that only *reorders* the `all`-pool wait
 while leaving the `long` sub-cap gate in front of it is an **equivalent mutant**

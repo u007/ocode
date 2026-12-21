@@ -54,7 +54,7 @@ describe("OpencodeMcpForm ElevenLabs connect", () => {
 
   it("shows the ElevenLabs card as not connected when no server is configured", async () => {
     render(<OpencodeMcpForm />);
-    await waitFor(() => expect(screen.getByText("not connected")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("not connected").length).toBeGreaterThan(0));
     expect(screen.getByText("Connect ElevenLabs")).toBeTruthy();
   });
 

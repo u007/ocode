@@ -683,7 +683,7 @@ export interface SSEPermissionEvent {
 
 /** Decisions accepted by POST /api/permissions/resolve (`decision` field). */
 export type PermissionDecision =
-  "allow" | "deny" | "always_rule" | "always_tool";
+  "allow" | "deny" | "always_rule" | "always_tool" | "always_content_url";
 
 export interface SSEDoneEvent {
   session_id: string;

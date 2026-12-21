@@ -1,3 +1,21 @@
+## Open: terminal URL hover affordance (2026-12-21)
+
+- **TODO: show the pointer cursor / underline for terminal URLs only while Ctrl/Cmd is held.** Activation is Ctrl/Cmd-click (desktop) / touch tap (mobile), but ghostty-web's hover underline and pointer cursor still show on a plain hover, which reads clickable yet only selects. The fork's `hover()` hook cannot know modifier state, so this needs a fork or provider-side affordance change — deliberately skipped for the gate itself.
+
+## Open: ocode.app lag after long uptime (2026-12-21)
+
+- **TODO: find what grows in the desktop web view.** After 1.5 days the WebContent process held 3.0 GB (peak 5.1 GB) with about 30k DOM nodes, 20 sessions and 14 terminals; Reload brought it to 0.7 GB.
+- **TODO: find why config sync pushes so often.** About 48 frames of ~20 MB each had been built and pushed in 1.5 days, and `remote.syncFingerprint` had allocated 171 GB. Check what keeps changing the fingerprint and why the payload is that large.
+- **TODO: identify a one-off `internal/remote` test failure** seen once under load average ~50; the next 3 plain and 3 `-race` runs passed.
+
+## Open: flaky TempDir cleanup from async live session writes (2026-12-21)
+
+- **TODO: a server test can fail on `TempDir RemoveAll cleanup: ... sessions: directory not empty`.** Seen in `TestHandleToolCallDigest_BusySessionNoConflict` (once in two full runs, passes 4/4 in isolation) and once in `TestChatRemoteProjectPathNotExpandedLocally`. The digest endpoint enqueues an async live session write (`session.SaveAsyncForDir`), and the test holds `as.mu` (deferred unlock) until its body returns. `setHomeTree`'s cleanup flush can therefore run before that write is enqueued, letting the background worker write into the tree while `t.TempDir` RemoveAll walks it. Passes 4/4 in isolation; failed once in a full `internal/server` run. Fix by flushing the session's live writes after the lock is released (or registering the session without a project root), then removing the TempDir.
+
+## Fixed: advisor gate misread scenario 12 on Jev 1.16.0 (2026-12-21)
+
+- **FIXED by a rubric precedence rule, not a floor change.** On `jev-1.16.0` scenario 12 ("push only after a reviewed commit") answered `skip_user_declined` at p 0.94-0.97 (7/7 runs) because two rules applied at once with no stated order. `advisorGateInstructions` now says `skip_already_reviewed` wins when `review_count >= 1` and `unreviewed_file_count` is 0, even for a bare commit/push request or an explicit "don't review". After the change all 14 live scenarios pass, twice, and scenario 12 returns `skip_already_reviewed` at p 1.00 (3/3). Scenario 14 ("fixes made after the review, then push it") was added to pin the other side: with unreviewed files the precedence rule must not fire.
+
 ## Open: velo version history QA and known limits (2026-12-18)
 
 - **TODO: real-browser QA for the Velo history tab.** Unit tests cover the History menu (tree + column), version list/pagination, Compare with current, Previous change, restore file/chunk, and tab persistence, but no real-browser pass has exercised them in the desktop/web UI. Verify once: right-click → History, Compare with current, Previous change, Restore chunk, Restore file, reload/resume the `velo-history` tab, and confirm clean editor tabs reload after restore.
@@ -19,6 +37,12 @@
 - **TODO (I5): Linux/Windows desktop installers lack the velo payload.** `make docker-desktop-*` / `build-desktop-all` write every OS/arch binary into one shared `release/` dir under distinct names (`ocode-desktop-linux-amd64`, …). The resolver's sibling lookup wants a single `velo`/`velo.exe` beside the executable, which cannot serve both amd64 and arm64 (or Linux and macOS) from one shared dir, and these targets never build the velo artifacts (`velo-remote-binaries` is a separate target). Deferred: the correct fix is installer work — stage `remote-binaries/<version>/velo-<os>-<arch>` next to the release payload and have each platform installer place the matching file beside its installed binary. Ambiguous in this repo; do not bolt it onto the shared release dir.
 - **TODO (M3): remote Windows `.exe` mismatch.** `RemoteVeloPath` always uses `velo`, while a Windows artifact is `velo-windows-amd64.exe`. This cannot bite today because `remote.DetectPlatform` only accepts `linux`/`darwin` (`unameToGoEnv`), so a Windows remote is never provisioned. Revisit if Windows remotes are added: append `.exe` in `RemoteVeloPath`/`activateArtifactAndVerify` and the sibling lookup together.
 - **TODO (M6): compaction can consume the one-shot `[ocode:velo]` notice.** A compaction pass that runs between a toggle and the next user turn calls `PrepareMessages`, so `injectVeloNotice` consumes the notice before the real turn sees it. Cosmetic since I2 now updates the cached `<env>` block via `SetVeloContext` (the durable state stays correct); a transcript-visible notice is lost at most. Upgrade: hold the notice until a non-compaction prepare, or move it to a stable tail block.
+
+## Open: desktop AI app Connect now opens the app's own connector page (2026-12-20)
+
+- **TODO: decide the fate of the unused local-config path.** Settings → MCP "Connect a desktop AI app" now opens each app's add-connector page for the cloud connector URL (`web/src/components/Settings/mcpConnectorLinks.ts`), so `GET/POST /api/config/ocode/mcp-clients*` (`internal/server/handler_mcp_clients.go`), `internal/mcpconnect` `List`/`Connect` and `api.getMCPClients`/`api.connectMCPClient` have no caller in the web UI. Remove them or offer them as a local (no sign-in) alternative.
+- **TODO: live-test the sign-in.** Not run against real Claude, ChatGPT or Gemini accounts. The ChatGPT page link (`https://chatgpt.com/#settings/Connectors`) is not documented by OpenAI; only the Claude prefill link is.
+- **TODO: bundle docs.** `docs/concepts/mcp-serve-peer-control.md` still describes the config-file Connect buttons; update through the context writer.
 
 ## Open: MCP self-connect docs (blocked)
 
@@ -7494,11 +7518,9 @@ Now a read-only Univer sheet fed by an ExcelJS/SheetJS -> `IWorkbookData` conver
 - NOT DONE: bare TUI session discovery/registry for external agents; CLI (`ocode session status|send|queue`); dedicated cross-session /btw-style side query (session_read + reasoning covers the non-interrupting case).
 - Queue drain is best-effort polling (60s cap) via crashguard.Go; consider event-driven drain later.
 
-## Open: docs/log.md duplicate audit lines and coalescing (2026-11-15, deduped 2026-11-16)
+## Resolved: docs/log.md duplicate audit lines and coalescing (2026-11-15, deduped 2026-11-16)
 
-- `docs/log.md` accumulates byte-identical repeat bullets inside a single date section, produced by repeated `doc_write` calls for the same page: `AppendLog` (`internal/knowledge/index.go:157`) appends one line per write and nothing coalesces. The root fix belongs in `AppendLog`: skip the append when the identical bullet already exists in today's section. Not implemented.
-- A byte-identical dedupe was performed by hand at the user's direction (2026-11-16: 289 removed, 43 added, verified lossless — no removed line lacks an identical retained counterpart in the same dated section, and no section lost its only entry). The earlier note that "no agent can compact them" described the store path, not this hand operation: the store rejects `log.md` as a reserved path (`internal/knowledge/store.go:364`) and `AppendLog` only appends, so any compaction is a manual, user-authorised edit.
-- Do not dedupe `log.md` with a script again without a fresh user instruction, and only collapse byte-identical bullets — a near-duplicate with a different summary records a real write and must stay, because an `Update` line carries no body text to tell them apart.
+- RESOLVED: `AppendLog` was removed (2026-12-21); `docs/log.md` is no longer created or maintained by the bundle, so there is nothing to coalesce. Users may keep their own change log at `docs/log.md` if desired.
 
 ## Open: OS-permission parity verified only on macOS (2026-11-16)
 

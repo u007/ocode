@@ -8,7 +8,7 @@ tags:
   - relevance-judge
   - tools
   - architecture
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-20T17:45:17Z
 ---
 # Code-Search Relevance Judge
 
@@ -16,7 +16,7 @@ timestamp: 2026-12-03T12:19:16Z
 
 ## Overview
 
-The three code-search tools — `grep`, `rgrep` and `glob` — return per-file result sets straight into the transcript, and a repo-wide keyword match routinely returns dozens of files that have nothing to do with what the caller was looking for. When the TypeSafe provider is connected, each matching **file** is now scored by a relevance judge (Jev, `typesafe/jev-latest`) against the caller's stated `intent` before anything is rendered: out-of-scope files are removed **together with all of their matching lines**. The judge runs between collection and formatting, so one judge call covers every `output_mode` value of the tool that made it.
+The three code-search tools — `grep`, `rgrep` and `glob` — return per-file result sets straight into the transcript, and a repo-wide keyword match routinely returns dozens of files that have nothing to do with what the caller was looking for. When the TypeSafe provider is connected, each matching **file** is now scored by a relevance judge (Jev, `typesafe/jev-1.16.0`) against the caller's stated `intent` before anything is rendered: out-of-scope files are removed **together with all of their matching lines**. The judge runs between collection and formatting, so one judge call covers every `output_mode` value of the tool that made it.
 
 The judge shares its lenient core with the [doc search relevance judge](concepts/doc-search-relevance-judge.md) — the 0.5 confidence floor, per-candidate fail-open, and one `noul` (yes-probability) question per candidate — through `judgeRelevanceQuestions` (`internal/agent/relevance_typesafe.go:34`). The shared `noul` mechanics (decision API, floor rationale, lenient rubric) are documented once in [Discovery TypeSafe Relevance Judge](concepts/discovery-typesafe-judge.md) and are deliberately not restated here.
 
@@ -32,7 +32,7 @@ Its contract is **fail-open**: a judge can only ever hide a result. An error, a 
 
 ## When the judge is live
 
-There is **no config key**. The judge is active exactly when `(*Agent).searchResultJudge` (`internal/agent/search_typesafe.go:149`) resolves a keyed `*TypesafeClient` through `(*Agent).discoveryJudgeClient` (`internal/agent/discovery_typesafe.go:35`) — the same shared connected check the discovery and doc_search judges use (same factory, `typesafe/jev-latest` model, caching). A nil config, a non-TypeSafe factory result, or a keyless client all mean "no judge".
+There is **no config key**. The judge is active exactly when `(*Agent).searchResultJudge` (`internal/agent/search_typesafe.go:149`) resolves a keyed `*TypesafeClient` through `(*Agent).discoveryJudgeClient` (`internal/agent/discovery_typesafe.go:35`) — the same shared connected check the discovery and doc_search judges use (same factory, `typesafe/jev-1.16.0` model, caching). A nil config, a non-TypeSafe factory result, or a keyless client all mean "no judge".
 
 With no judge, `runSearchJudge` returns every result untouched (`internal/tool/search_judge_apply.go:79`) and appends no footer: output is **byte-identical to before** this feature existed. That is the common case and it stays that way.
 
@@ -47,7 +47,7 @@ With no judge, `runSearchJudge` returns every result untouched (`internal/tool/s
 
 ## The seam: the judge rides the execution context
 
-The judge is carried on the tool-execution **context**, not on the tool struct: `tool.WithSearchResultJudge` (`internal/tool/search_judge.go:72`) attaches it, `tool.SearchJudgeFromContext` (`internal/tool/search_judge.go:82`) reads it back. It is attached **per call** inside `executeToolCallWithContext` (`internal/agent/agent.go:6385`), gated to the three tool names (`internal/agent/agent.go:6424`) and attached alongside the snapshot store, work dir and full-output flag (`internal/agent/agent.go:6417`). Any other tool's dispatch never touches the judge client factory.
+The judge is carried on the tool-execution **context**, not on the tool struct: `tool.WithSearchResultJudge` (`internal/tool/search_judge.go:72`) attaches it, `tool.SearchJudgeFromContext` (`internal/tool/search_judge.go:82`) reads it back. It is attached **per call** inside `executeToolCallWithContext` (`internal/agent/agent.go:6390`), gated to the three tool names (`internal/agent/agent.go:6429`) and attached alongside the snapshot store, work dir and full-output flag (`internal/agent/agent.go:6422`). Any other tool's dispatch never touches the judge client factory.
 
 The rationale is load-bearing: sub-agents and the transient advisor are handed the **parent's** tool objects (`internal/agent/ask.go:221`, `internal/agent/subagent.go:1286`, `internal/agent/advisor_tool.go:197` all call `GetTools()`), so a judge field on the tool struct would be overwritten by each child — and the advisor is shut down after one call, leaving the parent judging against a dead agent. It would also be a data race, since the search tools are `Parallel() == true`. With the context seam each agent attaches its own judge for its own call: no shared mutable state, no clobbering.
 
@@ -60,8 +60,8 @@ Two regression tests pin this (`internal/agent/search_wiring_test.go`):
 
 **A judge can only ever hide a result — never create, never drop on failure.** Every failure mode keeps results, and the failure itself is disclosed rather than swallowed (the `SearchResultJudge` signature's `error` return exists precisely so "the judge errored and I kept everything" stays distinguishable from "the judge ran and everything was in scope", `internal/tool/search_judge.go:50`).
 
-- The code-search judge runs on a short budget: `searchJudgeTimeout` = **4s** (`internal/agent/search_typesafe.go:27`), applied through the context-aware `DecideCtx` (`internal/agent/typesafe.go:114`). Fail-open still *waits*, so without this a provider that accepts the connection and then stalls would add the full default timeout to every search in the session.
-- The permission, auto-continue and doc_search judges keep the 30s `typesafeRequestTimeout` (`internal/agent/typesafe.go:23`) — they are higher-stakes and lower-frequency: `Decide` (`internal/agent/typesafe.go:102`) remains a `DecideCtx` wrapper with that fallback, used by `internal/agent/permission_typesafe.go:244` and `internal/agent/autocontinue_typesafe.go:430`; the doc_search relevance path passes a background context and inherits the same 30s fallback.
+- The code-search judge runs on a short budget: `searchJudgeTimeout` = **4s** (`internal/agent/search_typesafe.go:27`), applied through the context-aware `DecideCtx` (`internal/agent/typesafe.go:126`). Fail-open still *waits*, so without this a provider that accepts the connection and then stalls would add the full default timeout to every search in the session.
+- The permission, auto-continue and doc_search judges keep the 30s `typesafeRequestTimeout` (`internal/agent/typesafe.go:23`) — they are higher-stakes and lower-frequency: `Decide` (`internal/agent/typesafe.go:114`) remains a `DecideCtx` wrapper with that fallback, used by `internal/agent/permission_typesafe.go:244` and `internal/agent/autocontinue_typesafe.go:430`; the doc_search relevance path passes a background context and inherits the same 30s fallback.
 
 | Condition | Behaviour |
 |---|---|

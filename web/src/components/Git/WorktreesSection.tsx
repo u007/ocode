@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, GitBranch, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, GitBranch, Plus, Trash2 } from "lucide-react";
 import { ApiError, api } from "@/api/client";
 import type { GitWorktree } from "@/api/types";
 import ConfirmDialog from "@/components/common/ConfirmDialog";
@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isHostConnecting } from "@/lib/remoteHostGate";
+import { cn } from "@/lib/utils";
 
 /** How long the list waits before asking again while the host is still
  *  connecting (the local server answers 503 `remote-connecting`). */
@@ -334,17 +335,43 @@ export default function WorktreesSection({
               const label = wt.branch || (wt.detached ? `detached ${shortHead(wt.head)}` : shortHead(wt.head));
               const stateBits = worktreeStateBits(wt);
               const stateTitle = worktreeStateTitle(wt);
+              const isCurrent = wt.is_current;
               return (
                 <div
                   key={wt.path}
-                  className="group flex items-center gap-1 pl-2 pr-1.5 py-1.5 hover:bg-muted/50"
+                  data-testid="worktree-row"
+                  data-current={isCurrent || undefined}
+                  aria-current={isCurrent || undefined}
+                  className={cn(
+                    "group flex items-center gap-1 pl-2 pr-1.5 py-1.5 hover:bg-muted/50",
+                    // The opened checkout gets a full-row tint + left bar so it
+                    // reads at a glance (the old 10px "open" word did not). The
+                    // 3px bar swaps 3px of the base pl-2 so content stays aligned
+                    // with the other rows.
+                    isCurrent &&
+                      "border-l-[3px] border-purple-500 bg-purple-500/10 pl-[5px] hover:bg-purple-500/15 dark:border-purple-400",
+                  )}
                 >
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5 text-xs font-mono text-foreground min-w-0">
-                      <GitBranch className="w-3 h-3 shrink-0 text-muted-foreground" />
+                      <GitBranch
+                        className={cn(
+                          "w-3 h-3 shrink-0",
+                          isCurrent ? "text-purple-600 dark:text-purple-400" : "text-muted-foreground",
+                        )}
+                      />
                       <span className="truncate">{label}</span>
                       {wt.is_main && <span className="text-[10px] text-muted-foreground shrink-0">main</span>}
-                      {wt.is_current && <span className="text-[10px] text-purple-400 shrink-0">open</span>}
+                      {isCurrent && (
+                        <span
+                          data-testid="worktree-current-badge"
+                          title="This project is open on this checkout"
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-purple-600/40 bg-purple-500/15 px-1.5 py-px text-[10px] font-medium leading-tight text-purple-700 dark:border-purple-400/40 dark:text-purple-300"
+                        >
+                          <Check className="h-2.5 w-2.5" aria-hidden />
+                          Current
+                        </span>
+                      )}
                       {wt.locked && <span className="text-[10px] text-amber-500 shrink-0">locked</span>}
                       {(wt.prunable || wt.exists === false) && (
                         <span className="text-[10px] text-red-400 shrink-0">missing</span>
@@ -370,12 +397,12 @@ export default function WorktreesSection({
                       </div>
                     )}
                   </div>
-                  {onOpenWorktree && (
+                  {onOpenWorktree && !isCurrent && (
                     <button
                       onClick={() => openWorktree(wt, onOpenWorktree)}
-                      disabled={wt.is_current || openingPath !== null}
-                      title={wt.is_current ? "Already the open project" : "Open as project"}
-                      className="text-[10px] text-purple-400 hover:text-purple-300 hover:underline disabled:opacity-40 disabled:no-underline px-1"
+                      disabled={openingPath !== null}
+                      title="Open as project"
+                      className="text-[10px] text-purple-600 hover:text-purple-500 hover:underline disabled:opacity-40 disabled:no-underline px-1 dark:text-purple-400 dark:hover:text-purple-300"
                     >
                       {openingPath === wt.path ? "Opening…" : "Open"}
                     </button>

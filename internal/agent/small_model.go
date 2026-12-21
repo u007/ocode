@@ -18,6 +18,46 @@ var SmallModelPriority = []string{
 	"xiaomi-token-plan-sgp/MiMo-V2.5",
 }
 
+// DefaultPermissionModel is the auto-permission judge model used when
+// permissions.auto.model is unset: config.DefaultJudgeModel() (Jev) when
+// TypeSafe has a usable credential, otherwise the resolved small model (see
+// ResolveSmallModel), which is "" when none is available. It uses the same
+// client construction as the judge itself, so a stored credential from /connect
+// counts, and the result is not cached: a /connect takes effect on the next call.
+func DefaultPermissionModel(cfg *config.Config) string {
+	model, _ := defaultPermissionModel(cfg, "")
+	return model
+}
+
+// defaultPermissionModel implements DefaultPermissionModel for one credential
+// profile ("" = the process-wide active profile, as NewClient resolves it). It
+// also reports whether the answer is the Jev default, because the display label
+// for the Jev default and for the small model differ.
+func defaultPermissionModel(cfg *config.Config, profile string) (string, bool) {
+	jev := config.DefaultJudgeModel()
+	if typesafeCredentialUsable(cfg, jev, profile) {
+		return jev, true
+	}
+	return ResolveSmallModel(cfg), false
+}
+
+// typesafeCredentialUsable reports whether the judge model's provider yields a
+// client, i.e. the TypeSafe key resolves (env, profile or stored /connect
+// credential). NewClient refuses to build a keyed provider without a credential
+// and returns nil, which is exactly the "TypeSafe is connected" signal needed.
+//
+// This deliberately does not go through the newClientFn test seam: that seam
+// returns fakes for every model, which would make TypeSafe look connected.
+func typesafeCredentialUsable(cfg *config.Config, model, profile string) bool {
+	var client LLMClient
+	if profile == "" {
+		client = NewClient(cfg, model)
+	} else {
+		client = NewClientWithProfile(cfg, model, profile)
+	}
+	return client != nil
+}
+
 // newClientFn is the production factory; tests override it.
 var newClientFn = func(cfg *config.Config, model string) LLMClient {
 	return NewClient(cfg, model)

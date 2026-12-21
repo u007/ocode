@@ -27,10 +27,8 @@ func isolateConfigEnv(t *testing.T) string {
 }
 
 // TestJudgeModelConfigDefaults pins the invariant the whole per-slot selection
-// rests on: every judge slot resolves to typesafe/jev-latest when nothing is
-// configured. That string is the exact value of the three hardcoded constants
-// this change deletes (discoveryJudgeModel, networkGuardJudgeModel,
-// contentGuardJudgeModel), so an unconfigured install must be byte-identical.
+// rests on: every judge slot resolves to defaultJudgeModel when nothing is
+// configured.
 //
 // A slot defaulting to "" would be worse than a wrong default: resolveDecider
 // turns a blank model into a nil client, and a nil client silently DISABLES the
@@ -50,8 +48,8 @@ func TestJudgeModelConfigDefaults(t *testing.T) {
 		{"AdvisorGate.JudgeModel", cfg.AdvisorGate.JudgeModel},
 	}
 	for _, c := range checks {
-		if c.got != "typesafe/jev-latest" {
-			t.Errorf("%s = %q, want %q", c.name, c.got, "typesafe/jev-latest")
+		if c.got != defaultJudgeModel {
+			t.Errorf("%s = %q, want %q", c.name, c.got, defaultJudgeModel)
 		}
 	}
 }
@@ -132,13 +130,13 @@ func TestJudgeModelConfigBlankKeepsDefault(t *testing.T) {
 	if err := LoadOcodeConfig(&cfg); err != nil {
 		t.Fatalf("LoadOcodeConfig: %v", err)
 	}
-	if got := cfg.Ocode.Discovery.JudgeModel; got != "typesafe/jev-latest" {
+	if got := cfg.Ocode.Discovery.JudgeModel; got != defaultJudgeModel {
 		t.Errorf("empty judge_model cleared the slot: Discovery.JudgeModel = %q", got)
 	}
-	if got := cfg.Ocode.DocSearch.JudgeModel; got != "typesafe/jev-latest" {
+	if got := cfg.Ocode.DocSearch.JudgeModel; got != defaultJudgeModel {
 		t.Errorf("whitespace judge_model cleared the slot: DocSearch.JudgeModel = %q", got)
 	}
-	if got := cfg.Ocode.BrowserRun.JudgeModel; got != "typesafe/jev-latest" {
+	if got := cfg.Ocode.BrowserRun.JudgeModel; got != defaultJudgeModel {
 		t.Errorf("empty judge_model cleared the slot: BrowserRun.JudgeModel = %q", got)
 	}
 }

@@ -3,7 +3,7 @@ type: Concept
 title: "Goal Condition Loop (/goal)"
 description: 'The /goal session condition: a judge checks after every turn whether the condition is met, impossible, or should pause the goal. Covers command syntax, the per-turn evaluation order, the verdict table, pause and resume rules, the sticky 50-turn cap, the persisted goal key, the session goal endpoints, and how it differs from /orchestrate.'
 tags: [goal, judge, agent-loop, server, tui, web, typesafe, auto-continue]
-timestamp: 2026-11-30T16:22:17Z
+timestamp: 2026-12-20T17:45:17Z
 ---
 # Goal Condition Loop (`/goal`)
 
@@ -163,8 +163,8 @@ and sends `kickoff_prompt` as the turn.
 
 ## Judge configuration
 
-- Config key `ocode.goal.judge_model`, default `typesafe/jev-latest` (`defaultJudgeModel`,
-  `internal/agent/decider.go:36`; slot read at `:115-116`).
+- Config key `ocode.goal.judge_model`, default `typesafe/jev-1.16.0` (`defaultJudgeModel`,
+  `internal/agent/decider.go:42`; slot read at `:118-119`).
 - The goal judge has its own confidence floor, `goalMinConfidenceDefault`. It does not read
   `permissions.auto.min_confidence` or the auto-continue floor.
 - There is no fallback to another backend. An unset or keyless judge pauses the goal as

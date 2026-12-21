@@ -114,7 +114,7 @@ func pulseActivationEvents(events []PulseActivationEvent, summaryRunes int) []ma
 
 // JudgePulseActivation applies the assistant-authored condition to events with
 // the pulse_activation decision judge. cfg supplies the judge model
-// (ocode.pulse_activation_model, default typesafe/jev-latest). It never falls
+// (ocode.pulse_activation_model, default config.DefaultJudgeModel()). It never falls
 // back to another backend and never errors toward "wake": no condition, no
 // events, an unconfigured judge, a judge failure, an invalid answer or a
 // confidence below the floor all yield Activate=false.

@@ -49,6 +49,20 @@ const levelBadge: Record<string, string> = {
   debug: "Debug",
 };
 
+/** Every level the capture paths can emit, in DevTools filter order. */
+const CONSOLE_LEVELS = ["error", "warn", "info", "log", "debug"] as const;
+type ConsoleLevel = (typeof CONSOLE_LEVELS)[number];
+
+const levelToggleLabel: Record<ConsoleLevel, string> = {
+  error: "Errors",
+  warn: "Warnings",
+  info: "Info",
+  log: "Logs",
+  debug: "Debug",
+};
+
+const DEFAULT_ENABLED_LEVELS: ReadonlySet<ConsoleLevel> = new Set(CONSOLE_LEVELS);
+
 const DEFAULT_HEIGHT = 240;
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT_RATIO = 0.6;
@@ -137,6 +151,15 @@ function tabCopyLines(
 export function DevConsole(props: DevConsoleProps) {
   const [tab, setTab] = useState<DevTab>("console");
   const [filter, setFilter] = useState("");
+  const [enabledLevels, setEnabledLevels] = useState<ReadonlySet<ConsoleLevel>>(DEFAULT_ENABLED_LEVELS);
+  const toggleLevel = useCallback((level: ConsoleLevel) => {
+    setEnabledLevels((prev) => {
+      const next = new Set(prev);
+      if (next.has(level)) next.delete(level);
+      else next.add(level);
+      return next;
+    });
+  }, []);
   const [open, setOpen] = useState(false);
   const selectTab = (t: DevTab) => {
     setTab(t);
@@ -185,8 +208,16 @@ export function DevConsole(props: DevConsoleProps) {
   }, [dom?.status, dom?.gen, selectedId, selectTab]);
 
   const consoleRows = useMemo(
-    () => props.consoleEvents.filter((e) => e.text.toLowerCase().includes(filter.toLowerCase())),
-    [props.consoleEvents, filter],
+    () =>
+      props.consoleEvents.filter(
+        (e) =>
+          // A level outside the closed set (ConsoleEvent.level is a plain
+          // string) stays visible rather than vanishing under the toggles;
+          // the text filter still applies to it.
+          (!(e.level in levelToggleLabel) || enabledLevels.has(e.level as ConsoleLevel)) &&
+          e.text.toLowerCase().includes(filter.toLowerCase()),
+      ),
+    [props.consoleEvents, filter, enabledLevels],
   );
   const netRows = useMemo(
     () => props.networkEvents.filter((e) => e.url.toLowerCase().includes(filter.toLowerCase())),
@@ -323,7 +354,7 @@ export function DevConsole(props: DevConsoleProps) {
         </div>
       )}
       {/* Tab bar */}
-      <div className="flex items-center gap-0 px-1 shrink-0 border-b border-neutral-700 dark:border-neutral-800 select-none">
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 px-1 py-0.5 shrink-0 border-b border-neutral-700 dark:border-neutral-800 select-none">
         <button
           aria-label={open ? "Collapse console" : "Expand console"}
           aria-expanded={open}
@@ -447,6 +478,30 @@ export function DevConsole(props: DevConsoleProps) {
           </>
         ) : (
           <>
+            {tab === "console" && (
+              <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Console log levels">
+                {CONSOLE_LEVELS.map((level) => {
+                  const on = enabledLevels.has(level);
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      aria-label={`Show ${levelToggleLabel[level].toLowerCase()}`}
+                      aria-pressed={on}
+                      title={`${levelToggleLabel[level]} messages`}
+                      onClick={() => toggleLevel(level)}
+                      className={`px-1.5 py-0.5 text-[11px] rounded border transition-colors ${
+                        on
+                          ? `${levelColor[level]} border-current bg-neutral-800`
+                          : "text-neutral-500 border-neutral-700 hover:text-neutral-300"
+                      }`}
+                    >
+                      {levelToggleLabel[level]}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <input
               aria-label="Filter"
               value={filter}
@@ -496,7 +551,11 @@ export function DevConsole(props: DevConsoleProps) {
           {tab === "console" && (
             <div className="px-2 py-1">
               {consoleRows.length === 0 ? (
-                <div className="text-neutral-500 italic">No console output</div>
+                <div className="text-neutral-500 italic">
+                  {props.consoleEvents.length > 0
+                    ? "No messages match the selected levels"
+                    : "No console output"}
+                </div>
               ) : (
                 consoleRows.map((e, i) => (
                   <div key={i} className={`flex items-start gap-1.5 py-px ${levelColor[e.level] ?? "text-neutral-200"}`}>

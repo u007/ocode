@@ -152,7 +152,7 @@ func (h *Handler) remoteGitRefAction(w http.ResponseWriter, r *http.Request, hos
 // The ref table is repo-wide, so a nested project path must not run git from
 // the subdirectory.
 func remoteGitToplevelFor(ctx context.Context, rw remoteWork) (remoteWork, error) {
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--show-toplevel"))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--show-toplevel"))
 	if err != nil {
 		if isRemoteTransportError(err) {
 			return rw, err
@@ -245,7 +245,7 @@ func remoteRefProbes(ctx context.Context, rw remoteWork, target, name string) (r
 	b.WriteString("git check-ref-format " + q("refs/tags/"+name) + " >/dev/null 2>&1; printf '%s\\n' \"$?\"\n")
 	b.WriteString("git rev-parse --verify --quiet " + q("refs/tags/"+target) + " >/dev/null 2>&1; printf '%s\\n' \"$?\"\n")
 	b.WriteString("git rev-parse --verify --quiet " + q("refs/remotes/"+name) + " >/dev/null 2>&1; printf '%s\\n' \"$?\"\n")
-	out, err := remoteRun(ctx, rw, b.String())
+	out, err := remoteRunGit(ctx, rw, b.String())
 	if err != nil {
 		return refProbes{}, err
 	}
@@ -344,7 +344,7 @@ func remoteGitRunCmd(ctx context.Context, rw remoteWork, args ...string) (string
 	for i, a := range args {
 		quoted[i] = remote.ShellQuote(a)
 	}
-	return remoteRun(ctx, rw, remoteGitCommand(rw.Path, quoted...))
+	return remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, quoted...))
 }
 
 func remoteGitRefResolves(ctx context.Context, rw remoteWork, rev string) bool {

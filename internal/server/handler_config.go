@@ -440,7 +440,8 @@ func (h *Handler) HandleSetPermissionModel(w http.ResponseWriter, r *http.Reques
 		h.cfg.Ocode.Permissions.Auto.Model = model
 		// Same live-application rationale as Enabled above: the judge model
 		// resolves per consult; an empty model means explicitly cleared this
-		// session (falls back to the small model) rather than "keep whatever
+		// session (falls back to the default judge: typesafe/jev-1.16.0 when
+		// TypeSafe is connected, else the small model) rather than "keep whatever
 		// the stale snapshot says".
 		applyModel := func(ag *agent.Agent) {
 			ag.SetAutoPermissionModel(model)

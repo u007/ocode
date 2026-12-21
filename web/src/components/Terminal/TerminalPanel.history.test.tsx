@@ -23,7 +23,9 @@ class MockSocket {
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: (() => void) | null = null;
-  onclose: ((event: { wasClean: boolean; code: number; reason: string }) => void) | null = null;
+  onclose:
+    | ((event: { wasClean: boolean; code: number; reason: string }) => void)
+    | null = null;
   send = vi.fn();
   close = vi.fn();
 
@@ -51,12 +53,17 @@ vi.mock("ghostty-web", async () => {
   }
   return { ...mod, Terminal };
 });
-vi.mock("./ghosttyInternals", async () => (await import("./ghosttyWebMock")).ghosttyInternalsMock());
-vi.mock("./terminalMouse", async () => (await import("./ghosttyWebMock")).terminalMouseMock());
+vi.mock("./ghosttyInternals", async () =>
+  (await import("./ghosttyWebMock")).ghosttyInternalsMock(),
+);
+vi.mock("./terminalMouse", async () =>
+  (await import("./ghosttyWebMock")).terminalMouseMock(),
+);
 
 vi.mock("./terminalLinkProvider", () => ({
   registerFileLinkProvider: vi.fn(() => ({ dispose: vi.fn() })),
   registerUrlLinkProvider: vi.fn(() => ({ dispose: vi.fn() })),
+  urlAtPoint: vi.fn(() => null),
 }));
 
 // The key bar reads the composer quick actions on mount, which would consume
@@ -64,7 +71,12 @@ vi.mock("./terminalLinkProvider", () => ({
 // under test here, so the hook returns an empty strip.
 vi.mock("@/lib/quickActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/quickActions")>()),
-  useQuickActions: () => ({ chips: [], loading: false, error: null, revision: "" }),
+  useQuickActions: () => ({
+    chips: [],
+    loading: false,
+    error: null,
+    revision: "",
+  }),
 }));
 
 vi.mock("@/api/client", () => ({
@@ -75,7 +87,8 @@ vi.mock("@/api/client", () => ({
   },
   apiPath: (path: string) => path,
   apiWsPath: (path: string) => `ws://localhost${path}`,
-  remoteApiBase: (host?: string) => (host ? `/api/remote/${encodeURIComponent(host)}` : ""),
+  remoteApiBase: (host?: string) =>
+    host ? `/api/remote/${encodeURIComponent(host)}` : "",
   authHeaders: () => ({}),
   authToken: () => "token",
   isRemoteSession: () => false,
@@ -99,7 +112,13 @@ function base64(text: string): string {
   return btoa(text);
 }
 
-function page(id: string, offset: number, text: string, snapshotEnd: number, eof: boolean) {
+function page(
+  id: string,
+  offset: number,
+  text: string,
+  snapshotEnd: number,
+  eof: boolean,
+) {
   return {
     id,
     offset,
@@ -130,21 +149,35 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.stubGlobal("requestAnimationFrame", (() => 0) as unknown as typeof requestAnimationFrame);
-  vi.stubGlobal("cancelAnimationFrame", (() => {}) as unknown as typeof cancelAnimationFrame);
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    (() => 0) as unknown as typeof requestAnimationFrame,
+  );
+  vi.stubGlobal(
+    "cancelAnimationFrame",
+    (() => {}) as unknown as typeof cancelAnimationFrame,
+  );
 });
 
 describe("TerminalPanel history restore handoff", () => {
   it("attaches with the restore snapshot cursor without resetting the restored terminal", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn()
+      vi
+        .fn()
         .mockResolvedValueOnce(jsonResponse(page("t1", 0, "hello", 11, false)))
         .mockResolvedValueOnce(jsonResponse(page("t1", 5, " world", 11, true))),
     );
 
     const { unmount } = render(
-      <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+      <TerminalPanel
+        id="t1"
+        active
+        projectPath="/project"
+        scrollbackLines={100}
+        fontFamily="mono"
+        fontSize={12}
+      />,
     );
 
     await waitFor(() => expect(h.sockets).toHaveLength(1));
@@ -152,7 +185,9 @@ describe("TerminalPanel history restore handoff", () => {
     expect(h.sockets[0].url).toContain("history_offset=11");
     // The server rejects anything above terminalHistoryMaxPage with a 400, and a
     // smaller page multiplies round-trips on a remote restore; pin the pairing.
-    const fetchMock = (globalThis.fetch as unknown as { mock: { calls: [string][] } }).mock;
+    const fetchMock = (
+      globalThis.fetch as unknown as { mock: { calls: [string][] } }
+    ).mock;
     expect(fetchMock.calls[0][0]).toContain("limit=262144");
     expect(FakeTerminal.instances[0].reset).not.toHaveBeenCalled();
     expect(FakeTerminal.instances[0].write).not.toHaveBeenCalledWith(RIS);
@@ -163,13 +198,23 @@ describe("TerminalPanel history restore handoff", () => {
   it("resets partial restored output before attaching without a history cursor", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn()
-        .mockResolvedValueOnce(jsonResponse(page("t1", 0, "partial", 12, false)))
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(page("t1", 0, "partial", 12, false)),
+        )
         .mockResolvedValueOnce(new Response("gone", { status: 404 })),
     );
 
     const { unmount } = render(
-      <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+      <TerminalPanel
+        id="t1"
+        active
+        projectPath="/project"
+        scrollbackLines={100}
+        fontFamily="mono"
+        fontSize={12}
+      />,
     );
 
     await waitFor(() => expect(h.sockets).toHaveLength(1));
@@ -186,31 +231,57 @@ describe("TerminalPanel history restore handoff", () => {
       "ocode.term.buf.t1",
       JSON.stringify({ text: "cached terminal output", cols: 80, rows: 24 }),
     );
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("missing", { status: 404 })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("missing", { status: 404 })),
+    );
 
     const { unmount } = render(
-      <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+      <TerminalPanel
+        id="t1"
+        active
+        projectPath="/project"
+        scrollbackLines={100}
+        fontFamily="mono"
+        fontSize={12}
+      />,
     );
 
     await waitFor(() => expect(h.sockets).toHaveLength(1));
 
-    const writes = FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+    const writes = FakeTerminal.instances[0].write.mock.calls
+      .map(([text]) => String(text))
+      .join("");
     expect(writes).toContain("cached terminal output");
-    expect(writes).toContain("── local terminal cache fallback; server history unavailable ──");
+    expect(writes).toContain(
+      "── local terminal cache fallback; server history unavailable ──",
+    );
     expect(h.sockets[0].url).not.toContain("history_offset=");
     unmount();
   });
 
   it("omits the fallback marker on first-page 404 when there is no localStorage buffer", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("missing", { status: 404 })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("missing", { status: 404 })),
+    );
 
     const { unmount } = render(
-      <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+      <TerminalPanel
+        id="t1"
+        active
+        projectPath="/project"
+        scrollbackLines={100}
+        fontFamily="mono"
+        fontSize={12}
+      />,
     );
 
     await waitFor(() => expect(h.sockets).toHaveLength(1));
 
-    const writes = FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+    const writes = FakeTerminal.instances[0].write.mock.calls
+      .map(([text]) => String(text))
+      .join("");
     expect(writes).not.toContain("local terminal cache fallback");
     expect(h.sockets[0].url).not.toContain("history_offset=");
     unmount();
@@ -219,13 +290,21 @@ describe("TerminalPanel history restore handoff", () => {
   it("persists the rendered buffer when the shell exits (desktop-quit path)", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn()
+      vi
+        .fn()
         .mockResolvedValueOnce(jsonResponse(page("t1", 0, "hello", 11, false)))
         .mockResolvedValueOnce(jsonResponse(page("t1", 5, " world", 11, true))),
     );
 
     const { unmount } = render(
-      <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+      <TerminalPanel
+        id="t1"
+        active
+        projectPath="/project"
+        scrollbackLines={100}
+        fontFamily="mono"
+        fontSize={12}
+      />,
     );
 
     await waitFor(() => expect(h.sockets).toHaveLength(1));
@@ -233,14 +312,20 @@ describe("TerminalPanel history restore handoff", () => {
     // the chunked render queue; the close must flush it before saving, or
     // the persisted buffer would miss the last output.
     const finalOutput = `FINAL-${"x".repeat(70 * 1024)}`;
-    h.sockets[0].onmessage?.({ data: new TextEncoder().encode(finalOutput).buffer });
+    h.sockets[0].onmessage?.({
+      data: new TextEncoder().encode(finalOutput).buffer,
+    });
     h.sockets[0].onclose?.({ wasClean: true, code: 1000, reason: "" });
 
     // ghostty-web parses synchronously, so the close handler's save has already
     // run; waitFor keeps the assertion robust against scheduling.
-    await waitFor(() => expect(window.localStorage.getItem("ocode.term.buf.t1")).not.toBeNull());
+    await waitFor(() =>
+      expect(window.localStorage.getItem("ocode.term.buf.t1")).not.toBeNull(),
+    );
 
-    const writes = FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+    const writes = FakeTerminal.instances[0].write.mock.calls
+      .map(([text]) => String(text))
+      .join("");
     expect(writes).toContain("FINAL-");
     expect(writes).toContain("[terminal session ended]");
     const saved = window.localStorage.getItem("ocode.term.buf.t1");
@@ -263,7 +348,9 @@ describe("TerminalPanel remote history restore", () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(new Response("{}", { status: 503 }))
-        .mockResolvedValueOnce(jsonResponse(page("t1", 0, "restored-output", 15, true)));
+        .mockResolvedValueOnce(
+          jsonResponse(page("t1", 0, "restored-output", 15, true)),
+        );
       vi.stubGlobal("fetch", fetchMock);
 
       const { unmount } = render(
@@ -292,7 +379,9 @@ describe("TerminalPanel remote history restore", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(h.sockets).toHaveLength(1);
       expect(h.sockets[0].url).toContain("history_offset=15");
-      const writes = FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+      const writes = FakeTerminal.instances[0].write.mock.calls
+        .map(([text]) => String(text))
+        .join("");
       expect(writes).toContain("restored-output");
       expect(writes).not.toContain("attached without restore");
       unmount();
@@ -331,7 +420,9 @@ describe("TerminalPanel remote history restore", () => {
         });
       }
       expect(h.sockets).toHaveLength(1);
-      const writes = FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+      const writes = FakeTerminal.instances[0].write.mock.calls
+        .map(([text]) => String(text))
+        .join("");
       expect(writes).toContain("live terminal attached without restore");
       unmount();
     } finally {
@@ -350,8 +441,14 @@ describe("TerminalPanel restore layout ordering", () => {
       frames.push(cb);
       return frames.length;
     }) as unknown as typeof requestAnimationFrame);
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 800 });
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 800,
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get: () => 400,
+    });
     let observer: ResizeObserverCallback | null = null;
     vi.stubGlobal(
       "ResizeObserver",
@@ -365,12 +462,21 @@ describe("TerminalPanel restore layout ordering", () => {
         disconnect() {}
       },
     );
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(page("t1", 0, "hello", 5, true)));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(page("t1", 0, "hello", 5, true)));
     vi.stubGlobal("fetch", fetchMock);
 
     try {
       const { unmount } = render(
-        <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+        <TerminalPanel
+          id="t1"
+          active
+          projectPath="/project"
+          scrollbackLines={100}
+          fontFamily="mono"
+          fontSize={12}
+        />,
       );
       await flushMount();
       // The fit settles over two frames; the restore must not have run yet.
@@ -386,8 +492,10 @@ describe("TerminalPanel restore layout ordering", () => {
       expect(fetchMock).toHaveBeenCalled();
       unmount();
     } finally {
-      delete (HTMLElement.prototype as unknown as { clientWidth?: number }).clientWidth;
-      delete (HTMLElement.prototype as unknown as { clientHeight?: number }).clientHeight;
+      delete (HTMLElement.prototype as unknown as { clientWidth?: number })
+        .clientWidth;
+      delete (HTMLElement.prototype as unknown as { clientHeight?: number })
+        .clientHeight;
     }
   });
 });
@@ -398,10 +506,20 @@ describe("TerminalPanel history restore timeout", () => {
   it("attaches the live socket when the restore fetch never settles", async () => {
     vi.useFakeTimers();
     try {
-      vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>(() => {})),
+      );
 
       const { unmount } = render(
-        <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+        <TerminalPanel
+          id="t1"
+          active
+          projectPath="/project"
+          scrollbackLines={100}
+          fontFamily="mono"
+          fontSize={12}
+        />,
       );
 
       await flushMount();
@@ -414,7 +532,9 @@ describe("TerminalPanel history restore timeout", () => {
       });
 
       expect(h.sockets).toHaveLength(1);
-      const writes = FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+      const writes = FakeTerminal.instances[0].write.mock.calls
+        .map(([text]) => String(text))
+        .join("");
       expect(writes).toContain("restore timed out");
       unmount();
     } finally {
@@ -437,7 +557,14 @@ describe("TerminalPanel history restore timeout", () => {
       );
 
       const { unmount } = render(
-        <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+        <TerminalPanel
+          id="t1"
+          active
+          projectPath="/project"
+          scrollbackLines={100}
+          fontFamily="mono"
+          fontSize={12}
+        />,
       );
 
       await flushMount();
@@ -479,10 +606,20 @@ describe("TerminalPanel reconnect supersede", () => {
   it("ignores onclose from a socket that was superseded by a later reconnect", async () => {
     vi.useFakeTimers();
     try {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("missing", { status: 404 })));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response("missing", { status: 404 })),
+      );
 
       const { unmount } = render(
-        <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+        <TerminalPanel
+          id="t1"
+          active
+          projectPath="/project"
+          scrollbackLines={100}
+          fontFamily="mono"
+          fontSize={12}
+        />,
       );
       await act(async () => {
         await Promise.resolve();

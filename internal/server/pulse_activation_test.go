@@ -322,7 +322,7 @@ func TestPulseActivation_ToolsRoundTrip(t *testing.T) {
 		return m
 	}
 	st = read()
-	if st["prompt"] != "" || st["active"] != false || st["judge_model"] != "typesafe/jev-latest" {
+	if st["prompt"] != "" || st["active"] != false || st["judge_model"] != config.DefaultJudgeModel() {
 		t.Fatalf("initial status = %v", st)
 	}
 
@@ -675,7 +675,7 @@ func TestPulseActivationModelEndpoints(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
-	if code, out := do(http.MethodGet, ""); code != 200 || out["model"] != "" || out["effective"] != "typesafe/jev-latest" {
+	if code, out := do(http.MethodGet, ""); code != 200 || out["model"] != "" || out["effective"] != config.DefaultJudgeModel() {
 		t.Fatalf("default = %d %v", code, out)
 	}
 	if code, out := do(http.MethodPut, `{"model":" typesafe/jev-next "}`); code != 200 || out["model"] != "typesafe/jev-next" || out["effective"] != "typesafe/jev-next" {
@@ -693,7 +693,7 @@ func TestPulseActivationModelEndpoints(t *testing.T) {
 	if code, _ := do(http.MethodPut, `{}`); code != http.StatusBadRequest {
 		t.Fatalf("missing model accepted, code=%d", code)
 	}
-	if code, out := do(http.MethodPut, `{"model":""}`); code != 200 || out["effective"] != "typesafe/jev-latest" {
+	if code, out := do(http.MethodPut, `{"model":""}`); code != 200 || out["effective"] != config.DefaultJudgeModel() {
 		t.Fatalf("clear = %d %v", code, out)
 	}
 }

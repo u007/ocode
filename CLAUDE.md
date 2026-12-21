@@ -25,7 +25,7 @@ two when both exist, so a second file would never be seen. Do not recreate it.
   `ghosttyInternals.ts`). Details: `docs/concepts/web-terminal-ghostty-web.md`.
 - LLM providers: OpenAI, Anthropic, Google, Z.AI, Alibaba, plus the
   `opencode-go` (DeepSeek) and Minimax routes
-- `typesafe` (TypeSafe AI System One, model `jev-latest`) is **decision-only**:
+- `typesafe` (TypeSafe AI System One, model `jev-1.16.0`) is **decision-only**:
   `POST /v1/systemone` answers typed choice/score/noul questions and never
   generates text. `NewClient` builds a `TypesafeClient` whose `Chat` fails
   with `ErrTypesafeDecisionOnly`. Its only consumers are the auto-permission
@@ -43,9 +43,14 @@ two when both exist, so a second file would never be seen. Do not recreate it.
   `permissions.auto.min_confidence` always governs the opaque relaxation.
   **Every decision request passes one shared state budget**
   (`prepareDecisionState`, `internal/agent/state_budget.go`): measure the
-  MARSHALLED state against `decisionStateBudgetBytes` (64 KB, from Jev's
+  MARSHALLED state against the model's budget: `decisionStateBudgetBytes` (64 KB, from Jev's
   stricter 32k `state` limit at ~2 bytes/token; 96 KB at 3 bytes/token let a
-  markup-heavy 92 KB verdict through to a `400 max_tokens_exceeded`), then project an allowlist of
+  markup-heavy 92 KB verdict through to a `400 max_tokens_exceeded`), or 256 KB for the exact id
+  `jev-1.16.0` (`decisionBudgetFor`), which then sends `TypeSafe-Danger-Zone-Long-Context: true`
+  only when TypeSafe's default limits could be exceeded (`needsLongContext`: state + longest
+  question over 28 KB against 32k tokens, or the whole request over 56 KB against 64k; images
+  excluded) (header and budget both come from `supportsLongContext`; no toggle;
+  256 KB still fits digit/hex-dense text at ~1 byte/token), then project an allowlist of
   bulky keys to a bounded preview, then REFUSE if it still does not fit. Both
   clients call the same function so clef and Jev cannot drift. Rules that are
   easy to get wrong:
@@ -80,7 +85,7 @@ two when both exist, so a second file would never be seen. Do not recreate it.
   which ids route to a decision backend. `resolveDecider(slot)` resolves one of
   eleven `judgeSlot`s (permission, auto_continue, discovery, doc_search,
   code_search, network_guard, content_guard, goal, pulse_activation,
-  browser_run, advisor_gate); all currently default to `typesafe/jev-latest`. Auto-continue
+  browser_run, advisor_gate); all currently default to `typesafe/jev-1.16.0`. Auto-continue
   selection is not a slot: it scores with the verdict's own Decider. Judges label
   their requests with `deciderLabel(client)`
   — provider-qualified, never a hardcoded prefix — so the usage ledger does not

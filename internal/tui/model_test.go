@@ -951,8 +951,12 @@ func TestUpdatePermButtonRegionsUsesRenderedBodyHeight(t *testing.T) {
 			}
 
 			m.updatePermButtonRegions()
-			if len(m.permButtonRegions) != len(permBtnDefs) {
-				t.Fatalf("expected %d permission button regions, got %d", len(permBtnDefs), len(m.permButtonRegions))
+			// Compare against the buttons the dialog actually renders for this
+			// ask: permBtnDefs is the catalog, and availability (scope, tool,
+			// content allowlist) filters it per request.
+			wantButtons := m.permDialogBtnDefs()
+			if len(m.permButtonRegions) != len(wantButtons) {
+				t.Fatalf("expected %d permission button regions, got %d", len(wantButtons), len(m.permButtonRegions))
 			}
 
 			// The dialog renders inline in the bottom chrome: top border(1) +

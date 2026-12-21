@@ -37,7 +37,7 @@ func DocsInit(docPromptEnabled bool, workDir string) (text string, annotatePromp
 		return docsReAudit(bundle) + "\n" + docsInitDispatchNote, docsInitPrompt
 	}
 
-	// Init the bundle: create index.md + log.md with marker.
+	// Init the bundle: create index.md with the bundle marker.
 	if err := knowledge.InitBundle(workDir); err != nil {
 		return fmt.Sprintf("Error initializing bundle: %v", err), ""
 	}
@@ -56,7 +56,7 @@ const docsInitDispatchNote = "Dispatching context agent to classify existing doc
 const docsInitPrompt = `You are maintaining the OKF knowledge bundle for this project (docs/). If you are the main agent, dispatch this whole task to the "context" sub-agent (task agent=context) and report its result.
 
 Part 1: classify existing docs
-1. Scan docs/ for markdown files. Exclude index.md, log.md, and files matching PLAN-*.md or *.OCODE.md.
+1. Scan docs/ for markdown files. Exclude index.md and files matching PLAN-*.md or *.OCODE.md.
 2. If docs/.okfignore exists, skip every file whose name or path matches its patterns.
 3. Skip any file whose frontmatter already has a type. It is already classified.
 4. For each remaining file that fits a category, use doc_write to add frontmatter (type, title, description, tags where appropriate), preserving all existing body content.
@@ -78,7 +78,7 @@ Goal: each user-facing feature and each significant subsystem in the code has on
 3. For each feature, call doc_search with its name. If a bundle doc covers it, skip it.
 4. For each uncovered feature, call doc_write once. Use type Playbook for a workflow a user runs, Schema for a data model or API shape, and Concept for everything else. The body states what it does, its entry points, and its key files and symbols. Cite repo-relative paths and symbol names. Never cite line numbers.
 5. Document at most 25 features per pass. Leave the rest for a later /docs init.
-6. Do NOT edit index.md or log.md. doc_write maintains both.
+6. Do NOT edit index.md. doc_write maintains it.
 
 Report: docs classified (paths), docs created (paths), features already covered, and features not yet documented, so the next /docs init can continue.`
 
@@ -179,9 +179,7 @@ func DocsCleanup(workDir string, confirm bool) (text string, cleanupPrompt strin
 				agent.DebugAppendf("DOCS", "cleanup: failed to remove %s: %v", fullPath, err)
 				continue
 			}
-			if err := knowledge.AppendLog(bundle, "Deletion", d.Path, fmt.Sprintf("Deleted deprecated doc: %s", d.Title)); err != nil {
-				agent.DebugAppendf("DOCS", "cleanup: failed to append log for %s: %v", d.Path, err)
-			}
+
 			deleted++
 		}
 		// Regenerate index.
@@ -194,7 +192,7 @@ func DocsCleanup(workDir string, confirm bool) (text string, cleanupPrompt strin
 		return fmt.Sprintf("Error during cleanup: %v", err), ""
 	}
 
-	return fmt.Sprintf("Deleted %d deprecated document(s). Index and log updated.", deleted), ""
+	return fmt.Sprintf("Deleted %d deprecated document(s). Index updated.", deleted), ""
 }
 
 // DocsStatus returns rich status about the knowledge system, mirroring the
@@ -225,7 +223,7 @@ func DocsStatus(docPromptEnabled bool, workDir string) string {
 	conforming := 0
 	deprecated := 0
 	unclassified := 0
-	lastLogDate := ""
+
 	if err == nil {
 		for _, d := range allDocs {
 			if d.Conforming {
@@ -239,24 +237,10 @@ func DocsStatus(docPromptEnabled bool, workDir string) string {
 		}
 	}
 
-	// Read last log entry date.
-	logPath := filepath.Join(bundle.Root, "log.md")
-	if data, err := os.ReadFile(logPath); err == nil {
-		content := string(data)
-		// Find latest "## YYYY-MM-DD" heading.
-		for _, line := range strings.Split(content, "\n") {
-			if strings.HasPrefix(line, "## ") && len(line) > 3 {
-				lastLogDate = strings.TrimPrefix(line, "## ")
-			}
-		}
-	}
-
 	b.WriteString(fmt.Sprintf("**Conforming docs:** %d\n", conforming))
 	b.WriteString(fmt.Sprintf("**Non-conforming:** %d\n", unclassified))
 	b.WriteString(fmt.Sprintf("**Deprecated:** %d\n", deprecated))
-	if lastLogDate != "" {
-		b.WriteString(fmt.Sprintf("**Last log entry:** %s\n", lastLogDate))
-	}
+
 	b.WriteString("\n**Active:** Yes\n")
 
 	return b.String()

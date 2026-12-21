@@ -206,6 +206,36 @@ function alwaysToolAvailable(tool: string, scope?: string): boolean {
   return tool !== "bash";
 }
 
+/** Host offered by the "skip content check" choice, mirroring
+ *  agent.ContentAllowlistChoiceAvailable / WebfetchHostFromArgs: only a webfetch
+ *  content ask whose args carry a parseable http(s) url qualifies, so an MCP,
+ *  bash or other content ask never offers it. "" means the choice is unavailable. */
+function contentAllowlistHost(tool: string, scope?: string, args?: unknown): string {
+  if (scope !== "content" || tool !== "webfetch") return "";
+  let params: unknown = args;
+  if (typeof params === "string") {
+    try {
+      params = JSON.parse(params);
+    } catch {
+      return "";
+    }
+  }
+  if (typeof params !== "object" || params === null || Array.isArray(params)) return "";
+  if (!("url" in params)) return "";
+  const url = params.url;
+  if (typeof url !== "string") return "";
+  // shortcut: the WHATWG parser is laxer than Go's url.Parse on malformed input
+  // (e.g. "https:///foo"), server-side ContentAllowlistChoiceAvailable re-checks.
+  if (!/^https?:\/\//i.test(url.trim())) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return "";
+  }
+  return parsed.hostname.toLowerCase();
+}
+
 // Extract the script file path from an interpreter invocation command
 // (python/python3/node/bun/deno), so the permission dialog can offer a
 // clickable link to open it in the Files tab. Returns null when the command
@@ -310,6 +340,10 @@ export default function PermissionDialog({
     [tool, scope, prefix, rule, outOfScopePath, prefixCandidates],
   );
   const canAlwaysTool = useMemo(() => alwaysToolAvailable(tool, scope), [tool, scope]);
+  const contentHost = useMemo(
+    () => contentAllowlistHost(tool, scope, args),
+    [tool, scope, args],
+  );
 
   // The rule granularities the user can persist. The server always sends the
   // list for a real bash-prefix ask; without it no prefix choice is offered.
@@ -948,6 +982,21 @@ export default function PermissionDialog({
                   title="Persist a tool rule so every use of this tool is auto-approved"
                 >
                   Always allow tool
+                </Button>
+              )}
+              {contentHost && (
+                // No confirmation step: the label names the exact host and the
+                // persisted entry only exempts that host from the content scan
+                // (the server derives the host from the ask, never from input).
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void handleResponse("always_content_url")}
+                  disabled={loading}
+                  aria-label={`Always skip content check for ${contentHost}`}
+                  title="Add this host to the content-guard allowed URLs so its results skip the content scan"
+                >
+                  Always skip content check for {contentHost}
                 </Button>
               )}
               <Button

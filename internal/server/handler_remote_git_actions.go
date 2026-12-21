@@ -27,7 +27,10 @@ import (
 // lock contention, so they are returned untouched (no pointless ssh retry).
 func remoteGitMutation(ctx context.Context, rw remoteWork, command string) error {
 	return gitexec.WithLockRetry(func() error {
-		_, err := remoteRun(ctx, rw, command)
+		_, err := remoteRunGit(ctx, rw, command)
+		if err == nil {
+			clearRemoteGitStatusCache(rw.Target, rw.Path)
+		}
 		return err
 	})
 }
@@ -55,7 +58,7 @@ func (h *Handler) remotePrepareGitActionFor(w http.ResponseWriter, r *http.Reque
 		return rw, nil, false
 	}
 	ctx := r.Context()
-	if out, rerr := remoteRun(ctx, work, remoteGitCommand(work.Path, "rev-parse", "--is-inside-work-tree")); rerr != nil || strings.TrimSpace(out) != "true" {
+	if out, rerr := remoteRunGit(ctx, work, remoteGitCommand(work.Path, "rev-parse", "--is-inside-work-tree")); rerr != nil || strings.TrimSpace(out) != "true" {
 		writeError(w, http.StatusBadRequest, "not a git repository")
 		return rw, nil, false
 	}
@@ -96,7 +99,7 @@ func (h *Handler) remoteGitDirForMutation(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return work, false
 	}
-	root, rerr := remoteRun(r.Context(), work, remoteGitCommand(work.Path, "rev-parse", "--show-toplevel"))
+	root, rerr := remoteRunGit(r.Context(), work, remoteGitCommand(work.Path, "rev-parse", "--show-toplevel"))
 	if rerr != nil || strings.TrimSpace(root) == "" {
 		writeError(w, http.StatusBadRequest, "not a git repository")
 		return work, false
@@ -130,7 +133,7 @@ func (h *Handler) remoteGitHunk(w http.ResponseWriter, r *http.Request, host str
 		return
 	}
 	ctx := r.Context()
-	if out, rerr := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--is-inside-work-tree")); rerr != nil || strings.TrimSpace(out) != "true" {
+	if out, rerr := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--is-inside-work-tree")); rerr != nil || strings.TrimSpace(out) != "true" {
 		writeError(w, http.StatusBadRequest, "not a git repository")
 		return
 	}
@@ -175,7 +178,7 @@ func (h *Handler) remoteGitHunk(w http.ResponseWriter, r *http.Request, host str
 			}
 		case "discard":
 			// Removing an untracked file remotely: rm -- the spec.
-			if _, err := remoteRun(ctx, rw, "rm -f -- "+remote.ShellQuotePath(rw.Path+"/"+spec)); err != nil {
+			if _, err := remoteRunGit(ctx, rw, "rm -f -- "+remote.ShellQuotePath(rw.Path+"/"+spec)); err != nil {
 				writeError(w, http.StatusBadRequest, "failed to remove "+spec+": "+err.Error())
 				return
 			}
@@ -193,7 +196,7 @@ func (h *Handler) remoteGitHunk(w http.ResponseWriter, r *http.Request, host str
 		diffArgs = append(diffArgs, "--cached")
 	}
 	diffArgs = append(diffArgs, "--", remoteQuoteSpecPath(spec))
-	out, derr := remoteRun(ctx, rw, remoteGitCommand(rw.Path, diffArgs...))
+	out, derr := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, diffArgs...))
 	out = strings.TrimRight(out, "\n")
 	if derr != nil || out == "" {
 		writeError(w, http.StatusBadRequest, "no diff found for "+spec)
@@ -235,7 +238,7 @@ func (h *Handler) remoteGitHunk(w http.ResponseWriter, r *http.Request, host str
 
 // remoteIsUntrackedPath is isUntrackedPath over the transport.
 func remoteIsUntrackedPath(ctx context.Context, rw remoteWork, spec string) bool {
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "status", "--porcelain", "-u", "--", remoteQuoteSpecPath(spec)))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "status", "--porcelain", "-u", "--", remoteQuoteSpecPath(spec)))
 	if err != nil {
 		return false
 	}
@@ -261,13 +264,14 @@ func remoteGitApply(ctx context.Context, rw remoteWork, opts []string, patch str
 		cmd.Stdin = strings.NewReader(patch)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		if err := runWithContext(ctx, rw.Target, cmd); err != nil {
+		if err := runWithContext(ctx, rw.Target, cmd, remoteExecGit); err != nil {
 			msg := strings.TrimSpace(stderr.String())
 			if msg == "" {
 				msg = err.Error()
 			}
 			return fmt.Errorf("%s", msg)
 		}
+		clearRemoteGitStatusCache(rw.Target, rw.Path)
 		return nil
 	})
 }
@@ -310,7 +314,7 @@ func (h *Handler) remoteGitStashApply(w http.ResponseWriter, r *http.Request, ho
 // files live in the stash's third parent, files the stash deleted are removed
 // from the remote working tree.
 func remoteRestoreStashPaths(ctx context.Context, rw remoteWork, rev string, specs []string) error {
-	resolved, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--verify", remote.ShellQuote(rev)+"^{commit}"))
+	resolved, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "rev-parse", "--verify", remote.ShellQuote(rev)+"^{commit}"))
 	if err != nil {
 		return fmt.Errorf("unknown stash")
 	}
@@ -347,7 +351,7 @@ func remoteRestoreStashPaths(ctx context.Context, rw remoteWork, rev string, spe
 		}
 	}
 	for _, spec := range deleted {
-		if _, err := remoteRun(ctx, rw, "rm -f -- "+remote.ShellQuotePath(rw.Path+"/"+spec)); err != nil {
+		if _, err := remoteRunGit(ctx, rw, "rm -f -- "+remote.ShellQuotePath(rw.Path+"/"+spec)); err != nil {
 			return err
 		}
 	}
@@ -361,7 +365,7 @@ func remotePathSetForRev(ctx context.Context, rw remoteWork, rev string) map[str
 	set := map[string]bool{}
 	// `-z`: without it git C-quotes names containing quotes or non-ASCII
 	// bytes, and the quoted form never matches the raw spec being looked up.
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path, "ls-tree", "-r", "-z", "--name-only", rev))
+	out, err := remoteRunGit(ctx, rw, remoteGitCommand(rw.Path, "ls-tree", "-r", "-z", "--name-only", rev))
 	if err != nil {
 		return set
 	}

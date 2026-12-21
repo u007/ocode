@@ -54,7 +54,7 @@ func TestPermissionJudgeDissect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, ok := newClientFn(cfg, "typesafe/jev-latest").(*TypesafeClient)
+	client, ok := newClientFn(cfg, defaultJudgeModel).(*TypesafeClient)
 	if !ok || client == nil || client.APIKey == "" {
 		t.Fatal("no keyed TypeSafe client")
 	}

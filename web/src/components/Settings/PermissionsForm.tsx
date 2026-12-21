@@ -541,7 +541,7 @@ export default function PermissionsForm() {
           <label className="text-xs text-muted-foreground">Permission model</label>
           <div className="flex items-center gap-2">
             <div className="flex-1 h-8 px-3 rounded-md bg-muted border border-border text-xs text-foreground flex items-center truncate" title={auto.model || undefined}>
-              {auto.model || "(not set — falls back to small model)"}
+              {auto.model || "Default: jev-1.16.0 (small model if no TypeSafe)"}
             </div>
             <Button size="sm" variant="outline" type="button" onClick={() => setPermDialogOpen(true)} className="h-8 text-xs">
               Change…
@@ -705,8 +705,9 @@ export default function PermissionsForm() {
             <span>Scan browser page content with Jev (off: deliver browser results unscanned)</span>
           </label>
           <p className="text-xs text-muted-foreground">
-            Allowed URLs skip only the browser content scan — not the permission prompt or the
-            request guard. Same host and prefix forms as allowed hosts;{" "}
+            Allowed URLs skip the content scan for browser reads and webfetch — one entry covers
+            both tools. They never grant permission or skip the outbound-network guard. Same host
+            and prefix forms as allowed hosts;{" "}
             <code className="font-mono">*.example.com</code> covers subdomains and{" "}
             <code className="font-mono">example.com/docs</code> covers that path and below. Console,
             network and tab listings stay scanned. Applies to sessions on this host; remote hosts

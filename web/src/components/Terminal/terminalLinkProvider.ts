@@ -1,8 +1,15 @@
-import { buildPathRegex, splitPathToken, OPEN_FILE_EVENT, type OpenFileDetail } from "../../lib/fileLinks";
+import {
+  buildPathRegex,
+  splitPathToken,
+  OPEN_FILE_EVENT,
+  type OpenFileDetail,
+} from "../../lib/fileLinks";
 import type { IDisposable, ILink, Terminal } from "ghostty-web";
 
 // IBufferLine is not exported by ghostty-web; derive it from the public buffer API.
-type BufferLine = NonNullable<ReturnType<Terminal["buffer"]["active"]["getLine"]>>;
+type BufferLine = NonNullable<
+  ReturnType<Terminal["buffer"]["active"]["getLine"]>
+>;
 
 // Adapted from xterm WebLinkProvider's helpers (MIT) — see
 // https://github.com/xtermjs/xterm.js/blob/master/addons/addon-web-links/src/WebLinkProvider.ts
@@ -19,7 +26,10 @@ function trimmedTail(line: BufferLine): string {
   return full.slice(line.translateToString(true).length);
 }
 
-function getWindowedLineStrings(lineIndex: number, terminal: Terminal): [string[], number] {
+function getWindowedLineStrings(
+  lineIndex: number,
+  terminal: Terminal,
+): [string[], number] {
   let line: BufferLine | undefined;
   let topIdx = lineIndex;
   let bottomIdx = lineIndex;
@@ -34,7 +44,10 @@ function getWindowedLineStrings(lineIndex: number, terminal: Terminal): [string[
     // expand top, stop on whitespaces or length > 2048
     if (line.isWrapped && currentContent[0] !== " ") {
       length = 0;
-      while ((line = terminal.buffer.active.getLine(--topIdx)) && length < 2048) {
+      while (
+        (line = terminal.buffer.active.getLine(--topIdx)) &&
+        length < 2048
+      ) {
         content = line.translateToString(true);
         length += content.length;
         lines.push(content + trimmedTail(line));
@@ -50,7 +63,11 @@ function getWindowedLineStrings(lineIndex: number, terminal: Terminal): [string[
 
     // expand bottom, stop on whitespaces or length > 2048
     length = 0;
-    while ((line = terminal.buffer.active.getLine(++bottomIdx)) && line.isWrapped && length < 2048) {
+    while (
+      (line = terminal.buffer.active.getLine(++bottomIdx)) &&
+      line.isWrapped &&
+      length < 2048
+    ) {
       content = line.translateToString(true);
       length += content.length;
       lines.push(content + trimmedTail(line));
@@ -62,7 +79,12 @@ function getWindowedLineStrings(lineIndex: number, terminal: Terminal): [string[
   return [lines, topIdx];
 }
 
-function mapStrIdx(terminal: Terminal, lineIndex: number, rowIndex: number, stringIndex: number): [number, number] {
+function mapStrIdx(
+  terminal: Terminal,
+  lineIndex: number,
+  rowIndex: number,
+  stringIndex: number,
+): [number, number] {
   const buf = terminal.buffer.active;
   let start = rowIndex;
   while (stringIndex) {
@@ -110,8 +132,16 @@ interface Match {
 
 /** Regex matches over the windowed line strings around `row` (0-based absolute), mapped back to
  *  buffer cells. `refine` may shorten a match (e.g. strip trailing punctuation) before mapping. */
-function computeMatches(row: number, regex: RegExp, terminal: Terminal, refine?: (text: string) => string): Match[] {
-  const rex = new RegExp(regex.source, regex.flags.includes("g") ? regex.flags : regex.flags + "g");
+function computeMatches(
+  row: number,
+  regex: RegExp,
+  terminal: Terminal,
+  refine?: (text: string) => string,
+): Match[] {
+  const rex = new RegExp(
+    regex.source,
+    regex.flags.includes("g") ? regex.flags : regex.flags + "g",
+  );
   const [lines, startLineIndex] = getWindowedLineStrings(row, terminal);
   const line = lines.join("");
   let m: RegExpExecArray | null;
@@ -148,18 +178,22 @@ export function registerFileLinkProvider(
   const baseRegex = buildPathRegex();
   terminal.registerLinkProvider({
     provideLinks: (row, cb) => {
-      const links: ILink[] = computeMatches(row, baseRegex, terminal).map(({ text, range }) => ({
-        text,
-        range,
-        activate: (e: MouseEvent) => {
-          if (!(e.ctrlKey || e.metaKey)) return;
-          if (guard && guard()) return;
-          const { path, line } = splitPathToken(text);
-          const detail: OpenFileDetail = { path, line };
-          if (projectPath) detail.projectRoot = projectPath;
-          window.dispatchEvent(new CustomEvent<OpenFileDetail>(OPEN_FILE_EVENT, { detail }));
-        },
-      }));
+      const links: ILink[] = computeMatches(row, baseRegex, terminal).map(
+        ({ text, range }) => ({
+          text,
+          range,
+          activate: (e: MouseEvent) => {
+            if (!(e.ctrlKey || e.metaKey)) return;
+            if (guard && guard()) return;
+            const { path, line } = splitPathToken(text);
+            const detail: OpenFileDetail = { path, line };
+            if (projectPath) detail.projectRoot = projectPath;
+            window.dispatchEvent(
+              new CustomEvent<OpenFileDetail>(OPEN_FILE_EVENT, { detail }),
+            );
+          },
+        }),
+      );
       cb(links.length ? links : undefined);
     },
   });
@@ -169,8 +203,63 @@ export function registerFileLinkProvider(
 const URL_REGEX = /https?:\/\/[^\s<>"'`]+/;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}>'"]+$/;
 
-/** Plain http(s) URLs in the output. A left click opens (ctrl/cmd-click too) — that is the
- *  existing ocode behaviour, no modifier required. `guard()` true means the pointer dragged. */
+/**
+ * Resolves a touch tap to the URL under it. Taps never reach ghostty-web's
+ * click path: the fork's canvas `touchend` only focuses (and preventDefaults,
+ * so no compatibility `click` fires), so `touchend` needs its own hit-test.
+ * Mirrors the fork's `handleClick` cell math: viewport-row → absolute-row via
+ * `getViewportY()` (rows scrolled into scrollback), then the same
+ * `computeMatches` the mouse path uses, so wrapped URLs resolve identically.
+ * Returns the URL text, or null when the tap is not on one.
+ */
+export function urlAtPoint(
+  terminal: Terminal,
+  clientX: number,
+  clientY: number,
+): string | null {
+  const canvas = terminal.element?.querySelector("canvas");
+  const metrics = terminal.renderer?.getMetrics();
+  if (!canvas || !metrics || metrics.width <= 0 || metrics.height <= 0)
+    return null;
+  const rect = canvas.getBoundingClientRect();
+  const col = Math.floor((clientX - rect.left) / metrics.width);
+  const viewportRow = Math.floor((clientY - rect.top) / metrics.height);
+  if (col < 0 || viewportRow < 0) return null;
+  // The fork's handleClick row math, verbatim: with k = viewportY (rows
+  // scrolled into scrollback) and o = scrollbackLength, a viewport row above
+  // k is scrollback (o - k + row); below that it is o + (row - k). In buffer
+  // terms o = buffer.length - rows, so the row is length - rows + row -
+  // viewportY — the SelectionManager's viewportRowToAbsolute. Rows above
+  // the scrollback remainder clamp to the oldest line rather than vanishing,
+  // exactly as the fork's getLinkAt does.
+  const viewportY = Math.max(0, Math.floor(terminal.getViewportY()));
+  const scrollback = Math.max(0, terminal.buffer.active.length - terminal.rows);
+  const absoluteRow = Math.max(0, scrollback + viewportRow - viewportY);
+  if (absoluteRow < 0 || !terminal.buffer.active.getLine(absoluteRow))
+    return null;
+  const links = computeMatches(absoluteRow, URL_REGEX, terminal, (t) =>
+    t.replace(TRAILING_PUNCTUATION, ""),
+  );
+  for (const { text, range } of links) {
+    const { start, end } = range;
+    const inside =
+      absoluteRow < start.y || absoluteRow > end.y
+        ? false
+        : start.y === end.y
+          ? col >= start.x && col <= end.x
+          : absoluteRow === start.y
+            ? col >= start.x
+            : absoluteRow === end.y
+              ? col <= end.x
+              : true;
+    if (inside) return text;
+  }
+  return null;
+}
+
+/** Plain http(s) URLs in the output. Ctrl/cmd-click opens (the chooser decides embedded vs
+ *  external); a plain click stays a selection/cursor click. A touch tap opens via
+ *  `urlAtPoint` (see above) — there is no modifier on a phone. `guard()` true means the pointer dragged. */
 export function registerUrlLinkProvider(
   terminal: Terminal,
   open: (uri: string) => void,
@@ -178,16 +267,17 @@ export function registerUrlLinkProvider(
 ): IDisposable {
   terminal.registerLinkProvider({
     provideLinks: (row, cb) => {
-      const links: ILink[] = computeMatches(row, URL_REGEX, terminal, (t) => t.replace(TRAILING_PUNCTUATION, "")).map(
-        ({ text, range }) => ({
-          text,
-          range,
-          activate: (e: MouseEvent) => {
-            if (e.button !== 0 || guard?.()) return;
-            open(text);
-          },
-        }),
-      );
+      const links: ILink[] = computeMatches(row, URL_REGEX, terminal, (t) =>
+        t.replace(TRAILING_PUNCTUATION, ""),
+      ).map(({ text, range }) => ({
+        text,
+        range,
+        activate: (e: MouseEvent) => {
+          if (!(e.ctrlKey || e.metaKey)) return;
+          if (e.button !== 0 || guard?.()) return;
+          open(text);
+        },
+      }));
       cb(links.length ? links : undefined);
     },
   });

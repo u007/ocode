@@ -4,7 +4,7 @@ title: Clickable HTTP(S) URL chooser (web/desktop)
 description: All ordinary clickable HTTP(S) links in the web/desktop SPA enter one cancelable app-level chooser that opens either in the originating project's embedded Browser-panel tab or in the external OS browser; covers first-wins refusal, owner metadata, remote routing, deliberate direct-launch exceptions and verification status.
 resource: web/src/lib/externalLinks.ts; web/src/lib/urlOpenContext.tsx; web/src/components/common/URLOpenChooserHost.tsx; web/src/components/Layout/AppBridge.tsx; web/src/components/Chat/OwnerChatPanel.tsx; web/src/components/Preview/OwnerMarkdownViewer.tsx; web/src/components/common/URLOpenDialog.tsx
 tags: [web, desktop, links, browser, mcp, security, ux]
-timestamp: 2026-11-25T03:09:40Z
+timestamp: 2026-12-21T08:44:21Z
 status: active
 ---
 # Clickable HTTP(S) URL chooser (web/desktop)
@@ -109,8 +109,8 @@ surfaces retain the active-project fallback.
   lazy-loads this wrapper
   (`web/src/components/Preview/PreviewSurface.tsx:24`); `MarkdownViewer` itself
   is unchanged.
-- **Terminal.** `TerminalPanel` passes `{ projectPath, host }` directly to
-  `requestURLOpen` (`web/src/components/Terminal/TerminalPanel.tsx:1260`).
+- **Terminal.** `TerminalPanel`'s `openTerminalUrl` (`web/src/components/Terminal/TerminalPanel.tsx:1464`) passes `{ projectPath, host }` to
+  `requestURLOpen` (`:1466`), so the chooser knows the terminal's owning project and host.
 - **Monaco.** `FileEditor` marks its root with `data-url-project-path` and
   `data-url-project-host` (`web/src/components/Files/FileEditor.tsx:1026`). The
   link opener reads the focused editor's closest owner element and forwards that
@@ -129,7 +129,7 @@ external choice never depends on project resolution.
 | Surface | Route into the chooser |
 | --- | --- |
 | Markdown links | `MarkdownLink` calls `requestURLOpen` for HTTP(S) hrefs; this covers every react-markdown surface, including chat messages. Ctrl/Cmd-click uses `onClick`; desktop middle-click (`auxclick`, button 1) is intercepted separately so it cannot bypass the chooser (`web/src/components/common/MarkdownLink.tsx:70`, `web/src/components/common/MarkdownLink.tsx:86`). |
-| Terminal links | `TerminalPanel`'s custom OSC 8 URL handler calls `requestURLOpen` with the terminal's owner; ghostty-web's built-in `window.open` providers are removed. |
+| Terminal links | `TerminalPanel`'s custom OSC 8 URL handler calls `requestURLOpen` with the terminal's owner (`openTerminalUrl`, `TerminalPanel.tsx:1464`); ghostty-web's built-in `window.open` providers are removed (`clearBuiltinLinkProviders`, `TerminalPanel.tsx:1435`). Activation is Ctrl/Cmd-click on desktop — `registerUrlLinkProvider` (`terminalLinkProvider.ts:263`) returns early unless `e.ctrlKey || e.metaKey` — and a single-finger touch tap on mobile — `onTouchEnd` (`TerminalPanel.tsx:1891`) applies the ≤500 ms / ≤10 px tap test (`:1851`-`:1852`, decided by the `TouchEvent` itself), calls `urlAtPoint` (`terminalLinkProvider.ts:215`) and opens through the same `openTerminalUrl` (`:1464`). A plain left click stays a selection/cursor click and never reaches the chooser; `preventDefault` runs only on a URL hit (`TerminalPanel.tsx:1919`), so an ordinary tap still focuses the terminal. File links require the same modifier (`terminalLinkProvider.ts:173`). |
 | Monaco links | `editorLinks` calls `requestURLOpen` for HTTP(S) resources with the focused editor's owner. |
 | TTS licenses | Both engine-license anchors in `TTSForm` use `MarkdownLink`, inheriting owner context when present; these settings surfaces normally have none, so the chooser falls back to the active project (`web/src/components/Settings/TTSForm.tsx:188`, `web/src/components/Settings/TTSForm.tsx:227`). |
 | Connector sign-in/device code | `ConnectFlowPanel`'s sign-in and verification-address anchors use `MarkdownLink`, inheriting owner context when present; these settings surfaces normally have none, so the chooser falls back to the active project (`web/src/components/Settings/ConnectFlowPanel.tsx:271`, `web/src/components/Settings/ConnectFlowPanel.tsx:285`). |

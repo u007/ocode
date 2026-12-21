@@ -13,6 +13,7 @@ import { tabLoadKey, type TabLoadingSnapshot } from "@/hooks/useKeyedLoad";
 import { useRemoteHostStatus } from "@/hooks/useRemoteHostStatus";
 import { periodicRemoteRead } from "@/lib/remoteHostGate";
 import { TabLoadingIndicator } from "@/components/common/TabLoadingIndicator";
+import { isSimpleShown, useSimpleMode, type SimpleModeShowKey } from "@/lib/simpleMode";
 
 interface Props {
   activeTab: string;
@@ -42,7 +43,24 @@ const mainTabs = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
+// Tabs simple mode can hide. Sessions and Settings are not listed: they always
+// stay, so there is always a way back to the chat and to the Interface switch.
+const HIDEABLE_TABS: Partial<Record<string, SimpleModeShowKey>> = {
+  files: "files",
+  git: "git",
+  cron: "cron",
+  assets: "assets",
+  db: "db",
+  artifacts: "artifacts",
+};
+
 export default function TopTabs({ activeTab, onTabSelect, onMenuToggle, loadingStates }: Props) {
+  const simpleMode = useSimpleMode();
+  // The active tab stays listed even if hidden, so a deep link to it still shows where you are.
+  const visibleTabs = mainTabs.filter((tab) => {
+    const key = HIDEABLE_TABS[tab.id];
+    return !key || isSimpleShown(simpleMode, key) || tab.id === activeTab;
+  });
   const { state: projectState } = useProjectState();
   const activeProjectPath = projectState.activeProject?.path ?? "";
   const activeProjectHost = projectState.activeProject?.host;
@@ -271,7 +289,7 @@ export default function TopTabs({ activeTab, onTabSelect, onMenuToggle, loadingS
         className="bg-transparent p-0 h-auto gap-1 justify-start flex-1 min-w-0 overflow-x-auto overflow-y-hidden scrollbar-hide flex-nowrap touch-pan-x overscroll-x-contain"
         style={{ WebkitOverflowScrolling: "touch" } as React.CSSProperties}
       >
-        {mainTabs.map((tab) => {
+        {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           const loadingState = loadingStates?.get(tabLoadKey(activeProjectHost, activeProjectPath, tab.id));
@@ -337,7 +355,7 @@ export default function TopTabs({ activeTab, onTabSelect, onMenuToggle, loadingS
               <MoreHorizontal className="h-4 w-4" />
             </SelectTrigger>
             <SelectContent align="end" className="max-h-80">
-              {mainTabs.map((tab) => {
+              {visibleTabs.map((tab) => {
                 const Icon = tab.icon;
                 const loadingState = loadingStates?.get(tabLoadKey(activeProjectHost, activeProjectPath, tab.id));
                 const loading = loadingState?.phase === "refresh";

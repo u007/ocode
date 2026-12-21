@@ -21,7 +21,9 @@ class MockSocket {
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: (() => void) | null = null;
-  onclose: ((event: { wasClean: boolean; code: number; reason: string }) => void) | null = null;
+  onclose:
+    | ((event: { wasClean: boolean; code: number; reason: string }) => void)
+    | null = null;
   send = vi.fn();
   close = vi.fn();
 
@@ -30,12 +32,19 @@ class MockSocket {
   }
 }
 
-vi.mock("ghostty-web", async () => (await import("./ghosttyWebMock")).ghosttyWebModule());
-vi.mock("./ghosttyInternals", async () => (await import("./ghosttyWebMock")).ghosttyInternalsMock());
-vi.mock("./terminalMouse", async () => (await import("./ghosttyWebMock")).terminalMouseMock());
+vi.mock("ghostty-web", async () =>
+  (await import("./ghosttyWebMock")).ghosttyWebModule(),
+);
+vi.mock("./ghosttyInternals", async () =>
+  (await import("./ghosttyWebMock")).ghosttyInternalsMock(),
+);
+vi.mock("./terminalMouse", async () =>
+  (await import("./ghosttyWebMock")).terminalMouseMock(),
+);
 vi.mock("./terminalLinkProvider", () => ({
   registerFileLinkProvider: vi.fn(() => ({ dispose: vi.fn() })),
   registerUrlLinkProvider: vi.fn(() => ({ dispose: vi.fn() })),
+  urlAtPoint: vi.fn(() => null),
 }));
 
 vi.mock("@/api/client", () => ({
@@ -67,7 +76,14 @@ vi.mock("@/lib/debug/terminalRegistry", () => ({
 
 function renderPanel() {
   return render(
-    <TerminalPanel id="t1" active projectPath="/project" scrollbackLines={100} fontFamily="mono" fontSize={12} />,
+    <TerminalPanel
+      id="t1"
+      active
+      projectPath="/project"
+      scrollbackLines={100}
+      fontFamily="mono"
+      fontSize={12}
+    />,
   );
 }
 
@@ -83,14 +99,25 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.stubGlobal("requestAnimationFrame", (() => 0) as unknown as typeof requestAnimationFrame);
-  vi.stubGlobal("cancelAnimationFrame", (() => {}) as unknown as typeof cancelAnimationFrame);
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    (() => 0) as unknown as typeof requestAnimationFrame,
+  );
+  vi.stubGlobal(
+    "cancelAnimationFrame",
+    (() => {}) as unknown as typeof cancelAnimationFrame,
+  );
   // No server history → connectSocket() runs immediately with no cursor.
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("missing", { status: 404 })));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response("missing", { status: 404 })),
+  );
 });
 
 function writeText(): string {
-  return FakeTerminal.instances[0].write.mock.calls.map(([text]) => String(text)).join("");
+  return FakeTerminal.instances[0].write.mock.calls
+    .map(([text]) => String(text))
+    .join("");
 }
 
 function attach(socket: MockSocket, resumed: boolean) {
@@ -165,7 +192,9 @@ describe("TerminalPanel remote-disconnect mouse-mode recovery", () => {
     expect(written).toContain("\x1b[?1003l");
     expect(written).toContain("\x1b[?1006l");
     // The reset must land after the replayed history it is undoing.
-    expect(written.lastIndexOf("\x1b[?1006l")).toBeGreaterThan(written.indexOf("\x1b[?1006h"));
+    expect(written.lastIndexOf("\x1b[?1006l")).toBeGreaterThan(
+      written.indexOf("\x1b[?1006h"),
+    );
     // Restored scrollback is preserved (no full term.reset).
     expect(FakeTerminal.instances[0].reset).not.toHaveBeenCalled();
     unmount();

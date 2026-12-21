@@ -311,10 +311,17 @@ func contentGuardSourceFor(a *Agent, toolName, toolArgs string) *contentGuardSou
 	case "webfetch":
 		label := "webfetch"
 		if u := extractPathFromArgs(toolName, []byte(toolArgs)); u != "" {
-			// A URL the user whitelisted (permissions.allowed_hosts) is delivered
-			// unscanned, the same as a request the permission layer allowed.
+			// A URL the user whitelisted is delivered unscanned, the same as a
+			// request the permission layer allowed. permissions.allowed_hosts
+			// also skips the permission prompt and the request guard;
+			// permissions.content_guard.allowed_urls skips ONLY this content
+			// scan (same as it does for browser reads).
 			if a != nil && a.permissions.URLAllowed(u) {
 				emitDebug("PERMISSION", "tier=contentguard_allowed_url tool=webfetch")
+				return nil
+			}
+			if a != nil && a.permissions.ContentGuardURLAllowed(u) {
+				emitDebug("PERMISSION", "tier=contentguard_allowlist_url tool=webfetch")
 				return nil
 			}
 			label = "webfetch " + u

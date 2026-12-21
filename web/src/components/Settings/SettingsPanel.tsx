@@ -31,6 +31,7 @@ import VideoGenForm from "./VideoGenForm";
 import AudioGenForm from "./AudioGenForm";
 import OcodePluginsForm from "./OcodePluginsForm";
 import ThemeForm from "./ThemeForm";
+import InterfaceForm from "./InterfaceForm";
 import OpencodeMcpForm from "./OpencodeMcpForm";
 import OpencodeReadOnlyForm from "./OpencodeReadOnlyForm";
 import ProfilesManager from "./ProfilesManager";
@@ -51,6 +52,7 @@ import PromptsForm from "./PromptsForm";
 import UpstashBoxForm from "./UpstashBoxForm";
 import { OPEN_PULSE_ASSISTANT_SETTINGS_EVENT } from "../../lib/pulseAssistant";
 import { useOptionalProjectState } from "../../stores/projectStore";
+import { useSimpleMode } from "../../lib/simpleMode";
 
 export type SettingsGroupId =
   | "backend"
@@ -95,6 +97,7 @@ export type SettingsGroupId =
   | "plugins"
   | "skills"
   | "theme"
+  | "interface"
   | "opencode-mcp"
   | "opencode-plugins"
   | "opencode-model-state";
@@ -153,6 +156,7 @@ const OCODE_GROUPS: GroupDef[] = [
   { id: "plugins", label: "Plugins & Local Models", category: "Discovery & Skills" },
   { id: "skills", label: "Skills", category: "Discovery & Skills" },
   // Appearance
+  { id: "interface", label: "Interface", category: "Appearance", keywords: "simple mode layout minimal" },
   { id: "theme", label: "Theme", category: "Appearance" },
   { id: "tui", label: "TUI", category: "Appearance" },
   { id: "editor", label: "Editor Mode", category: "Appearance" },
@@ -176,6 +180,18 @@ const OPENCODE_GROUPS: GroupDef[] = [
 
 const ALL_GROUPS = [...OCODE_GROUPS, ...OPENCODE_GROUPS];
 
+// Sections that stay in the menu when simple mode hides advanced settings.
+const SIMPLE_MODE_GROUP_IDS: ReadonlySet<SettingsGroupId> = new Set<SettingsGroupId>([
+  "backend",
+  "model-defaults",
+  "chat-display",
+  "features",
+  "permissions",
+  "profiles",
+  "theme",
+  "interface",
+]);
+
 function groupLabel(id: SettingsGroupId): string {
   return ALL_GROUPS.find((g) => g.id === id)?.label ?? "Settings";
 }
@@ -189,6 +205,8 @@ function renderGroup(
   cloudHost?: string,
 ) {
   switch (id) {
+    case "interface":
+      return <InterfaceForm />;
     case "backend":
       return <BackendForm />;
     case "browser":
@@ -367,8 +385,13 @@ export default function SettingsPanel() {
       [g.label, g.category ?? "", g.keywords ?? ""].join(" "),
       navKeywords,
     );
-  const ocodeMatches = OCODE_GROUPS.filter(matchesFilter);
-  const opencodeMatches = OPENCODE_GROUPS.filter(matchesFilter);
+  const simpleMode = useSimpleMode();
+  const hideAdvanced = simpleMode.enabled && !simpleMode.show.advancedSettings;
+  const ocodeMatches = OCODE_GROUPS.filter(
+    (g) => matchesFilter(g) && (!hideAdvanced || SIMPLE_MODE_GROUP_IDS.has(g.id)),
+  );
+  // The opencode sections are all advanced, so simple mode drops them whole.
+  const opencodeMatches = hideAdvanced ? [] : OPENCODE_GROUPS.filter(matchesFilter);
   // Mobile only: the section list is an overlay drawer, not a column. Without
   // this the <=md layout rendered the two <NavSection> stacks side by side
   // across the full width and pushed the selected form below the viewport —
@@ -399,6 +422,12 @@ export default function SettingsPanel() {
     window.addEventListener(OPEN_PULSE_ASSISTANT_SETTINGS_EVENT, h)
     return () => window.removeEventListener(OPEN_PULSE_ASSISTANT_SETTINGS_EVENT, h)
   }, [])
+
+  // Turning on simple mode while an advanced section is open would leave the
+  // form showing something the menu no longer lists: move to Interface.
+  useEffect(() => {
+    if (hideAdvanced && !SIMPLE_MODE_GROUP_IDS.has(active)) setActive("interface");
+  }, [hideAdvanced, active]);
 
   // A drawer opened on a phone must not reopen when the viewport widens again
   // (the desktop split view would then be rendered with a stale overlay flag).

@@ -309,6 +309,7 @@ func (s *ProcessSupervisor) MarkExitedPID(id string, pid int, exitCode int) bool
 	child.record.ExitCode = exitCode
 	child.record.EndedAt = time.Now()
 	child.record.Retained = true
+	child.cmd = nil // see markTerminal
 	return true
 }
 
@@ -330,6 +331,7 @@ func (s *ProcessSupervisor) MarkKilledPID(id string, pid int, exitCode int) bool
 	child.record.ExitCode = exitCode
 	child.record.EndedAt = time.Now()
 	child.record.Retained = true
+	child.cmd = nil // see markTerminal
 	return true
 }
 
@@ -518,6 +520,13 @@ func newSupervisedProcess(spec ProcessRegistration) *supervisedProcess {
 	return child
 }
 
+// command returns the live *exec.Cmd, or nil once the record is terminal.
+func (p *supervisedProcess) command() *exec.Cmd {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cmd
+}
+
 func (p *supervisedProcess) snapshot() ProcessRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -535,6 +544,8 @@ func (p *supervisedProcess) markTerminal(status ProcStatus, exitCode int, lastEr
 	p.record.LastError = lastError
 	p.record.EndedAt = time.Now()
 	p.record.Retained = true
+	// Records are kept forever; cmd would pin its stdin and output buffers.
+	p.cmd = nil
 	return true
 }
 
@@ -566,26 +577,29 @@ func (p *supervisedProcess) force() error {
 }
 
 func (p *supervisedProcess) defaultWait() error {
-	if p.cmd == nil {
+	cmd := p.command()
+	if cmd == nil {
 		return nil
 	}
-	return p.cmd.Wait()
+	return cmd.Wait()
 }
 
 func (p *supervisedProcess) defaultGraceful() error {
-	if p.cmd == nil || p.cmd.Process == nil {
+	cmd := p.command()
+	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
 	record := p.snapshot()
-	return terminateProcess(p.cmd.Process, record.OwnsProcessGroup)
+	return terminateProcess(cmd.Process, record.OwnsProcessGroup)
 }
 
 func (p *supervisedProcess) defaultForce() error {
-	if p.cmd == nil || p.cmd.Process == nil {
+	cmd := p.command()
+	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
 	record := p.snapshot()
-	return forceKillProcess(p.cmd.Process, record.OwnsProcessGroup)
+	return forceKillProcess(cmd.Process, record.OwnsProcessGroup)
 }
 
 func waitForResult(ctx context.Context, ch <-chan waitResult, timeout time.Duration) (waitResult, bool) {

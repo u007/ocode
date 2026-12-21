@@ -20,13 +20,18 @@ const (
 	PermDecisionDeny       = "deny"
 	PermDecisionAlwaysRule = agent.AlwaysDecisionRule // persist the narrowest matching rule
 	PermDecisionAlwaysTool = agent.AlwaysDecisionTool // allow ALL future uses of the tool
+	// PermDecisionAlwaysContentURL appends the ask's webfetch host to
+	// permissions.content_guard.allowed_urls, so future results from that host
+	// skip the content scan (never the permission prompt or the request guard).
+	// Content asks only, webfetch only, human resolvers only.
+	PermDecisionAlwaysContentURL = "always_content_url"
 )
 
 // validPermDecision reports whether s is a decision value this endpoint
 // accepts.
 func validPermDecision(s string) bool {
 	switch s {
-	case PermDecisionAllow, PermDecisionDeny, PermDecisionAlwaysRule, PermDecisionAlwaysTool:
+	case PermDecisionAllow, PermDecisionDeny, PermDecisionAlwaysRule, PermDecisionAlwaysTool, PermDecisionAlwaysContentURL:
 		return true
 	}
 	return false
@@ -297,6 +302,27 @@ func (h *Handler) HandleResolvePermission(w http.ResponseWriter, r *http.Request
 
 	// Always-allow guard rails — identical rules to the TUI dialog, enforced
 	// server-side too so a hand-crafted request cannot bypass them.
+	if decision == PermDecisionAlwaysContentURL {
+		// The entry saved is the ask's own host, never a client-supplied
+		// pattern, and only a webfetch content ask qualifies (the helper
+		// refuses MCP, bash and every non-content scope).
+		if !agent.ContentAllowlistChoiceAvailable(permReq) {
+			as.mu.Unlock()
+			writeError(w, http.StatusConflict,
+				"always-skip content check is not available for this request")
+			return
+		}
+		host := agent.WebfetchHostFromArgs(permReq.Args)
+		if err := config.AddOcodeContentGuardAllowedURL(host); err != nil {
+			as.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+			return
+		}
+		if pm := as.agent.Permissions(); pm != nil {
+			pm.SetContentGuardAllowedURLs(append(pm.ContentGuardAllowedURLs(), host))
+		}
+		log.Printf("serve: content allowlist added for %s (session=%s)", host, sessID)
+	}
 	if decision == PermDecisionAlwaysRule || decision == PermDecisionAlwaysTool {
 		if decision == PermDecisionAlwaysRule && !agent.AlwaysRuleChoiceAvailable(permReq) {
 			as.mu.Unlock()
@@ -605,6 +631,11 @@ func (h *Handler) handleChildPermResolve(w http.ResponseWriter, sessionID, reque
 	// Same always-allow guards as the main-agent path, in the same order. Nothing
 	// has been removed from the registry yet, so a 409 here leaves the ask live
 	// and the dialog still answerable.
+	if decision == PermDecisionAlwaysContentURL && !agent.ContentAllowlistChoiceAvailable(ask.req) {
+		writeError(w, http.StatusConflict,
+			"always-skip content check is not available for this request")
+		return true
+	}
 	var chosenPrefix string
 	if decision == PermDecisionAlwaysRule || decision == PermDecisionAlwaysTool {
 		if decision == PermDecisionAlwaysRule && !agent.AlwaysRuleChoiceAvailable(ask.req) {
@@ -640,6 +671,19 @@ func (h *Handler) handleChildPermResolve(w http.ResponseWriter, sessionID, reque
 		return true
 	}
 	as.childAsks.markResolved(requestID)
+	if decision == PermDecisionAlwaysContentURL {
+		// Persist and apply the content allowlist entry for a SUB-agent ask too;
+		// without this [C] would act as a plain allow-once there and silently
+		// save nothing. The sub-agent shares the session's PermissionManager.
+		host := agent.WebfetchHostFromArgs(ask.req.Args)
+		if err := config.AddOcodeContentGuardAllowedURL(host); err != nil {
+			log.Printf("serve: content allowlist save failed for %s: %v", host, err)
+		}
+		if pm := as.agent.Permissions(); pm != nil {
+			pm.SetContentGuardAllowedURLs(append(pm.ContentGuardAllowedURLs(), host))
+		}
+		log.Printf("serve: content allowlist added for %s (sub-agent ask, session=%s)", host, sessID)
+	}
 	if decision == PermDecisionAlwaysRule || decision == PermDecisionAlwaysTool {
 		h.persistAlwaysAllow(decision, chosenPrefix, ask.req, as.agent.Permissions())
 	}

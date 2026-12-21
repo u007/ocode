@@ -14,7 +14,7 @@ status: active
 # Deferred /rc requests while the TUI is busy
 
 A TUI running `/rc` shares its session with the web UI. Web requests reach the TUI
-through `rcCh` (`internal/tui/model.go:25499`, `make(chan server.RCRequest, 4)`), and a
+through `rcCh` (`internal/tui/model.go:25541`, `make(chan server.RCRequest, 4)`), and a
 single listener armed by `waitForRCRequest` receives them. The `rcRequestMsg` handler
 (`model.go:5206`) must never start an agent turn while another one is running: calling
 `askAgent` there would start a second concurrent agent loop. A busy request is

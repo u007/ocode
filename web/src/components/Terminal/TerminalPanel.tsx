@@ -18,11 +18,22 @@ import {
   Loader2,
 } from "lucide-react";
 import { FitAddon, Terminal, type Ghostty, type ITheme } from "ghostty-web";
-import { registerFileLinkProvider, registerUrlLinkProvider } from "./terminalLinkProvider";
+import {
+  registerFileLinkProvider,
+  registerUrlLinkProvider,
+  urlAtPoint,
+} from "./terminalLinkProvider";
 import { requestURLOpen } from "../../lib/externalLinks";
-import { buildTerminalOptions, DEFAULT_TERMINAL_THEME, serializeDefaultsFor } from "./terminalOptions";
+import {
+  buildTerminalOptions,
+  DEFAULT_TERMINAL_THEME,
+  serializeDefaultsFor,
+} from "./terminalOptions";
 import { loadGhostty } from "./ghosttyRuntime";
-import { createTerminalStreamScanner, type TerminalStreamScanner } from "./terminalStream";
+import {
+  createTerminalStreamScanner,
+  type TerminalStreamScanner,
+} from "./terminalStream";
 import { writePreservingScrollback } from "./terminalScrollAnchor";
 import { serializeTerminalBuffer } from "./terminalSerialize";
 import { createTerminalSearch, type TerminalSearch } from "./terminalSearch";
@@ -41,24 +52,55 @@ import {
   type AbsoluteSelectionRange,
 } from "./ghosttyInternals";
 import type { CellAdjust, GhosttyKeybind } from "./terminalAppearance";
-import { actionForEvent, buildKeybindTable, type KeybindAction } from "./ghosttyKeybinds";
+import {
+  actionForEvent,
+  buildKeybindTable,
+  type KeybindAction,
+} from "./ghosttyKeybinds";
 import { attachMouseReporting, sendWheelReport } from "./terminalMouse";
 import { attachImeHygiene } from "./terminalImeHygiene";
-import { createTerminalInputGuard, isTerminalGeneratedReply } from "./terminalInputGuard";
-import { ctrlByteFor, softKeyboardBackspace, softKeyboardNavigationSequence } from "./terminalSoftKeyboard";
+import {
+  createTerminalInputGuard,
+  isTerminalGeneratedReply,
+} from "./terminalInputGuard";
+import {
+  ctrlByteFor,
+  softKeyboardBackspace,
+  softKeyboardNavigationSequence,
+} from "./terminalSoftKeyboard";
 import TerminalFindBar from "./TerminalFindBar";
 import { TerminalKeyboardPad } from "./TerminalKeyboardPad";
 import { useQuickActions } from "../../lib/quickActions";
-import { restoreTerminalHistory, TerminalHistoryError } from "./terminalHistory";
-import { noteRemoteHostReachable, remoteHostRetryInMs } from "@/lib/remoteHostGate";
-import { apiPath, apiWsPath, remoteApiBase, authHeaders, authToken, isRemoteSession } from "@/api/client";
+import {
+  restoreTerminalHistory,
+  TerminalHistoryError,
+} from "./terminalHistory";
+import {
+  noteRemoteHostReachable,
+  remoteHostRetryInMs,
+} from "@/lib/remoteHostGate";
+import {
+  apiPath,
+  apiWsPath,
+  remoteApiBase,
+  authHeaders,
+  authToken,
+  isRemoteSession,
+} from "@/api/client";
 import { loadTerminalBuffer, saveTerminalBuffer } from "./terminalPersistence";
 import { createTerminalSnapshot } from "./terminalSnapshot";
-import { registerTerminal, unregisterTerminal } from "@/lib/debug/terminalRegistry";
+import {
+  registerTerminal,
+  unregisterTerminal,
+} from "@/lib/debug/terminalRegistry";
 import { playAlertSound } from "./terminalAlertSound";
 import { onWake } from "@/lib/wakeSignal";
 import { useTerminalState } from "../../stores/terminalStore";
-import { focusTerminalInput, registerTerminalFocus, unregisterTerminalFocus } from "./terminalFocus";
+import {
+  focusTerminalInput,
+  registerTerminalFocus,
+  unregisterTerminalFocus,
+} from "./terminalFocus";
 import { requestSpeech } from "../Speech/SpeechProvider";
 import { sanitizeSpeechText } from "../Speech/speechUtils";
 import { writeDesktopClipboard } from "@/lib/wails";
@@ -89,7 +131,8 @@ export function buildTerminalWsConnection(opts: {
   isRemote: boolean;
   historyOffset?: number;
 }): { url: string; protocols: string[] | undefined } {
-  const { token, projectPath, cwd, host, terminalId, isRemote, historyOffset } = opts;
+  const { token, projectPath, cwd, host, terminalId, isRemote, historyOffset } =
+    opts;
   const params = new URLSearchParams();
   let protocols: string[] | undefined;
   if (token) {
@@ -106,7 +149,8 @@ export function buildTerminalWsConnection(opts: {
   if (projectPath) params.set("project_path", projectPath);
   if (cwd) params.set("cwd", cwd);
   params.set("terminal_id", terminalId);
-  if (historyOffset !== undefined) params.set("history_offset", String(historyOffset));
+  if (historyOffset !== undefined)
+    params.set("history_offset", String(historyOffset));
   const query = params.toString();
   // A remote (SSH/WSL) project's shell runs inside the host's
   // `ocode serve --remote`, reached through the local server's reverse proxy
@@ -126,8 +170,19 @@ export function buildTerminalWsConnection(opts: {
  * bare modifiers and lock/layout keys.
  */
 const MODIFIER_KEYS = new Set([
-  "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "NumLock", "ScrollLock",
-  "Fn", "Hyper", "Super", "OS", "ContextMenu",
+  "Shift",
+  "Control",
+  "Alt",
+  "AltGraph",
+  "Meta",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Fn",
+  "Hyper",
+  "Super",
+  "OS",
+  "ContextMenu",
 ]);
 
 /**
@@ -160,16 +215,21 @@ type SelectionRange = AbsoluteSelectionRange;
  * never moves them. An absent range (no selection) is inside only another
  * absent range.
  */
-function selectionWithin(inner: SelectionRange | undefined, outer: SelectionRange | undefined): boolean {
+function selectionWithin(
+  inner: SelectionRange | undefined,
+  outer: SelectionRange | undefined,
+): boolean {
   if (!inner || !outer) return !inner && !outer;
   const notAfter = (a: SelectionRange["start"], b: SelectionRange["start"]) =>
-    a.absoluteRow < b.absoluteRow || (a.absoluteRow === b.absoluteRow && a.col <= b.col);
+    a.absoluteRow < b.absoluteRow ||
+    (a.absoluteRow === b.absoluteRow && a.col <= b.col);
   return notAfter(outer.start, inner.start) && notAfter(inner.end, outer.end);
 }
 
 function isDuplicateCopy(text: string): boolean {
   const now = Date.now();
-  const dup = text === lastCopyText && now - lastCopyAt < DUPLICATE_COPY_WINDOW_MS;
+  const dup =
+    text === lastCopyText && now - lastCopyAt < DUPLICATE_COPY_WINDOW_MS;
   if (dup) return true;
   markCopySeen(text);
   return false;
@@ -373,7 +433,10 @@ const TERMINAL_HISTORY_RESTORE_PAGE_BYTES = 256 * 1024;
  * native paste event is the single owner of clipboard text), or undefined when
  * this helper cannot perform the action and the caller must.
  */
-function runKeybindAction(term: Terminal, action: KeybindAction): boolean | undefined {
+function runKeybindAction(
+  term: Terminal,
+  action: KeybindAction,
+): boolean | undefined {
   switch (action.kind) {
     case "paste":
       // The native `paste` event pastes; returning true would preventDefault the
@@ -401,9 +464,19 @@ function runKeybindAction(term: Terminal, action: KeybindAction): boolean | unde
 const MIN_ZOOM_FONT_SIZE = 6;
 const MAX_ZOOM_FONT_SIZE = 48;
 
-function zoomTerminalFont(term: Terminal, delta: number, configuredSize: number): void {
+function zoomTerminalFont(
+  term: Terminal,
+  delta: number,
+  configuredSize: number,
+): void {
   const current = term.options.fontSize ?? configuredSize;
-  const next = Math.min(MAX_ZOOM_FONT_SIZE, Math.max(MIN_ZOOM_FONT_SIZE, delta === 0 ? configuredSize : current + delta));
+  const next = Math.min(
+    MAX_ZOOM_FONT_SIZE,
+    Math.max(
+      MIN_ZOOM_FONT_SIZE,
+      delta === 0 ? configuredSize : current + delta,
+    ),
+  );
   if (next === current) return;
   // A font change re-measures the cell to the new font's natural metrics, which
   // drops the Ghostty cell adjustments: re-apply them before the fit.
@@ -452,7 +525,9 @@ export default function TerminalPanel({
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const snapshotRef = useRef<ReturnType<typeof createTerminalSnapshot> | null>(null);
+  const snapshotRef = useRef<ReturnType<typeof createTerminalSnapshot> | null>(
+    null,
+  );
   const searchRef = useRef<TerminalSearch | null>(null);
   const scannerRef = useRef<TerminalStreamScanner | null>(null);
   const resetTerminalRef = useRef<(() => void) | null>(null);
@@ -501,11 +576,18 @@ export default function TerminalPanel({
   const userSelectingRef = useRef(false);
   const copyDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; hasSelection: boolean } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+  } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
-  const [findResult, setFindResult] = useState<{ count: number; index: number }>({ count: 0, index: -1 });
+  const [findResult, setFindResult] = useState<{
+    count: number;
+    index: number;
+  }>({ count: 0, index: -1 });
   // Mirrors `active` so the terminal event handlers (registered once at mount) can
   // read the live focused state without re-subscribing.
   const activeRef = useRef(active);
@@ -530,7 +612,9 @@ export default function TerminalPanel({
   // palette; comparing against the new pair would mark every plain cell as
   // explicitly coloured, and the replay then pins the old RGB into those cells
   // for good. Advanced at construction and after applyTerminalTheme.
-  const appliedThemeDefaultsRef = useRef(serializeDefaultsFor(themeRef.current));
+  const appliedThemeDefaultsRef = useRef(
+    serializeDefaultsFor(themeRef.current),
+  );
   // Theme currently baked into the wasm terminal; set at construction (the theme
   // is passed to the constructor) so the live effect never re-applies it.
   const appliedThemeKeyRef = useRef(themeKey);
@@ -541,7 +625,10 @@ export default function TerminalPanel({
   // The key handler is registered once at mount, so it reads the table from a
   // ref. Key only on the serialized bindings: the array gets a new identity on
   // every /api/config/terminal response.
-  const keybindTable = useMemo(() => buildKeybindTable(keybinds), [JSON.stringify(keybinds ?? [])]);
+  const keybindTable = useMemo(
+    () => buildKeybindTable(keybinds),
+    [JSON.stringify(keybinds ?? [])],
+  );
   const keybindTableRef = useRef(keybindTable);
   keybindTableRef.current = keybindTable;
   // False during the initial scrollback replay; flipped true once the live pty
@@ -596,78 +683,106 @@ export default function TerminalPanel({
 
   const findOpenRef = useRef(findOpen);
   const findQueryRef = useRef(findQuery);
-  useEffect(() => { findOpenRef.current = findOpen; }, [findOpen]);
-  useEffect(() => { findQueryRef.current = findQuery; }, [findQuery]);
+  useEffect(() => {
+    findOpenRef.current = findOpen;
+  }, [findOpen]);
+  useEffect(() => {
+    findQueryRef.current = findQuery;
+  }, [findQuery]);
 
-  const { markAlerted, setOscTitle, openTerminal, closeTerminal } = useTerminalState();
+  const { markAlerted, setOscTitle, openTerminal, closeTerminal } =
+    useTerminalState();
 
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
 
   // Upload dropped files and insert their names into the terminal stdin.
-  const uploadAndInsert = useCallback(async (files: File[]) => {
-    if (files.length === 0) return;
-    const fd = new FormData();
-    files.forEach((f) => fd.append("file", f));
-    try {
-      const query = projectPath ? `?project=${encodeURIComponent(projectPath)}` : "";
-      // A remote project's uploads live on the host, so the POST must go
-      // through the remote proxy rather than the local server.
-      const r = await fetch(apiPath(`${remoteApiBase(host)}/api/uploads${query}`), {
-        method: "POST",
-        headers: authHeaders(),
-        body: fd,
-      });
-      if (!r.ok) {
-        const body: { error?: string } = await r.json().catch(() => ({}));
-        throw new Error(body.error || `upload failed with status ${r.status}`);
+  const uploadAndInsert = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      const fd = new FormData();
+      files.forEach((f) => fd.append("file", f));
+      try {
+        const query = projectPath
+          ? `?project=${encodeURIComponent(projectPath)}`
+          : "";
+        // A remote project's uploads live on the host, so the POST must go
+        // through the remote proxy rather than the local server.
+        const r = await fetch(
+          apiPath(`${remoteApiBase(host)}/api/uploads${query}`),
+          {
+            method: "POST",
+            headers: authHeaders(),
+            body: fd,
+          },
+        );
+        if (!r.ok) {
+          const body: { error?: string } = await r.json().catch(() => ({}));
+          throw new Error(
+            body.error || `upload failed with status ${r.status}`,
+          );
+        }
+        const raw: unknown = await r.json();
+        const saved: { name: string }[] = Array.isArray(raw)
+          ? (raw as { name: string }[])
+          : [];
+        if (!Array.isArray(raw))
+          console.warn("upload response was not an array:", raw);
+        const names = saved.map((f) => f.name);
+        if (names.length === 0) return;
+        const term = termRef.current;
+        const sock = socketRef.current;
+        if (!term || !sock || sock.readyState !== WebSocket.OPEN) return;
+        // Insert uploaded file names into the terminal. Use the relative path
+        // under the default upload directory so the user can immediately
+        // reference them in shell commands (e.g. `cat .ocode/uploads/foo.txt`).
+        // If a custom upload dir is configured this path won't resolve, but
+        // the filename alone still helps.
+        const paths = names.map((n) => `.ocode/uploads/${n}`);
+        const text = paths.join(" ") + " ";
+        inputGuard.noteInput();
+        sock.send(text);
+      } catch (err) {
+        console.error("terminal: file upload failed:", err);
       }
-      const raw: unknown = await r.json();
-      const saved: { name: string }[] = Array.isArray(raw) ? (raw as { name: string }[]) : [];
-      if (!Array.isArray(raw)) console.warn("upload response was not an array:", raw);
-      const names = saved.map((f) => f.name);
-      if (names.length === 0) return;
-      const term = termRef.current;
-      const sock = socketRef.current;
-      if (!term || !sock || sock.readyState !== WebSocket.OPEN) return;
-      // Insert uploaded file names into the terminal. Use the relative path
-      // under the default upload directory so the user can immediately
-      // reference them in shell commands (e.g. `cat .ocode/uploads/foo.txt`).
-      // If a custom upload dir is configured this path won't resolve, but
-      // the filename alone still helps.
-      const paths = names.map((n) => `.ocode/uploads/${n}`);
-      const text = paths.join(" ") + " ";
-      inputGuard.noteInput();
-      sock.send(text);
-    } catch (err) {
-      console.error("terminal: file upload failed:", err);
-    }
-  }, [projectPath, host, inputGuard]);
+    },
+    [projectPath, host, inputGuard],
+  );
 
   // Voice input: the transcript is pasted as ONE paste, never sent. The send
   // rule is the same as the chat composer's: the user reviews it and presses Return.
-  const insertVoiceTranscript = useCallback((text: string) => {
-    const term = termRef.current;
-    const sock = socketRef.current;
-    // Re-checked here, not when recording started: transcription takes seconds
-    // and the socket may have dropped meanwhile. term.paste goes through onData,
-    // which silently drops input without an attached, open socket.
-    if (!term || !attachedRef.current || !sock || sock.readyState !== WebSocket.OPEN) {
-      console.warn("terminal: voice transcript not inserted, terminal is not connected");
-      reportActionErrorMessage(
-        `Terminal is not connected, so the voice transcript was not inserted. Transcript: ${text}`,
-      );
-      return;
-    }
-    // Newlines would reach an app without bracketed paste as separate Returns,
-    // which runs each line. Keep the transcript on one line. Control characters
-    // are removed too: ESC (0x1b), 0x03 and 0x04 would otherwise be interpreted
-    // by the shell, and this text is model output, not something the user typed.
-    inputGuard.noteInput();
-    term.paste(text.replace(/\s*[\u0000-\u001f\u007f]+\s*/g, " ").trim());
-    focusTerminalInput(term);
-  }, [inputGuard]);
+  const insertVoiceTranscript = useCallback(
+    (text: string) => {
+      const term = termRef.current;
+      const sock = socketRef.current;
+      // Re-checked here, not when recording started: transcription takes seconds
+      // and the socket may have dropped meanwhile. term.paste goes through onData,
+      // which silently drops input without an attached, open socket.
+      if (
+        !term ||
+        !attachedRef.current ||
+        !sock ||
+        sock.readyState !== WebSocket.OPEN
+      ) {
+        console.warn(
+          "terminal: voice transcript not inserted, terminal is not connected",
+        );
+        reportActionErrorMessage(
+          `Terminal is not connected, so the voice transcript was not inserted. Transcript: ${text}`,
+        );
+        return;
+      }
+      // Newlines would reach an app without bracketed paste as separate Returns,
+      // which runs each line. Keep the transcript on one line. Control characters
+      // are removed too: ESC (0x1b), 0x03 and 0x04 would otherwise be interpreted
+      // by the shell, and this text is model output, not something the user typed.
+      inputGuard.noteInput();
+      term.paste(text.replace(/\s*[\u0000-\u001f\u007f]+\s*/g, " ").trim());
+      focusTerminalInput(term);
+    },
+    [inputGuard],
+  );
   const voice = useTerminalVoice(insertVoiceTranscript);
 
   // ── Context menu (right-click) — Supacode-style ────────────────
@@ -688,7 +803,13 @@ export default function TerminalPanel({
   // drag, whose rows a redrawing program may have rewritten since. Only
   // meaningful with a live selection (the caller checks the live text first).
   const liveIsSnapshotSelection = useCallback((term: Terminal): boolean => {
-    return selectionSnapshotRef.current !== "" && selectionWithin(getSelectionRangeAbsolute(term), selectionRangeRef.current);
+    return (
+      selectionSnapshotRef.current !== "" &&
+      selectionWithin(
+        getSelectionRangeAbsolute(term),
+        selectionRangeRef.current,
+      )
+    );
   }, []);
 
   // Records the live selection as the snapshot when it is a NEW selection (a
@@ -708,20 +829,28 @@ export default function TerminalPanel({
     return selectionSnapshotRef.current || live;
   }, [liveIsSnapshotSelection]);
 
-  const handleContextMenu = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    // ghostty-web's own contextmenu listener has already run (it never changes
-    // the selection): reconcile now so the menu reflects what the user sees
-    // under it, before anything that follows can clear the selection.
-    reconcileSelectionSnapshot();
-    setCtxMenu({ x: e.clientX, y: e.clientY, hasSelection: selectionSnapshotRef.current.length > 0 });
-  }, [reconcileSelectionSnapshot]);
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // ghostty-web's own contextmenu listener has already run (it never changes
+      // the selection): reconcile now so the menu reflects what the user sees
+      // under it, before anything that follows can clear the selection.
+      reconcileSelectionSnapshot();
+      setCtxMenu({
+        x: e.clientX,
+        y: e.clientY,
+        hasSelection: selectionSnapshotRef.current.length > 0,
+      });
+    },
+    [reconcileSelectionSnapshot],
+  );
 
   useEffect(() => {
     if (!ctxMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) setCtxMenu(null);
+      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node))
+        setCtxMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setCtxMenu(null);
@@ -733,7 +862,8 @@ export default function TerminalPanel({
     // whose capture-phase scroll event used to close the menu the instant it
     // opened (a right-click that flashed an empty menu).
     const onScroll = (e: Event) => {
-      if (e.target instanceof Node && hostRef.current?.contains(e.target)) return;
+      if (e.target instanceof Node && hostRef.current?.contains(e.target))
+        return;
       setCtxMenu(null);
     };
     const onResize = () => setCtxMenu(null);
@@ -786,7 +916,11 @@ export default function TerminalPanel({
     // buffer.viewportY is always 0 in ghostty-web; derive the first visible
     // absolute row from how far the viewport is scrolled back from the bottom.
     const start = buffer.length - term.rows - Math.floor(term.getViewportY());
-    const lines = Array.from({ length: term.rows }, (_, index) => buffer.getLine(start + index)?.translateToString(true) ?? "");
+    const lines = Array.from(
+      { length: term.rows },
+      (_, index) =>
+        buffer.getLine(start + index)?.translateToString(true) ?? "",
+    );
     const text = sanitizeSpeechText(lines.join("\n"));
     if (text) requestSpeech(text);
   }, []);
@@ -876,7 +1010,9 @@ export default function TerminalPanel({
     setFindOpen(true);
     // Keep dispatch for backwards compat with any external listener, but the
     // primary find UI is now handled locally via createTerminalSearch.
-    window.dispatchEvent(new CustomEvent("ocode:terminal-find", { detail: { id } }));
+    window.dispatchEvent(
+      new CustomEvent("ocode:terminal-find", { detail: { id } }),
+    );
     setCtxMenu(null);
   }, [id, findOpen]);
 
@@ -936,7 +1072,11 @@ export default function TerminalPanel({
       setFindOpen(true);
     };
     window.addEventListener("ocode:terminal-find", handler as EventListener);
-    return () => window.removeEventListener("ocode:terminal-find", handler as EventListener);
+    return () =>
+      window.removeEventListener(
+        "ocode:terminal-find",
+        handler as EventListener,
+      );
   }, [id]);
 
   // Drag-and-drop handlers — follow the same counter-based pattern used by
@@ -999,7 +1139,9 @@ export default function TerminalPanel({
       fit.fit();
       const sock = socketRef.current;
       if (sock && sock.readyState === WebSocket.OPEN) {
-        sock.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+        sock.send(
+          JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }),
+        );
       }
       return term.cols !== beforeCols || term.rows !== beforeRows;
     };
@@ -1010,15 +1152,21 @@ export default function TerminalPanel({
     // settled fit repeats the socket resize for nothing.
     const retry = () => {
       const current = containerRef.current;
-      if (!current || current.clientWidth === 0 || current.clientHeight === 0) return;
+      if (!current || current.clientWidth === 0 || current.clientHeight === 0)
+        return;
       const proposed = fit.proposeDimensions();
-      if (!proposed || (proposed.cols === term.cols && proposed.rows === term.rows)) return;
+      if (
+        !proposed ||
+        (proposed.cols === term.cols && proposed.rows === term.rows)
+      )
+        return;
       applyFit();
     };
 
     const run = (): FitOutcome => {
       const resized = applyFit();
-      if (fitRetryTimerRef.current !== null) window.clearTimeout(fitRetryTimerRef.current);
+      if (fitRetryTimerRef.current !== null)
+        window.clearTimeout(fitRetryTimerRef.current);
       fitRetryTimerRef.current = window.setTimeout(() => {
         fitRetryTimerRef.current = null;
         retry();
@@ -1038,7 +1186,8 @@ export default function TerminalPanel({
     const w = el.clientWidth;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        if (!containerRef.current || containerRef.current.clientWidth !== w) return;
+        if (!containerRef.current || containerRef.current.clientWidth !== w)
+          return;
         initialFitDoneRef.current = true;
         run();
       });
@@ -1143,7 +1292,12 @@ export default function TerminalPanel({
       // runs for that too — without this guard a Cmd+V into the find field
       // would land in the shell.
       const term = termRef.current;
-      if (!term?.element || !(e.target instanceof Node) || !term.element.contains(e.target)) return;
+      if (
+        !term?.element ||
+        !(e.target instanceof Node) ||
+        !term.element.contains(e.target)
+      )
+        return;
       // Consume in both branches: ghostty-web's own paste listener must never see
       // the event, whether we paste it or drop it as a duplicate.
       e.preventDefault();
@@ -1185,7 +1339,12 @@ export default function TerminalPanel({
       const term = termRef.current;
       // Only keys aimed at the TERMINAL: the panel root also holds the find
       // bar's input, and typing there must never reach the shell.
-      if (!term?.element || !(e.target instanceof Node) || !term.element.contains(e.target)) return;
+      if (
+        !term?.element ||
+        !(e.target instanceof Node) ||
+        !term.element.contains(e.target)
+      )
+        return;
       let seq = softKeyboardNavigationSequence(e, term.getMode(1, false));
       if (!seq) seq = softKeyboardBackspace(e);
       if (!seq) return;
@@ -1211,7 +1370,12 @@ export default function TerminalPanel({
     const onBeforeInput = (e: InputEvent) => {
       if (e.inputType !== "deleteContentBackward" || e.isComposing) return;
       const term = termRef.current;
-      if (!term?.element || !(e.target instanceof Node) || !term.element.contains(e.target)) return;
+      if (
+        !term?.element ||
+        !(e.target instanceof Node) ||
+        !term.element.contains(e.target)
+      )
+        return;
       e.preventDefault();
       e.stopPropagation();
       inputGuard.noteInput();
@@ -1236,1096 +1400,1245 @@ export default function TerminalPanel({
     let cancelled = false;
     let cleanup: (() => void) | null = null;
     const setup = (ghostty: Ghostty): (() => void) => {
-    const savedBuffer = loadTerminalBuffer(id);
-    const term = new Terminal(
-      buildTerminalOptions({
-        scrollbackLines: scrollbackLinesRef.current,
-        fontFamily,
-        fontSize,
-        theme: themeRef.current,
-        savedBuffer,
-        ghostty,
-      }),
-    );
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(termHost);
-    // ghostty-web measures the cell from the font and nothing else; the Ghostty
-    // cell adjustments are applied to the renderer's metrics. Before fit() so
-    // the first column/row count already accounts for the taller/shorter cell.
-    applyCellAdjust(term, cellWidthRef.current, cellHeightRef.current);
-    appliedThemeKeyRef.current = themeKey;
-    // The constructor painted with the theme current at build time.
-    appliedThemeDefaultsRef.current = serializeDefaultsFor(themeRef.current);
-    // Everything here throws on a ghostty-web internals mismatch; an opened terminal
-    // must not outlive a failed setup (render loop, listeners, wasm terminal).
-    let detachMouse: () => void;
-    let detachDragWordCollapse: () => void;
-    try {
-      // ghostty-web copies every mouse selection to the clipboard itself, registers
-      // URL providers that window.open on ctrl/cmd-click, and reports the mouse itself.
-      // ocode owns all three (deduped copy, requestURLOpen, terminalMouse.ts), so the
-      // built-ins are removed.
-      disableBuiltinSelectionCopy(term);
-      detachDragWordCollapse = disableBuiltinDragWordCollapse(term);
-      clearBuiltinLinkProviders(term);
-      disableBuiltinMouseReporting(term);
-      detachMouse = attachMouseReporting(term, termHost);
-    } catch (err) {
-      term.dispose();
-      throw err;
-    }
-    const detachImeHygiene = term.textarea ? attachImeHygiene(term.textarea) : null;
-    // ghostty-web de-duplicates a re-delivered IME commit only inside its own
-    // 100 ms window (`BEFORE_INPUT_IGNORE_MS`), so a phone that re-commits the
-    // same word later sends it to the pty twice and the shell runs it twice
-    // (measured: 60 ms gap → one frame, 250 ms gap → two; see
-    // terminalInputGuard.ts). Record each commit and drop the re-delivery in
-    // `term.onData` below. Captured now because dispose() clears term.textarea.
-    const imeInput = term.textarea ?? null;
-    const noteImeCommit = (ev: CompositionEvent) => inputGuard.noteComposition(ev.data ?? "");
-    imeInput?.addEventListener("compositionend", noteImeCommit);
-    // Links: registerUrlLinkProvider handles http(s) URLs (e.g. Vite's localhost
-    // link) on any plain left click (ghostty-web's own only fire on ctrl/cmd+click);
-    // registerFileLinkProvider handles file paths (src/foo.ts:12, .ocode/uploads)
-    // and dispatches ocode:open-file to open the editor. A drag that moved is a
-    // selection, not a click (dragMovedRef). URLs route through the chooser so
-    // the desktop shell never loses the webview to a navigation, and the user
-    // explicitly picks an embedded tab or the external browser.
-    const urlLinkProvider = registerUrlLinkProvider(
-      term,
-      (uri) => {
-        if (/^https?:\/\//.test(uri)) requestURLOpen(uri, { projectPath, host });
-      },
-      () => dragMovedRef.current,
-    );
-    const fileLinkProvider = registerFileLinkProvider(term, projectPath, () => dragMovedRef.current);
-    const search = createTerminalSearch(term, (row, c0, c1) => {
-      // A find match is a programmatic selection, not a pointer one: it must not
-      // be copied from the mouse-up snapshot of an earlier drag or Select All.
-      selectionSnapshotRef.current = "";
-      selectionRangeRef.current = undefined;
-      setSelectionAbsolute(term, c0, row, c1, row);
-    });
-    const searchDisp = search.onDidChangeResults((e) => {
-      setFindResult({ count: e.resultCount, index: e.resultIndex });
-    });
-    termRef.current = term;
-    registerTerminal(id, term);
-    fitRef.current = fit;
-    searchRef.current = search;
+      const savedBuffer = loadTerminalBuffer(id);
+      const term = new Terminal(
+        buildTerminalOptions({
+          scrollbackLines: scrollbackLinesRef.current,
+          fontFamily,
+          fontSize,
+          theme: themeRef.current,
+          savedBuffer,
+          ghostty,
+        }),
+      );
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(termHost);
+      // ghostty-web measures the cell from the font and nothing else; the Ghostty
+      // cell adjustments are applied to the renderer's metrics. Before fit() so
+      // the first column/row count already accounts for the taller/shorter cell.
+      applyCellAdjust(term, cellWidthRef.current, cellHeightRef.current);
+      appliedThemeKeyRef.current = themeKey;
+      // The constructor painted with the theme current at build time.
+      appliedThemeDefaultsRef.current = serializeDefaultsFor(themeRef.current);
+      // Everything here throws on a ghostty-web internals mismatch; an opened terminal
+      // must not outlive a failed setup (render loop, listeners, wasm terminal).
+      let detachMouse: () => void;
+      let detachDragWordCollapse: () => void;
+      try {
+        // ghostty-web copies every mouse selection to the clipboard itself, registers
+        // URL providers that window.open on ctrl/cmd-click, and reports the mouse itself.
+        // ocode owns all three (deduped copy, requestURLOpen, terminalMouse.ts), so the
+        // built-ins are removed.
+        disableBuiltinSelectionCopy(term);
+        detachDragWordCollapse = disableBuiltinDragWordCollapse(term);
+        clearBuiltinLinkProviders(term);
+        disableBuiltinMouseReporting(term);
+        detachMouse = attachMouseReporting(term, termHost);
+      } catch (err) {
+        term.dispose();
+        throw err;
+      }
+      const detachImeHygiene = term.textarea
+        ? attachImeHygiene(term.textarea)
+        : null;
+      // ghostty-web de-duplicates a re-delivered IME commit only inside its own
+      // 100 ms window (`BEFORE_INPUT_IGNORE_MS`), so a phone that re-commits the
+      // same word later sends it to the pty twice and the shell runs it twice
+      // (measured: 60 ms gap → one frame, 250 ms gap → two; see
+      // terminalInputGuard.ts). Record each commit and drop the re-delivery in
+      // `term.onData` below. Captured now because dispose() clears term.textarea.
+      const imeInput = term.textarea ?? null;
+      const noteImeCommit = (ev: CompositionEvent) =>
+        inputGuard.noteComposition(ev.data ?? "");
+      imeInput?.addEventListener("compositionend", noteImeCommit);
+      // Links: registerUrlLinkProvider handles http(s) URLs (e.g. Vite's localhost
+      // link) on ctrl/cmd-click only (a plain click stays a selection click), plus
+      // a touch tap on mobile (no modifier exists there — decided by the touch
+      // event itself, below); registerFileLinkProvider handles file paths
+      // (src/foo.ts:12, .ocode/uploads) and dispatches ocode:open-file to open the
+      // editor. A drag that moved is a selection, not a click (dragMovedRef). URLs
+      // route through the chooser — mouse and tap alike — so the desktop shell
+      // never loses the webview to a navigation, and the user explicitly picks an
+      // embedded tab or the external browser.
+      const openTerminalUrl = (uri: string) => {
+        if (/^https?:\/\//.test(uri))
+          requestURLOpen(uri, { projectPath, host });
+      };
+      const urlLinkProvider = registerUrlLinkProvider(
+        term,
+        openTerminalUrl,
+        () => dragMovedRef.current,
+      );
+      const fileLinkProvider = registerFileLinkProvider(
+        term,
+        projectPath,
+        () => dragMovedRef.current,
+      );
+      const search = createTerminalSearch(term, (row, c0, c1) => {
+        // A find match is a programmatic selection, not a pointer one: it must not
+        // be copied from the mouse-up snapshot of an earlier drag or Select All.
+        selectionSnapshotRef.current = "";
+        selectionRangeRef.current = undefined;
+        setSelectionAbsolute(term, c0, row, c1, row);
+      });
+      const searchDisp = search.onDidChangeResults((e) => {
+        setFindResult({ count: e.resultCount, index: e.resultIndex });
+      });
+      termRef.current = term;
+      registerTerminal(id, term);
+      fitRef.current = fit;
+      searchRef.current = search;
 
-    // Custom key handler: Shift+Enter disambiguation, clipboard shortcuts
-    // (copyViaShortcut/pasteFromClipboard below), Ctrl/Cmd+F for find,
-    // Esc to close find, F3/Ctrl+G to navigate matches.
-    // Return convention (INVERSE of xterm.js): true = handled here, skip
-    // ghostty-web and cancel the browser default; false = let the terminal
-    // process the key.
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type !== "keydown") return false;
-      // The user's Ghostty keybindings run FIRST: they are an explicit
-      // configuration, so they beat ocode's built-in defaults. Only bindings the
-      // server parsed and this module could map are in the table.
-      const bound = actionForEvent(keybindTableRef.current, ev);
-      if (bound) {
-        if (bound.kind === "copy") {
-          // Consume even with no selection: a copy binding must never fall
-          // through to the  that Ctrl+C would otherwise send.
-          copyViaShortcut();
+      // Custom key handler: Shift+Enter disambiguation, clipboard shortcuts
+      // (copyViaShortcut/pasteFromClipboard below), Ctrl/Cmd+F for find,
+      // Esc to close find, F3/Ctrl+G to navigate matches.
+      // Return convention (INVERSE of xterm.js): true = handled here, skip
+      // ghostty-web and cancel the browser default; false = let the terminal
+      // process the key.
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== "keydown") return false;
+        // The user's Ghostty keybindings run FIRST: they are an explicit
+        // configuration, so they beat ocode's built-in defaults. Only bindings the
+        // server parsed and this module could map are in the table.
+        const bound = actionForEvent(keybindTableRef.current, ev);
+        if (bound) {
+          if (bound.kind === "copy") {
+            // Consume even with no selection: a copy binding must never fall
+            // through to the  that Ctrl+C would otherwise send.
+            copyViaShortcut();
+            return true;
+          }
+          if (bound.kind === "font-size" || bound.kind === "font-size-reset") {
+            zoomTerminalFont(
+              term,
+              bound.kind === "font-size" ? bound.delta : 0,
+              fontSize,
+            );
+            applyCellAdjust(term, cellWidthRef.current, cellHeightRef.current);
+            fitAndResize.current();
+            return true;
+          }
+          if (bound.kind === "search") {
+            const sel = term.getSelection();
+            if (sel && !findOpenRef.current) setFindQuery(sel);
+            setFindOpen(true);
+            return true;
+          }
+          const handled = runKeybindAction(term, bound);
+          if (handled !== undefined) return handled;
+        }
+        // Cmd/Ctrl+C: copy when there is a selection (handled, so the keydown is
+        // never converted to \x03). With no selection fall through so Ctrl+C
+        // still sends SIGINT as usual.
+        if (
+          (ev.metaKey || ev.ctrlKey) &&
+          !ev.altKey &&
+          ev.key.toLowerCase() === "c"
+        ) {
+          if (copyViaShortcut()) {
+            // Returning true also cancels the browser copy, so it cannot
+            // overwrite our canvas selection with an empty one.
+            return true;
+          }
+          // Ctrl+C with nothing highlighted is SIGINT: pty input (see the
+          // fall-through rule at the end of this handler).
+          if (!ev.metaKey) selectionSnapshotRef.current = "";
+          return false;
+        }
+        // Cmd/Ctrl+V (and Ctrl+Shift+V): return false WITHOUT preventDefault.
+        // ghostty-web already skips (ctrl|meta)+KeyV before encoding the key, so
+        // no literal \x16 is sent; the browser's default action (dispatching the
+        // `paste` event the container listener above owns) is what pastes.
+        // Returning true would preventDefault the keydown and kill that event;
+        // reading the clipboard here too is the double paste.
+        if (
+          (ev.metaKey || ev.ctrlKey) &&
+          !ev.altKey &&
+          ev.key.toLowerCase() === "v"
+        ) {
+          // The paste is pty input: drop the snapshot as any typed key would.
+          selectionSnapshotRef.current = "";
+          return false;
+        }
+        if (ev.key === "Enter" && ev.shiftKey) {
+          selectionSnapshotRef.current = "";
+          const sock = socketRef.current;
+          if (sock && sock.readyState === WebSocket.OPEN) {
+            inputGuard.noteInput();
+            sock.send("\x1b[13;2u");
+          }
+          // Handled: ghostty-web must not also encode this Enter as "\r", or the
+          // pty would see Shift+Enter immediately followed by Enter.
           return true;
         }
-        if (bound.kind === "font-size" || bound.kind === "font-size-reset") {
-          zoomTerminalFont(term, bound.kind === "font-size" ? bound.delta : 0, fontSize);
-          applyCellAdjust(term, cellWidthRef.current, cellHeightRef.current);
-          fitAndResize.current();
-          return true;
-        }
-        if (bound.kind === "search") {
+        if (
+          (ev.ctrlKey || ev.metaKey) &&
+          !ev.altKey &&
+          ev.key.toLowerCase() === "f"
+        ) {
           const sel = term.getSelection();
           if (sel && !findOpenRef.current) setFindQuery(sel);
           setFindOpen(true);
           return true;
         }
-        const handled = runKeybindAction(term, bound);
-        if (handled !== undefined) return handled;
-      }
-      // Cmd/Ctrl+C: copy when there is a selection (handled, so the keydown is
-      // never converted to \x03). With no selection fall through so Ctrl+C
-      // still sends SIGINT as usual.
-      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key.toLowerCase() === "c") {
-        if (copyViaShortcut()) {
-          // Returning true also cancels the browser copy, so it cannot
-          // overwrite our canvas selection with an empty one.
+        if (ev.key === "Escape" && findOpenRef.current) {
+          setFindOpen(false);
+          search.clear();
+          setFindResult({ count: 0, index: -1 });
           return true;
         }
-        // Ctrl+C with nothing highlighted is SIGINT: pty input (see the
-        // fall-through rule at the end of this handler).
-        if (!ev.metaKey) selectionSnapshotRef.current = "";
-        return false;
-      }
-      // Cmd/Ctrl+V (and Ctrl+Shift+V): return false WITHOUT preventDefault.
-      // ghostty-web already skips (ctrl|meta)+KeyV before encoding the key, so
-      // no literal \x16 is sent; the browser's default action (dispatching the
-      // `paste` event the container listener above owns) is what pastes.
-      // Returning true would preventDefault the keydown and kill that event;
-      // reading the clipboard here too is the double paste.
-      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key.toLowerCase() === "v") {
-        // The paste is pty input: drop the snapshot as any typed key would.
-        selectionSnapshotRef.current = "";
-        return false;
-      }
-      if (ev.key === "Enter" && ev.shiftKey) {
-        selectionSnapshotRef.current = "";
-        const sock = socketRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          inputGuard.noteInput();
-          sock.send("\x1b[13;2u");
+        const q = findQueryRef.current;
+        if (q && q.trim()) {
+          if (
+            ev.key === "F3" ||
+            ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "g")
+          ) {
+            if (ev.shiftKey) search.findPrevious(q);
+            else search.findNext(q);
+            return true;
+          }
         }
-        // Handled: ghostty-web must not also encode this Enter as "\r", or the
-        // pty would see Shift+Enter immediately followed by Enter.
-        return true;
-      }
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "f") {
-        const sel = term.getSelection();
-        if (sel && !findOpenRef.current) setFindQuery(sel);
-        setFindOpen(true);
-        return true;
-      }
-      if (ev.key === "Escape" && findOpenRef.current) {
-        setFindOpen(false);
-        search.clear();
-        setFindResult({ count: 0, index: -1 });
-        return true;
-      }
-      const q = findQueryRef.current;
-      if (q && q.trim()) {
-        if (ev.key === "F3" || ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "g")) {
-          if (ev.shiftKey) search.findPrevious(q);
-          else search.findNext(q);
-          return true;
+        // App-level Cmd shortcuts (useKeyboard: new session/terminal, close tab,
+        // file picker, save, Pulse, assistant; Cmd+K palette is not in the set, so
+        // it stays with the terminal). Cmd combos are never pty
+        // input on mac, but ghostty-web's key encoder preventDefaults AND
+        // stopPropagations any it does not handle, so the window-level listener
+        // never sees them. Returning true only preventDefaults (no
+        // stopPropagation), so the keydown still bubbles to useKeyboard.
+        if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+          const k = ev.key.toLowerCase();
+          if (
+            ev.shiftKey
+              ? k === APP_META_SHIFT_SHORTCUT_KEY
+              : APP_META_SHORTCUT_KEYS.has(k)
+          )
+            return true;
         }
-      }
-      // App-level Cmd shortcuts (useKeyboard: new session/terminal, close tab,
-      // file picker, save, Pulse, assistant; Cmd+K palette is not in the set, so
-      // it stays with the terminal). Cmd combos are never pty
-      // input on mac, but ghostty-web's key encoder preventDefaults AND
-      // stopPropagations any it does not handle, so the window-level listener
-      // never sees them. Returning true only preventDefaults (no
-      // stopPropagation), so the keydown still bubbles to useKeyboard.
-      if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-        const k = ev.key.toLowerCase();
-        if (ev.shiftKey ? k === APP_META_SHIFT_SHORTCUT_KEY : APP_META_SHORTCUT_KEYS.has(k)) return true;
-      }
-      // A key the terminal will turn into pty input ends the selection the user
-      // made; drop the snapshot with it so a later Copy never resurrects text
-      // typed over. Bare modifiers and Cmd-combos (left to the browser on mac)
-      // produce no input. ghostty-web keeps its selection across input (xterm
-      // cleared it), so clear it here too: otherwise a Select All leaves every
-      // later Ctrl+C a copy instead of SIGINT until the user clicks.
-      if (!ev.metaKey && !MODIFIER_KEYS.has(ev.key)) {
-        selectionSnapshotRef.current = "";
-        if (term.hasSelection()) term.clearSelection();
-      }
-      return false;
-    });
+        // A key the terminal will turn into pty input ends the selection the user
+        // made; drop the snapshot with it so a later Copy never resurrects text
+        // typed over. Bare modifiers and Cmd-combos (left to the browser on mac)
+        // produce no input. ghostty-web keeps its selection across input (xterm
+        // cleared it), so clear it here too: otherwise a Select All leaves every
+        // later Ctrl+C a copy instead of SIGINT until the user clicks.
+        if (!ev.metaKey && !MODIFIER_KEYS.has(ev.key)) {
+          selectionSnapshotRef.current = "";
+          if (term.hasSelection()) term.clearSelection();
+        }
+        return false;
+      });
 
-    // Attention signals: the BEL control char and the common notification OSC
-    // sequences (9 = iTerm/most, 777/7777 = urxvt/others, 99 = kitty/notifications).
-    // When the terminal is backgrounded we raise a "unread activity" badge and
-    // (if the user enabled sound) play an alert. readyRef/activeRef keep the
-    // handler stable across re-renders without re-subscribing; they also prevent
-    // alerting for a BEL baked into the restored scrollback, or for a bell fired
-    // while the user is already looking at this terminal.
-    const onAttention = () => {
-      if (!readyRef.current || activeRef.current) return;
-      markAlerted(projectPath, id, host);
-      playAlertSound();
-    };
+      // Attention signals: the BEL control char and the common notification OSC
+      // sequences (9 = iTerm/most, 777/7777 = urxvt/others, 99 = kitty/notifications).
+      // When the terminal is backgrounded we raise a "unread activity" badge and
+      // (if the user enabled sound) play an alert. readyRef/activeRef keep the
+      // handler stable across re-renders without re-subscribing; they also prevent
+      // alerting for a BEL baked into the restored scrollback, or for a bell fired
+      // while the user is already looking at this terminal.
+      const onAttention = () => {
+        if (!readyRef.current || activeRef.current) return;
+        markAlerted(projectPath, id, host);
+        playAlertSound();
+      };
 
-    // Copy-on-selection debounce: each onSelectionChange restarts the timer and
-    // the copy fires once the selection has settled (i.e. at release). A cleared
-    // selection (plain click, typing, buffer switch) must never touch the
-    // clipboard and drops the snapshot. Only a pointer-driven selection is
-    // copied here (userSelectingRef): the same event also fires for selectAll
-    // and programmatic selections, and the rows under a selection may already
-    // hold rewritten content.
-    const selectionDisp = term.onSelectionChange(() => {
-      if (copyDebounceRef.current !== null) {
-        clearTimeout(copyDebounceRef.current);
-        copyDebounceRef.current = null;
-      }
-      // A cleared selection leaves the snapshot alone: the terminal can clear
-      // on scrollback trim, mouse-report input and buffer switch, none of which
-      // is the user deselecting (that is the mouse-down / keydown paths).
-      if (!term.hasSelection()) return;
-      if (!userSelectingRef.current) return;
-      copyDebounceRef.current = setTimeout(() => {
-        copyDebounceRef.current = null;
-        copySelectionNow();
-      }, 150);
-    });
+      // Copy-on-selection debounce: each onSelectionChange restarts the timer and
+      // the copy fires once the selection has settled (i.e. at release). A cleared
+      // selection (plain click, typing, buffer switch) must never touch the
+      // clipboard and drops the snapshot. Only a pointer-driven selection is
+      // copied here (userSelectingRef): the same event also fires for selectAll
+      // and programmatic selections, and the rows under a selection may already
+      // hold rewritten content.
+      const selectionDisp = term.onSelectionChange(() => {
+        if (copyDebounceRef.current !== null) {
+          clearTimeout(copyDebounceRef.current);
+          copyDebounceRef.current = null;
+        }
+        // A cleared selection leaves the snapshot alone: the terminal can clear
+        // on scrollback trim, mouse-report input and buffer switch, none of which
+        // is the user deselecting (that is the mouse-down / keydown paths).
+        if (!term.hasSelection()) return;
+        if (!userSelectingRef.current) return;
+        copyDebounceRef.current = setTimeout(() => {
+          copyDebounceRef.current = null;
+          copySelectionNow();
+        }, 150);
+      });
 
-    // OSC 0/2 window title from the running program (claude code, the ocode
-    // TUI, shells with a title-setting prompt) becomes the tab name unless
-    // the user renamed the tab. Titles replayed from restored scrollback are
-    // fine to apply: they are the program's last known title.
-    const applyProgramTitle = (title: string) => setOscTitle(projectPath, id, title, host);
+      // OSC 0/2 window title from the running program (claude code, the ocode
+      // TUI, shells with a title-setting prompt) becomes the tab name unless
+      // the user renamed the tab. Titles replayed from restored scrollback are
+      // fine to apply: they are the program's last known title.
+      const applyProgramTitle = (title: string) =>
+        setOscTitle(projectPath, id, title, host);
 
-    // OSC 52 clipboard write. Claude Code (mouse-tracking mode), tmux and vim
-    // handle a drag-selection themselves and "copy" it by emitting
-    // ESC ] 52 ; <targets> ; <base64> BEL — the only copy path that works
-    // through ssh. ghostty-web ignores it, so the stream scanner (below)
-    // hands it to handleOsc52. Write-only: a "?" query
-    // would let remote programs read the local clipboard, so it is refused.
-    // Replayed scrollback (readyRef false) must not overwrite the clipboard.
-    // Hijack guard: a program that merely prints (`cat hostile`, a remote host)
-    // has no user gesture behind it, so the write is honoured only within
-    // OSC52_INPUT_WINDOW_MS of the user's last press, release or key in this
-    // terminal (the drag-select release or keypress that triggered the copy),
-    // and oversized payloads are dropped before they are decoded on the UI thread.
-    let lastUserInputAt = Number.NEGATIVE_INFINITY;
-    let pressInTerminal = false;
-    const markUserInput = () => {
-      lastUserInputAt = performance.now();
-    };
-    const onInputPointerDown = () => {
-      pressInTerminal = true;
-      markUserInput();
-    };
-    // The release can land outside the container (drag past its edge), so it
-    // is watched on window, but only counts for a press that began here.
-    const onInputPointerUp = () => {
-      if (!pressInTerminal) return;
-      pressInTerminal = false;
-      markUserInput();
-    };
-    // A cancelled press (touch scroll, drag interruption) or a window blur never
-    // reaches pointerup, so it must not leave the flag set for a later release.
-    const onInputPressCancel = () => {
-      pressInTerminal = false;
-    };
-    el.addEventListener("pointerdown", onInputPointerDown, true);
-    el.addEventListener("keydown", markUserInput, true);
-    window.addEventListener("pointerup", onInputPointerUp, true);
-    window.addEventListener("pointercancel", onInputPressCancel, true);
-    window.addEventListener("blur", onInputPressCancel);
-    // `data` is "targets;base64", exactly the payload the stream scanner yields.
-    const handleOsc52 = (data: string) => {
-      if (!readyRef.current) return;
-      const sep = data.indexOf(";");
-      if (sep < 0) return;
-      const payload = data.slice(sep + 1);
-      if (payload === "?" || payload === "") return;
-      if (payload.length > OSC52_MAX_PAYLOAD_CHARS) {
-        console.warn("Terminal OSC 52 payload exceeds size cap; clipboard write refused");
-        return;
-      }
-      if (performance.now() - lastUserInputAt > OSC52_INPUT_WINDOW_MS) {
-        console.warn("Terminal OSC 52 write without recent user input refused");
-        return;
-      }
-      let text: string;
-      try {
-        const bin = atob(payload);
-        text = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
-      } catch (err) {
-        console.warn("Terminal OSC 52 payload was not valid base64:", err);
-        return;
-      }
-      void writeClipboardText(text);
-    };
-
-    // Attention, title and clipboard signals come from OUR scan of the pty byte
-    // stream, not from ghostty-web's own events: term.onBell fires when a
-    // written chunk contains BEL ANYWHERE, including the BEL that terminates an
-    // OSC title string (so every title change would ring the bell);
-    // term.onTitleChange sees OSC 0/1/2 only inside a single chunk, so a title
-    // split across two frames is lost; and there is no OSC handler API at all
-    // (xterm's parser.registerOscHandler). The scanner is stateful across
-    // chunks, so split sequences are handled, and it runs in the hidden
-    // background tab too because it is fed from the socket, not from rendering.
-    const scanner = createTerminalStreamScanner({
-      onOsc: (code, payload) => {
-        if (code === 0 || code === 2) applyProgramTitle(payload);
-        else if (code === 9 || code === 777 || code === 99) onAttention();
-        else if (code === 52) handleOsc52(payload);
-      },
-      onBell: onAttention,
-    });
-    scannerRef.current = scanner;
-
-    // Parsing is synchronous, so the snapshot is marked dirty by hand after
-    // every write instead of from a "write parsed" event (ghostty-web has none).
-    // Never acknowledge queued bytes before they have been written.
-    const snapshot = createTerminalSnapshot(() => {
-      saveTerminalBuffer(id, serializeTerminalBuffer(term, appliedThemeDefaultsRef.current), term.cols, term.rows);
-    });
-    snapshotRef.current = snapshot;
-    // EVERY pty-originated write goes through here so the scanner sees it.
-    // ghostty-web's write() resets a scrolled-back viewport to the bottom, which
-    // would make a streaming program impossible to read; the helper anchors the
-    // viewport to the same content across the write (terminalScrollAnchor.ts).
-    const writeOutput = (text: string) => {
-      search.invalidate();
-      scanner.scan(text);
-      writePreservingScrollback(term, text);
-      snapshot.markDirty();
-    };
-    // Banners ocode writes itself: shown on screen, never scanned. Same guard:
-    // an ocode notice must not move a reader out of the scrollback either.
-    const writeBanner = (text: string) => {
-      search.invalidate();
-      writePreservingScrollback(term, text);
-      snapshot.markDirty();
-    };
-    // A full reset is RIS (ESC c), parsed in place, never term.reset():
-    // ghostty-web's reset() frees the wasm terminal and recreates it, which drops the
-    // selection manager and link cache state out from under the panel. RIS clears
-    // screen, scrollback and modes the way xterm's reset() did.
-    const resetTerminal = () => {
-      search.invalidate();
-      term.write("\x1bc");
-      scanner.reset();
-      snapshot.markDirty();
-    };
-    resetTerminalRef.current = resetTerminal;
-    const resizeDisp = term.onResize(() => {
-      // A resize reflows the buffer, so the find bar's cached row text is stale too.
-      search.invalidate();
-      snapshot.markDirty();
-    });
-    const onSnapshotPointerDown = (event: PointerEvent) => {
-      if (event.button === 0) snapshot.beginSelection();
-    };
-    // Capture phase: ghostty-web's wheel handler on the terminal host runs in
-    // capture and always stopPropagation()s, so a bubble-phase listener on this
-    // ancestor would never fire.
-    const snapshotWheelOptions = { passive: true, capture: true } as const;
-    el.addEventListener("wheel", snapshot.input, snapshotWheelOptions);
-    // A wheel gesture over the terminal must never scroll the app chrome.
-    // ghostty-web preventDefaults and consumes every wheel over the terminal
-    // host itself (scrollback, arrow keys on the alt screen, or a mouse report
-    // via terminalMouse.ts), so this guard now only sees wheels over the
-    // panel's own chrome (find bar, overlays) and the container's padding. In
-    // the desktop shell (WKWebView) even the non-scrollable document
-    // rubber-bands, so those leftover gestures would move the whole app window.
-    // Swallow them here, while still letting this container's own overflow
-    // fallback scroll (a terminal taller than its box, e.g. between a
-    // font-size change and the next fit). Bubble phase and non-passive.
-    const onWheelGuard = (event: WheelEvent) => {
-      if (event.defaultPrevented) return;
-      const maxScrollTop = el.scrollHeight - el.clientHeight;
-      const canScrollBox =
-        event.deltaY < 0 ? el.scrollTop > 0 : event.deltaY > 0 ? el.scrollTop < maxScrollTop : false;
-      if (canScrollBox) return;
-      event.preventDefault();
-    };
-    el.addEventListener("wheel", onWheelGuard, { passive: false });
-    // ghostty-web has no touch scrolling, so a finger drag on a phone or
-    // tablet (mobile browser pointed at a shared desktop server) would do
-    // nothing. Synthetic wheel events cannot stand in for it. Drive it through
-    // the API instead — whole cell rows of drag become `scrollLines`, or, when
-    // a TUI owns the mouse (mouse tracking on), one wheel report per row sent
-    // to the app. The host is `touch-none` (not the whole column, which would also block panning the key bar), so the browser never claims
-    // the pan and these listeners can stay passive.
-    let touchY: number | null = null;
-    let touchRemainder = 0;
-    const onTouchStart = (event: TouchEvent) => {
-      // A drag on the key bar pans the bar, never the terminal.
-      const onChrome = event.target instanceof Element && event.target.closest("[data-terminal-chrome]") !== null;
-      touchY = event.touches.length === 1 && !onChrome ? event.touches[0].clientY : null;
-      touchRemainder = 0;
-    };
-    const onTouchMove = (event: TouchEvent) => {
-      const canvas = termHost.querySelector("canvas");
-      if (touchY === null || event.touches.length !== 1 || !canvas) return;
-      const touch = event.touches[0];
-      const rect = canvas.getBoundingClientRect();
-      const cellHeight = rect.height / term.rows;
-      touchRemainder += touchY - touch.clientY;
-      touchY = touch.clientY;
-      // Drag down = finger pulls older content into view = scroll up (negative).
-      const rows = Math.trunc(touchRemainder / cellHeight);
-      if (rows === 0) return;
-      touchRemainder -= rows * cellHeight;
-      if (!term.hasMouseTracking()) {
-        term.scrollLines(rows);
-        return;
-      }
-      sendWheelReport(term, rows, touch.clientX, touch.clientY);
-    };
-    const onTouchEnd = () => {
-      touchY = null;
-      touchRemainder = 0;
-    };
-    el.addEventListener("touchstart", onTouchStart, { passive: true });
-    el.addEventListener("touchmove", onTouchMove, { passive: true });
-    el.addEventListener("touchend", onTouchEnd, { passive: true });
-    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
-    el.addEventListener("keydown", snapshot.input, true);
-    el.addEventListener("pointerdown", onSnapshotPointerDown, true);
-    window.addEventListener("pointerup", snapshot.endSelection, true);
-    window.addEventListener("pointercancel", snapshot.endSelection, true);
-    window.addEventListener("blur", snapshot.endSelection);
-    const doSave = snapshot.flush;
-    const saveInterval = setInterval(snapshot.schedule, 30000);
-    const onPageHide = () => doSave();
-    document.addEventListener("visibilitychange", onPageHide);
-    window.addEventListener("pagehide", onPageHide);
-
-    let sock: WebSocket | null = null;
-    let chunkRafId = 0;
-    const pendingChunks: string[] = [];
-    let pendingBytes = 0;
-    let restoreCancelled = false;
-    // Set by the unmount cleanup. The cleanup closes the socket, which fires
-    // onclose asynchronously — after the cleanup has already cleared the
-    // pending reconnect timer. Without this guard that late onclose schedules
-    // a fresh reconnect from an unmounted panel, and the ghost socket
-    // reattaches to (or, if the shell was just killed, respawns) the terminal
-    // under the closed tab's id.
-    let disposed = false;
-    // Set when the session is over for good (clean exit). Typing then has nothing
-    // to reconnect to, so it must not raise the "reconnecting" notice.
-    let sessionEnded = false;
-    const restoreController = new AbortController();
-    let serverHistoryRestored = false;
-    let serverHistoryPartial = false;
-    const terminalDecoder = new TextDecoder();
-
-    // Holds the panel until a remote host's retry window closes, then runs
-    // `next`. The banner prints once: a wake or restore re-entering while the
-    // timer is armed just moves it to the window's end.
-    //
-    // Re-check at most every REMOTE_HOST_RECHECK_MS instead of sleeping the
-    // whole window. The gate can clear the window EARLY — the status probe
-    // (an in-memory registry read) sees the host recover — and a single
-    // multi-minute timeout would keep this panel dead long after the host is
-    // back. The check reads only in-memory gate state, so it costs no request.
-    const waitForRemoteHost = (waitMs: number, next: () => void, silent = false) => {
-      if (!silent && reconnectTimerRef.current === null) {
-        writeBanner(
-          "\r\n\x1b[33m[remote host unreachable — next attempt in " +
-            Math.ceil(waitMs / 1000) +
-            "s]\x1b[0m\r\n",
-        );
-      }
-      if (reconnectTimerRef.current !== null) clearTimeout(reconnectTimerRef.current);
-      reconnectingRef.current = true;
-      reconnectTimerRef.current = window.setTimeout(() => {
-        reconnectTimerRef.current = null;
-        const remaining = host ? remoteHostRetryInMs(host) : 0;
-        if (remaining > 0) {
-          waitForRemoteHost(remaining, next, true);
+      // OSC 52 clipboard write. Claude Code (mouse-tracking mode), tmux and vim
+      // handle a drag-selection themselves and "copy" it by emitting
+      // ESC ] 52 ; <targets> ; <base64> BEL — the only copy path that works
+      // through ssh. ghostty-web ignores it, so the stream scanner (below)
+      // hands it to handleOsc52. Write-only: a "?" query
+      // would let remote programs read the local clipboard, so it is refused.
+      // Replayed scrollback (readyRef false) must not overwrite the clipboard.
+      // Hijack guard: a program that merely prints (`cat hostile`, a remote host)
+      // has no user gesture behind it, so the write is honoured only within
+      // OSC52_INPUT_WINDOW_MS of the user's last press, release or key in this
+      // terminal (the drag-select release or keypress that triggered the copy),
+      // and oversized payloads are dropped before they are decoded on the UI thread.
+      let lastUserInputAt = Number.NEGATIVE_INFINITY;
+      let pressInTerminal = false;
+      const markUserInput = () => {
+        lastUserInputAt = performance.now();
+      };
+      const onInputPointerDown = () => {
+        pressInTerminal = true;
+        markUserInput();
+      };
+      // The release can land outside the container (drag past its edge), so it
+      // is watched on window, but only counts for a press that began here.
+      const onInputPointerUp = () => {
+        if (!pressInTerminal) return;
+        pressInTerminal = false;
+        markUserInput();
+      };
+      // A cancelled press (touch scroll, drag interruption) or a window blur never
+      // reaches pointerup, so it must not leave the flag set for a later release.
+      const onInputPressCancel = () => {
+        pressInTerminal = false;
+      };
+      el.addEventListener("pointerdown", onInputPointerDown, true);
+      el.addEventListener("keydown", markUserInput, true);
+      window.addEventListener("pointerup", onInputPointerUp, true);
+      window.addEventListener("pointercancel", onInputPressCancel, true);
+      window.addEventListener("blur", onInputPressCancel);
+      // `data` is "targets;base64", exactly the payload the stream scanner yields.
+      const handleOsc52 = (data: string) => {
+        if (!readyRef.current) return;
+        const sep = data.indexOf(";");
+        if (sep < 0) return;
+        const payload = data.slice(sep + 1);
+        if (payload === "?" || payload === "") return;
+        if (payload.length > OSC52_MAX_PAYLOAD_CHARS) {
+          console.warn(
+            "Terminal OSC 52 payload exceeds size cap; clipboard write refused",
+          );
           return;
         }
-        next();
-      }, Math.min(waitMs, REMOTE_HOST_RECHECK_MS));
-    };
-
-    const connectSocket = (historyOffset?: number) => {
-      // A remote host inside its retry window is not dialled: each attempt
-      // holds a connection for the whole ssh timeout, and that starves the
-      // browser's connections for everything else. Wait out the window instead.
-      const waitMs = host ? remoteHostRetryInMs(host) : 0;
-      if (waitMs > 0) {
-        waitForRemoteHost(waitMs, () => connectSocket(historyOffset));
-        return;
-      }
-      const { url, protocols } = buildTerminalWsConnection({
-        token: authToken(),
-        projectPath,
-        cwd,
-        host,
-        terminalId: id,
-        isRemote: isRemoteSession(),
-        historyOffset,
-      });
-      const nextSocket = new WebSocket(url, protocols);
-      nextSocket.binaryType = "arraybuffer";
-      // True when this socket carries a REST history cursor: the client just
-      // replayed scrollback from disk, and any mode-setting sequence inside
-      // that replay is a recording of the past. In particular a TUI that
-      // enabled mouse tracking before the desktop app quit (remote workspaces
-      // keep the shell alive on the remote server) left a DECSET in the log
-      // that the replay re-applies; the TUI itself is gone, so the mode must be
-      // cleared even though the reattach is `resumed:true`.
-      const isHistoryAttach = historyOffset !== undefined;
-      // A supersede race (the reconnect timer and an onWake/wake-triggered
-      // connect both firing, or a late history-restore fallback) must never
-      // leave two live sockets for one terminal id. Two sockets attach to the
-      // same server session; each new attach closes the previous one, whose
-      // onclose then reconnects again — an endless ~1s ping-pong that also
-      // respawns the shell after a tab close (each reconnect re-creates the
-      // session if the kill already landed). Close the socket this panel was
-      // still holding before opening its replacement; the stale socket's
-      // onclose is ignored because socketRef no longer points at it (the
-      // handler guards below compare against socketRef.current).
-      const previous = socketRef.current;
-      sock = nextSocket;
-      socketRef.current = nextSocket;
-      // A new socket is a new attachment: a commit recorded on the old one must
-      // not swallow a re-delivery on this one.
-      inputGuard.reset();
-      // A new attachment starts with the modifier disarmed: an armed Ctrl left
-      // over from a dropped/taken-over socket would turn the first plain
-      // keystroke after reconnect into a C0 byte (e.g. ^C killing a job).
-      setCtrlArmed(false);
-      if (
-        previous &&
-        previous !== nextSocket &&
-        (previous.readyState === WebSocket.OPEN || previous.readyState === WebSocket.CONNECTING)
-      ) {
-        try {
-          previous.close();
-        } catch {
-          // Already closing/closed — nothing to clean up.
+        if (performance.now() - lastUserInputAt > OSC52_INPUT_WINDOW_MS) {
+          console.warn(
+            "Terminal OSC 52 write without recent user input refused",
+          );
+          return;
         }
-      }
-      // Opening a socket supersedes any pending reconnect: a history-restore
-      // attach (connectSocket(result.snapshotEnd)) or an onWake can race the
-      // 1s reconnect timer and otherwise open a second socket. Cancel it here
-      // rather than relying on onopen, which may run after the timer fired.
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
-      reconnectingRef.current = false;
-      // Reset only the handshake gate here — NOT reconnectAttemptRef. This
-      // function also runs from the reconnect timer, so clearing the attempt
-      // counter on every call would pin the backoff at its 1s floor and hammer
-      // an unreachable remote. onopen resets it once a socket actually opens.
-      attachedRef.current = false;
-      sessionEnded = false;
-      setShellReady(false);
+        let text: string;
+        try {
+          const bin = atob(payload);
+          text = new TextDecoder().decode(
+            Uint8Array.from(bin, (c) => c.charCodeAt(0)),
+          );
+        } catch (err) {
+          console.warn("Terminal OSC 52 payload was not valid base64:", err);
+          return;
+        }
+        void writeClipboardText(text);
+      };
 
-      connectSocketRef.current = () => connectSocket();
-      nextSocket.onopen = () => {
-        // A superseded socket can still fire onopen (it was CONNECTING when
-        // replaced). Ignore it so the supersede can't steal the fit/resize or
-        // reset the live socket's backoff state.
-        if (disposed || socketRef.current !== nextSocket) return;
-        if (host) noteRemoteHostReachable(host);
-        readyRef.current = true;
-        fitAndResize.current();
-        // A fresh connection succeeded — cancel any pending reconnect
-        // timer and reset attempt counter so backoff starts from scratch
-        // on the next unexpected drop.
+      // Attention, title and clipboard signals come from OUR scan of the pty byte
+      // stream, not from ghostty-web's own events: term.onBell fires when a
+      // written chunk contains BEL ANYWHERE, including the BEL that terminates an
+      // OSC title string (so every title change would ring the bell);
+      // term.onTitleChange sees OSC 0/1/2 only inside a single chunk, so a title
+      // split across two frames is lost; and there is no OSC handler API at all
+      // (xterm's parser.registerOscHandler). The scanner is stateful across
+      // chunks, so split sequences are handled, and it runs in the hidden
+      // background tab too because it is fed from the socket, not from rendering.
+      const scanner = createTerminalStreamScanner({
+        onOsc: (code, payload) => {
+          if (code === 0 || code === 2) applyProgramTitle(payload);
+          else if (code === 9 || code === 777 || code === 99) onAttention();
+          else if (code === 52) handleOsc52(payload);
+        },
+        onBell: onAttention,
+      });
+      scannerRef.current = scanner;
+
+      // Parsing is synchronous, so the snapshot is marked dirty by hand after
+      // every write instead of from a "write parsed" event (ghostty-web has none).
+      // Never acknowledge queued bytes before they have been written.
+      const snapshot = createTerminalSnapshot(() => {
+        saveTerminalBuffer(
+          id,
+          serializeTerminalBuffer(term, appliedThemeDefaultsRef.current),
+          term.cols,
+          term.rows,
+        );
+      });
+      snapshotRef.current = snapshot;
+      // EVERY pty-originated write goes through here so the scanner sees it.
+      // ghostty-web's write() resets a scrolled-back viewport to the bottom, which
+      // would make a streaming program impossible to read; the helper anchors the
+      // viewport to the same content across the write (terminalScrollAnchor.ts).
+      const writeOutput = (text: string) => {
+        search.invalidate();
+        scanner.scan(text);
+        writePreservingScrollback(term, text);
+        snapshot.markDirty();
+      };
+      // Banners ocode writes itself: shown on screen, never scanned. Same guard:
+      // an ocode notice must not move a reader out of the scrollback either.
+      const writeBanner = (text: string) => {
+        search.invalidate();
+        writePreservingScrollback(term, text);
+        snapshot.markDirty();
+      };
+      // A full reset is RIS (ESC c), parsed in place, never term.reset():
+      // ghostty-web's reset() frees the wasm terminal and recreates it, which drops the
+      // selection manager and link cache state out from under the panel. RIS clears
+      // screen, scrollback and modes the way xterm's reset() did.
+      const resetTerminal = () => {
+        search.invalidate();
+        term.write("\x1bc");
+        scanner.reset();
+        snapshot.markDirty();
+      };
+      resetTerminalRef.current = resetTerminal;
+      const resizeDisp = term.onResize(() => {
+        // A resize reflows the buffer, so the find bar's cached row text is stale too.
+        search.invalidate();
+        snapshot.markDirty();
+      });
+      const onSnapshotPointerDown = (event: PointerEvent) => {
+        if (event.button === 0) snapshot.beginSelection();
+      };
+      // Capture phase: ghostty-web's wheel handler on the terminal host runs in
+      // capture and always stopPropagation()s, so a bubble-phase listener on this
+      // ancestor would never fire.
+      const snapshotWheelOptions = { passive: true, capture: true } as const;
+      el.addEventListener("wheel", snapshot.input, snapshotWheelOptions);
+      // A wheel gesture over the terminal must never scroll the app chrome.
+      // ghostty-web preventDefaults and consumes every wheel over the terminal
+      // host itself (scrollback, arrow keys on the alt screen, or a mouse report
+      // via terminalMouse.ts), so this guard now only sees wheels over the
+      // panel's own chrome (find bar, overlays) and the container's padding. In
+      // the desktop shell (WKWebView) even the non-scrollable document
+      // rubber-bands, so those leftover gestures would move the whole app window.
+      // Swallow them here, while still letting this container's own overflow
+      // fallback scroll (a terminal taller than its box, e.g. between a
+      // font-size change and the next fit). Bubble phase and non-passive.
+      const onWheelGuard = (event: WheelEvent) => {
+        if (event.defaultPrevented) return;
+        const maxScrollTop = el.scrollHeight - el.clientHeight;
+        const canScrollBox =
+          event.deltaY < 0
+            ? el.scrollTop > 0
+            : event.deltaY > 0
+              ? el.scrollTop < maxScrollTop
+              : false;
+        if (canScrollBox) return;
+        event.preventDefault();
+      };
+      el.addEventListener("wheel", onWheelGuard, { passive: false });
+      // ghostty-web has no touch scrolling, so a finger drag on a phone or
+      // tablet (mobile browser pointed at a shared desktop server) would do
+      // nothing. Synthetic wheel events cannot stand in for it. Drive it through
+      // the API instead — whole cell rows of drag become `scrollLines`, or, when
+      // a TUI owns the mouse (mouse tracking on), one wheel report per row sent
+      // to the app. The host is `touch-none` (not the whole column, which would also block panning the key bar), so the browser never claims
+      // the pan and these listeners can stay passive.
+      let touchY: number | null = null;
+      let touchRemainder = 0;
+      // Tap tracking for link taps (below): a tap is a short, near-stationary
+      // single-finger press. Duration and travel separate it from a scroll drag
+      // and a long-press selection.
+      const TAP_MAX_MS = 500;
+      const TAP_MAX_MOVE_PX = 10;
+      let tapStart: { x: number; y: number; at: number } | null = null;
+      const onTouchStart = (event: TouchEvent) => {
+        // A drag on the key bar pans the bar, never the terminal.
+        const onChrome =
+          event.target instanceof Element &&
+          event.target.closest("[data-terminal-chrome]") !== null;
+        touchY =
+          event.touches.length === 1 && !onChrome
+            ? event.touches[0].clientY
+            : null;
+        touchRemainder = 0;
+        tapStart =
+          event.touches.length === 1 && !onChrome
+            ? {
+                x: event.touches[0].clientX,
+                y: event.touches[0].clientY,
+                at: performance.now(),
+              }
+            : null;
+      };
+      const onTouchMove = (event: TouchEvent) => {
+        const canvas = termHost.querySelector("canvas");
+        if (touchY === null || event.touches.length !== 1 || !canvas) return;
+        const touch = event.touches[0];
+        const rect = canvas.getBoundingClientRect();
+        const cellHeight = rect.height / term.rows;
+        touchRemainder += touchY - touch.clientY;
+        touchY = touch.clientY;
+        // Drag down = finger pulls older content into view = scroll up (negative).
+        const rows = Math.trunc(touchRemainder / cellHeight);
+        if (rows === 0) return;
+        touchRemainder -= rows * cellHeight;
+        if (!term.hasMouseTracking()) {
+          term.scrollLines(rows);
+          return;
+        }
+        sendWheelReport(term, rows, touch.clientX, touch.clientY);
+      };
+      const onTouchEnd = (event: TouchEvent) => {
+        // A touch TAP on a terminal URL opens the chooser, like ctrl/cmd-click
+        // does on desktop — there is no modifier key on a phone, and the fork's
+        // canvas touchend only focuses, so the tap would otherwise do nothing.
+        // Decided by the touch event itself (single finger, short, barely moved),
+        // never by viewport width or UA: a touchscreen laptop tap and a phone tap
+        // are the same gesture. A drag scrolls (handled above) and must not open.
+        // preventDefault only on a hit, so an ordinary tap still focuses the
+        // terminal via the fork's own touchend.
+        const start = tapStart;
+        tapStart = null;
+        touchY = null;
+        touchRemainder = 0;
+        if (
+          !start ||
+          event.touches.length !== 0 ||
+          event.changedTouches?.length !== 1
+        )
+          return;
+        const touch = event.changedTouches[0];
+        if (performance.now() - start.at > TAP_MAX_MS) return;
+        if (
+          Math.abs(touch.clientX - start.x) > TAP_MAX_MOVE_PX ||
+          Math.abs(touch.clientY - start.y) > TAP_MAX_MOVE_PX
+        )
+          return;
+        const uri = urlAtPoint(term, touch.clientX, touch.clientY);
+        if (!uri) return;
+        event.preventDefault();
+        openTerminalUrl(uri);
+      };
+      const onTouchCancel = () => {
+        tapStart = null;
+        touchY = null;
+        touchRemainder = 0;
+      };
+      el.addEventListener("touchstart", onTouchStart, { passive: true });
+      el.addEventListener("touchmove", onTouchMove, { passive: true });
+      el.addEventListener("touchend", onTouchEnd, { passive: false });
+      el.addEventListener("touchcancel", onTouchCancel, { passive: true });
+      el.addEventListener("keydown", snapshot.input, true);
+      el.addEventListener("pointerdown", onSnapshotPointerDown, true);
+      window.addEventListener("pointerup", snapshot.endSelection, true);
+      window.addEventListener("pointercancel", snapshot.endSelection, true);
+      window.addEventListener("blur", snapshot.endSelection);
+      const doSave = snapshot.flush;
+      const saveInterval = setInterval(snapshot.schedule, 30000);
+      const onPageHide = () => doSave();
+      document.addEventListener("visibilitychange", onPageHide);
+      window.addEventListener("pagehide", onPageHide);
+
+      let sock: WebSocket | null = null;
+      let chunkRafId = 0;
+      const pendingChunks: string[] = [];
+      let pendingBytes = 0;
+      let restoreCancelled = false;
+      // Set by the unmount cleanup. The cleanup closes the socket, which fires
+      // onclose asynchronously — after the cleanup has already cleared the
+      // pending reconnect timer. Without this guard that late onclose schedules
+      // a fresh reconnect from an unmounted panel, and the ghost socket
+      // reattaches to (or, if the shell was just killed, respawns) the terminal
+      // under the closed tab's id.
+      let disposed = false;
+      // Set when the session is over for good (clean exit). Typing then has nothing
+      // to reconnect to, so it must not raise the "reconnecting" notice.
+      let sessionEnded = false;
+      const restoreController = new AbortController();
+      let serverHistoryRestored = false;
+      let serverHistoryPartial = false;
+      const terminalDecoder = new TextDecoder();
+
+      // Holds the panel until a remote host's retry window closes, then runs
+      // `next`. The banner prints once: a wake or restore re-entering while the
+      // timer is armed just moves it to the window's end.
+      //
+      // Re-check at most every REMOTE_HOST_RECHECK_MS instead of sleeping the
+      // whole window. The gate can clear the window EARLY — the status probe
+      // (an in-memory registry read) sees the host recover — and a single
+      // multi-minute timeout would keep this panel dead long after the host is
+      // back. The check reads only in-memory gate state, so it costs no request.
+      const waitForRemoteHost = (
+        waitMs: number,
+        next: () => void,
+        silent = false,
+      ) => {
+        if (!silent && reconnectTimerRef.current === null) {
+          writeBanner(
+            "\r\n\x1b[33m[remote host unreachable — next attempt in " +
+              Math.ceil(waitMs / 1000) +
+              "s]\x1b[0m\r\n",
+          );
+        }
+        if (reconnectTimerRef.current !== null)
+          clearTimeout(reconnectTimerRef.current);
+        reconnectingRef.current = true;
+        reconnectTimerRef.current = window.setTimeout(
+          () => {
+            reconnectTimerRef.current = null;
+            const remaining = host ? remoteHostRetryInMs(host) : 0;
+            if (remaining > 0) {
+              waitForRemoteHost(remaining, next, true);
+              return;
+            }
+            next();
+          },
+          Math.min(waitMs, REMOTE_HOST_RECHECK_MS),
+        );
+      };
+
+      const connectSocket = (historyOffset?: number) => {
+        // A remote host inside its retry window is not dialled: each attempt
+        // holds a connection for the whole ssh timeout, and that starves the
+        // browser's connections for everything else. Wait out the window instead.
+        const waitMs = host ? remoteHostRetryInMs(host) : 0;
+        if (waitMs > 0) {
+          waitForRemoteHost(waitMs, () => connectSocket(historyOffset));
+          return;
+        }
+        const { url, protocols } = buildTerminalWsConnection({
+          token: authToken(),
+          projectPath,
+          cwd,
+          host,
+          terminalId: id,
+          isRemote: isRemoteSession(),
+          historyOffset,
+        });
+        const nextSocket = new WebSocket(url, protocols);
+        nextSocket.binaryType = "arraybuffer";
+        // True when this socket carries a REST history cursor: the client just
+        // replayed scrollback from disk, and any mode-setting sequence inside
+        // that replay is a recording of the past. In particular a TUI that
+        // enabled mouse tracking before the desktop app quit (remote workspaces
+        // keep the shell alive on the remote server) left a DECSET in the log
+        // that the replay re-applies; the TUI itself is gone, so the mode must be
+        // cleared even though the reattach is `resumed:true`.
+        const isHistoryAttach = historyOffset !== undefined;
+        // A supersede race (the reconnect timer and an onWake/wake-triggered
+        // connect both firing, or a late history-restore fallback) must never
+        // leave two live sockets for one terminal id. Two sockets attach to the
+        // same server session; each new attach closes the previous one, whose
+        // onclose then reconnects again — an endless ~1s ping-pong that also
+        // respawns the shell after a tab close (each reconnect re-creates the
+        // session if the kill already landed). Close the socket this panel was
+        // still holding before opening its replacement; the stale socket's
+        // onclose is ignored because socketRef no longer points at it (the
+        // handler guards below compare against socketRef.current).
+        const previous = socketRef.current;
+        sock = nextSocket;
+        socketRef.current = nextSocket;
+        // A new socket is a new attachment: a commit recorded on the old one must
+        // not swallow a re-delivery on this one.
+        inputGuard.reset();
+        // A new attachment starts with the modifier disarmed: an armed Ctrl left
+        // over from a dropped/taken-over socket would turn the first plain
+        // keystroke after reconnect into a C0 byte (e.g. ^C killing a job).
+        setCtrlArmed(false);
+        if (
+          previous &&
+          previous !== nextSocket &&
+          (previous.readyState === WebSocket.OPEN ||
+            previous.readyState === WebSocket.CONNECTING)
+        ) {
+          try {
+            previous.close();
+          } catch {
+            // Already closing/closed — nothing to clean up.
+          }
+        }
+        // Opening a socket supersedes any pending reconnect: a history-restore
+        // attach (connectSocket(result.snapshotEnd)) or an onWake can race the
+        // 1s reconnect timer and otherwise open a second socket. Cancel it here
+        // rather than relying on onopen, which may run after the timer fired.
+        if (reconnectTimerRef.current !== null) {
+          clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        reconnectingRef.current = false;
+        // Reset only the handshake gate here — NOT reconnectAttemptRef. This
+        // function also runs from the reconnect timer, so clearing the attempt
+        // counter on every call would pin the backoff at its 1s floor and hammer
+        // an unreachable remote. onopen resets it once a socket actually opens.
+        attachedRef.current = false;
+        sessionEnded = false;
+        setShellReady(false);
+
+        connectSocketRef.current = () => connectSocket();
+        nextSocket.onopen = () => {
+          // A superseded socket can still fire onopen (it was CONNECTING when
+          // replaced). Ignore it so the supersede can't steal the fit/resize or
+          // reset the live socket's backoff state.
+          if (disposed || socketRef.current !== nextSocket) return;
+          if (host) noteRemoteHostReachable(host);
+          readyRef.current = true;
+          fitAndResize.current();
+          // A fresh connection succeeded — cancel any pending reconnect
+          // timer and reset attempt counter so backoff starts from scratch
+          // on the next unexpected drop.
+          if (reconnectTimerRef.current !== null) {
+            clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          reconnectAttemptRef.current = 0;
+          // A fresh socket owns the terminal again; drop the takeover banner.
+          if (takenOverRef.current) {
+            takeoverRef.current = false;
+            takenOverRef.current = false;
+            setTakenOver(false);
+          }
+        };
+        // Chunk large live writes to prevent memory spikes from one-shot decode+write.
+        // This cap only applies after the complete server restore has finished;
+        // dropped live bytes remain explicitly marked and are still persisted by
+        // the server history log.
+        const CHUNK_THRESHOLD = 64 * 1024;
+        const CHUNK_SIZE = 16 * 1024;
+        const PENDING_CHUNK_CAP = 2 * 1024 * 1024;
+        let outputDropped = false;
+        const flushChunks = () => {
+          chunkRafId = 0;
+          for (let i = 0; i < 4 && pendingChunks.length > 0; i++) {
+            const chunk = pendingChunks.shift()!;
+            pendingBytes -= chunk.length;
+            writeOutput(chunk);
+          }
+          if (pendingChunks.length > 0) {
+            chunkRafId = requestAnimationFrame(flushChunks);
+          } else {
+            outputDropped = false;
+          }
+        };
+        // Drain every queued render chunk synchronously, then report whether
+        // anything is still in flight. onclose uses this so the final
+        // localStorage save observes the complete last output — not whatever
+        // happened to be rendered when the socket closed.
+        const flushChunksSync = (): boolean => {
+          if (chunkRafId) cancelAnimationFrame(chunkRafId);
+          chunkRafId = 0;
+          while (pendingChunks.length > 0) {
+            const chunk = pendingChunks.shift()!;
+            pendingBytes -= chunk.length;
+            writeOutput(chunk);
+          }
+          outputDropped = false;
+          return pendingBytes === 0 && pendingChunks.length === 0;
+        };
+        nextSocket.onmessage = (ev) => {
+          // Ignore frames from a socket that has been superseded; its buffered
+          // output was replaced by the new socket's own replay.
+          if (socketRef.current !== nextSocket) return;
+          if (typeof ev.data === "string") {
+            let msg: { type?: string; resumed?: boolean; reason?: string };
+            try {
+              msg = JSON.parse(ev.data);
+            } catch (err) {
+              console.error(
+                "terminal: unparseable control frame",
+                ev.data,
+                err,
+              );
+              return;
+            }
+            if (msg.type === "detached") {
+              // Another client attached this terminal id and took the single
+              // attachment slot. The server closes this socket immediately after,
+              // so without recording the reason the close is indistinguishable
+              // from a shell exit — and both auto-reconnect paths (backoff timer,
+              // onWake) would re-attach, taking the slot back and starting a
+              // two-client ping-pong that also respawns the shell after a close.
+              // Arm the takeover state; onclose turns it into the UI below.
+              takeoverRef.current = true;
+              return;
+            }
+            if (msg.type === "attach") {
+              // The handshake is done: from here term.onData may drive the pty.
+              attachedRef.current = true;
+              setShellReady(true);
+              setInputPaused(false);
+              if (!msg.resumed || isHistoryAttach) {
+                // Stale mouse modes survive two ways:
+                //   - a fresh shell (previous session gone: remote SSH timeout/
+                //     crash), where the TUI died without sending DECRST;
+                //   - a history-cursor reattach (desktop app restart with a
+                //     remote workspace), where the replayed scrollback re-applied
+                //     a dead TUI's DECSET.
+                // Either way the emulator would keep encoding mouse moves into escape
+                // sequences the bare shell echoes as garbage. A plain resumed
+                // attach (transient blip, in-memory replay, app still alive) is
+                // left untouched so an app that still owns the mouse keeps it.
+                writeBanner(TERMINAL_MOUSE_RESET);
+              }
+              if (msg.resumed && !serverHistoryRestored) {
+                // A cursor attach replays only bytes after the REST snapshot, so
+                // the restored terminal buffer must stay intact. The old no-cursor
+                // attach path still clears localStorage fallback before capped
+                // replay.
+                resetTerminal();
+              }
+            }
+            return;
+          }
+          const decoded = terminalDecoder.decode(
+            new Uint8Array(ev.data as ArrayBuffer),
+            { stream: true },
+          );
+          if (decoded.length < CHUNK_THRESHOLD && pendingChunks.length === 0) {
+            writeOutput(decoded);
+            return;
+          }
+          for (let i = 0; i < decoded.length; i += CHUNK_SIZE) {
+            const chunk = decoded.slice(i, i + CHUNK_SIZE);
+            if (pendingBytes + chunk.length > PENDING_CHUNK_CAP) {
+              if (!outputDropped) {
+                outputDropped = true;
+                writeBanner(
+                  "\r\n\x1b[33m[terminal output truncated while rendering]\x1b[0m\r\n",
+                );
+              }
+              break;
+            }
+            pendingChunks.push(chunk);
+            pendingBytes += chunk.length;
+          }
+          if (chunkRafId === 0) chunkRafId = requestAnimationFrame(flushChunks);
+        };
+        nextSocket.onerror = () => {
+          if (disposed || socketRef.current !== nextSocket) return;
+          console.error("terminal: websocket error on", url);
+          writeBanner("\r\n\x1b[31m[terminal connection error]\x1b[0m\r\n");
+        };
+        nextSocket.onclose = (ev) => {
+          // The panel unmounted (tab/project closed): never reconnect. The
+          // cleanup already saved the buffer and cleared its timer; a reconnect
+          // here would outlive the component and resurrect the shell.
+          // A superseded socket (socketRef moved on) must also stay dead: it was
+          // replaced deliberately, and reconnecting from it would start the
+          // two-socket ping-pong the supersede path exists to stop.
+          if (disposed || socketRef.current !== nextSocket) return;
+          setShellReady(false);
+          const remainder = terminalDecoder.decode();
+          // Flush every queued render chunk BEFORE the ended banner and the
+          // final save: WebSocket frames are decoded into pendingChunks and
+          // painted via requestAnimationFrame, so without this the save would
+          // capture only whatever happened to be rendered when the socket
+          // closed. Writes are parsed synchronously, so once the flush and the
+          // decoder remainder are written the saved buffer holds the complete
+          // last output.
+          flushChunksSync();
+          if (remainder) writeOutput(remainder);
+          if (takeoverRef.current) {
+            // Another client owns this terminal now. Show the takeover state
+            // and reconnect NOTHING: both auto-reconnect paths would take the
+            // slot back, and the two clients would ping-pong. The user takes it
+            // back deliberately via the button.
+            // takeoverRef STAYS set for the lifetime of the takeover state —
+            // it is the guard onWake reads. It is cleared only by the Take over
+            // button or by a successful reopen, so clearing it here would let
+            // the next wake steal the terminal straight back.
+            takenOverRef.current = true;
+            reconnectingRef.current = false;
+            setTakenOver(true);
+            setInputPaused(false);
+            // A phone keeps its soft keyboard bound to the hidden textarea; if it
+            // stays focused the user types into a socket that is no longer
+            // attached and sees nothing. Blur closes the keyboard and matches the
+            // blocking overlay ("typing here is paused").
+            termRef.current?.blur();
+            writeBanner(
+              "\r\n\x1b[33m[another client took over this terminal — reconnecting is paused]\x1b[0m\r\n",
+            );
+            doSave();
+            return;
+          }
+          if (manualCloseRef.current || (ev.wasClean && ev.code === 1000)) {
+            // Intentional close (user tab close, server kill) or natural
+            // shell exit: session is definitively over — show ended banner,
+            // no reconnect. A clean 1000 close with no manual flag means
+            // the pty read loop ended (the shell itself exited); reconnecting
+            // here would spawn a fresh shell under a different id.
+            sessionEnded = true;
+            setInputPaused(false);
+            writeBanner("\r\n\x1b[33m[terminal session ended]\x1b[0m\r\n");
+            // The server persists the full pty transcript to history before
+            // it closes this socket (exit teardown syncs/closes the log
+            // first), so the rendered buffer on screen IS the complete last
+            // output. Save it synchronously: desktop quit tears down the
+            // webview right after the server drains the shells, so the
+            // deferred idle save may never run — this is what keeps the last
+            // output in the tab after restart.
+            doSave();
+          } else {
+            // Unexpected close — attempt to reconnect with exponential
+            // backoff so a transient network blip (common with remote
+            // SSH/WSL tunnels) doesn't cost the user their terminal.
+            // This covers abnormal closures (code 1006, network drops,
+            // server crashes) and server-detected dead connections.
+            const attempt = reconnectAttemptRef.current;
+            const backoff = Math.min(1000 * Math.pow(2, attempt), 32000);
+            reconnectAttemptRef.current = attempt + 1;
+            reconnectingRef.current = true;
+            writeBanner(
+              "\r\n\x1b[33m[terminal connection lost — reconnecting in " +
+                (backoff / 1000).toFixed(0) +
+                "s…]\x1b[0m\r\n",
+            );
+            console.error(
+              `terminal: websocket closed unexpectedly (attempt ${attempt + 1}, reconnecting in ${(backoff / 1000).toFixed(0)}s)`,
+              ev.code,
+              ev.reason,
+            );
+            reconnectTimerRef.current = window.setTimeout(() => {
+              reconnectTimerRef.current = null;
+              connectSocket();
+            }, backoff);
+          }
+        };
+      };
+
+      // The live socket is only opened after the REST restore settles, so a
+      // restore that never settles would leave the terminal blank forever. Bound
+      // it; each page re-arms the timer (see armRestoreTimeout below).
+      let restoreSettled = false;
+      let restoreTimer: number | null = null;
+      const armRestoreTimeout = () => {
+        if (restoreTimer !== null) clearTimeout(restoreTimer);
+        restoreTimer = window.setTimeout(() => {
+          restoreTimer = null;
+          if (restoreSettled || restoreCancelled) return;
+          restoreSettled = true;
+          // Cancel the stalled fetch and attach without a history cursor — the
+          // same fallback the restore-failure path uses.
+          restoreController.abort();
+          if (serverHistoryPartial) resetTerminal();
+          writeBanner(
+            "\r\n\x1b[33m[terminal history restore timed out; live terminal attached without restore]\x1b[0m\r\n",
+          );
+          connectSocket();
+        }, TERMINAL_HISTORY_RESTORE_TIMEOUT_MS);
+      };
+      // The restore starts only once the host can be asked. A remote host inside
+      // its retry window is not asked for history (the request would hang for the
+      // whole ssh timeout), so the mount waits out the window and restores then.
+      //
+      // A remote host that is STILL CONNECTING answers 502/503 instead of the
+      // history pages. That is not a history failure: the log lives on the host
+      // and becomes readable as soon as the tunnel is up. Treating it like one
+      // (the old behaviour) reset the buffer and attached a fresh shell, so a
+      // desktop restart showed only the new shell's output and the user's
+      // scrollback looked lost. Retry with backoff instead, bounded by
+      // REMOTE_HISTORY_RESTORE_RETRIES.
+      let restoreAttempt = 0;
+      let restoreRetryTimer: number | null = null;
+      const clearRestoreRetry = () => {
+        if (restoreRetryTimer !== null) {
+          clearTimeout(restoreRetryTimer);
+          restoreRetryTimer = null;
+        }
+      };
+      let restoreBannerWritten = false;
+      const hostStillConnecting = (err: unknown): boolean => {
+        if (!host) return false;
+        const status =
+          err instanceof TerminalHistoryError ? err.status : undefined;
+        return status === 502 || status === 503;
+      };
+
+      const attemptRestore = () => {
+        // A retry starts from byte zero, so drop the partial replay (and the
+        // "waiting" banner) before the fresh pages land.
+        if (restoreBannerWritten) {
+          resetTerminal();
+          restoreBannerWritten = false;
+        }
+        armRestoreTimeout();
+
+        void restoreTerminalHistory({
+          id,
+          projectPath,
+          host,
+          decoder: terminalDecoder,
+          maxBytes: TERMINAL_HISTORY_RESTORE_MAX_BYTES,
+          pageSize: TERMINAL_HISTORY_RESTORE_PAGE_BYTES,
+          signal: restoreController.signal,
+          onText: (text) => {
+            if (restoreCancelled || restoreController.signal.aborted) return;
+            // Progress: the restore is alive, so give it another full window.
+            armRestoreTimeout();
+            serverHistoryPartial = true;
+            // Parsing is synchronous, so a page is fully applied when this returns.
+            writeOutput(text);
+          },
+        })
+          .then((result) => {
+            restoreSettled = true;
+            if (restoreTimer !== null) {
+              clearTimeout(restoreTimer);
+              restoreTimer = null;
+            }
+            if (restoreCancelled) return;
+            // The bounded restore timer may have already fired — it aborts the fetch
+            // and attaches the live socket. If the fetch had still resolved, calling
+            // connectSocket here would open a second socket for the same pty. Bail
+            // the same way the .catch path does.
+            if (restoreController.signal.aborted) return;
+            if (result.kind === "missing") {
+              // Only announce the fallback when there is actually a cached
+              // buffer to fall back to; a brand-new terminal has nothing to restore.
+              if (savedBuffer) {
+                writeOutput(savedBuffer.text);
+                writeBanner(
+                  "\r\n\x1b[2m── local terminal cache fallback; server history unavailable ──\x1b[0m\r\n",
+                );
+              }
+              connectSocket();
+              return;
+            }
+            serverHistoryRestored = true;
+            connectSocket(result.snapshotEnd);
+          })
+          .catch((err: unknown) => {
+            restoreSettled = true;
+            if (restoreTimer !== null) {
+              clearTimeout(restoreTimer);
+              restoreTimer = null;
+            }
+            if (restoreCancelled || restoreController.signal.aborted) return;
+
+            if (
+              hostStillConnecting(err) &&
+              restoreAttempt < REMOTE_HISTORY_RESTORE_RETRIES
+            ) {
+              restoreAttempt += 1;
+              // Drop the partial replay: the retry restarts at byte zero, and
+              // leaving the first attempt's pages would duplicate the log.
+              if (serverHistoryPartial) {
+                resetTerminal();
+                serverHistoryPartial = false;
+              }
+              if (!restoreBannerWritten) {
+                writeBanner(
+                  "\r\n\x1b[2m[waiting for the remote host to restore terminal history…]\x1b[0m\r\n",
+                );
+                restoreBannerWritten = true;
+              }
+              const delay = Math.min(
+                REMOTE_HISTORY_RESTORE_RETRY_MAX_MS,
+                REMOTE_HISTORY_RESTORE_RETRY_BASE_MS *
+                  2 ** (restoreAttempt - 1),
+              );
+              restoreRetryTimer = window.setTimeout(() => {
+                restoreRetryTimer = null;
+                if (restoreCancelled || restoreController.signal.aborted)
+                  return;
+                restoreSettled = false;
+                attemptRestore();
+              }, delay);
+              return;
+            }
+
+            // Do not leave a partial server replay on screen before attaching
+            // without a cursor. A resumed shell will send its capped replay, while
+            // a fresh shell starts from a clean buffer; either way this avoids
+            // overlapping partial output and live replay.
+            if (serverHistoryPartial) resetTerminal();
+            const message =
+              err instanceof TerminalHistoryError
+                ? err.message
+                : "terminal history restore failed";
+            console.error("terminal: history restore failed", err);
+            writeBanner(
+              `\r\n\x1b[31m[${message}; live terminal attached without restore]\x1b[0m\r\n`,
+            );
+            connectSocket();
+          });
+      };
+
+      // Replaying the log BEFORE the first stable fit() parses it at the saved
+      // geometry and then reflows it when the real fit lands, which is what
+      // leaves a clipped or duplicated bottom row after a desktop restart. Wait
+      // for the fit when the panel has layout; a hidden panel has none (and
+      // nothing on screen to garble), so the saved geometry is the best
+      // available and the restore must not wait for a fit that cannot happen.
+      const RESTORE_FIT_WAIT_FRAMES = 30;
+      const startRestoreWhenSized = (frame = 0) => {
+        if (restoreCancelled || restoreController.signal.aborted) return;
+        const el = containerRef.current;
+        const hasLayout = !!el && el.clientWidth > 0 && el.clientHeight > 0;
+        if (
+          hasLayout &&
+          !initialFitDoneRef.current &&
+          frame < RESTORE_FIT_WAIT_FRAMES
+        ) {
+          requestAnimationFrame(() => startRestoreWhenSized(frame + 1));
+          return;
+        }
+        attemptRestore();
+      };
+      const waitThenRestore = () => {
+        const waitMs = host ? remoteHostRetryInMs(host) : 0;
+        if (waitMs > 0) {
+          waitForRemoteHost(waitMs, waitThenRestore);
+          return;
+        }
+        startRestoreWhenSized();
+      };
+      waitThenRestore();
+
+      // Everything the client sends is text; the backend treats a frame starting
+      // with {"type":"resize" as a control message and anything else as raw
+      // keystrokes.
+      const dataSub = term.onData((data) => {
+        // Wait for the attach handshake: mouse reports the terminal still holds from a
+        // dead session must not reach the new pty before the fresh-shell reset.
+        if (!attachedRef.current || sock?.readyState !== WebSocket.OPEN) {
+          // Dropping is correct; dropping INVISIBLY is what read as "typing is
+          // broken". Announce it and clear the notice on the attach frame. Only real
+          // keystrokes raise it: the terminal's own replies (focus, DA/CPR, mouse) are
+          // not typing, and after a clean exit the "session ended" line already says so.
+          if (!sessionEnded && !isTerminalGeneratedReply(data))
+            setInputPaused(true);
+          return;
+        }
+        // Sticky Ctrl from the key bar: fold the next typed character into its
+        // control byte. Only a single printable ASCII frame qualifies, so mouse
+        // reports and escape sequences pass through untouched; any real keystroke
+        // (anything that is not a terminal-generated reply) disarms the modifier.
+        let payload = data;
+        if (ctrlArmedRef.current && !isTerminalGeneratedReply(data)) {
+          const ctrl = ctrlByteFor(data);
+          if (ctrl !== null) payload = ctrl;
+          setCtrlArmed(false);
+        }
+        // A soft keyboard can deliver one commit twice; only frames that repeat a
+        // commit we already sent are dropped (see terminalInputGuard.ts).
+        if (!inputGuard.accept(payload)) return;
+        sock.send(payload);
+      });
+
+      // On wake (network back / tab visible), skip the exponential backoff and
+      // reconnect now if the socket is not open. Without this, a laptop that
+      // slept mid-backoff can wait up to 30s before the first retry.
+      const offWake = onWake(() => {
+        if (disposed) return;
+        // A taken-over terminal stays taken until the user asks for it back;
+        // reconnecting here would evict the other client on every wake.
+        if (takeoverRef.current) return;
+        if (
+          sock &&
+          (sock.readyState === WebSocket.OPEN ||
+            sock.readyState === WebSocket.CONNECTING)
+        )
+          return;
         if (reconnectTimerRef.current !== null) {
           clearTimeout(reconnectTimerRef.current);
           reconnectTimerRef.current = null;
         }
         reconnectAttemptRef.current = 0;
-        // A fresh socket owns the terminal again; drop the takeover banner.
-        if (takenOverRef.current) {
-          takeoverRef.current = false;
-          takenOverRef.current = false;
-          setTakenOver(false);
-        }
-      };
-      // Chunk large live writes to prevent memory spikes from one-shot decode+write.
-      // This cap only applies after the complete server restore has finished;
-      // dropped live bytes remain explicitly marked and are still persisted by
-      // the server history log.
-      const CHUNK_THRESHOLD = 64 * 1024;
-      const CHUNK_SIZE = 16 * 1024;
-      const PENDING_CHUNK_CAP = 2 * 1024 * 1024;
-      let outputDropped = false;
-      const flushChunks = () => {
-        chunkRafId = 0;
-        for (let i = 0; i < 4 && pendingChunks.length > 0; i++) {
-          const chunk = pendingChunks.shift()!;
-          pendingBytes -= chunk.length;
-          writeOutput(chunk);
-        }
-        if (pendingChunks.length > 0) {
-          chunkRafId = requestAnimationFrame(flushChunks);
-        } else {
-          outputDropped = false;
-        }
-      };
-      // Drain every queued render chunk synchronously, then report whether
-      // anything is still in flight. onclose uses this so the final
-      // localStorage save observes the complete last output — not whatever
-      // happened to be rendered when the socket closed.
-      const flushChunksSync = (): boolean => {
-        if (chunkRafId) cancelAnimationFrame(chunkRafId);
-        chunkRafId = 0;
-        while (pendingChunks.length > 0) {
-          const chunk = pendingChunks.shift()!;
-          pendingBytes -= chunk.length;
-          writeOutput(chunk);
-        }
-        outputDropped = false;
-        return pendingBytes === 0 && pendingChunks.length === 0;
-      };
-      nextSocket.onmessage = (ev) => {
-        // Ignore frames from a socket that has been superseded; its buffered
-        // output was replaced by the new socket's own replay.
-        if (socketRef.current !== nextSocket) return;
-        if (typeof ev.data === "string") {
-          let msg: { type?: string; resumed?: boolean; reason?: string };
-          try {
-            msg = JSON.parse(ev.data);
-          } catch (err) {
-            console.error("terminal: unparseable control frame", ev.data, err);
-            return;
-          }
-          if (msg.type === "detached") {
-            // Another client attached this terminal id and took the single
-            // attachment slot. The server closes this socket immediately after,
-            // so without recording the reason the close is indistinguishable
-            // from a shell exit — and both auto-reconnect paths (backoff timer,
-            // onWake) would re-attach, taking the slot back and starting a
-            // two-client ping-pong that also respawns the shell after a close.
-            // Arm the takeover state; onclose turns it into the UI below.
-            takeoverRef.current = true;
-            return;
-          }
-          if (msg.type === "attach") {
-            // The handshake is done: from here term.onData may drive the pty.
-            attachedRef.current = true;
-            setShellReady(true);
-            setInputPaused(false);
-            if (!msg.resumed || isHistoryAttach) {
-              // Stale mouse modes survive two ways:
-              //   - a fresh shell (previous session gone: remote SSH timeout/
-              //     crash), where the TUI died without sending DECRST;
-              //   - a history-cursor reattach (desktop app restart with a
-              //     remote workspace), where the replayed scrollback re-applied
-              //     a dead TUI's DECSET.
-              // Either way the emulator would keep encoding mouse moves into escape
-              // sequences the bare shell echoes as garbage. A plain resumed
-              // attach (transient blip, in-memory replay, app still alive) is
-              // left untouched so an app that still owns the mouse keeps it.
-              writeBanner(TERMINAL_MOUSE_RESET);
-            }
-            if (msg.resumed && !serverHistoryRestored) {
-              // A cursor attach replays only bytes after the REST snapshot, so
-              // the restored terminal buffer must stay intact. The old no-cursor
-              // attach path still clears localStorage fallback before capped
-              // replay.
-              resetTerminal();
-            }
-          }
-          return;
-        }
-        const decoded = terminalDecoder.decode(new Uint8Array(ev.data as ArrayBuffer), { stream: true });
-        if (decoded.length < CHUNK_THRESHOLD && pendingChunks.length === 0) {
-          writeOutput(decoded);
-          return;
-        }
-        for (let i = 0; i < decoded.length; i += CHUNK_SIZE) {
-          const chunk = decoded.slice(i, i + CHUNK_SIZE);
-          if (pendingBytes + chunk.length > PENDING_CHUNK_CAP) {
-            if (!outputDropped) {
-              outputDropped = true;
-              writeBanner("\r\n\x1b[33m[terminal output truncated while rendering]\x1b[0m\r\n");
-            }
-            break;
-          }
-          pendingChunks.push(chunk);
-          pendingBytes += chunk.length;
-        }
-        if (chunkRafId === 0) chunkRafId = requestAnimationFrame(flushChunks);
-      };
-      nextSocket.onerror = () => {
-        if (disposed || socketRef.current !== nextSocket) return;
-        console.error("terminal: websocket error on", url);
-        writeBanner("\r\n\x1b[31m[terminal connection error]\x1b[0m\r\n");
-      };
-      nextSocket.onclose = (ev) => {
-        // The panel unmounted (tab/project closed): never reconnect. The
-        // cleanup already saved the buffer and cleared its timer; a reconnect
-        // here would outlive the component and resurrect the shell.
-        // A superseded socket (socketRef moved on) must also stay dead: it was
-        // replaced deliberately, and reconnecting from it would start the
-        // two-socket ping-pong the supersede path exists to stop.
-        if (disposed || socketRef.current !== nextSocket) return;
-        setShellReady(false);
-        const remainder = terminalDecoder.decode();
-        // Flush every queued render chunk BEFORE the ended banner and the
-        // final save: WebSocket frames are decoded into pendingChunks and
-        // painted via requestAnimationFrame, so without this the save would
-        // capture only whatever happened to be rendered when the socket
-        // closed. Writes are parsed synchronously, so once the flush and the
-        // decoder remainder are written the saved buffer holds the complete
-        // last output.
-        flushChunksSync();
-        if (remainder) writeOutput(remainder);
-        if (takeoverRef.current) {
-          // Another client owns this terminal now. Show the takeover state
-          // and reconnect NOTHING: both auto-reconnect paths would take the
-          // slot back, and the two clients would ping-pong. The user takes it
-          // back deliberately via the button.
-          // takeoverRef STAYS set for the lifetime of the takeover state —
-          // it is the guard onWake reads. It is cleared only by the Take over
-          // button or by a successful reopen, so clearing it here would let
-          // the next wake steal the terminal straight back.
-          takenOverRef.current = true;
-          reconnectingRef.current = false;
-          setTakenOver(true);
-          setInputPaused(false);
-          // A phone keeps its soft keyboard bound to the hidden textarea; if it
-          // stays focused the user types into a socket that is no longer
-          // attached and sees nothing. Blur closes the keyboard and matches the
-          // blocking overlay ("typing here is paused").
-          termRef.current?.blur();
-          writeBanner(
-            "\r\n\x1b[33m[another client took over this terminal — reconnecting is paused]\x1b[0m\r\n",
-          );
-          doSave();
-          return;
-        }
-        if (manualCloseRef.current || (ev.wasClean && ev.code === 1000)) {
-          // Intentional close (user tab close, server kill) or natural
-          // shell exit: session is definitively over — show ended banner,
-          // no reconnect. A clean 1000 close with no manual flag means
-          // the pty read loop ended (the shell itself exited); reconnecting
-          // here would spawn a fresh shell under a different id.
-          sessionEnded = true;
-          setInputPaused(false);
-          writeBanner("\r\n\x1b[33m[terminal session ended]\x1b[0m\r\n");
-          // The server persists the full pty transcript to history before
-          // it closes this socket (exit teardown syncs/closes the log
-          // first), so the rendered buffer on screen IS the complete last
-          // output. Save it synchronously: desktop quit tears down the
-          // webview right after the server drains the shells, so the
-          // deferred idle save may never run — this is what keeps the last
-          // output in the tab after restart.
-          doSave();
-        } else {
-          // Unexpected close — attempt to reconnect with exponential
-          // backoff so a transient network blip (common with remote
-          // SSH/WSL tunnels) doesn't cost the user their terminal.
-          // This covers abnormal closures (code 1006, network drops,
-          // server crashes) and server-detected dead connections.
-          const attempt = reconnectAttemptRef.current;
-          const backoff = Math.min(1000 * Math.pow(2, attempt), 32000);
-          reconnectAttemptRef.current = attempt + 1;
-          reconnectingRef.current = true;
-          writeBanner(
-            "\r\n\x1b[33m[terminal connection lost — reconnecting in " +
-              (backoff / 1000).toFixed(0) +
-              "s…]\x1b[0m\r\n",
-          );
-          console.error(
-            `terminal: websocket closed unexpectedly (attempt ${attempt + 1}, reconnecting in ${(backoff / 1000).toFixed(0)}s)`,
-            ev.code,
-            ev.reason,
-          );
-          reconnectTimerRef.current = window.setTimeout(() => {
-            reconnectTimerRef.current = null;
-            connectSocket();
-          }, backoff);
-        }
-      };
-    };
-
-    // The live socket is only opened after the REST restore settles, so a
-    // restore that never settles would leave the terminal blank forever. Bound
-    // it; each page re-arms the timer (see armRestoreTimeout below).
-    let restoreSettled = false;
-    let restoreTimer: number | null = null;
-    const armRestoreTimeout = () => {
-      if (restoreTimer !== null) clearTimeout(restoreTimer);
-      restoreTimer = window.setTimeout(() => {
-        restoreTimer = null;
-        if (restoreSettled || restoreCancelled) return;
-        restoreSettled = true;
-        // Cancel the stalled fetch and attach without a history cursor — the
-        // same fallback the restore-failure path uses.
-        restoreController.abort();
-        if (serverHistoryPartial) resetTerminal();
-        writeBanner(
-          "\r\n\x1b[33m[terminal history restore timed out; live terminal attached without restore]\x1b[0m\r\n",
-        );
-        connectSocket();
-      }, TERMINAL_HISTORY_RESTORE_TIMEOUT_MS);
-    };
-    // The restore starts only once the host can be asked. A remote host inside
-    // its retry window is not asked for history (the request would hang for the
-    // whole ssh timeout), so the mount waits out the window and restores then.
-    //
-    // A remote host that is STILL CONNECTING answers 502/503 instead of the
-    // history pages. That is not a history failure: the log lives on the host
-    // and becomes readable as soon as the tunnel is up. Treating it like one
-    // (the old behaviour) reset the buffer and attached a fresh shell, so a
-    // desktop restart showed only the new shell's output and the user's
-    // scrollback looked lost. Retry with backoff instead, bounded by
-    // REMOTE_HISTORY_RESTORE_RETRIES.
-    let restoreAttempt = 0;
-    let restoreRetryTimer: number | null = null;
-    const clearRestoreRetry = () => {
-      if (restoreRetryTimer !== null) {
-        clearTimeout(restoreRetryTimer);
-        restoreRetryTimer = null;
-      }
-    };
-    let restoreBannerWritten = false;
-    const hostStillConnecting = (err: unknown): boolean => {
-      if (!host) return false;
-      const status = err instanceof TerminalHistoryError ? err.status : undefined;
-      return status === 502 || status === 503;
-    };
-
-    const attemptRestore = () => {
-      // A retry starts from byte zero, so drop the partial replay (and the
-      // "waiting" banner) before the fresh pages land.
-      if (restoreBannerWritten) {
-        resetTerminal();
-        restoreBannerWritten = false;
-      }
-      armRestoreTimeout();
-
-      void restoreTerminalHistory({
-        id,
-        projectPath,
-        host,
-        decoder: terminalDecoder,
-        maxBytes: TERMINAL_HISTORY_RESTORE_MAX_BYTES,
-        pageSize: TERMINAL_HISTORY_RESTORE_PAGE_BYTES,
-        signal: restoreController.signal,
-        onText: (text) => {
-          if (restoreCancelled || restoreController.signal.aborted) return;
-          // Progress: the restore is alive, so give it another full window.
-          armRestoreTimeout();
-          serverHistoryPartial = true;
-          // Parsing is synchronous, so a page is fully applied when this returns.
-          writeOutput(text);
-        },
-      }).then((result) => {
-        restoreSettled = true;
-        if (restoreTimer !== null) {
-          clearTimeout(restoreTimer);
-          restoreTimer = null;
-        }
-        if (restoreCancelled) return;
-        // The bounded restore timer may have already fired — it aborts the fetch
-        // and attaches the live socket. If the fetch had still resolved, calling
-        // connectSocket here would open a second socket for the same pty. Bail
-        // the same way the .catch path does.
-        if (restoreController.signal.aborted) return;
-        if (result.kind === "missing") {
-          // Only announce the fallback when there is actually a cached
-          // buffer to fall back to; a brand-new terminal has nothing to restore.
-          if (savedBuffer) {
-            writeOutput(savedBuffer.text);
-            writeBanner("\r\n\x1b[2m── local terminal cache fallback; server history unavailable ──\x1b[0m\r\n");
-          }
-          connectSocket();
-          return;
-        }
-        serverHistoryRestored = true;
-        connectSocket(result.snapshotEnd);
-      }).catch((err: unknown) => {
-        restoreSettled = true;
-        if (restoreTimer !== null) {
-          clearTimeout(restoreTimer);
-          restoreTimer = null;
-        }
-        if (restoreCancelled || restoreController.signal.aborted) return;
-
-        if (hostStillConnecting(err) && restoreAttempt < REMOTE_HISTORY_RESTORE_RETRIES) {
-          restoreAttempt += 1;
-          // Drop the partial replay: the retry restarts at byte zero, and
-          // leaving the first attempt's pages would duplicate the log.
-          if (serverHistoryPartial) {
-            resetTerminal();
-            serverHistoryPartial = false;
-          }
-          if (!restoreBannerWritten) {
-            writeBanner(
-              "\r\n\x1b[2m[waiting for the remote host to restore terminal history…]\x1b[0m\r\n",
-            );
-            restoreBannerWritten = true;
-          }
-          const delay = Math.min(
-            REMOTE_HISTORY_RESTORE_RETRY_MAX_MS,
-            REMOTE_HISTORY_RESTORE_RETRY_BASE_MS * 2 ** (restoreAttempt - 1),
-          );
-          restoreRetryTimer = window.setTimeout(() => {
-            restoreRetryTimer = null;
-            if (restoreCancelled || restoreController.signal.aborted) return;
-            restoreSettled = false;
-            attemptRestore();
-          }, delay);
-          return;
-        }
-
-        // Do not leave a partial server replay on screen before attaching
-        // without a cursor. A resumed shell will send its capped replay, while
-        // a fresh shell starts from a clean buffer; either way this avoids
-        // overlapping partial output and live replay.
-        if (serverHistoryPartial) resetTerminal();
-        const message = err instanceof TerminalHistoryError ? err.message : "terminal history restore failed";
-        console.error("terminal: history restore failed", err);
-        writeBanner(`\r\n\x1b[31m[${message}; live terminal attached without restore]\x1b[0m\r\n`);
         connectSocket();
       });
-    };
 
-    // Replaying the log BEFORE the first stable fit() parses it at the saved
-    // geometry and then reflows it when the real fit lands, which is what
-    // leaves a clipped or duplicated bottom row after a desktop restart. Wait
-    // for the fit when the panel has layout; a hidden panel has none (and
-    // nothing on screen to garble), so the saved geometry is the best
-    // available and the restore must not wait for a fit that cannot happen.
-    const RESTORE_FIT_WAIT_FRAMES = 30;
-    const startRestoreWhenSized = (frame = 0) => {
-      if (restoreCancelled || restoreController.signal.aborted) return;
-      const el = containerRef.current;
-      const hasLayout = !!el && el.clientWidth > 0 && el.clientHeight > 0;
-      if (hasLayout && !initialFitDoneRef.current && frame < RESTORE_FIT_WAIT_FRAMES) {
-        requestAnimationFrame(() => startRestoreWhenSized(frame + 1));
-        return;
-      }
-      attemptRestore();
-    };
-    const waitThenRestore = () => {
-      const waitMs = host ? remoteHostRetryInMs(host) : 0;
-      if (waitMs > 0) {
-        waitForRemoteHost(waitMs, waitThenRestore);
-        return;
-      }
-      startRestoreWhenSized();
-    };
-    waitThenRestore();
+      // The root tracks pane resizes; the HOST is observed too because the docked
+      // key bar can change the host's height (a font load re-wraps the bar) while
+      // the root keeps its size — without this the grid would keep rows the canvas
+      // no longer has room for.
+      const observer = new ResizeObserver(() => fitAndResize.current());
+      observer.observe(el);
+      observer.observe(termHost);
 
-    // Everything the client sends is text; the backend treats a frame starting
-    // with {"type":"resize" as a control message and anything else as raw
-    // keystrokes.
-    const dataSub = term.onData((data) => {
-      // Wait for the attach handshake: mouse reports the terminal still holds from a
-      // dead session must not reach the new pty before the fresh-shell reset.
-      if (!attachedRef.current || sock?.readyState !== WebSocket.OPEN) {
-        // Dropping is correct; dropping INVISIBLY is what read as "typing is
-        // broken". Announce it and clear the notice on the attach frame. Only real
-        // keystrokes raise it: the terminal's own replies (focus, DA/CPR, mouse) are
-        // not typing, and after a clean exit the "session ended" line already says so.
-        if (!sessionEnded && !isTerminalGeneratedReply(data)) setInputPaused(true);
-        return;
-      }
-      // Sticky Ctrl from the key bar: fold the next typed character into its
-      // control byte. Only a single printable ASCII frame qualifies, so mouse
-      // reports and escape sequences pass through untouched; any real keystroke
-      // (anything that is not a terminal-generated reply) disarms the modifier.
-      let payload = data;
-      if (ctrlArmedRef.current && !isTerminalGeneratedReply(data)) {
-        const ctrl = ctrlByteFor(data);
-        if (ctrl !== null) payload = ctrl;
-        setCtrlArmed(false);
-      }
-      // A soft keyboard can deliver one commit twice; only frames that repeat a
-      // commit we already sent are dropped (see terminalInputGuard.ts).
-      if (!inputGuard.accept(payload)) return;
-      sock.send(payload);
-    });
-
-    // On wake (network back / tab visible), skip the exponential backoff and
-    // reconnect now if the socket is not open. Without this, a laptop that
-    // slept mid-backoff can wait up to 30s before the first retry.
-    const offWake = onWake(() => {
-      if (disposed) return;
-      // A taken-over terminal stays taken until the user asks for it back;
-      // reconnecting here would evict the other client on every wake.
-      if (takeoverRef.current) return;
-      if (sock && (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING)) return;
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
-      reconnectAttemptRef.current = 0;
-      connectSocket();
-    });
-
-    // The root tracks pane resizes; the HOST is observed too because the docked
-    // key bar can change the host's height (a font load re-wraps the bar) while
-    // the root keeps its size — without this the grid would keep rows the canvas
-    // no longer has room for.
-    const observer = new ResizeObserver(() => fitAndResize.current());
-    observer.observe(el);
-    observer.observe(termHost);
-
-    return () => {
-      disposed = true;
-      restoreCancelled = true;
-      restoreController.abort();
-      clearRestoreRetry();
-      if (restoreTimer !== null) {
-        clearTimeout(restoreTimer);
-        restoreTimer = null;
-      }
-      doSave();
-      clearInterval(saveInterval);
-      snapshot.dispose();
-      snapshotRef.current = null;
-      resizeDisp.dispose();
-      el.removeEventListener("wheel", snapshot.input, snapshotWheelOptions);
-      el.removeEventListener("wheel", onWheelGuard);
-      el.removeEventListener("touchstart", onTouchStart);
-      el.removeEventListener("touchmove", onTouchMove);
-      el.removeEventListener("touchend", onTouchEnd);
-      el.removeEventListener("touchcancel", onTouchEnd);
-      detachImeHygiene?.();
-      imeInput?.removeEventListener("compositionend", noteImeCommit);
-      el.removeEventListener("keydown", snapshot.input, true);
-      el.removeEventListener("pointerdown", onSnapshotPointerDown, true);
-      el.removeEventListener("pointerdown", onInputPointerDown, true);
-      el.removeEventListener("keydown", markUserInput, true);
-      window.removeEventListener("pointerup", onInputPointerUp, true);
-      window.removeEventListener("pointercancel", onInputPressCancel, true);
-      window.removeEventListener("blur", onInputPressCancel);
-      window.removeEventListener("pointerup", snapshot.endSelection, true);
-      window.removeEventListener("pointercancel", snapshot.endSelection, true);
-      window.removeEventListener("blur", snapshot.endSelection);
-      document.removeEventListener("visibilitychange", onPageHide);
-      window.removeEventListener("pagehide", onPageHide);
-      offWake();
-      observer.disconnect();
-      dataSub.dispose();
-      selectionDisp.dispose();
-      if (copyDebounceRef.current !== null) {
-        clearTimeout(copyDebounceRef.current);
-        copyDebounceRef.current = null;
-      }
-      searchDisp.dispose();
-      search.dispose();
-      detachMouse();
-      detachDragWordCollapse();
-      scanner.reset();
-      scannerRef.current = null;
-      resetTerminalRef.current = null;
-      // No-ops today (ghostty-web unregisters providers only in term.dispose()),
-      // kept so a future version that returns real disposables is honoured.
-      fileLinkProvider.dispose();
-      urlLinkProvider.dispose();
-      // Cancel any pending chunk writes.
-      if (chunkRafId) cancelAnimationFrame(chunkRafId);
-      pendingChunks.length = 0;
-      // Stop any pending reconnection attempts — component is
-      // unmounting so there's no audience for a reconnect.
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
-      reconnectingRef.current = false;
-      // A pending post-layout re-fit must not fire after the terminal is gone.
-      if (fitRetryTimerRef.current !== null) {
-        clearTimeout(fitRetryTimerRef.current);
-        fitRetryTimerRef.current = null;
-      }
-      // Closing the socket only detaches the shell server-side: it survives
-      // for the detach TTL so a reload/remount reattaches to it. Explicit tab
-      // close kills it via DELETE /api/terminal/{id} in the terminal store.
-      sock?.close();
-      socketRef.current = null;
-      term.dispose();
-      unregisterTerminal(id);
-      termRef.current = null;
-      fitRef.current = null;
-      searchRef.current = null;
-    };
+      return () => {
+        disposed = true;
+        restoreCancelled = true;
+        restoreController.abort();
+        clearRestoreRetry();
+        if (restoreTimer !== null) {
+          clearTimeout(restoreTimer);
+          restoreTimer = null;
+        }
+        doSave();
+        clearInterval(saveInterval);
+        snapshot.dispose();
+        snapshotRef.current = null;
+        resizeDisp.dispose();
+        el.removeEventListener("wheel", snapshot.input, snapshotWheelOptions);
+        el.removeEventListener("wheel", onWheelGuard);
+        el.removeEventListener("touchstart", onTouchStart);
+        el.removeEventListener("touchmove", onTouchMove);
+        el.removeEventListener("touchend", onTouchEnd);
+        el.removeEventListener("touchcancel", onTouchCancel);
+        detachImeHygiene?.();
+        imeInput?.removeEventListener("compositionend", noteImeCommit);
+        el.removeEventListener("keydown", snapshot.input, true);
+        el.removeEventListener("pointerdown", onSnapshotPointerDown, true);
+        el.removeEventListener("pointerdown", onInputPointerDown, true);
+        el.removeEventListener("keydown", markUserInput, true);
+        window.removeEventListener("pointerup", onInputPointerUp, true);
+        window.removeEventListener("pointercancel", onInputPressCancel, true);
+        window.removeEventListener("blur", onInputPressCancel);
+        window.removeEventListener("pointerup", snapshot.endSelection, true);
+        window.removeEventListener(
+          "pointercancel",
+          snapshot.endSelection,
+          true,
+        );
+        window.removeEventListener("blur", snapshot.endSelection);
+        document.removeEventListener("visibilitychange", onPageHide);
+        window.removeEventListener("pagehide", onPageHide);
+        offWake();
+        observer.disconnect();
+        dataSub.dispose();
+        selectionDisp.dispose();
+        if (copyDebounceRef.current !== null) {
+          clearTimeout(copyDebounceRef.current);
+          copyDebounceRef.current = null;
+        }
+        searchDisp.dispose();
+        search.dispose();
+        detachMouse();
+        detachDragWordCollapse();
+        scanner.reset();
+        scannerRef.current = null;
+        resetTerminalRef.current = null;
+        // No-ops today (ghostty-web unregisters providers only in term.dispose()),
+        // kept so a future version that returns real disposables is honoured.
+        fileLinkProvider.dispose();
+        urlLinkProvider.dispose();
+        // Cancel any pending chunk writes.
+        if (chunkRafId) cancelAnimationFrame(chunkRafId);
+        pendingChunks.length = 0;
+        // Stop any pending reconnection attempts — component is
+        // unmounting so there's no audience for a reconnect.
+        if (reconnectTimerRef.current !== null) {
+          clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        reconnectingRef.current = false;
+        // A pending post-layout re-fit must not fire after the terminal is gone.
+        if (fitRetryTimerRef.current !== null) {
+          clearTimeout(fitRetryTimerRef.current);
+          fitRetryTimerRef.current = null;
+        }
+        // Closing the socket only detaches the shell server-side: it survives
+        // for the detach TTL so a reload/remount reattaches to it. Explicit tab
+        // close kills it via DELETE /api/terminal/{id} in the terminal store.
+        sock?.close();
+        socketRef.current = null;
+        term.dispose();
+        unregisterTerminal(id);
+        termRef.current = null;
+        fitRef.current = null;
+        searchRef.current = null;
+      };
     };
 
     loadGhostty()
@@ -2333,12 +2646,17 @@ export default function TerminalPanel({
         if (cancelled) return;
         cleanup = setup(ghostty);
         // The active-tab effect ran before the terminal existed.
-        if (activeRef.current && termRef.current) focusTerminalInput(termRef.current);
+        if (activeRef.current && termRef.current)
+          focusTerminalInput(termRef.current);
         // Same for the render loop: a terminal created while its tab is hidden must not keep looping.
-        if (!activeRef.current && termRef.current) pauseRenderLoop(termRef.current);
+        if (!activeRef.current && termRef.current)
+          pauseRenderLoop(termRef.current);
       })
       .catch((err: unknown) => {
-        console.error("terminal: failed to start the ghostty-web terminal", err);
+        console.error(
+          "terminal: failed to start the ghostty-web terminal",
+          err,
+        );
         setLoadError(err instanceof Error ? err.message : String(err));
       });
     return () => {
@@ -2447,7 +2765,9 @@ export default function TerminalPanel({
   // `active` does not change (already-active tab). The registry is keyed by
   // terminal id so UnifiedTabBar can call focus without threading refs through App.
   useEffect(() => {
-    const doFocus = () => { if (termRef.current) focusTerminalInput(termRef.current); };
+    const doFocus = () => {
+      if (termRef.current) focusTerminalInput(termRef.current);
+    };
     registerTerminalFocus(id, doFocus);
     return () => unregisterTerminalFocus(id);
   }, [id]);
@@ -2455,8 +2775,14 @@ export default function TerminalPanel({
   // Clamp menu to viewport (same strategy as Layout/ContextMenu)
   const clampedMenuPos = ctxMenu
     ? {
-        x: Math.min(ctxMenu.x, typeof window !== "undefined" ? window.innerWidth - 220 : ctxMenu.x),
-        y: Math.min(ctxMenu.y, typeof window !== "undefined" ? window.innerHeight - 360 : ctxMenu.y),
+        x: Math.min(
+          ctxMenu.x,
+          typeof window !== "undefined" ? window.innerWidth - 220 : ctxMenu.x,
+        ),
+        y: Math.min(
+          ctxMenu.y,
+          typeof window !== "undefined" ? window.innerHeight - 360 : ctxMenu.y,
+        ),
       }
     : null;
 
@@ -2469,21 +2795,87 @@ export default function TerminalPanel({
     destructive?: boolean;
   }> = ctxMenu
     ? [
-        { label: "Copy", icon: <Copy className="h-4 w-4" />, onClick: handleCopy, disabled: !ctxMenu.hasSelection },
-        { label: "Play selection", icon: <Volume2 className="h-4 w-4" />, onClick: handleSpeakSelection, disabled: !ctxMenu.hasSelection },
-        { label: "Paste", icon: <ClipboardPaste className="h-4 w-4" />, onClick: handlePaste },
-        { label: "Select All", icon: <CopyPlus className="h-4 w-4" />, onClick: handleSelectAll },
-        { label: "", icon: null as unknown as React.ReactNode, onClick: () => {}, separator: true },
-        { label: "Clear Terminal", icon: <Trash2 className="h-4 w-4" />, onClick: handleClear },
-        { label: "Reset Terminal", icon: <RotateCcw className="h-4 w-4" />, onClick: handleReset },
-        { label: "Scroll to Top", icon: <ArrowUpToLine className="h-4 w-4" />, onClick: handleScrollTop },
-        { label: "Scroll to Bottom", icon: <ArrowDownToLine className="h-4 w-4" />, onClick: handleScrollBottom },
-        { label: "Speak visible", icon: <Volume2 className="h-4 w-4" />, onClick: handleSpeakVisible },
-        { label: "", icon: null as unknown as React.ReactNode, onClick: () => {}, separator: true },
-        { label: "Find…", icon: <Search className="h-4 w-4" />, onClick: handleFind },
-        { label: "", icon: null as unknown as React.ReactNode, onClick: () => {}, separator: true },
-        { label: "New Terminal", icon: <Plus className="h-4 w-4" />, onClick: handleNewTerminal },
-        { label: "Close Terminal", icon: <X className="h-4 w-4" />, onClick: handleCloseTerminal, destructive: true },
+        {
+          label: "Copy",
+          icon: <Copy className="h-4 w-4" />,
+          onClick: handleCopy,
+          disabled: !ctxMenu.hasSelection,
+        },
+        {
+          label: "Play selection",
+          icon: <Volume2 className="h-4 w-4" />,
+          onClick: handleSpeakSelection,
+          disabled: !ctxMenu.hasSelection,
+        },
+        {
+          label: "Paste",
+          icon: <ClipboardPaste className="h-4 w-4" />,
+          onClick: handlePaste,
+        },
+        {
+          label: "Select All",
+          icon: <CopyPlus className="h-4 w-4" />,
+          onClick: handleSelectAll,
+        },
+        {
+          label: "",
+          icon: null as unknown as React.ReactNode,
+          onClick: () => {},
+          separator: true,
+        },
+        {
+          label: "Clear Terminal",
+          icon: <Trash2 className="h-4 w-4" />,
+          onClick: handleClear,
+        },
+        {
+          label: "Reset Terminal",
+          icon: <RotateCcw className="h-4 w-4" />,
+          onClick: handleReset,
+        },
+        {
+          label: "Scroll to Top",
+          icon: <ArrowUpToLine className="h-4 w-4" />,
+          onClick: handleScrollTop,
+        },
+        {
+          label: "Scroll to Bottom",
+          icon: <ArrowDownToLine className="h-4 w-4" />,
+          onClick: handleScrollBottom,
+        },
+        {
+          label: "Speak visible",
+          icon: <Volume2 className="h-4 w-4" />,
+          onClick: handleSpeakVisible,
+        },
+        {
+          label: "",
+          icon: null as unknown as React.ReactNode,
+          onClick: () => {},
+          separator: true,
+        },
+        {
+          label: "Find…",
+          icon: <Search className="h-4 w-4" />,
+          onClick: handleFind,
+        },
+        {
+          label: "",
+          icon: null as unknown as React.ReactNode,
+          onClick: () => {},
+          separator: true,
+        },
+        {
+          label: "New Terminal",
+          icon: <Plus className="h-4 w-4" />,
+          onClick: handleNewTerminal,
+        },
+        {
+          label: "Close Terminal",
+          icon: <X className="h-4 w-4" />,
+          onClick: handleCloseTerminal,
+          destructive: true,
+        },
       ]
     : [];
 
@@ -2501,217 +2893,234 @@ export default function TerminalPanel({
 
   return (
     <>
-    <div
-      ref={containerRef}
-      // This div is the terminal's column: the ghostty host takes the height
-      // left above the docked key bar. FitAddon subtracts the HOST's own CSS
-      // padding from its border-box size, so the 8px ring lives on the host
-      // (`p-2`, same color: --card equals the terminal background #18181b) and
-      // the fit is exact. The host carries min-h-0 so a wrapped key bar can
-      // never push it past the column. overflow-y-auto is the requested
-      // "vertical scroll: auto": a scrollbar appears only when content genuinely
-      // overflows (font resize before refit, tiny windows where even one row
-      // doesn't fit). Horizontal overflow belongs to the terminal, hence
-      // overflow-x-hidden.
-      className="relative flex h-full w-full flex-col bg-card overflow-y-auto overflow-x-hidden overscroll-contain"
-      onContextMenu={handleContextMenu}
-      // Capture phase: under mouse tracking terminalMouse.ts stops a left press on the
-      // host, which would leave these refs stale and the link-click guard (dragMovedRef) stuck.
-      onMouseDownCapture={(e) => {
-        // The context menu is portaled to <body>, but React still bubbles its
-        // events through this container: a press on a menu item is not a
-        // gesture in the terminal.
-        if (!isTerminalPress(e)) return;
-        // A fresh left press starts a new selection or deselects; either way
-        // the previous drag's text is no longer what the user sees selected.
-        selectionSnapshotRef.current = "";
-        dragStartedRef.current = true;
-        userSelectingRef.current = true;
-        dragMovedRef.current = false;
-        dragStartXRef.current = e.clientX;
-        dragStartYRef.current = e.clientY;
-      }}
-      onMouseMove={(e) => {
-        if (!dragStartedRef.current) return;
-        const dx = Math.abs(e.clientX - dragStartXRef.current);
-        const dy = Math.abs(e.clientY - dragStartYRef.current);
-        if (dx > 2 || dy > 2) dragMovedRef.current = true;
-      }}
-      onMouseUp={(e) => {
-        if (!isTerminalPress(e)) return;
-        dragStartedRef.current = false;
-        // Copy-on-selection at release, inside the user-gesture handler (see
-        // copySelectionNow above for the TUI-parity rationale). No-op on a
-        // plain click without a selection, so the clipboard is never clobbered.
-        copySelectionNow();
-      }}
-      onDragEnter={handleDragEnter}
-      onDragLeave={handleDragLeave}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-    >
-      {/* ghostty-web's open() makes this host contenteditable; its native caret would
+      <div
+        ref={containerRef}
+        // This div is the terminal's column: the ghostty host takes the height
+        // left above the docked key bar. FitAddon subtracts the HOST's own CSS
+        // padding from its border-box size, so the 8px ring lives on the host
+        // (`p-2`, same color: --card equals the terminal background #18181b) and
+        // the fit is exact. The host carries min-h-0 so a wrapped key bar can
+        // never push it past the column. overflow-y-auto is the requested
+        // "vertical scroll: auto": a scrollbar appears only when content genuinely
+        // overflows (font resize before refit, tiny windows where even one row
+        // doesn't fit). Horizontal overflow belongs to the terminal, hence
+        // overflow-x-hidden.
+        className="relative flex h-full w-full flex-col bg-card overflow-y-auto overflow-x-hidden overscroll-contain"
+        onContextMenu={handleContextMenu}
+        // Capture phase: under mouse tracking terminalMouse.ts stops a left press on the
+        // host, which would leave these refs stale and the link-click guard (dragMovedRef) stuck.
+        onMouseDownCapture={(e) => {
+          // The context menu is portaled to <body>, but React still bubbles its
+          // events through this container: a press on a menu item is not a
+          // gesture in the terminal.
+          if (!isTerminalPress(e)) return;
+          // A fresh left press starts a new selection or deselects; either way
+          // the previous drag's text is no longer what the user sees selected.
+          selectionSnapshotRef.current = "";
+          dragStartedRef.current = true;
+          userSelectingRef.current = true;
+          dragMovedRef.current = false;
+          dragStartXRef.current = e.clientX;
+          dragStartYRef.current = e.clientY;
+        }}
+        onMouseMove={(e) => {
+          if (!dragStartedRef.current) return;
+          const dx = Math.abs(e.clientX - dragStartXRef.current);
+          const dy = Math.abs(e.clientY - dragStartYRef.current);
+          if (dx > 2 || dy > 2) dragMovedRef.current = true;
+        }}
+        onMouseUp={(e) => {
+          if (!isTerminalPress(e)) return;
+          dragStartedRef.current = false;
+          // Copy-on-selection at release, inside the user-gesture handler (see
+          // copySelectionNow above for the TUI-parity rationale). No-op on a
+          // plain click without a selection, so the clipboard is never clobbered.
+          copySelectionNow();
+        }}
+        onDragEnter={handleDragEnter}
+        onDragLeave={handleDragLeave}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
+      >
+        {/* ghostty-web's open() makes this host contenteditable; its native caret would
           blink at column 0 and span the whole canvas height. The canvas draws the
           real cursor. */}
-      <div ref={hostRef} className="terminal-host min-h-0 w-full flex-1 touch-none p-2 caret-transparent" />
-      {loadError && (
         <div
-          role="alert"
-          data-terminal-chrome=""
-          className="absolute inset-x-0 top-2 z-10 mx-auto w-fit max-w-[90%] rounded-md border border-red-500/40 bg-card/95 px-3 py-1.5 text-xs text-red-300 shadow-lg"
-        >
-          Terminal failed to start: {loadError}
-        </div>
-      )}
-      {takenOver && (
-        <div
-          role="alert"
-          data-testid="terminal-taken-over"
-          data-terminal-chrome=""
-          className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background/90 p-4 text-center"
-        >
-          <p className="text-xs text-amber-200">This terminal is open in another window or device.</p>
-          <p className="text-[11px] text-muted-foreground">Typing here is paused so nothing is lost.</p>
-          <button
-            type="button"
-            className="rounded border border-amber-500/50 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/10"
-            onClick={() => {
-              // Deliberate hand-back: clear the guard, then reconnect, which
-              // evicts the other client's socket (single attachment slot).
-              takeoverRef.current = false;
-              takenOverRef.current = false;
-              setTakenOver(false);
-              connectSocketRef.current?.();
-            }}
-          >
-            Take over
-          </button>
-        </div>
-      )}
-      {inputPaused && !takenOver && (
-        <div
-          role="status"
-          data-terminal-chrome=""
-          className="absolute inset-x-0 top-2 z-10 mx-auto w-fit max-w-[90%] rounded-md border border-amber-500/40 bg-card/95 px-3 py-1.5 text-xs text-amber-200 shadow-lg"
-        >
-          Reconnecting — input is paused until this terminal is attached.
-        </div>
-      )}
-      {findOpen && (
-        <TerminalFindBar
-          query={findQuery}
-          onQueryChange={handleFindQueryChange}
-          resultCount={findResult.count}
-          resultIndex={findResult.index}
-          onNext={handleFindNext}
-          onPrev={handleFindPrev}
-          onClose={handleCloseFind}
+          ref={hostRef}
+          className="terminal-host min-h-0 w-full flex-1 touch-none p-2 caret-transparent"
         />
-      )}
-      {isDragging && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md border-2 border-dashed border-blue-500 bg-blue-500/10">
-          <span className="text-sm font-medium text-blue-300">Drop files here</span>
-        </div>
-      )}
-      {ctxMenu &&
-        clampedMenuPos &&
-        createPortal(
+        {loadError && (
           <div
-            ref={ctxMenuRef}
-            role="menu"
-            className="fixed z-50 min-w-[200px] bg-popover border border-border rounded-md shadow-md py-1 animate-in fade-in-0 duration-100"
-            style={{ left: clampedMenuPos.x, top: clampedMenuPos.y }}
-            onClick={(e) => e.stopPropagation()}
+            role="alert"
+            data-terminal-chrome=""
+            className="absolute inset-x-0 top-2 z-10 mx-auto w-fit max-w-[90%] rounded-md border border-red-500/40 bg-card/95 px-3 py-1.5 text-xs text-red-300 shadow-lg"
           >
-            {menuItems.map((item, i) => {
-              if (item.separator) return <div key={i} className="h-px bg-border my-1" />;
-              return (
-                <button
-                  key={i}
-                  role="menuitem"
-                  disabled={!!item.disabled}
-                  className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left ${
-                    item.destructive
-                      ? "text-destructive hover:bg-destructive/10"
-                      : "text-foreground hover:bg-accent hover:text-accent-foreground"
-                  } ${item.disabled ? "opacity-50 pointer-events-none" : ""}`}
-                  onClick={item.onClick}
-                >
-                  {item.icon && <span className="w-4 h-4 shrink-0 flex items-center justify-center">{item.icon}</span>}
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>,
-          document.body,
+            Terminal failed to start: {loadError}
+          </div>
         )}
-      {/* The key bar is the terminal's last row, so it never covers output.
+        {takenOver && (
+          <div
+            role="alert"
+            data-testid="terminal-taken-over"
+            data-terminal-chrome=""
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background/90 p-4 text-center"
+          >
+            <p className="text-xs text-amber-200">
+              This terminal is open in another window or device.
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Typing here is paused so nothing is lost.
+            </p>
+            <button
+              type="button"
+              className="rounded border border-amber-500/50 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/10"
+              onClick={() => {
+                // Deliberate hand-back: clear the guard, then reconnect, which
+                // evicts the other client's socket (single attachment slot).
+                takeoverRef.current = false;
+                takenOverRef.current = false;
+                setTakenOver(false);
+                connectSocketRef.current?.();
+              }}
+            >
+              Take over
+            </button>
+          </div>
+        )}
+        {inputPaused && !takenOver && (
+          <div
+            role="status"
+            data-terminal-chrome=""
+            className="absolute inset-x-0 top-2 z-10 mx-auto w-fit max-w-[90%] rounded-md border border-amber-500/40 bg-card/95 px-3 py-1.5 text-xs text-amber-200 shadow-lg"
+          >
+            Reconnecting — input is paused until this terminal is attached.
+          </div>
+        )}
+        {findOpen && (
+          <TerminalFindBar
+            query={findQuery}
+            onQueryChange={handleFindQueryChange}
+            resultCount={findResult.count}
+            resultIndex={findResult.index}
+            onNext={handleFindNext}
+            onPrev={handleFindPrev}
+            onClose={handleCloseFind}
+          />
+        )}
+        {isDragging && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md border-2 border-dashed border-blue-500 bg-blue-500/10">
+            <span className="text-sm font-medium text-blue-300">
+              Drop files here
+            </span>
+          </div>
+        )}
+        {ctxMenu &&
+          clampedMenuPos &&
+          createPortal(
+            <div
+              ref={ctxMenuRef}
+              role="menu"
+              className="fixed z-50 min-w-[200px] bg-popover border border-border rounded-md shadow-md py-1 animate-in fade-in-0 duration-100"
+              style={{ left: clampedMenuPos.x, top: clampedMenuPos.y }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {menuItems.map((item, i) => {
+                if (item.separator)
+                  return <div key={i} className="h-px bg-border my-1" />;
+                return (
+                  <button
+                    key={i}
+                    role="menuitem"
+                    disabled={!!item.disabled}
+                    className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left ${
+                      item.destructive
+                        ? "text-destructive hover:bg-destructive/10"
+                        : "text-foreground hover:bg-accent hover:text-accent-foreground"
+                    } ${item.disabled ? "opacity-50 pointer-events-none" : ""}`}
+                    onClick={item.onClick}
+                  >
+                    {item.icon && (
+                      <span className="w-4 h-4 shrink-0 flex items-center justify-center">
+                        {item.icon}
+                      </span>
+                    )}
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>,
+            document.body,
+          )}
+        {/* The key bar is the terminal's last row, so it never covers output.
           data-terminal-chrome keeps a tap on a key (or the mic) from reading as
           a terminal press (it would reset the selection snapshot and arm
           copy-on-select). mousedown is cancelled on the mic so focus stays in
           the terminal and the phone keyboard does not drop. aria-disabled, not
           disabled, when recording is unsupported: a native disabled button
           swallows the tap that explains why. */}
-      <TerminalKeyboardPad
-        getTerm={() => termRef.current}
-        enabled={shellReady}
-        inputGuard={inputGuard}
-        ctrlArmed={ctrlArmed}
-        onToggleCtrl={() => setCtrlArmed(!ctrlArmedRef.current)}
-        quickActions={quickActionsState.chips}
-        pinOpen={voice.state !== "idle"}
-      >
-        {voice.state !== "idle" && (
-          <span
-            role="status"
-            className="absolute bottom-full right-2 mb-1 rounded-md border border-border bg-card/95 px-2 py-1 text-xs text-muted-foreground shadow-lg"
-          >
-            {voice.state === "recording"
-              ? "Recording… tap to stop"
-              : voice.installing
-                ? "Installing voice dependencies… this can take several minutes"
-                : "Transcribing…"}
-          </span>
-        )}
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={voice.toggle}
-          disabled={voice.state === "transcribing" || (voice.state === "idle" && !shellReady)}
-          aria-disabled={!voice.supported || undefined}
-          aria-pressed={voice.state === "recording"}
-          aria-label={voiceLabel}
-          title={voiceTitle}
-          className={`ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-full border shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
-            voice.state === "recording"
-              ? "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              : "border-border bg-card/95 text-foreground hover:bg-accent hover:text-accent-foreground"
-          } ${voice.supported ? "" : "opacity-50"}`}
+        <TerminalKeyboardPad
+          getTerm={() => termRef.current}
+          enabled={shellReady}
+          inputGuard={inputGuard}
+          ctrlArmed={ctrlArmed}
+          onToggleCtrl={() => setCtrlArmed(!ctrlArmedRef.current)}
+          quickActions={quickActionsState.chips}
+          pinOpen={voice.state !== "idle"}
         >
-          {voice.state === "transcribing" ? (
-            <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />
-          ) : voice.state === "recording" ? (
-            <Square aria-hidden="true" className="h-5 w-5" />
-          ) : voice.supported ? (
-            <Mic aria-hidden="true" className="h-5 w-5" />
-          ) : (
-            <MicOff aria-hidden="true" className="h-5 w-5" />
+          {voice.state !== "idle" && (
+            <span
+              role="status"
+              className="absolute bottom-full right-2 mb-1 rounded-md border border-border bg-card/95 px-2 py-1 text-xs text-muted-foreground shadow-lg"
+            >
+              {voice.state === "recording"
+                ? "Recording… tap to stop"
+                : voice.installing
+                  ? "Installing voice dependencies… this can take several minutes"
+                  : "Transcribing…"}
+            </span>
           )}
-        </button>
-      </TerminalKeyboardPad>
-    </div>
-    {/* Outside the container on purpose: React bubbles a portal's events up
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={voice.toggle}
+            disabled={
+              voice.state === "transcribing" ||
+              (voice.state === "idle" && !shellReady)
+            }
+            aria-disabled={!voice.supported || undefined}
+            aria-pressed={voice.state === "recording"}
+            aria-label={voiceLabel}
+            title={voiceTitle}
+            className={`ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-full border shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+              voice.state === "recording"
+                ? "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                : "border-border bg-card/95 text-foreground hover:bg-accent hover:text-accent-foreground"
+            } ${voice.supported ? "" : "opacity-50"}`}
+          >
+            {voice.state === "transcribing" ? (
+              <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />
+            ) : voice.state === "recording" ? (
+              <Square aria-hidden="true" className="h-5 w-5" />
+            ) : voice.supported ? (
+              <Mic aria-hidden="true" className="h-5 w-5" />
+            ) : (
+              <MicOff aria-hidden="true" className="h-5 w-5" />
+            )}
+          </button>
+        </TerminalKeyboardPad>
+      </div>
+      {/* Outside the container on purpose: React bubbles a portal's events up
         through this tree, so a click in the dialog would otherwise hit the
         container's mousedown/mouseup (selection reset, copy-on-select). */}
-    <ConfirmDialog
-      open={voice.installAsk !== null}
-      title="Install voice dependencies?"
-      description={`${voice.installAsk?.message ?? ""}. This can take several minutes.`}
-      confirmLabel="Install"
-      confirmVariant="default"
-      onConfirm={async () => voice.answerInstall(true)}
-      onCancel={() => voice.answerInstall(false)}
-    />
+      <ConfirmDialog
+        open={voice.installAsk !== null}
+        title="Install voice dependencies?"
+        description={`${voice.installAsk?.message ?? ""}. This can take several minutes.`}
+        confirmLabel="Install"
+        confirmVariant="default"
+        onConfirm={async () => voice.answerInstall(true)}
+        onCancel={() => voice.answerInstall(false)}
+      />
     </>
   );
 }

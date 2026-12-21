@@ -586,7 +586,7 @@ type DiscoveryStatusInfo struct {
 	AllMD          []string // project-doc names with a ready summary (injected into the names-index)
 	MDPending      int      // md files discovered but not yet summarized (background in flight)
 	InitErr        string
-	// Judge is the TypeSafe relevance judge model ("typesafe/jev-latest") when
+	// Judge is the TypeSafe relevance judge model (defaultJudgeModel) when
 	// TypeSafe is connected, or "" when the judge is not active. JudgeVetoed is
 	// the running count of candidates the judge kept out this session.
 	Judge       string

@@ -112,7 +112,7 @@ The state has a per-step budget of 30 KB marshalled (`browserRunStateBudgetBytes
 (`browserRunTextBytes`, `internal/agent/browser_run.go:47`) and then, if the state is
 still over, elements are cut from the end, keeping the longest prefix that fits (found by a
 binary search), and the number cut is counted in `omitted_elements`. Whenever the view is partial the request carries `_projection`
-(`stateProjectionKey`, `internal/agent/state_budget.go:61`) as `applied` plus a `fields`
+(`stateProjectionKey`, `internal/agent/state_budget.go:117`) as `applied` plus a `fields`
 list that names exactly what was cut: `page.text` — the browser tool's own
 `text_truncated`, or a local clip that actually shortened the text, so a short page
 whose elements caused the overflow never claims its text was clipped — and/or

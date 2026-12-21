@@ -20,11 +20,71 @@ import (
 // Jev as `400 max_tokens_exceeded` on 2026-12-10. Measured ratio on a plain
 // 200 KB `write` body is about 3.6 bytes/token; escaped markup is denser.
 //
+// This is the DEFAULT budget: what jev-1.14.0 and the jev-latest alias get
+// (measured 2026-12-21: both accept 28.7k tokens and reject ~35k: 120 KB of Go
+// source, fewer bytes for denser JSON). jev-1.16.0 accepts the opt-in
+// TypeSafe-Danger-Zone-Long-Context header, which lifts the per-request limit to
+// 262k tokens. supportsLongContext names the one model that gets it, and
+// decisionBudgetFor derives the budget from the same answer, so the header and
+// the budget cannot disagree.
+//
 // HONEST LIMITATION: this is an estimate, not a tokenizer. A state just under
 // 64 KB can still exceed 32k real tokens if the content is denser than 2
 // bytes/token. TestSharedStateBudget_WorstCaseProductionPayloads is the
 // safety net: it measures each judge at its worst realistic size.
 const decisionStateBudgetBytes = 64_000
+
+// decisionStateLongContextBudgetBytes is the state budget for jev-1.16.0 in
+// long-context mode: 256 KB, with a buffer under the 262k per-request limit.
+// Measured 2026-12-21 bytes per token: digit lists 1.02, random hex 1.09, base64
+// 1.41, punctuation 1.59, Go source 3.4. So even the densest sample is about 251k
+// tokens at 256 KB and still fits with the questions; 384 KB of hex was refused.
+const decisionStateLongContextBudgetBytes = 256_000
+
+// jevLongContextModel is the one TypeSafe model id that accepts long-context mode.
+// It is an EXACT match on the pinned versioned id. The movable "jev-latest" alias
+// and jev-1.14.0 keep the default limit: TypeSafe offers the header on older
+// versions too, but only 1.16 was asked for.
+const jevLongContextModel = "jev-1.16.0"
+
+// supportsLongContext reports whether a TypeSafe model id accepts the
+// TypeSafe-Danger-Zone-Long-Context header. It is the single source for both the
+// header and the state budget.
+func supportsLongContext(model string) bool {
+	return model == jevLongContextModel
+}
+
+// TypeSafe's default limits are two: state plus the LONGEST question <= 32k
+// tokens, and state plus ALL questions <= 64k tokens. A token is never under
+// about 1 byte, so a request whose bytes are under these numbers cannot exceed
+// the limit. Images are excluded because their base64 bytes are not tokens.
+//
+// longContextStateQuestionBytes bounds the state plus the largest question.
+// longContextBodyBytes bounds the whole text body (model, state, questions).
+const (
+	longContextStateQuestionBytes = 28_000
+	longContextBodyBytes          = 56_000
+)
+
+// decisionBudgetFor returns the state budget, in marshalled bytes, for a TypeSafe
+// model id.
+func decisionBudgetFor(model string) int {
+	if supportsLongContext(model) {
+		return decisionStateLongContextBudgetBytes
+	}
+	return decisionStateBudgetBytes
+}
+
+// deciderStateBudget returns the state budget of a decision backend. Only a
+// *TypesafeClient has a model that changes it; clef and anything else keep the
+// default. It is a package function rather than a Decider method, so the Decider
+// interface stays four methods wide.
+func deciderStateBudget(d Decider) int {
+	if ts, ok := d.(*TypesafeClient); ok && ts != nil {
+		return decisionBudgetFor(ts.Model)
+	}
+	return decisionStateBudgetBytes
+}
 
 // imageStateAllowanceBytes is what a request that carries an image takes from its
 // own state budget. The image is not measured by the byte budget: it costs input
@@ -89,6 +149,11 @@ var bulkyStateKeys = map[string]bool{
 // prepareDecisionState measures a judge state and, when it is over budget,
 // projects its bulky fields down to a bounded preview.
 //
+// budget is the caller's marshalled-byte limit: decisionBudgetFor(model) for a
+// TypeSafe request, decisionStateBudgetBytes for clef and for fixed pre-checks.
+// It is a parameter so a long-context model is measured against its own budget
+// while clef keeps the default.
+//
 // It returns (prepared, projected, err):
 //
 //   - projected == false: the state was within budget and is returned untouched.
@@ -105,12 +170,12 @@ var bulkyStateKeys = map[string]bool{
 // this?" unanswerable, and silently truncating the command a judge is being
 // asked about is a safety problem rather than a UX one. Both backends surface the
 // error to their caller, which already defers to the human.
-func prepareDecisionState(state any) (any, bool, error) {
+func prepareDecisionState(state any, budget int) (any, bool, error) {
 	size, err := marshalledDecisionStateSize(state)
 	if err != nil {
 		return nil, false, err
 	}
-	if size <= decisionStateBudgetBytes {
+	if size <= budget {
 		return state, false, nil
 	}
 
@@ -123,7 +188,7 @@ func prepareDecisionState(state any) (any, bool, error) {
 			if perr != nil {
 				return nil, false, perr
 			}
-			if psize <= decisionStateBudgetBytes {
+			if psize <= budget {
 				projected[stateProjectionKey] = map[string]any{
 					"applied": true,
 					"fields":  collector.names(),
@@ -132,7 +197,7 @@ func prepareDecisionState(state any) (any, bool, error) {
 			}
 		}
 	}
-	return nil, false, fmt.Errorf("decision state is %d bytes, over the %d byte budget, and no projection of its bulky fields brings it under: refusing rather than sending a mangled or over-budget state", size, decisionStateBudgetBytes)
+	return nil, false, fmt.Errorf("decision state is %d bytes, over the %d byte budget, and no projection of its bulky fields brings it under: refusing rather than sending a mangled or over-budget state", size, budget)
 }
 
 // marshalledDecisionStateSize measures the JSON the backend will actually

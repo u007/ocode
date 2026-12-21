@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   useChatSelector,
   useChatDispatch,
@@ -374,7 +374,6 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
         }>;
       };
 
-  const renderEntriesRef = useRef<RenderEntry[]>([]);
   // Virtual-item keys must survive a store update that REPLACES the message
   // objects. The turn-boundary SET_MESSAGES does exactly that (and clears
   // `live` in the same update), so keying on object identity handed every row a
@@ -385,11 +384,6 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
   // See lib/chatItemKeys.ts for the full derivation.
   const windowStartRef = useRef(windowStartServerIndex);
   windowStartRef.current = windowStartServerIndex;
-  const getItemKey = useCallback((index: number): number => {
-    const entry = renderEntriesRef.current[index] as RenderEntry | undefined;
-    if (!entry) return index;
-    return transcriptItemKey(windowStartRef.current, entry.originalIndex);
-  }, []);
   const getEntryKey = useCallback((entry: RenderEntry): string => {
     return `message:${transcriptItemKey(windowStartRef.current, entry.originalIndex)}`;
   }, []);
@@ -538,7 +532,16 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     slice.hiddenPermissionRequestId,
     slice.pendingPermission,
   ]);
-  renderEntriesRef.current = renderEntries;
+
+  // Depends on renderEntries/windowStart so the virtualizer rebuilds its
+  // layout map when the window shifts or entries regroup at an unchanged row
+  // count (virtual-core's memo reads getItemKey's identity, not the data the
+  // callback closes over).
+  const getItemKey = useCallback((index: number): number => {
+    const entry = renderEntries[index] as RenderEntry | undefined;
+    if (!entry) return index;
+    return transcriptItemKey(windowStartServerIndex, entry.originalIndex);
+  }, [renderEntries, windowStartServerIndex]);
 
   // The last thinking block in the latest assistant turn follows the
   // "latest_thinking" policy, including while a newer turn is still streaming.
@@ -752,6 +755,30 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     liveBlockHeightRef.current = 0;
   }, [hasLiveBlock]);
 
+  // Ignore a zero layout reading (a row inside a hidden panel/tab, or one
+  // observed before it has a box). virtual-core stores the 0 as the row's
+  // height and stacks every later row onto it; keep the last real size or the
+  // estimate until a positive measurement arrives.
+  const measureRowElement = useCallback(
+    (
+      element: HTMLDivElement,
+      entry: ResizeObserverEntry | undefined,
+      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    ): number => {
+      const box = entry?.borderBoxSize?.[0];
+      const size = box ? Math.round(box.blockSize) : Math.round(element.offsetHeight);
+      if (size > 0) return size;
+      const index = instance.indexFromElement(element);
+      if (index >= 0) {
+        const key = instance.options.getItemKey(index);
+        const fallback = instance.itemSizeCache.get(key) ?? instance.options.estimateSize(index);
+        if (fallback > 0) return fallback;
+      }
+      return DEFAULT_ESTIMATE_SIZE;
+    },
+    [],
+  );
+
   const virtualizer = useVirtualizer({
     count: renderEntries.length,
     getScrollElement: () => scrollRef.current,
@@ -759,6 +786,7 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     // measured height so the container does not shrink across the swap; every
     // other row gets the rough default. See the seeding block above.
     estimateSize: (index: number) => liveTailEstimates?.get(index) ?? DEFAULT_ESTIMATE_SIZE,
+    measureElement: measureRowElement,
     overscan: 8,
     // Coordinate space = scroll surface top + this margin. Measured live (see
     // effect below) so the header's variable height is always accounted for.
@@ -806,6 +834,27 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     // estimate->actual delta must be compensated regardless of direction.
     return item.start < offset;
   };
+
+  // Re-assert real heights on the mounted rows. The live->committed swap, a
+  // prepend or a merge can mount rows whose ref-callback measurement was
+  // skipped (mid-scroll `isScrolling`) or whose cached estimate outlived the
+  // row content; a row left shorter than its content paints over the next one.
+  // resizeItem is a no-op when the height already matches.
+  const remeasureMountedRows = useCallback(() => {
+    const list = listContainerRef.current;
+    if (!list) return;
+    for (const node of list.querySelectorAll<HTMLElement>("[data-index]")) {
+      const index = Number(node.getAttribute("data-index"));
+      const size = node.offsetHeight;
+      if (Number.isInteger(index) && index >= 0 && size > 0) {
+        virtualizer.resizeItem(index, size);
+      }
+    }
+  }, [virtualizer]);
+
+  useLayoutEffect(() => {
+    remeasureMountedRows();
+  }, [renderEntries, windowStartServerIndex, remeasureMountedRows]);
 
   // --- Reader anchor across window slides -------------------------------------
   // The loaded window is not fixed: the turn-end `messages` broadcast can
@@ -1238,6 +1287,11 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
     const ro = new ResizeObserver((entries) => {
       const cr = entries[0]?.contentRect;
       const height = cr ? cr.height : el.clientHeight;
+      // Rows mounted while the panel was CSS-hidden measured without a box;
+      // recover their real heights whenever the panel regains one.
+      if (height > 0 && (prevHeight === 0 || prevHeight === -1)) {
+        remeasureMountedRows();
+      }
       // prevHeight === -1 covers a panel whose very first observation already
       // arrives while visible (e.g. the effect re-created when `initialized`
       // flipped); pinning then matches the initial-load-to-bottom behavior.
@@ -1268,7 +1322,7 @@ function ChatPanel({ sessionId, host, onContinueInterrupted, transcriptMinHeight
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [initialized]);
+  }, [initialized, remeasureMountedRows]);
 
   // Follow the virtualizer's estimate→measure corrections at the end of a turn.
   // The [messages, live] effect above is one-shot per store update, but the

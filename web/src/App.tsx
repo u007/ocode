@@ -69,6 +69,7 @@ import SessionSubTabs from "./components/Layout/SessionSubTabs";
 import AppBridge from "./components/Layout/AppBridge";
 import CoworkSidebar from "./components/Layout/CoworkSidebar";
 import { shouldRenderCoworkSidebar } from "./components/Layout/coworkSidebarVisibility";
+import { isSimpleShown, useSimpleMode } from "./lib/simpleMode";
 import { shouldRenderSidePane } from "./lib/sidePaneVisibility";
 import { shouldRenderReaderPreview } from "./lib/readerMode";
 import { ReaderChatHeader } from "./components/Layout/ReaderChatHeader";
@@ -391,6 +392,15 @@ function HomeApp() {
   // NOT the persisted desktop `fileTreePane.collapsed` — a desktop layout
   // preference must not decide the phone's initial state.
   const isMobile = useIsMobile();
+  const simpleMode = useSimpleMode();
+  // Phones keep the sidebar: it is a drawer and the only route to the project list.
+  const showSidebar = isMobile || isSimpleShown(simpleMode, "sidebar");
+  const showCowork = isSimpleShown(simpleMode, "coworkPanel");
+  const showSessionTabs = isSimpleShown(simpleMode, "sessionTabs");
+  const showSubTabs = isSimpleShown(simpleMode, "subTabs");
+  const showStatusBar = isSimpleShown(simpleMode, "statusBar");
+  const showHeaderButtons = isSimpleShown(simpleMode, "headerButtons");
+  const centerChat = simpleMode.enabled && simpleMode.centerChat;
   const offlineStatus = useOfflineStatus();
   const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
   // Tab contents stay mounted, so leaving the Files view would otherwise keep
@@ -1900,17 +1910,19 @@ function HomeApp() {
       {/* Main content area */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left sidebar - project roots */}
-        <ProjectSidebar
-          isOpen={sidebarOpen}
-          onToggle={() => setSidebarOpen(!sidebarOpen)}
-          width={sidebarOpen && !isMobile ? sidebar.width : undefined}
-          isMobile={isMobile}
-          onOpenDashboard={openPulse}
-        />
+        <div className={showSidebar ? "contents" : "hidden"}>
+          <ProjectSidebar
+            isOpen={sidebarOpen}
+            onToggle={() => setSidebarOpen(!sidebarOpen)}
+            width={sidebarOpen && !isMobile ? sidebar.width : undefined}
+            isMobile={isMobile}
+            onOpenDashboard={openPulse}
+          />
+        </div>
 
         {/* Sidebar resize handle — desktop only: the mobile sidebar is a fixed
             overlay, so an inline handle would be a dead 1px divider at x=0. */}
-        {sidebarOpen && !isMobile && (
+        {showSidebar && sidebarOpen && !isMobile && (
           <div
             ref={sidebar.handleRef}
             role="separator"
@@ -1954,7 +1966,9 @@ function HomeApp() {
                   loadingStates={loadingStates}
                 />
               </div>
-              <PulseBadge onClick={openPulse} />
+{showHeaderButtons && (
+              <>
+                            <PulseBadge onClick={openPulse} />
               {/* Always visible (PulseBadge hides at zero counts). Global, like
                   Pulse: opening it is a plain switch, not a toggle. */}
               <ModelsButton onClick={openModels} />
@@ -1969,6 +1983,8 @@ function HomeApp() {
                 />
               )}
               <ProfileSwitcher />
+              </>
+              )}
             </div>
 
               {/* The unified tab bar must live outside both the terminal container and the
@@ -1978,7 +1994,7 @@ function HomeApp() {
                   browser panel: with the bar inside the center column, switching to a tab
                   whose side panel is open/closed/wider re-wrapped every pill. */}
               {activeView === "sessions" && (
-                <div className="p-1">
+                <div className={showSessionTabs ? "p-1" : "hidden"}>
                   <UnifiedTabBar
                     focusedKind={focusedKind}
                     onFocusKindChange={setFocusedKind}
@@ -2426,7 +2442,9 @@ function HomeApp() {
               <TabsContent value="sessions" forceMount className="flex-1 overflow-hidden m-0">
                 <div className="relative flex flex-col h-full">
                   <div className={focusedKind === "chat" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
-                  <SessionSubTabs loadingStates={loadingStates} />
+                  <div className={showSubTabs ? "contents" : "hidden"}>
+                    <SessionSubTabs loadingStates={loadingStates} />
+                  </div>
                   <div className="relative flex-1 min-h-0 overflow-hidden">
                     {tabs.length === 0 && (
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
@@ -2497,7 +2515,7 @@ function HomeApp() {
                                   query: the proportion does the work at every height. */}
                               <div
                                 data-testid="chat-transcript-slot"
-                                className="relative flex-[1_1_10rem] min-h-0"
+                                className={`relative flex-[1_1_10rem] min-h-0${centerChat ? " mx-auto w-full max-w-3xl" : ""}`}
                               >
                                 <ErrorBoundary scope={`chat:${tab.projectPath ?? ""}:${tab.id}`}>
                                   <OwnerChatPanel
@@ -2519,6 +2537,7 @@ function HomeApp() {
                                   host={resolveSessionHost(projectState, tab.id)}
                                 />
                               )}
+                              <div className={centerChat ? "mx-auto w-full max-w-3xl shrink-0" : "contents"}>
                               <ChatInput
                                 ref={(handle) => {
                                   if (handle) chatInputRefs.current.set(tab.id, handle);
@@ -2538,6 +2557,7 @@ function HomeApp() {
                                 onSessionCreated={stableHandleSessionCreated}
                                 isOffline={offlineStatus.isOffline}
                               />
+                              </div>
                                                           </ErrorBoundary>
 </div>
                           </div>
@@ -2825,7 +2845,7 @@ function HomeApp() {
           </Tabs>
 
           {/* Status bar — only on chat sub-tab; hidden when terminal is focused */}
-          {activeView === "sessions" && activeSessionTab?.activeSubTab === "chat" && focusedKind === "chat" && (
+          {showStatusBar && activeView === "sessions" && activeSessionTab?.activeSubTab === "chat" && focusedKind === "chat" && (
             <StatusBar
               onCoworkToggle={() => setCoworkOpen(!coworkOpen)}
               onStatusClick={() => {
@@ -2850,7 +2870,7 @@ function HomeApp() {
           activeView,
           activeSubTab: activeSessionTab?.activeSubTab,
           focusedKind,
-        }) && coworkOpen && (
+        }) && coworkOpen && showCowork && (
           // On mobile CoworkSidebar renders itself as a `fixed` right overlay,
           // so the wrapper must NOT reserve its desktop width — a `w-72`
           // flex-shrink-0 box would still eat 288px of the flex row and squeeze

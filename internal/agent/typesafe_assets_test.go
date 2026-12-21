@@ -98,7 +98,7 @@ func TestTypesafeLiveImageAsset(t *testing.T) {
 		Format:     "png",
 		DataBase64: base64.StdEncoding.EncodeToString(raw),
 	}}
-	c := newTypesafeClient(key, "jev-latest", "https://api.typesafe.ai/v1")
+	c := newTypesafeClient(key, "jev-1.16.0", "https://api.typesafe.ai/v1")
 	resp, err := c.DecideWithAssetsCtx(context.Background(), state, questions, assets)
 	if err != nil {
 		t.Fatalf("DecideWithAssetsCtx: %v", err)

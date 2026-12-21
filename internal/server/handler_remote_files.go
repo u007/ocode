@@ -655,41 +655,6 @@ func applyRemoteTreeBadges(entries []FileNode, m map[string]string) {
 	}
 }
 
-// remoteGitStatusMap is gitStatusMapForDir over the transport.
-func remoteGitStatusMap(ctx context.Context, rw remoteWork) (map[string]string, error) {
-	out, err := remoteRun(ctx, rw, remoteGitCommand(rw.Path,
-		"-c", "core.quotepath=false", "status", "--short"))
-	if err != nil {
-		return nil, err
-	}
-	m := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if len(line) < 4 {
-			continue
-		}
-		code := strings.TrimSpace(line[:2])
-		p := strings.TrimSpace(line[3:])
-		if idx := strings.LastIndex(p, " -> "); idx >= 0 {
-			p = p[idx+4:]
-		}
-		badge := "M"
-		if strings.Contains(code, "?") {
-			badge = "?"
-		} else if strings.Contains(code, "A") {
-			badge = "A"
-		} else if strings.Contains(code, "D") {
-			badge = "D"
-		} else if strings.Contains(code, "R") {
-			badge = "R"
-		}
-		m[p] = badge
-	}
-	if len(m) == 0 {
-		return nil, fmt.Errorf("no status entries")
-	}
-	return m, nil
-}
-
 // remoteFileContent is HandleFileContent's GET over the transport. Returns
 // {"path","content","is_binary"}; found=false maps to 404 like os.ReadFile.
 func (h *Handler) remoteFileContent(w http.ResponseWriter, r *http.Request) {

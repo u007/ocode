@@ -1160,7 +1160,10 @@ func (r *browserRunRun) state(page browserRunPage) (any, browserRunPage, error) 
 	if size > browserRunStateBudgetBytes {
 		return nil, page, fmt.Errorf("page state is %d bytes even after trimming, over the %d byte budget for one decision", size, browserRunStateBudgetBytes)
 	}
-	prepared, _, err := prepareDecisionState(state)
+	// The step state is already capped at browserRunStateBudgetBytes above, so this
+	// is a fixed default-budget check; the TypeSafe request re-checks against its
+	// own model's budget.
+	prepared, _, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		return nil, page, err
 	}

@@ -69,7 +69,7 @@ func TestSharedStateBudget_AcceptsAStateExactlyAtTheBudget(t *testing.T) {
 	if got := marshalledSize(t, state); got != decisionStateBudgetBytes {
 		t.Fatalf("fixture is %d bytes, not the budget %d", got, decisionStateBudgetBytes)
 	}
-	prepared, projected, err := prepareDecisionState(state)
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("a state exactly at the budget was refused: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestSharedStateBudget_RefusesOneByteOverTheBudget(t *testing.T) {
 	}
 	// "filler" is not a recognised bulky key, so projection cannot rescue it and
 	// the over-budget state must be refused outright.
-	_, _, err := prepareDecisionState(state)
+	_, _, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err == nil {
 		t.Fatal("a state one byte over the budget was accepted")
 	}
@@ -113,7 +113,7 @@ func TestSharedStateBudget_ProjectionShrinksLargeContent(t *testing.T) {
 	if marshalledSize(t, state) <= decisionStateBudgetBytes {
 		t.Skip("fixture is not actually over budget; the projection path would be vacuous")
 	}
-	prepared, projected, err := prepareDecisionState(state)
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("a projectable oversized state was refused instead of projected: %v", err)
 	}
@@ -145,14 +145,14 @@ func TestSharedStateBudget_ProjectionKeepsSecurityRelevantFieldsIntact(t *testin
 		"banned_command_prefixes": []string{"rm -rf /"},
 		"file_content":            strings.Repeat("A", 200_000),
 	}
-	_, projected, err := prepareDecisionState(state)
+	_, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("refused a projectable state: %v", err)
 	}
 	if !projected {
 		t.Fatal("projected = false")
 	}
-	prepared, _, err := prepareDecisionState(state)
+	prepared, _, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestSharedStateBudget_ProjectionDoesNotMutateTheCallersState(t *testing.T) 
 	beforeSize := len(beforeTop)
 	innerBefore, _ := original["arguments"].(map[string]any)["content"].(string)
 
-	prepared, projected, err := prepareDecisionState(original)
+	prepared, projected, err := prepareDecisionState(original, decisionStateBudgetBytes)
 	if err != nil || !projected {
 		t.Fatalf("expected a projected state, got projected=%v err=%v", projected, err)
 	}
@@ -224,7 +224,7 @@ func TestSharedStateBudget_RefusesWhatStillDoesNotFitAfterProjection(t *testing.
 		"tiny":          "kept",
 		"arguments_raw": strings.Repeat("q", 50_000),
 	}
-	if _, _, err := prepareDecisionState(state); err == nil {
+	if _, _, err := prepareDecisionState(state, decisionStateBudgetBytes); err == nil {
 		t.Fatal("a state that cannot be projected under budget was accepted")
 	}
 }
@@ -237,7 +237,7 @@ func TestSharedStateBudget_SmallStateIsNeverTouched(t *testing.T) {
 		"file_path":    "/repo/a.go",
 		"file_content": "package a\n",
 	}
-	prepared, projected, err := prepareDecisionState(state)
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("small state refused: %v", err)
 	}
@@ -253,11 +253,11 @@ func TestSharedStateBudget_NonMapStateIsMeasuredNotProjected(t *testing.T) {
 	// States may be a string, a slice, or any JSON value. A non-map cannot be
 	// projected field-wise, so it is measured and either passed or refused.
 	small := "just a string state"
-	if _, _, err := prepareDecisionState(small); err != nil {
+	if _, _, err := prepareDecisionState(small, decisionStateBudgetBytes); err != nil {
 		t.Errorf("small string state refused: %v", err)
 	}
 	huge := strings.Repeat("x", decisionStateBudgetBytes*2)
-	if _, _, err := prepareDecisionState(huge); err == nil {
+	if _, _, err := prepareDecisionState(huge, decisionStateBudgetBytes); err == nil {
 		t.Error("an oversized non-map state was accepted")
 	}
 }
@@ -292,7 +292,7 @@ func TestSharedStateBudget_WorstCaseProductionPayloads(t *testing.T) {
 	}
 	for _, tc := range cases {
 		before := marshalledSize(t, tc.state)
-		prepared, projected, err := prepareDecisionState(tc.state)
+		prepared, projected, err := prepareDecisionState(tc.state, decisionStateBudgetBytes)
 		after := 0
 		if prepared != nil {
 			after = marshalledSize(t, prepared)
@@ -337,7 +337,7 @@ func TestSharedStateBudget_PermissionExecutedScriptsProjectedAndSignalled(t *tes
 		t.Fatalf("fixture is %d bytes, must exceed the %d budget to exercise projection", before, decisionStateBudgetBytes)
 	}
 
-	prepared, projected, err := prepareDecisionState(state)
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		t.Fatalf("expected projection, not refusal: %v", err)
 	}
@@ -651,22 +651,25 @@ func TestOversizedStateProbe_TruncateOrReject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, ok := newClientFn(cfg, "typesafe/jev-latest").(*TypesafeClient)
+	client, ok := newClientFn(cfg, defaultJudgeModel).(*TypesafeClient)
 	if !ok || client == nil || client.APIKey == "" {
 		t.Skip("no keyed TypeSafe client; connect the typesafe provider first")
 	}
 
 	// Build a state whose marshalled size is far past the budget, using a bulky
 	// key so projection is bypassed by giving it a name projection does not know.
+	// The size comes from the client's own budget: jev-1.16.0 accepts 384 KB, so
+	// a fixed 3 x 64 KB state would no longer be oversized for it.
+	budget := decisionBudgetFor(client.Model)
 	oversized := map[string]any{
 		"tool":                         "write",
-		"probe_filler_not_a_bulky_key": strings.Repeat("x", decisionStateBudgetBytes*3),
+		"probe_filler_not_a_bulky_key": strings.Repeat("x", budget*3),
 	}
 	measured, merr := marshalledDecisionStateSize(oversized)
 	if merr != nil {
 		t.Fatal(merr)
 	}
-	t.Logf("probe state marshalled size = %d bytes (budget %d)", measured, decisionStateBudgetBytes)
+	t.Logf("probe state marshalled size = %d bytes (budget %d)", measured, budget)
 
 	// Call the raw client directly, bypassing prepareDecisionState, so the
 	// backend's own behaviour is what gets observed.
@@ -710,7 +713,7 @@ func TestSharedStateBudget_ProjectionIsSignalledStructurally(t *testing.T) {
 		"tool":         "write",
 		"file_content": strings.Repeat("A", 100_000),
 	}
-	prepared, projected, err := prepareDecisionState(state)
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil || !projected {
 		t.Fatalf("expected projection, got projected=%v err=%v", projected, err)
 	}
@@ -748,7 +751,7 @@ func TestSharedStateBudget_NoProjectionMarkerOnAFittingState(t *testing.T) {
 	// The marker must not appear on ordinary states, or every auto-allow would
 	// trip the "projected view" rule and auto-permission would stop working.
 	state := map[string]any{"tool": "read", "file_path": "/repo/a.go"}
-	prepared, projected, err := prepareDecisionState(state)
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil || projected {
 		t.Fatalf("expected a pass-through, got projected=%v err=%v", projected, err)
 	}

@@ -218,6 +218,71 @@ func TestConsoleCaptureKeepsSinkForwarding(t *testing.T) {
 	}
 }
 
+// TestConsoleLevelMapping pins the closed level set shared by
+// Runtime.consoleAPICalled and Log.entryAdded: the five passthrough levels,
+// warning→warn, verbose→debug, and everything else→log.
+func TestConsoleLevelMapping(t *testing.T) {
+	cases := map[string]string{
+		"log":     "log",
+		"info":    "info",
+		"warn":    "warn",
+		"error":   "error",
+		"debug":   "debug",
+		"warning": "warn",
+		"verbose": "debug",
+		"dir":     "log",
+		"table":   "log",
+		"trace":   "log",
+		"assert":  "log",
+		"":        "log",
+		"unknown": "log",
+	}
+	for in, want := range cases {
+		if got := consoleLevel(in); got != want {
+			t.Errorf("consoleLevel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestLogEntryRecordsAndForwards pins that a Log.entryAdded event (a
+// browser-generated message) is recorded with its mapped level, kind "log",
+// exact text and url:line location, and forwarded to the sink.
+func TestLogEntryRecordsAndForwards(t *testing.T) {
+	m, stub := newHeadlessTestManager(t)
+	sink := &testSink{}
+	tgt, err := m.Attach(context.Background(), "tab:log-sinked", sink)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	stub.InjectEvent(tgt.sessionID, "Log.entryAdded", map[string]any{
+		"entry": map[string]any{
+			"level":     "warning",
+			"text":      "Refused to load the script",
+			"source":    "security",
+			"url":       "http://localhost:5173/page",
+			"line":      42,
+			"timestamp": 7001,
+		},
+	})
+	waitCaptured(t, "sink log entry", func() bool { return len(sink.getConsoles()) == 1 })
+
+	got := sink.getConsoles()[0]
+	if got.Level != "warn" || len(got.Args) != 1 || got.Args[0] != "Refused to load the script" {
+		t.Fatalf("sink event = %+v, want warn with the exact text", got)
+	}
+	entries, _ := tgt.ConsoleEntries(10)
+	if len(entries) != 1 {
+		t.Fatalf("recorded entries = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.Kind != "log" || e.Level != "warn" || e.Text != "Refused to load the script" {
+		t.Fatalf("recorded entry = %+v", e)
+	}
+	if e.Location != "http://localhost:5173/page:42" {
+		t.Fatalf("location = %q, want url:line", e.Location)
+	}
+}
+
 func TestConsoleTruncateRunesAndBytes(t *testing.T) {
 	if got, cut := truncateRunes("aéb", 2); got != "aé" || !cut {
 		t.Fatalf("truncateRunes = (%q, %v), want (aé, true)", got, cut)

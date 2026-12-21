@@ -62,8 +62,7 @@ Rules:
 ```
 
 Entries are sorted by their path within each section. Sections are sorted
-alphabetically. The `log.md` is auto-generated and must never be edited
-manually.
+alphabetically.
 
 ### Migration considerations
 

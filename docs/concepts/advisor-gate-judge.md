@@ -10,14 +10,14 @@ tags:
   - agent-loop
   - checkpoints
   - commit
-timestamp: 2026-12-08T04:11:00Z
+timestamp: 2026-12-21T07:15:19Z
 status: active
 ---
 # Advisor gate judge (`advisor_gate`)
 
 Advisor reviews are no longer fired by a fixed rule alone. The `advisor_gate` decision judge (Jev, slot `slotAdvisorGate`) answers one question before a review: is a review worth running now? It is consulted only at the two moments. `review_now` at or above the answer floor runs the review — at end of turn it overrides the threshold rule, and before a commit it withholds the commit — while a `skip_*` above the floor suppresses it. Any failure (no decision backend, a judge error, an answer `validateAnswer` rejects, a missing probability for the chosen option, or any answer below the floor) leaves the caller on its own fallback rule. Added 2026-11-15.
 
-**Policy change, 2026-12-08** (decision: `.decisions/log.md` "Advisor gate: review-only turns get the completion review"): the end-of-turn checkpoint now judges **every** turn, including a zero-write turn. The old `advisorNoSessionChanges` short-circuit that skipped the judge for a session with no changed files is gone from `advisorDoneCheckpoint` (the helper survives only for the commit hold), and the rubric now treats a turn that wrote no files as still reviewable: a substantive review-only output (e.g. a code-review report) is substantive work and may earn `review_now`, while a brief factual answer is not. This supersedes the 2026-11-17 "deliberate policy" note that answer-only turns skip the judge. Pinned by `TestAdvisorGate_ZeroWriteTurnIsStillJudged` and live scenario 13 (gated on `TYPESAFE_API_KEY`, unset on this machine, so it skips here).
+**Policy change, 2026-12-08** (decision: `.decisions/log.md` "Advisor gate: review-only turns get the completion review"): the end-of-turn checkpoint now judges **every** turn, including a zero-write turn. The old `advisorNoSessionChanges` short-circuit that skipped the judge for a session with no changed files is gone from `advisorDoneCheckpoint` (the helper survives only for the commit hold), and the rubric now treats a turn that wrote no files as still reviewable: a substantive review-only output (e.g. a code-review report) is substantive work and may earn `review_now`, while a brief factual answer is not. This supersedes the 2026-11-17 "deliberate policy" note that answer-only turns skip the judge. Pinned by `TestAdvisorGate_ZeroWriteTurnIsStillJudged` and live scenario 13 (gated on `TYPESAFE_API_KEY`; see Verification for the last live run).
 
 ## Where it lives
 
@@ -25,8 +25,8 @@ Advisor reviews are no longer fired by a fixed rule alone. The `advisor_gate` de
 - `internal/agent/advisor_checkpoint.go`: `checkpointPlan` (line 16), `checkpointDone` (line 17), `advisorReviewEntry` (line 21), `advisorCheckpointState` (line 53), `newAdvisorCheckpointState` (line 92), `lastHumanUserContent` (line 126), `runAdvisorCheckpoint` (line 195; advice redacted at line 235), `advisorPlanCheckpoint` (line 269), `advisorDoneCheckpoint` (line 328), `advisorNoSessionChanges` (line 389; consulted by the commit hold only since 2026-12-08), `advisorCommitHold` (line 399), `bashRunsGitCommit` (line 465), `gitWordsRunCommit` (line 477), and the ledger helpers `recordAdvisorReview` (line 498) and `advisorChangedSinceLastReview` (line 527). Constants: `advisorLedgerMax` = 20 (line 33), `doneCheckpointMinToolCalls` = 5 (line 46).
 - `internal/agent/agent.go`, `Agent.Step`: `userGoal := lastHumanUserContent(messages)` (line 1866), the per-Step checkpoint state and the skill flag (lines 1931-1932), the end-of-turn call (line 2152), the before-commit call (line 2228), and the plan checkpoint call after the write batch is applied (line 2629).
 - `internal/snapshot/snapshot.go`: `LastWriteSeq` (line 855) and `ChangedSince` (line 876), the ledger's write watermark.
-- Slot: `slotAdvisorGate` in `internal/agent/decider.go` (line 32), resolved from `oc.AdvisorGate.JudgeModel` (line 119).
-- Config: `AdvisorGate JudgeModelConfig` in `internal/config/ocodeconfig.go` (line 1115). The JSON key is `advisor_gate` with a nested `judge_model`. The default is `defaultJudgeModel` = `typesafe/jev-latest` (line 983).
+- Slot: `slotAdvisorGate` in `internal/agent/decider.go` (line 34), resolved from `oc.AdvisorGate.JudgeModel` (line 122).
+- Config: `AdvisorGate JudgeModelConfig` in `internal/config/ocodeconfig.go` (line 1143). The JSON key is `advisor_gate` with a nested `judge_model`. The default is `defaultJudgeModel` = `typesafe/jev-1.16.0` (line 1008).
 - Prompt catalog key `advisor_gate` (`internal/agent/prompt_catalog.go`, line 56). A user add-on or a disable works as for other judge prompts.
 
 ## The answer floor applies to every choice
@@ -44,7 +44,7 @@ There are three loop-enforced advisor moments, not one. The `"plan"` trigger is 
 - `config.NormalizeAdvisorCheckpoints` (`internal/config/ocodeconfig.go:919`) canonicalizes `"plan"` as a valid design-trigger name (case-insensitive, lowercased), keeps `"done"`, drops blank and duplicate entries, leaves `nil` as `nil`, and leaves an explicit empty list empty. It no longer rewrites `"plan"` to `"done"`.
 - It is called from `agent.AdvisorConfigFromConfig` (`internal/agent/advisor_config.go:47`), `Agent.SetAdvisorConfig` (`internal/agent/advisor_config.go:58`) and `advisorCheckpointsFromMeta` (`internal/server/advisor_session.go:225`), so the process-wide default, an in-session config change and a stored session pin all keep the two names. The session reader reads back both `"plan"` and `"done"`.
 - The `AdvisorConfig.Checkpoints` field comment (`internal/config/ocodeconfig.go:891`) now documents `"plan"` (first-write review, ungated) alongside `"done"` (judge-gated completion and commit review); an empty list still disables every checkpoint.
-- The default checkpoint list remains `["done"]` (`internal/config/ocodeconfig.go:1910`) and the web AdvisorForm still offers only `"done"`, so enabling the design review needs `"plan"` in the list explicitly (the user config already has `["plan","done"]`). Regression: `TestAdvisorCheckpoint_PlanValueIsValid` (`internal/agent/advisor_checkpoint_test.go:692`); the restored behavior is pinned by `TestAdvisorPlanCheckpoint_*` (`internal/agent/advisor_checkpoint_test.go:141`).
+- The default checkpoint list remains `["done"]` (`internal/config/ocodeconfig.go:1972`) and the web AdvisorForm still offers only `"done"`, so enabling the design review needs `"plan"` in the list explicitly (the user config already has `["plan","done"]`). Regression: `TestAdvisorCheckpoint_PlanValueIsValid` (`internal/agent/advisor_checkpoint_test.go:692`); the restored behavior is pinned by `TestAdvisorPlanCheckpoint_*` (`internal/agent/advisor_checkpoint_test.go:141`).
 
 ## The restored plan checkpoint (ungated)
 
@@ -126,7 +126,7 @@ After the explicit counts were added, plus rubric lines defining "declined" (a c
 
 ## Failure handling
 
-- The judge call is **stop-bound**: `advisorGateAsk` uses `DecideCtx` with `stopChContext(a.StopCh())` (`advisor_gate_typesafe.go:139`), so Stop aborts the judge round trip rather than waiting it out.
+- The judge call is **stop-bound**: `advisorGateAsk` uses `DecideCtx` with `stopChContext(a.StopCh())` (`advisor_gate_typesafe.go:141`), so Stop aborts the judge round trip rather than waiting it out.
 - `advisorGateDecide` recovers a panic and returns not decided. It never reaches the agent loop.
 - Every decision writes one `ADVISOR` debug line: moment, choice, probability, decided, review and detail.
 - Usage is booked with `deciderLabel`, so the ledger does not mix backends.
@@ -140,7 +140,9 @@ The AdvisorForm checkbox is labelled "Review at end of turn and before a commit 
 
 ## Verification
 
-- `go test ./internal/agent/ -run TestAdvisorGateLiveScenarios -v` runs the 13 live scenarios (`internal/agent/advisor_gate_live_test.go`, line 37). It is gated on `TYPESAFE_API_KEY`. Scenario 13 (`advisor_gate_live_test.go:193`) pins the 2026-12-08 policy: a substantive review-only report with no files written earns `review_now`. The key is unset on this machine, so the family skips here and scenario 13 is unverified locally.
+- `go test ./internal/agent/ -run TestAdvisorGateLiveScenarios -v` runs the 14 live scenarios (`internal/agent/advisor_gate_live_test.go`, line 37). It is gated on `TYPESAFE_API_KEY`. Scenario 13 (`advisor_gate_live_test.go:216`) pins the 2026-12-08 policy: a substantive review-only report with no files written earns `review_now`. Scenario 14 (`advisor_gate_live_test.go:199`, "fixes made after the review, then push it") pins the precedence rule: with `reviews` covering the earlier changes and `tabs`/`store` written after the last review, the bare push must answer `skip_user_declined` — `unreviewed_file_count` is above 0 so the precedence rule cannot fire, and `skip_already_reviewed` must not win. The family skips without the key. On 2026-12-21 it ran with the key against `jev-1.14.0` (the `jev-latest` alias then pointed at `jev-1.14.0`) and `jev-1.16.0`, switching the model the test builds its client with (it now names `jev-1.16.0`). Before the precedence rule both models passed 12 of 13 including scenario 13; after it, all 14 pass on `jev-1.16.0`. These are live measurements on one machine with one API key, not a frozen benchmark; they do not validate `jev-1.16.0`.
+- `jev-1.14.0` fails scenario 7 (`review_now` at 0.56, under the 0.6 floor); scenario 12 passes.
+- `jev-1.16.0` fixed scenario 12 ("push only after a reviewed commit, end of turn") with the precedence rule: it now answers `skip_already_reviewed` at p 1.00 (3/3 runs), where before the rule it answered `skip_user_declined` at p 0.94-0.97 and failed 7/7 runs. All 14 scenarios pass twice on `jev-1.16.0`. The open item in `TODO.md` is resolved; no floor changed (`advisorGateChoiceFloor` stays 0.6).
 - Stubbed unit tests are in `internal/agent/advisor_gate_typesafe_test.go`. They cover end-of-turn skip and review, the undecided fallback, the below-floor review_now fallback, the zero-write turn still being judged (`TestAdvisorGate_ZeroWriteTurnIsStillJudged`, `advisor_gate_typesafe_test.go:242`; the no-changes commit-hold case still skips the judge), the panic case, the commit hold, `bashRunsGitCommit`, the ledger (including `ChangedSince`), and the turn summary. `TestAdvisorDoneCheckpoint_SkipsTrivialTurn` (`internal/agent/advisor_checkpoint_test.go:298`) pins the threshold fallback on a zero-write turn with no judge configured.
 - The restored plan checkpoint is covered by `TestAdvisorPlanCheckpoint_*` in `internal/agent/advisor_checkpoint_test.go` (first write batch injected without deferral, read-only batch, advisor failure, write-tool-only trigger, skill suppression), with `"plan"` normalization pinned by `TestAdvisorCheckpoint_PlanValueIsValid`.
 - Not verified: a full live agent turn end to end. The loop is covered only by stubbed tests, and the live judge only by synthetic states.

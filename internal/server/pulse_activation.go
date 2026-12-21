@@ -25,7 +25,7 @@ import (
 // permission/question ask) no longer have to wait for the operator to type: the
 // assistant writes an English condition for which of them deserve its
 // attention, and a cheap decision judge (ocode.pulse_activation_model, default
-// typesafe/jev-latest) applies it to each batch. Only a "wake" verdict sends the
+// config.DefaultJudgeModel()) applies it to each batch. Only a "wake" verdict sends the
 // assistant a message and so starts its LLM loop. No condition, no judge, a
 // judge failure or a low-confidence verdict all leave the assistant idle; the
 // stop is still on the board the next time anyone talks to it.
@@ -180,7 +180,7 @@ func pulseActivationJudgeModel(cfg *config.Config) string {
 	if cfg != nil && strings.TrimSpace(cfg.Ocode.PulseActivationModel) != "" {
 		return strings.TrimSpace(cfg.Ocode.PulseActivationModel)
 	}
-	return "typesafe/jev-latest"
+	return config.DefaultJudgeModel()
 }
 
 func (h *Handler) pulseActivationTools() []*pulseTool {

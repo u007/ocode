@@ -684,6 +684,7 @@ func (m *Manager) maybeRegisterNewTab(targetID, targetType, url, browserContextI
 	_ = conn.Call(context.Background(), sessionID, "Runtime.enable", nil, nil)
 	_ = conn.Call(context.Background(), sessionID, "Network.enable", nil, nil)
 	_ = conn.Call(context.Background(), sessionID, "Performance.enable", nil, nil)
+	_ = conn.Call(context.Background(), sessionID, "Log.enable", nil, nil)
 	m.injectInPageSelectPicker(context.Background(), conn, sessionID)
 
 	// A popup is discovered at creation with an empty URL and usually has
@@ -954,6 +955,7 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 	_ = conn.Call(ctx, sessionID, "Runtime.enable", nil, nil)
 	_ = conn.Call(ctx, sessionID, "Network.enable", nil, nil)
 	_ = conn.Call(ctx, sessionID, "Performance.enable", nil, nil)
+	_ = conn.Call(ctx, sessionID, "Log.enable", nil, nil)
 	m.injectInPageSelectPicker(ctx, conn, sessionID)
 
 	t := &Target{

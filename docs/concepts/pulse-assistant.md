@@ -10,7 +10,7 @@ tags:
   - server
   - api
   - prompt-cache
-timestamp: 2026-11-29T17:21:50Z
+timestamp: 2026-12-20T17:45:17Z
 ---
 # Pulse assistant — overview chat that reads and, with approval, acts on sessions (server side)
 
@@ -62,7 +62,7 @@ that page covers the shared subset, its wiring and the HTTP surface.
 | `GET /api/config/pulse-model` | `200 {"model": "..."}`, empty string when unset. |
 | `PUT /api/config/pulse-model` | Body `{"model": "..."}`; empty string clears. `400` when the `model` key is absent. Returns `{"model": "..."}`. |
 | `GET /api/config/pulse-activation-model` | `200 {"model": "<configured or empty>", "effective": "<model the activation gate uses>"}`. |
-| `PUT /api/config/pulse-activation-model` | Body `{"model": "typesafe/<model>"}`; empty string clears (back to `typesafe/jev-latest`). `400` for a model that is not a decision backend (`agent.DecisionBackendName`), since the gate asks typed questions and never generates text. Persisted by `config.SavePulseActivationModel`; applies on the gate's next judge call. |
+| `PUT /api/config/pulse-activation-model` | Body `{"model": "typesafe/<model>"}`; empty string clears (back to `typesafe/jev-1.16.0`). `400` for a model that is not a decision backend (`agent.DecisionBackendName`), since the gate asks typed questions and never generates text. Persisted by `config.SavePulseActivationModel`; applies on the gate's next judge call. |
 | `GET /api/config/pulse-system-prompt` | `200 {"prompt": "<operator instructions or empty>", "default": "<built-in prompt with the tool list rendered>", "effective": "<exact prompt the assistant sees — built-in plus appended instructions if any>"}`. `prompt` is what the operator wrote (empty = none); `default` is `pulseBaseSystemPrompt`; `effective` is `pulseSystemPrompt`. |
 | `PUT /api/config/pulse-system-prompt` | Body `{"prompt": "..."}`; empty string clears; `400` when the key is absent. Persisted by `config.SavePulseSystemPrompt` and re-applied to the live assistant (`Agent.SetSystemPromptOverride` is atomic), so it takes effect on its next model call, no rebuild. |
 | `GET /api/config/pulse-auto-receive` | `200 {"enabled": true|false}`. Whether the assistant auto-receives stop indicators from other sessions. |
@@ -106,7 +106,7 @@ Handlers: `HandleSessionCommStatus`, `HandleSessionQueue`
   = built-in prompt alone (byte-identical, prompt-cache stable). Edited through
   `/api/config/pulse-system-prompt`; reset button "Clear instructions".
 - `ocode.pulse_activation_model` (string): decision-judge model for the activation gate
-  (see "Activation gate"). Empty uses `typesafe/jev-latest`. Edited through
+  (see "Activation gate"). Empty uses `typesafe/jev-1.16.0`. Edited through
   `/api/config/pulse-activation-model` (or `ocodeconfig.json`); the condition itself is not
   config, it lives in the assistant's private root.
 - `ocode.pulse_auto_receive` (bool): when `true`, the Pulse assistant
@@ -214,7 +214,7 @@ notifications push, without paying for an assistant turn per notification:
    connected, exits 30 s after the last one, restarted by `GET /api/pulse/assistant`)
    refreshes the stop-indicator transitions, waits for the quiet gap
    (`ocode.pulse_auto_gap_ms`), then judges the new batch.
-3. The judge is slot `pulse_activation` (default `typesafe/jev-latest`, override
+3. The judge is slot `pulse_activation` (default `typesafe/jev-1.16.0`, override
    `ocode.pulse_activation_model`): one `choice` question, `wake` or `skip`, sent as
    structured state `{condition, events[<=20]}` through the shared state budget.
    A `wake` needs confidence >= 0.5 (`pulseActivationMinConfidence`).

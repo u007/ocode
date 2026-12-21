@@ -332,19 +332,19 @@ Answer no when it is unrelated to the request or is superseded routine chatter.`
 }
 
 // fitTypesafeTranscript returns the transcript to send. While the state built
-// from it is over decisionStateBudgetBytes, it drops the lowest-scoring scored
-// message (ties go to the earlier message). The measure is the whole state
-// (todo items, turn_ended and the rest), not only the tail, and it is the
-// marshalled size, the same one prepareDecisionState checks. Pinned and unscored
-// messages are never dropped. If they alone exceed the budget the state goes over
-// budget, and prepareDecisionState projects it, signalled through _projection, or
-// refuses it.
+// from it is over budget (the calling decider's: deciderStateBudget), it drops
+// the lowest-scoring scored message (ties go to the earlier message). The measure
+// is the whole state (todo items, turn_ended and the rest), not only the tail, and
+// it is the marshalled size, the same one prepareDecisionState checks. Pinned and
+// unscored messages are never dropped. If they alone exceed the budget the state
+// goes over budget, and prepareDecisionState projects it, signalled through
+// _projection, or refuses it.
 //
 // Dropping k messages always removes the same k in the same order, so the answer
 // is the smallest k whose state fits. Dropping more never grows the marshalled
 // state, so the search is a binary search over k: O(log n) builds, not one per
 // dropped message.
-func fitTypesafeTranscript(kept []typesafeSelected, build func([]Message) map[string]any) ([]Message, error) {
+func fitTypesafeTranscript(kept []typesafeSelected, build func([]Message) map[string]any, budget int) ([]Message, error) {
 	var order []int
 	for i, s := range kept {
 		if !s.pinned && s.scored {
@@ -371,7 +371,7 @@ func fitTypesafeTranscript(kept []typesafeSelected, build func([]Message) map[st
 		if err != nil {
 			return false, err
 		}
-		return size <= decisionStateBudgetBytes, nil
+		return size <= budget, nil
 	}
 
 	lo, hi := 0, len(order)

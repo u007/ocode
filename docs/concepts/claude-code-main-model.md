@@ -180,8 +180,8 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   (`resetClaudeCodeForMovedChat`, `internal/server/handler_session_cwd.go:144`) arms the
   marker through `agent.ArmClaudeCodeRewind` in one write, as a folder move does (see
   "Moving the chat's folder" below). The TUI does its own write in `model.commitRCRequestRewind`
-  (`internal/tui/model.go:17380`, marker write at `internal/tui/model.go:17384-17386`,
-  reset at `internal/tui/model.go:17422`). The TUI message-picker restore
+  (`internal/tui/model.go:17418`, marker write at `internal/tui/model.go:17422-17424`,
+  reset at `internal/tui/model.go:17460`). The TUI message-picker restore
   (`internal/tui/picker.go:969`) resets the conversation, and arms the marker at
   `internal/tui/picker.go:974` even on a non-Claude model, so switching to Claude Code
   later starts fresh. A restart between commit and the next send therefore cannot resume
@@ -216,7 +216,7 @@ The fix makes a committed rewind also reset the Claude Code conversation:
   conversation and replays the kept prefix.
 - Restart safety: the TUI carries the marker across saves in
   `sessionSidebarMetadata`/`restoreSessionMetadata`
-  (`internal/tui/model.go:22732`/`internal/tui/model.go:22771`), and
+  (`internal/tui/model.go:22774`/`internal/tui/model.go:22813`), and
   `hydrateClaudeRewindPending` reads the persisted marker
   (`internal/agent/claude_code_client.go:1490`), so a restart between
   commit and send still starts fresh. `Agent.SetClaudeCodeRewindPending`
@@ -339,10 +339,10 @@ conversation and prompt cache carry over. Code: `internal/agent/claude_code_reus
   `claude_code_reuse.go:401`). A request that reaches an idle or interrupted process is
   refused with `ocode has no active turn for this Claude Code session, so the request was
   refused`. The same gate covers AskUserQuestion.
-- **Ending.** An idle run is closed by `Shutdown` (`internal/agent/agent.go:7443`, after reuse
-  is switched off at `internal/agent/agent.go:7442`), by `ResetClaudeCodeConversation`
+- **Ending.** An idle run is closed by `Shutdown` (`internal/agent/agent.go:7448`, after reuse
+  is switched off at `internal/agent/agent.go:7447`), by `ResetClaudeCodeConversation`
   (`internal/agent/agent.go:4232`), when the agent swaps its client
-  (`internal/agent/agent.go:7164`), by the idle timeout, or by EOF. `parkClaudeCodeIdle`
+  (`internal/agent/agent.go:7169`), by the idle timeout, or by EOF. `parkClaudeCodeIdle`
   checks reuse again after it parks (`claude_code_reuse.go:120`), so a turn still stopping when
   Shutdown ran cannot leave a process behind. An idle run keeps its approval bridge and MCP
   config until it is killed.
@@ -462,7 +462,7 @@ Before the first turn, `ModelWindow
 while models.dev's fallback for the bare name can claim 1M); it is upgraded to
 the CLI-reported value after turn one. `Agent.ContextWindow()` exposes the
 reported value (0 = unreported; callers fall back to `ModelWindow`), and is
-nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:507-512`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2171-2173`; `LastInputTokens` `internal/agent/agent.go:4007`; `result` usage `internal/agent/claude_code_client.go:627` and the `modelUsage` window read `internal/agent/claude_code_client.go:631`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:1263`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:4017`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:403-413`; called by `Handler.applySessionContext` `internal/server/handler_session_state.go:365` (call at `internal/server/handler_session_state.go:393`) and `Handler.HandleSessionContext` `internal/server/handler.go:2764` (call at `internal/server/handler.go:2817`); `buildTUIStatusSnapshot` `internal/tui/model.go:17444`, context values at `internal/tui/model.go:17482-17489`.
+nil-safe. Anchors: assistant-event usage `internal/agent/claude_code_client.go:507-512`; `anthropicContextOccupancy` `internal/agent/telemetry.go:115`; `TokenUsage.ContextOccupancy` `internal/agent/telemetry.go:28`; `Agent.Step` occupancy `internal/agent/agent.go:2171-2173`; `LastInputTokens` `internal/agent/agent.go:4007`; `result` usage `internal/agent/claude_code_client.go:627` and the `modelUsage` window read `internal/agent/claude_code_client.go:631`; `claudeCodeContextWindow` `internal/agent/claude_code_client.go:1263`; `TokenUsage.ContextWindow` `internal/agent/telemetry.go:32`; `ModelWindow` `internal/agent/models_registry.go:922`; `Agent.ContextWindow` `internal/agent/agent.go:4017`; `Handler.contextWindowMaxTokens` `internal/server/handler_session_state.go:403-413`; called by `Handler.applySessionContext` `internal/server/handler_session_state.go:365` (call at `internal/server/handler_session_state.go:393`) and `Handler.HandleSessionContext` `internal/server/handler.go:2764` (call at `internal/server/handler.go:2817`); `buildTUIStatusSnapshot` `internal/tui/model.go:17482`, context values at `internal/tui/model.go:17520-17527`.
 
 ### Reasoning effort (--effort)
 
@@ -479,7 +479,7 @@ Temperature is not supported by the Claude Code CLI (verified `claude --help`
 and omitted from `TUIStatus` when the main model is `claude-code/*`, via the
 shared predicate `agent.IsClaudeCodeModel`. Other model slots
 (permission/small/recap/advisor/OCR/image/video/audio) remain enabled; the
-advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:86`; TUI sidebar `internal/tui/model.go:23117`; TUIStatus omission `internal/tui/model.go:17478`.
+advisor runs via its own Claude Code CLI call. Anchors: `IsClaudeCodeModel` `internal/agent/claude_code_client.go:86`; TUI sidebar `internal/tui/model.go:23159`; TUIStatus omission `internal/tui/model.go:17516`.
 
 ## Write tracking
 

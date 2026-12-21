@@ -2027,6 +2027,40 @@ func ResolveBashPrefixChoice(req PermissionRequest, requested string) (string, e
 	return "", fmt.Errorf("prefix %q was not offered for this request", requested)
 }
 
+// ContentAllowlistChoiceAvailable reports whether a content ask may offer
+// "always skip the content check for this host", which appends the host to
+// permissions.content_guard.allowed_urls. Only a webfetch ask with a parseable
+// http(s) URL qualifies: an MCP or bash result has no host to list, and the
+// entry would exempt nothing. It is deliberately separate from
+// AlwaysRuleChoiceAvailable, which stays false for every content ask: this
+// choice saves a content-guard entry, never a permission rule.
+func ContentAllowlistChoiceAvailable(req PermissionRequest) bool {
+	if req.Scope != PermissionScopeContent || req.ToolName != "webfetch" {
+		return false
+	}
+	return WebfetchHostFromArgs(req.Args) != ""
+}
+
+// WebfetchHostFromArgs returns the lower-cased host of a webfetch call's url
+// argument, or "" when the args carry no parseable http(s) URL. It is the entry
+// a content-allowlist decision saves; the dialog never supplies the value.
+func WebfetchHostFromArgs(args json.RawMessage) string {
+	var params struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(args, &params); err != nil {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(params.URL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	// NormalizeAllowedHost strips a trailing dot and the IPv6 brackets, so the
+	// saved entry matches what urlAllowedBy compares. An IP host normalises to
+	// itself; it is saved like any other host.
+	return NormalizeAllowedHost(u.Hostname())
+}
+
 // AlwaysToolChoiceAvailable reports whether the "always allow this tool"
 // choice may be offered for req. The bash tool is excluded: a tool-level
 // allow blanket-approves every future shell command from one prompt, which
@@ -8866,16 +8900,23 @@ func isLikelyPathArg(arg string) bool {
 // the exact literal "rm -rf /", so without this check YOLO mode gave
 // `rm -rf ../`, `rm -rf ~`, or `rm -rf /absolute/path` an unconditional
 // ALLOW with no scope check at all. Returns "" when the command isn't a
-// scope-violating rm.
+// scope-violating rm. It has no line context, so a glob below a temp root is
+// refused.
 func dangerousRmReason(pm *PermissionManager, fields []string) string {
-	return dangerousRmReasonWith(pm, fields, nil)
+	return dangerousRmReasonWith(pm, fields, nil, false)
 }
 
 // dangerousRmReasonIn is dangerousRmReason for the idx-th fragment of a parsed
 // line: a target that is a variable the SAME line earlier bound to a fresh
 // `mktemp -d` is scope-checkable (see mktempVarsBefore).
 func dangerousRmReasonIn(pm *PermissionManager, parsed []parsedShellCommand, idx int) string {
-	return dangerousRmReasonWith(pm, parsed[idx].cmdWords, mktempVarsBefore(parsed, idx))
+	words := parsed[idx].cmdWords
+	// zsh reads `/tmp/x*(...)` or `/tmp/(a|..)` as part of the path (and can run
+	// code from it); the parser splits it off, so the words are not the targets.
+	if parsed[idx].parenFollows && len(words) > 1 && filepath.Base(words[0]) == "rm" {
+		return "rm arguments are followed by \"(\" and cannot be scope-checked"
+	}
+	return dangerousRmReasonWith(pm, words, mktempVarsBefore(parsed, idx), rmLineAllowsDeepGlob(parsed))
 }
 
 // mktempVarsBefore returns the shell variables that fragments [0,idx) bind to a
@@ -8979,7 +9020,7 @@ func mktempVarTarget(t string, vars map[string]bool) bool {
 	return rest == ""
 }
 
-func dangerousRmReasonWith(pm *PermissionManager, fields []string, tempVars map[string]bool) string {
+func dangerousRmReasonWith(pm *PermissionManager, fields []string, tempVars map[string]bool, lineOK bool) string {
 	if len(fields) == 0 || filepath.Base(fields[0]) != "rm" {
 		return ""
 	}
@@ -9026,6 +9067,9 @@ func dangerousRmReasonWith(pm *PermissionManager, fields []string, tempVars map[
 		// the shell decides the real targets, so the judge's "inside the roots"
 		// reading cannot be verified. Refuse rather than guess.
 		if strings.ContainsAny(t, "*?[]{}$`~") {
+			if tempGlobRmAllowed(pm, t, lineOK) {
+				continue
+			}
 			return fmt.Sprintf("rm target %q is a glob, variable or substitution and cannot be scope-checked", t)
 		}
 		resolved := resolvePath(t, pm.relBase())
@@ -9065,6 +9109,100 @@ func dangerousRmReasonWith(pm *PermissionManager, fields []string, tempVars map[
 		}
 	}
 	return ""
+}
+
+// tempGlobRmAllowed reports whether a glob rm target is cleanup inside a temp
+// folder (`rm -f /tmp/build-*`). The folder must be literal and absolute, and
+// the glob may only sit in the last element: a glob in the folder could expand
+// into any directory, or a symlink to one, before the scope check runs. The
+// folder must not hold or be the project, or the glob could match it.
+func tempGlobRmAllowed(pm *PermissionManager, target string, lineOK bool) bool {
+	if !filepath.IsAbs(target) || strings.ContainsAny(target, "{}$`~()^#") {
+		return false
+	}
+	dir, last := filepath.Split(target)
+	if last == "" || strings.HasPrefix(last, ".") || (strings.HasPrefix(last, "[") && strings.Contains(last, ".")) {
+		return false
+	}
+	if strings.ContainsAny(dir, "*?[]") {
+		return false
+	}
+	isSep := func(r rune) bool { return r == '/' || r == '\\' }
+	for _, part := range strings.FieldsFunc(dir, isSep) {
+		if part == ".." || strings.EqualFold(part, ".git") {
+			return false
+		}
+	}
+	folder := canonicalPath(dir)
+	if !isTempDir(folder) {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(folder, isSep) {
+		if strings.EqualFold(part, ".git") {
+			return false
+		}
+	}
+	wd := canonicalPath(pm.workDir)
+	if pathsEqual(wd, folder) || pathUnder(wd, folder) {
+		return false
+	}
+	if !lineOK && !isExactTempRoot(folder) {
+		return false
+	}
+	return !protectedRootMatches(pm, folder, last)
+}
+
+// isExactTempRoot reports whether the canonical path p is itself a temp root.
+func isExactTempRoot(p string) bool {
+	for _, r := range tempRootsForGOOS(runtime.GOOS) {
+		if pathsEqual(p, canonicalPath(r)) {
+			return true
+		}
+	}
+	return false
+}
+
+// protectedRootMatches reports whether the glob last, expanding in folder, could
+// match an allowed root below it (`rm -rf /tmp/sha*` with /tmp/shared-x allowed).
+// A root that is itself a temp root does not count.
+func protectedRootMatches(pm *PermissionManager, folder, last string) bool {
+	fold := func(s string) string {
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	for _, root := range pm.AllowedRoots() {
+		cr := canonicalPath(root)
+		if isExactTempRoot(cr) || !pathUnder(cr, folder) {
+			continue
+		}
+		child := strings.SplitN(cr[len(folder)+1:], string(filepath.Separator), 2)[0]
+		if strings.Contains(last, "[") {
+			return true
+		}
+		if ok, err := filepath.Match(fold(last), fold(child)); ok || err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// deepGlobRmSafeCommands are the only commands a line may use when a glob rm sits
+// below a temp root. A glob there could match a symlink this same line creates
+// (`ln -s ~ /tmp/l && rm -rf /tmp/l/*`), so anything that can create a link is
+// left out on purpose.
+var deepGlobRmSafeCommands = map[string]bool{"rm": true, "echo": true, "cd": true, "ls": true, "pwd": true, "sleep": true, "true": true}
+
+// rmLineAllowsDeepGlob reports whether every fragment of the line is a bare,
+// safe command with no environment assignments.
+func rmLineAllowsDeepGlob(parsed []parsedShellCommand) bool {
+	for _, c := range parsed {
+		if len(c.envVars) > 0 || len(c.cmdWords) == 0 || !deepGlobRmSafeCommands[c.cmdWords[0]] {
+			return false
+		}
+	}
+	return true
 }
 
 // canonicalPath cleans p and resolves symlinks. A path that does not exist yet
@@ -9514,6 +9652,7 @@ type parsedShellCommand struct {
 	redirections      []string // target paths
 	stdinRedirections []string // target paths feeding stdin (e.g. "< file", "0< file")
 	loopVars          []string // for/select loop variables bound by a header dropped just before this fragment
+	parenFollows      bool     // the fragment was ended by "("
 }
 
 func parseShellCommandLine(commandLine string) ([]parsedShellCommand, error) {
@@ -9647,7 +9786,11 @@ func parseShellCommandLine(commandLine string) ([]parsedShellCommand, error) {
 
 		// state == stNormal
 		if tok.typ == tokOp || tok.typ == tokLeftParen || tok.typ == tokRightParen {
+			before := len(commands)
 			emitCommand()
+			if tok.typ == tokLeftParen && len(commands) > before {
+				commands[len(commands)-1].parenFollows = true
+			}
 			if tok.typ == tokOp && tok.value == ";" && caseDepth > 0 &&
 				i+1 < len(tokens) && tokens[i+1].typ == tokOp &&
 				(tokens[i+1].value == ";" || tokens[i+1].value == "&") {

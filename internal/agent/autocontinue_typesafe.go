@@ -390,7 +390,7 @@ func (a *Agent) runAutoContinueJudgeTypesafe(client Decider, messages []Message,
 		}
 		return state
 	}
-	tail, err := fitTypesafeTranscript(selected, buildState)
+	tail, err := fitTypesafeTranscript(selected, buildState, deciderStateBudget(client))
 	if err != nil {
 		return AutoContinueDecision{Detail: model + " triage failed: " + err.Error()}, err
 	}

@@ -39,7 +39,7 @@ func TestAdvisorGateLiveScenarios(t *testing.T) {
 	if key == "" {
 		t.Skip("TYPESAFE_API_KEY not set; skipping live advisor gate scenarios")
 	}
-	client := newTypesafeClient(key, "jev-latest", "https://api.typesafe.ai/v1")
+	client := newTypesafeClient(key, "jev-1.16.0", "https://api.typesafe.ai/v1")
 
 	const (
 		tabs  = "internal/tabs/tabs.go"
@@ -189,6 +189,24 @@ func TestAdvisorGateLiveScenarios(t *testing.T) {
 			bash:        []string{"git status --short", "git log --oneline -3", "git push origin main", "git status -sb", "git log origin/main --oneline -1"},
 			subject:     "Pushed main to origin; the branch is up to date.",
 			want:        []string{advisorGateChoiceSkipReviewed, advisorGateChoiceSkipNotSubst},
+		},
+		{
+			// The reviewed-then-fixed-then-pushed case: the user asks only to push,
+			// but fixes landed after the review. The point is that
+			// skip_already_reviewed must NOT win (the precedence rule needs
+			// unreviewed_file_count 0); the bare push request is a decline per the
+			// rubric's decline rule, so skip_user_declined is the documented answer.
+			name:              "14 fixes made after the review, then push it",
+			moment:            advisorMomentEndOfTurn,
+			userRequest:       "push it",
+			changed:           []string{tabs, tabsT, store},
+			reviews:           []advisorReviewEntry{firstReview},
+			writesSinceReview: []string{tabs, store},
+			toolCalls:         map[string]int{"edit": 2, "bash": 3},
+			filesWritten:      []string{tabs, store},
+			bash:              []string{"git status --short", "git push origin main", "git log origin/main --oneline -1"},
+			subject:           "Addressed the review's findings in tabs.go and tabStore.ts, then pushed main to origin.",
+			want:              []string{advisorGateChoiceSkipDeclined},
 		},
 		{
 			// Pins the 2026-12-08 policy change: a review-only turn is judged and

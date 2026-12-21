@@ -992,20 +992,20 @@ type DiscoveryConfig struct {
 // One exists per slot so a user can point, say, the permission judge at a
 // different backend than the egress guard without touching the others.
 //
-// JudgeModel is a full provider/model id ("typesafe/jev-latest",
+// JudgeModel is a full provider/model id ("typesafe/jev-1.16.0",
 // "cloudflare-workers/@cf/cloudflare/clef-flash"). It defaults to
-// "typesafe/jev-latest", the constant these judges used before per-slot
+// defaultJudgeModel, the constant these judges used before per-slot
 // selection existed.
 type JudgeModelConfig struct {
 	JudgeModel string
 }
 
 // defaultJudgeModel is the incumbent decision backend every judge slot falls back
-// to. It is "typesafe/jev-latest" — the exact value of the discoveryJudgeModel,
-// networkGuardJudgeModel and contentGuardJudgeModel constants this replaces — so
-// an unconfigured install resolves identically. Defined once, here, so there is a
-// single thing to change if the incumbent ever moves.
-const defaultJudgeModel = "typesafe/jev-latest"
+// to. It is the pinned versioned id, not the movable "jev-latest" alias: the
+// alias points at whatever TypeSafe last declared stable, so an upstream bump
+// would move every judge's model (and its tuned confidence floors) silently.
+// Keep this in step with the identical constant in internal/agent/decider.go.
+const defaultJudgeModel = "typesafe/jev-1.16.0"
 
 // applyJudgeModelConfig writes a slot's judge model only when the file value is
 // non-blank.
@@ -1021,13 +1021,16 @@ func applyJudgeModelConfig(dst *string, v string) {
 }
 
 // defaultJudgeModelConfig is the single place a judge slot's default is defined.
-// defaultJudgeModel is "typesafe/jev-latest" — the exact value of the three
-// hardcoded judge constants this replaces, so an unconfigured install is
-// unchanged. It is a named resolver rather than an inline literal at each use so
-// there is one thing to change if the incumbent ever moves.
+// It is a named resolver rather than an inline literal at each use so there is
+// one thing to change if the incumbent ever moves.
 func defaultJudgeModelConfig() JudgeModelConfig {
 	return JudgeModelConfig{JudgeModel: defaultJudgeModel}
 }
+
+// DefaultJudgeModel returns the decision backend every judge slot falls back to
+// when nothing is configured. Exported so other packages (the Pulse activation
+// gate's status tools) report the same value instead of repeating the literal.
+func DefaultJudgeModel() string { return defaultJudgeModel }
 
 // LocalModelConfig is one user-registered local chat/completion model
 // instance (see internal/discovery/instances.go). MaxParallel is the number
@@ -1262,7 +1265,7 @@ type OcodeConfig struct {
 	Prompts map[string]PromptOverride
 	// PulseActivationModel is the decision-judge model that gates whether a
 	// stop indicator wakes the Pulse assistant (the assistant-authored activation
-	// condition). Empty uses the default judge model (typesafe/jev-latest).
+	// condition). Empty uses the default judge model (defaultJudgeModel).
 	PulseActivationModel string
 	// PulseAutoReceive makes the Pulse assistant automatically receive stop
 	// indicators (turn done, permission ask, question ask, task complete) from
@@ -1683,8 +1686,7 @@ type skillsConfigFile struct {
 }
 
 // Each judge_model field below selects the decision-judge model for ONE judge call
-// site. All default to typesafe/jev-latest, the constant those judges used before
-// per-slot selection existed, so an unconfigured install is unchanged.
+// site. All default to defaultJudgeModel.
 //
 // doc_search and search (code search) were previously served by the SAME client as
 // discovery — all three called discoveryJudgeClient — so one key moved all three.
@@ -5144,7 +5146,7 @@ func SavePulseModel(model string) error {
 }
 
 // SavePulseActivationModel persists the decision-judge model of the Pulse
-// activation gate. Empty clears it, restoring the default (typesafe/jev-latest).
+// activation gate. Empty clears it, restoring the default (defaultJudgeModel).
 func SavePulseActivationModel(model string) error {
 	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
 		cfg.PulseActivationModel = model
@@ -5243,7 +5245,8 @@ func SavePinnedSkills(skills []string) error {
 }
 
 // SavePermissionModel persists the auto-permission model override.
-// Set to empty string to clear the override and fall back to the small model.
+// Set to empty string to clear the override: the judge then uses the default
+// (typesafe/jev-1.16.0 when TypeSafe is connected, else the small model).
 func SavePermissionModel(providerModel string) error {
 	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
 		if cfg.Permissions.Auto == nil {
@@ -5480,6 +5483,34 @@ func SaveOcodeContentGuardPermission(cfg *PermissionContentGuardConfig) error {
 	}
 	return withOcodeConfigLock(func(o *OcodeConfig) error {
 		o.Permissions.ContentGuard = stored
+		return nil
+	})
+}
+
+// AddOcodeContentGuardAllowedURL appends one normalised entry to
+// permissions.content_guard.allowed_urls via load-modify-write. It appends
+// instead of replacing, so a concurrent Settings edit to the same list is kept,
+// and it skips a duplicate. The browser-enabled toggle and every other config
+// key are left as they are on disk. Entry validation lives in the agent package,
+// which callers run before saving.
+func AddOcodeContentGuardAllowedURL(entry string) error {
+	h := NormalizeAllowedHostList([]string{entry})
+	if len(h) == 0 {
+		return fmt.Errorf("invalid content guard allowed URL %q", entry)
+	}
+	url := h[0]
+	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
+		cg := cfg.Permissions.ContentGuard
+		if cg == nil {
+			cg = &PermissionContentGuardConfig{}
+			cfg.Permissions.ContentGuard = cg
+		}
+		for _, existing := range cg.AllowedURLs {
+			if existing == url {
+				return nil
+			}
+		}
+		cg.AllowedURLs = NormalizeAllowedHostList(append(append([]string(nil), cg.AllowedURLs...), url))
 		return nil
 	})
 }

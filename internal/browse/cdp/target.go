@@ -553,6 +553,7 @@ func (t *Target) startHandlers() error {
 	chReq, c6 := t.conn.Subscribe(t.sessionID, "Network.requestWillBeSent")
 	chConsole, c7 := t.conn.Subscribe(t.sessionID, "Runtime.consoleAPICalled")
 	chExc, c8 := t.conn.Subscribe(t.sessionID, "Runtime.exceptionThrown")
+	chLog, c16 := t.conn.Subscribe(t.sessionID, "Log.entryAdded")
 	// The proxy auth handler is launch-only: an attached browser's own proxy
 	// answers its own challenges.
 	var chAuth <-chan json.RawMessage
@@ -573,7 +574,7 @@ func (t *Target) startHandlers() error {
 	// The vault observer's bindings arrive on this same subscription, routed
 	// by name in handleBindingCalled.
 	chBind, c15 := t.conn.SubscribeLossless(t.sessionID, "Runtime.bindingCalled")
-	t.cancels = append(t.cancels, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15)
+	t.cancels = append(t.cancels, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16)
 	stop := make(chan struct{})
 	t.mu.Lock()
 	t.titleStop = stop
@@ -594,6 +595,7 @@ func (t *Target) startHandlers() error {
 	go t.handleLoadingFinished(chFinished)
 	go t.handlePerformanceMetrics(chPerf)
 	go t.handleConsole(chConsole)
+	go t.handleLogEntry(chLog)
 	go t.handleException(chExc)
 	if !t.attachMode() {
 		go t.handleAuthRequired(chAuth)
@@ -1128,6 +1130,24 @@ func (t *Target) handleConsole(ch <-chan json.RawMessage) {
 		t.mu.Unlock()
 		if sink != nil {
 			sink.Console(ConsoleEvent{Level: level, Args: args, TS: int64(ev.Timestamp)})
+		}
+	}
+}
+
+// handleLogEntry forwards Log.entryAdded entries (browser-generated messages)
+// to the sink under the same closed level set as page console calls.
+func (t *Target) handleLogEntry(ch <-chan json.RawMessage) {
+	for raw := range ch {
+		e, ok := t.recordLogEntry(raw)
+		if !ok || e.Text == "" {
+			continue
+		}
+		level := consoleLevel(e.Level)
+		t.mu.Lock()
+		sink := t.sink
+		t.mu.Unlock()
+		if sink != nil {
+			sink.Console(ConsoleEvent{Level: level, Args: []string{e.Text}, TS: int64(e.Timestamp)})
 		}
 	}
 }

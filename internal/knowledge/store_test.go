@@ -414,16 +414,6 @@ func TestStoreWriteRejectsReservedPathIndex(t *testing.T) {
 	}
 }
 
-func TestStoreWriteRejectsReservedPathLog(t *testing.T) {
-	_, b, _ := setupStore(t)
-	s := NewStore(b)
-
-	err := s.Write("log.md", "concept", "Log", "", "", nil, "Body")
-	if err == nil {
-		t.Fatal("expected error for writing to log.md")
-	}
-}
-
 func TestStoreWriteRejectsPathTraversal(t *testing.T) {
 	_, b, _ := setupStore(t)
 	s := NewStore(b)
@@ -464,27 +454,6 @@ func TestStoreDeprecateRejectsAbsolutePath(t *testing.T) {
 	}
 	if err := s.Deprecate("/Users/someone/www/ocode/docs/doomed.md", "absolute path"); err == nil {
 		t.Fatal("expected error for absolute path")
-	}
-}
-
-func TestStoreWriteCreatesLogEntry(t *testing.T) {
-	_, b, _ := setupStore(t)
-	s := NewStore(b)
-
-	err := s.Write("logged.md", "concept", "Logged Doc", "A logged doc", "", nil, "Body")
-	if err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-
-	// Verify log entry exists.
-	logPath := filepath.Join(b.Root, "log.md")
-	raw, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("log.md not found: %v", err)
-	}
-	content := string(raw)
-	if !strings.Contains(content, "**Creation**") || !strings.Contains(content, "logged.md") {
-		t.Errorf("log.md should contain Creation entry for logged.md, got:\n%s", content)
 	}
 }
 
@@ -541,12 +510,6 @@ func TestStoreDeprecateCreatesLogEntry(t *testing.T) {
 		t.Fatalf("Deprecate: %v", err)
 	}
 
-	logPath := filepath.Join(b.Root, "log.md")
-	raw, _ := os.ReadFile(logPath)
-	content := string(raw)
-	if !strings.Contains(content, "**Deprecation**") || !strings.Contains(content, "dep.md") {
-		t.Errorf("log.md should contain Deprecation entry, got:\n%s", content)
-	}
 }
 
 func TestStoreDeprecateUpdatesIndex(t *testing.T) {

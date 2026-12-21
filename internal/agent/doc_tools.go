@@ -285,20 +285,20 @@ type DocWriteTool struct {
 
 func (t *DocWriteTool) Name() string { return "doc_write" }
 func (t *DocWriteTool) Description() string {
-	return "Create or update a knowledge document in the OKF bundle. The store enforces that `type` is present, reserved files cannot be overwritten, and paths are bundle-relative. Index and log are regenerated automatically."
+	return "Create or update a knowledge document in the OKF bundle. The store enforces that `type` is present, reserved files cannot be overwritten, and paths are bundle-relative. The index is regenerated automatically."
 }
 func (t *DocWriteTool) Parallel() bool { return false }
 
 func (t *DocWriteTool) Definition() map[string]interface{} {
 	return map[string]interface{}{
 		"name":        "doc_write",
-		"description": "Create or update a knowledge doc. Path is bundle-relative (e.g. decisions/api-design.md). Type examples: Decision, Playbook, Schema, Gotcha. Index and log are auto-maintained. Never delete — use doc_deprecate instead.",
+		"description": "Create or update a knowledge doc. Path is bundle-relative (e.g. decisions/api-design.md). Type examples: Decision, Playbook, Schema, Gotcha. The index is auto-maintained. Never delete — use doc_deprecate instead.",
 		"parameters": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"path": map[string]interface{}{
 					"type":        "string",
-					"description": "Bundle-relative path (e.g. decisions/api-design.md). Must be within docs/ and not a reserved file (index.md, log.md).",
+					"description": "Bundle-relative path (e.g. decisions/api-design.md). Must be within docs/ and not a reserved file (index.md).",
 				},
 				"type": map[string]interface{}{
 					"type":        "string",
@@ -356,9 +356,9 @@ func (t *DocWriteTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (st
 	}
 
 	// Snapshot before the write so the changes tab and undo_file_change can
-	// track the doc. We backup the primary doc file plus the auto-maintained
-	// log.md and index.md, all under the same tool_call_id so a single
-	// undo_file_change with that tool_call_id restores the trio together
+	// track the doc. We backup the primary doc file plus index.md, all under
+	// the same tool_call_id so a single undo_file_change with that tool_call_id
+	// restores the pair together
 	// (best-effort sequential restore; see snapshot.UndoByToolCallID for
 	// partial-restore semantics). Failures are best-effort (like write
 	// tools) — a backup error is logged but does not block the write.
@@ -368,15 +368,13 @@ func (t *DocWriteTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (st
 	root := t.store.BundleRoot()
 	var snapStore *snapshot.Store
 	var tcID string
-	var fullPath, logPath, indexPath string
+	var fullPath, indexPath string
 	if root != "" && isValidDocPathForSnapshot(params.Path) {
 		fullPath = filepath.Join(root, params.Path)
-		logPath = filepath.Join(root, "log.md")
 		indexPath = filepath.Join(root, "index.md")
 		snapStore = snapshot.FromContext(ctx)
 		tcID = snapshot.ToolCallIDFromContext(ctx)
 		_ = snapStore.Backup(fullPath, tcID)  //nolint:errcheck
-		_ = snapStore.Backup(logPath, tcID)   //nolint:errcheck
 		_ = snapStore.Backup(indexPath, tcID) //nolint:errcheck
 	} else if root != "" {
 		// Still capture store/tcID for the post-write RegisterWrite gate
@@ -384,7 +382,6 @@ func (t *DocWriteTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (st
 		snapStore = snapshot.FromContext(ctx)
 		tcID = snapshot.ToolCallIDFromContext(ctx)
 		fullPath = filepath.Join(root, params.Path)
-		logPath = filepath.Join(root, "log.md")
 		indexPath = filepath.Join(root, "index.md")
 	}
 
@@ -395,14 +392,12 @@ func (t *DocWriteTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (st
 	// creating a fileWrites entry for a path that never had a snapshot.
 	if snapStore != nil && isValidDocPathForSnapshot(params.Path) {
 		snapStore.RegisterWrite(fullPath, tcID)
-		snapStore.RegisterWrite(logPath, tcID)
 		snapStore.RegisterWrite(indexPath, tcID)
 	}
 	slog.Debug("doc_write: created/updated document", "path", params.Path, "type", params.DocType)
-	return fmt.Sprintf("Document created/updated at `%s`. The index and change log have been updated.", params.Path), nil
+	return fmt.Sprintf("Document created/updated at `%s`. The index has been updated.", params.Path), nil
 }
 
-// DocDeprecateTool deprecates a knowledge document.
 type DocDeprecateTool struct {
 	store *knowledge.Store
 }
@@ -456,21 +451,18 @@ func (t *DocDeprecateTool) ExecuteCtx(ctx context.Context, args json.RawMessage)
 	root := t.store.BundleRoot()
 	var snapStore *snapshot.Store
 	var tcID string
-	var fullPath, logPath, indexPath string
+	var fullPath, indexPath string
 	if root != "" && isValidDocPathForSnapshot(params.Path) {
 		fullPath = filepath.Join(root, params.Path)
-		logPath = filepath.Join(root, "log.md")
 		indexPath = filepath.Join(root, "index.md")
 		snapStore = snapshot.FromContext(ctx)
 		tcID = snapshot.ToolCallIDFromContext(ctx)
 		_ = snapStore.Backup(fullPath, tcID)  //nolint:errcheck
-		_ = snapStore.Backup(logPath, tcID)   //nolint:errcheck
 		_ = snapStore.Backup(indexPath, tcID) //nolint:errcheck
 	} else if root != "" {
 		snapStore = snapshot.FromContext(ctx)
 		tcID = snapshot.ToolCallIDFromContext(ctx)
 		fullPath = filepath.Join(root, params.Path)
-		logPath = filepath.Join(root, "log.md")
 		indexPath = filepath.Join(root, "index.md")
 	}
 
@@ -479,16 +471,18 @@ func (t *DocDeprecateTool) ExecuteCtx(ctx context.Context, args json.RawMessage)
 	}
 	if snapStore != nil && isValidDocPathForSnapshot(params.Path) {
 		snapStore.RegisterWrite(fullPath, tcID)
-		snapStore.RegisterWrite(logPath, tcID)
 		snapStore.RegisterWrite(indexPath, tcID)
 	}
 	slog.Debug("doc_deprecate: deprecated document", "path", params.Path, "reason", params.Reason)
-	return fmt.Sprintf("Document `%s` has been deprecated. Reason: %s. The index and change log have been updated.", params.Path, params.Reason), nil
+	return fmt.Sprintf("Document `%s` has been deprecated. Reason: %s. The index has been updated.", params.Path, params.Reason), nil
 }
 
 // isValidDocPathForSnapshot mirrors knowledge.validateDocPath for the
 // snapshot gate: traversal, reserved files, and absolute paths must not
 // create orphan snapshots for calls that Store.Write/Deprecate will reject.
+// index.md is reserved (it carries the bundle marker); log.md is intentionally
+// allowed so users may maintain their own change log. Both names are still
+// skipped by the bundle scanner (see Bundle.Docs).
 func isValidDocPathForSnapshot(relPath string) bool {
 	if relPath == "" {
 		return false
@@ -500,7 +494,7 @@ func isValidDocPathForSnapshot(relPath string) bool {
 		return false
 	}
 	base := filepath.Base(relPath)
-	if base == "index.md" || base == "log.md" {
+	if base == "index.md" {
 		return false
 	}
 	return true

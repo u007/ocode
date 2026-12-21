@@ -8,6 +8,9 @@ vi.mock("../../lib/clipboard", () => ({ copyTextToClipboard }));
 const consoleEvents = [
   { level: "log", text: "hello world", ts: 1 },
   { level: "error", text: "boom failure", ts: 2 },
+  { level: "warn", text: "careful now", ts: 3 },
+  { level: "info", text: "fyi detail", ts: 4 },
+  { level: "debug", text: "trace detail", ts: 5 },
 ];
 const networkEvents = [
   { requestId: "req-1", method: "GET", url: "https://a.dev/x", status: 200, durationMs: 12, ts: 1 },
@@ -44,6 +47,61 @@ describe("DevConsole", () => {
     fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "boom" } });
     expect(screen.queryByText(/hello world/)).not.toBeInTheDocument();
     expect(screen.getByText(/boom failure/)).toBeInTheDocument();
+  });
+
+  it("shows every level by default and toggles one level off", () => {
+    render(<DevConsole {...base} />);
+    fireEvent.click(screen.getByLabelText("Expand console"));
+    for (const text of ["hello world", "boom failure", "careful now", "fyi detail", "trace detail"]) {
+      expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
+    }
+    const warnChip = screen.getByLabelText("Show warnings");
+    expect(warnChip).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(warnChip);
+    expect(warnChip).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText(/careful now/)).not.toBeInTheDocument();
+    expect(screen.getByText(/boom failure/)).toBeInTheDocument();
+    // Re-enabling restores the row.
+    fireEvent.click(warnChip);
+    expect(screen.getByText(/careful now/)).toBeInTheDocument();
+  });
+
+  it("combines level toggles with the text filter", () => {
+    render(<DevConsole {...base} />);
+    fireEvent.click(screen.getByLabelText("Expand console"));
+    fireEvent.click(screen.getByLabelText("Show errors"));
+    fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "detail" } });
+    expect(screen.queryByText(/boom failure/)).not.toBeInTheDocument();
+    expect(screen.getByText(/fyi detail/)).toBeInTheDocument();
+    expect(screen.getByText(/trace detail/)).toBeInTheDocument();
+    expect(screen.queryByText(/hello world/)).not.toBeInTheDocument();
+  });
+
+  it("says no messages match when every level is toggled off", () => {
+    render(<DevConsole {...base} />);
+    fireEvent.click(screen.getByLabelText("Expand console"));
+    for (const label of ["Show errors", "Show warnings", "Show info", "Show logs", "Show debug"]) {
+      fireEvent.click(screen.getByLabelText(label));
+    }
+    expect(screen.getByText("No messages match the selected levels")).toBeInTheDocument();
+    expect(screen.queryByText("No console output")).not.toBeInTheDocument();
+  });
+
+  it("keeps an unknown level visible under the toggles", () => {
+    render(<DevConsole {...base} consoleEvents={[{ level: "verbose", text: "odd level", ts: 9 }]} />);
+    fireEvent.click(screen.getByLabelText("Expand console"));
+    for (const label of ["Show errors", "Show warnings", "Show info", "Show logs", "Show debug"]) {
+      fireEvent.click(screen.getByLabelText(label));
+    }
+    expect(screen.getByText(/odd level/)).toBeInTheDocument();
+  });
+
+  it("does not show level toggles on the network tab", () => {
+    render(<DevConsole {...base} />);
+    fireEvent.click(screen.getByLabelText("Expand console"));
+    fireEvent.click(screen.getByRole("tab", { name: /network/i }));
+    expect(screen.queryByLabelText("Show errors")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Show warnings")).not.toBeInTheDocument();
   });
 
   it("clears the console", () => {
@@ -202,6 +260,18 @@ describe("DevConsole", () => {
       });
       expect(copyTextToClipboard).toHaveBeenCalledWith("ERROR boom failure");
       expect(screen.getByLabelText("Copy console output").dataset.state).toBe("copied");
+    });
+
+    it("copy follows the level toggles", async () => {
+      render(<DevConsole {...base} />);
+      fireEvent.click(screen.getByLabelText("Expand console"));
+      fireEvent.click(screen.getByLabelText("Show errors"));
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("Copy console output"));
+      });
+      expect(copyTextToClipboard).toHaveBeenCalledWith(
+        "LOG hello world\nWARN careful now\nINFO fyi detail\nDEBUG trace detail",
+      );
     });
 
     it("copies network rows with the fields the row shows", async () => {

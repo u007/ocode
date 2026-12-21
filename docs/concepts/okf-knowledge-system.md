@@ -59,7 +59,7 @@ toolkit directly.
 |------|-------------|-------------|
 | `knowledge_lookup` | Always registered | Dispatches the `context` sub-agent to answer knowledge questions. Soft-fails (hints `/docs init`) when inactive. |
 | `task_cancel` | Always registered | Cancels a background task **you** dispatched (including async context agents), by run ID. Cooperative — stops at the next step boundary. Ownership enforced by dispatcher identity. |
-| `doc_search`, `doc_get`, `doc_write`, `doc_deprecate` | Context sub-agent only | Full CRUD on the knowledge bundle. Write/deprecate auto-update `log.md` and regenerate `index.md` under cross-instance file lock (`knowledge.WithBundleLock`, `docs/.okf.lock`). |
+| `doc_search`, `doc_get`, `doc_write`, `doc_deprecate` | Context sub-agent only | Full CRUD on the knowledge bundle. Write/deprecate regenerate `index.md` under cross-instance file lock (`knowledge.WithBundleLock`, `docs/.okf.lock`). log.md is not maintained by the bundle. |
 
 ### `/docs` subcommands
 

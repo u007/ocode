@@ -292,6 +292,14 @@ func TestPermissionApiLoopbackCoversConfigPermissionRoutes(t *testing.T) {
 			want:    true,
 		},
 		{
+			// The content allowlist is saved by the resolve endpoint too, so a
+			// loopback resolve that would add an entry must ask like any other
+			// permission-defining write.
+			name:    "loopback POST to permissions resolve asks",
+			command: `curl -X POST -d '{"request_id":"call-1","decision":"always_content_url"}' http://127.0.0.1:4096/api/permissions/resolve`,
+			want:    true,
+		},
+		{
 			name:    "loopback IPv6 bracketed permissions-hosts asks",
 			command: `curl -X PUT -d '{}' "http://[::1]:4096/api/config/ocode/permissions-hosts"`,
 			want:    true,

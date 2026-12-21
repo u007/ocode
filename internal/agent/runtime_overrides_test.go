@@ -13,6 +13,11 @@ import (
 // "explicitly cleared this session" and must NOT resurrect a stale persisted
 // value, and setters are safe on a nil-config agent.
 func TestAgentRuntimeOverrides(t *testing.T) {
+	// The unset-judge fallback below is the small model only when TypeSafe has
+	// no credential, so pin the no-key case explicitly (and isolate stored
+	// /connect credentials, which would otherwise count).
+	setHomeTree(t, t.TempDir())
+	t.Setenv("TYPESAFE_API_KEY", "")
 	cfg := &config.Config{}
 	cfg.Ocode.SmallModel = "prov/small-a"
 	cfg.Ocode.SmallModelEnabled = true

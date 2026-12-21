@@ -178,7 +178,8 @@ func (c *ClefClient) buildBody(state any, questions map[string]TypesafeQuestion)
 	// what counts as an acceptable state. On refusal this returns an error rather
 	// than a trimmed state: the judge then asks the human instead of grading a
 	// silently mutilated command.
-	prepared, projected, err := prepareDecisionState(state)
+	// Clef has no long-context mode, so it always uses the default budget.
+	prepared, projected, err := prepareDecisionState(state, decisionStateBudgetBytes)
 	if err != nil {
 		return nil, fmt.Errorf("clef: %w", err)
 	}
