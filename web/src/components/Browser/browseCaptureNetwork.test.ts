@@ -32,6 +32,14 @@ let fetchGate: Promise<void> | null = null;
 let fetchCalls = 0;
 const originalFetch = window.fetch;
 const originalXHR = window.XMLHttpRequest;
+// ocode's own diagnostics go through the console.debug saved at eval time, not
+// the wrapped one, so a spy installed later would never see them. Record every
+// call from the start instead; clear per test.
+const debugCalls: unknown[][] = [];
+const originalDebug = console.debug;
+console.debug = (...args: unknown[]) => {
+  debugCalls.push(args);
+};
 
 /** Absolute route-URL Resource Timing reports for an upstream request. */
 function routed(url: string): string {
@@ -220,10 +228,12 @@ beforeAll(() => {
 afterAll(() => {
   window.fetch = originalFetch;
   window.XMLHttpRequest = originalXHR;
+  console.debug = originalDebug;
 });
 
 beforeEach(() => {
   posts.length = 0;
+  debugCalls.length = 0;
 });
 
 describe("browse capture network telemetry (local mode)", () => {
@@ -390,19 +400,18 @@ describe("browse capture network telemetry (local mode)", () => {
   });
 
   it("logs a request body it cannot render and posts the row without one", async () => {
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
     fetchResponse = fakeResponse();
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     await window.fetch(PAGE_URL, { method: "POST", body: cyclic as unknown as BodyInit });
     await flush();
     expect(posts[0].postData).toBeUndefined();
-    expect(debug).toHaveBeenCalledWith(expect.stringContaining(`POST ${PAGE_URL}`), expect.any(TypeError));
-    debug.mockRestore();
+    expect(debugCalls).toContainEqual([expect.stringContaining(`POST ${PAGE_URL}`), expect.any(TypeError)]);
+    // An ocode diagnostic is not forwarded to the page's console wrapper.
+    expect(posts.filter((p) => p.type === "ocode:browse:console")).toHaveLength(0);
   });
 
   it("logs a response body that fails mid-stream and leaves the row without a body", async () => {
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
     fetchResponse = fakeResponse({
       ct: "text/plain",
       bodyStream: () =>
@@ -415,8 +424,23 @@ describe("browse capture network telemetry (local mode)", () => {
     await window.fetch(PAGE_URL);
     await flush();
     expect(posts.map((p) => p.type)).toEqual(["ocode:browse:network"]);
-    expect(debug).toHaveBeenCalledWith(expect.stringContaining(`GET ${PAGE_URL}`), expect.any(Error));
-    debug.mockRestore();
+    expect(debugCalls).toContainEqual([expect.stringContaining(`GET ${PAGE_URL}`), expect.any(Error)]);
+  });
+
+  it("does not log a response body read the page's own cancel aborted", async () => {
+    fetchResponse = fakeResponse({
+      ct: "text/plain",
+      bodyStream: () =>
+        new ReadableStream<Uint8Array>({
+          pull: (c) => {
+            c.error(new DOMException("aborted", "AbortError"));
+          },
+        }),
+    });
+    await window.fetch(PAGE_URL);
+    await flush();
+    expect(posts.map((p) => p.type)).toEqual(["ocode:browse:network"]);
+    expect(debugCalls).toHaveLength(0);
   });
 
   it("redacts credential headers and bounds header values and count", async () => {
@@ -553,6 +577,19 @@ describe("browse capture network telemetry (local mode)", () => {
 
     expect(posts).toHaveLength(1);
     expect(posts[0].postData).toBe("q=x");
+  });
+
+  it("keeps an Error's name and message in a captured console call", () => {
+    // JSON.stringify of an Error is "{}": no own enumerable fields. The console
+    // wrapper must send the only useful part instead. Do not spy on console.log
+    // here: the spy would replace the wrapper under test.
+    console.log(new TypeError("bad input"), "plain");
+    console.log(new DOMException("aborted", "AbortError"));
+
+    const rows = posts.filter((p) => p.type === "ocode:browse:console");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].args).toEqual(["TypeError: bad input", "plain"]);
+    expect(rows[1].args).toEqual(["AbortError: aborted"]);
   });
 
   describe("navigator.sendBeacon", () => {
@@ -878,7 +915,6 @@ describe("browse capture network telemetry (local mode)", () => {
 
     it("gives up on a body that stalls at the 5 s deadline, and frees the URL", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
       const seen: { signal?: AbortSignal } = {};
       try {
         fetchResponse = (init?: RequestInit) => {
@@ -899,6 +935,9 @@ describe("browse capture network telemetry (local mode)", () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(seen.signal?.aborted).toBe(true);
         expect(networkBodies()).toHaveLength(0);
+        // The deadline's own abort is the expected end of an optional capture,
+        // so it is not logged as a failure (only a genuine read error is).
+        expect(debugCalls).toHaveLength(0);
 
         // The settled job released its URL, so the same resource is re-fetched again.
         const before = fetchCalls;
@@ -908,7 +947,27 @@ describe("browse capture network telemetry (local mode)", () => {
         expect(fetchCalls - before).toBe(1);
       } finally {
         vi.useRealTimers();
-        debug.mockRestore();
+        fetchResponse = null;
+      }
+    });
+
+    it("still logs a re-fetched body read that fails without the deadline", async () => {
+      fetchResponse = () =>
+        scriptResponse(
+          "application/javascript",
+          new ReadableStream<Uint8Array>({
+            pull: (c) => {
+              c.error(new Error("connection reset"));
+            },
+          }),
+        );
+      try {
+        observer().emit([resourceEntry(direct("/src/reset-body.js"), "script")]);
+        await flush();
+
+        expect(networkBodies()).toHaveLength(0);
+        expect(debugCalls).toContainEqual([expect.stringContaining("/src/reset-body.js"), expect.any(Error)]);
+      } finally {
         fetchResponse = null;
       }
     });

@@ -149,6 +149,10 @@
   }
 
   // --- console.* ---
+  // The page's own console.debug, saved before the wrapper below replaces it.
+  // ocode's own diagnostics go here: through the wrapper they would show in the
+  // user's DevConsole as if the page had logged them.
+  var origDebug = console.debug ? console.debug.bind(console) : function () {};
   var levels = ["log", "info", "warn", "error", "debug"];
   levels.forEach(function (lvl) {
     var orig = console[lvl] ? console[lvl].bind(console) : function () {};
@@ -157,7 +161,14 @@
       for (var i = 0; i < arguments.length; i++) {
         var a = arguments[i];
         try {
-          args.push(typeof a === "object" ? JSON.stringify(a) : String(a));
+          // An Error or DOMException has no own enumerable fields, so
+          // JSON.stringify renders it "{}" and the DevConsole loses the only
+          // useful part. DOMException is not always an Error subclass.
+          if (a instanceof Error || (typeof DOMException !== "undefined" && a instanceof DOMException)) {
+            args.push(a.name + ": " + a.message);
+          } else {
+            args.push(typeof a === "object" ? JSON.stringify(a) : String(a));
+          }
         } catch (e) {
           args.push(String(a));
         }
@@ -227,7 +238,7 @@
       else if (typeof h.forEach === "function") { h.forEach(function (v, k) { putHeader(out, k, v, count); }); }
       else if (typeof h === "object") { for (var k in h) { if (Object.prototype.hasOwnProperty.call(h, k)) putHeader(out, k, h[k], count); } }
     } catch (e) {
-      console.debug("ocode capture: could not read request headers", e);
+      origDebug("ocode capture: could not read request headers", e);
       return undefined;
     }
     return Object.keys(out).length ? out : undefined;
@@ -328,7 +339,7 @@
   function requestBodyText(b, what) {
     if (b == null) return undefined;
     try { return redactPasswordValues(bodyText(b)).slice(0, MAX_POST_DATA); } catch (e) {
-      console.debug("ocode capture: could not render the request body of " + what, e);
+      origDebug("ocode capture: could not render the request body of " + what, e);
       return undefined;
     }
   }
@@ -406,7 +417,9 @@
     readCapped(copy.body).then(function (c) {
       post({ type: "ocode:browse:networkbody", requestId: id, responseBody: c.body, responseBodyTruncated: c.truncated });
     }, function (err) {
-      console.debug("ocode capture: could not read the response body of " + what, err);
+      // intentionally not logged: a page-cancelled read ends in AbortError, the
+      // same expected end as an aborted re-fetch; every other read error logs.
+      if (!err || err.name !== "AbortError") origDebug("ocode capture: could not read the response body of " + what, err);
     });
   }
 
@@ -529,7 +542,9 @@
             settle();
           },
           function (err) {
-            console.debug("ocode capture: could not read the re-fetched body of " + job.url, err);
+            // intentionally not logged: the deadline's own abort ends an
+            // optional capture; the row stays body-less.
+            if (!controller.signal.aborted) origDebug("ocode capture: could not read the re-fetched body of " + job.url, err);
             settle();
           }
         );
