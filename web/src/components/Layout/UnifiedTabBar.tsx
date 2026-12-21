@@ -22,8 +22,9 @@ import { useProjectState } from "../../stores/projectStore";
 import { useTerminalConfig } from "@/hooks/useTerminalConfig";
 import { useTerminalState, getProjectTerminals, terminalDisplayTitle, PROCESSES_TAB_ID } from "../../stores/terminalStore";
 import { useBrowserTabs } from "../../stores/browserTabsStore";
+import { matchHtrTab, useHtrConnection, type HtrConnection } from "../../hooks/useHtrConnection";
 import { useBrowserPersistence } from "../Browser/browserPersistence";
-import { browserActions, projectBrowseHost, useBrowserStore, type StateKey } from "../../lib/browserStore";
+import { browserActions, browserStore, projectBrowseHost, useBrowserStore, type StateKey } from "../../lib/browserStore";
 import { shouldLeaveTerminalView } from "../../lib/terminalFocusExit";
 import type { FocusedKind } from "../../lib/viewPersistence";
 import { isNewSessionTabEmpty } from "../../lib/tabDrafts";
@@ -131,6 +132,10 @@ interface TabPillProps {
    *  button. Absent for an unsaved draft tab and for non-chat kinds, so the
    *  button is only mounted where a real, copyable ID exists. */
   copyValue?: string;
+  /** Browser-only: daemon tab id this pill is connected as (htrcli). Absent
+   *  unless the htrcli daemon is running AND this tab's URL matched a daemon
+   *  tab — users without HTR see no badge and no reserved space. */
+  htrTabId?: number | null;
   /** Not draggable. The preview pill always follows its chat pill, so it is
    *  not part of the persisted tab order. */
   sortDisabled?: boolean;
@@ -160,6 +165,7 @@ function TabPill({
   turnState,
   hasAlert,
   copyValue,
+  htrTabId,
   sortDisabled,
   isEditing,
   editValue,
@@ -291,6 +297,17 @@ function TabPill({
       {copyValue && (
         <CopyValueButton value={copyValue} label="Copy session ID" testId={`tab-copy-session-id-${sortId}`} />
       )}
+      {htrTabId != null && (
+        <span
+          aria-hidden
+          data-testid="tab-htr"
+          title={`Connected to htrcli as tab ${htrTabId}`}
+          className="flex shrink-0 items-center gap-1 text-muted-foreground"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span className="font-mono text-[10px] leading-none">#{htrTabId}</span>
+        </span>
+      )}
       <span
         role="button"
         tabIndex={0}
@@ -322,13 +339,16 @@ function BrowserTabPill({
   manualTitle,
   fallbackTitle,
   onNavigated,
+  htr,
   ...props
 }: {
   id: string;
   manualTitle: string | null;
   fallbackTitle: string;
   onNavigated: (id: string) => void;
-} & Omit<TabPillProps, "isLoading" | "title">) {
+  /** Shared daemon snapshot, polled once by the bar (never per pill). */
+  htr: HtrConnection;
+} & Omit<TabPillProps, "isLoading" | "title" | "htrTabId">) {
   const s = useBrowserStore(`tab:${id}` as StateKey);
   const seenUrl = useRef<string | null>(null);
   useEffect(() => {
@@ -343,7 +363,8 @@ function BrowserTabPill({
     }
   }, [s?.url, id, onNavigated]);
   const displayTitle = manualTitle ?? s?.pageTitle ?? fallbackTitle ?? "New tab";
-  return <TabPill {...props} title={displayTitle} isLoading={!!s?.loading} />;
+  const htrTabId = htr.connected ? matchHtrTab(s?.url ?? "", htr.tabs)?.id ?? null : null;
+  return <TabPill {...props} title={displayTitle} isLoading={!!s?.loading} htrTabId={htrTabId} />;
 }
 
 /** One row of the mobile/tablet tab-switcher dropdown. `key` is the same
@@ -362,6 +383,8 @@ interface TabEntry {
   hasAlert?: boolean;
   isLoading?: boolean;
   turnState?: ChatTurnState;
+  /** Browser-only: daemon tab id matched by URL (see TabPill htrTabId). */
+  htrTabId?: number | null;
 }
 
 interface MobileTabDropdownProps {
@@ -497,6 +520,17 @@ function MobileTabDropdown({
                 ) : (
                   <span className="min-w-0 flex-1 truncate">{title}</span>
                 )}
+                {entry.htrTabId != null && (
+                  <span
+                    aria-hidden
+                    data-testid="mobile-tab-dropdown-htr"
+                    title={`Connected to htrcli as tab ${entry.htrTabId}`}
+                    className="flex shrink-0 items-center gap-1 text-muted-foreground"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    <span className="font-mono text-[10px] leading-none">#{entry.htrTabId}</span>
+                  </span>
+                )}
                 {entry.hasAlert && (
                   <span
                     aria-hidden
@@ -581,6 +615,9 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
   } = useProjectState();
   const activeProjectPath = projectState.activeProject?.path ?? "";
   const activeProjectHost = projectState.activeProject?.host;
+  // One htrcli poll for the whole bar (never per pill): pills match their
+  // URL against this snapshot. Remote projects poll their own host's daemon.
+  const htrConnection = useHtrConnection(activeProjectHost || undefined);
   useBrowserPersistence(activeProjectPath, activeProjectHost);
 
   const chatDispatch = useChatDispatch();
@@ -954,6 +991,11 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
         emoji: "🌐",
         title: tab.manualTitle ?? tab.title,
         isActive: focusedKind === "browser" && activeBrowserId === id,
+        // The dropdown entry has no live page-title store read; match on the
+        // strip URL captured at slice open (the pill re-reads the live URL).
+        htrTabId: htrConnection.connected
+          ? (matchHtrTab(browserStore.state.byKey[`tab:${id}`]?.url ?? "", htrConnection.tabs)?.id ?? null)
+          : null,
       };
     }
     const id = key.slice("term:".length);
@@ -1070,6 +1112,7 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
           fallbackTitle={tab.title}
           manualTitle={tab.manualTitle ?? null}
           onNavigated={handleBrowserNavigated}
+          htr={htrConnection}
           isActive={focusedKind === "browser" && activeBrowserId === id}
           isEditing={editing?.kind === "browser" && editing.id === id}
           editValue={editValue}

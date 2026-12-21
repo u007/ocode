@@ -53,6 +53,10 @@ const mockStreamViaMain = vi.hoisted(() => vi.fn((_host: string) => false));
 const mockGetBrowseBase = vi.hoisted(() => vi.fn(async (_host: string) => "http://127.0.0.1:54321"));
 // Default: this client cannot use a root-mounted origin, so the panel loads in prefix mode.
 const mockOpenTabOrigin = vi.hoisted(() => vi.fn(async (_key: string, _url: string, _host: string): Promise<unknown> => ({ kind: "unavailable" })));
+const mockGetHtrStatus = vi.hoisted(() => vi.fn(async (_host?: string) => ({ running: false })));
+const mockListHtrTabs = vi.hoisted(() => vi.fn(async (_host?: string) => ({
+  tabs: [{ id: 42, url: "https://example.com/", title: "", active: true, browser: "chrome" }],
+})));
 const mockMintGrant = vi.hoisted(() => vi.fn(async () => "GRANT123"));
 const mockVault = vi.hoisted(() => ({
   status: vi.fn(async (_surface: string): Promise<{ exists: boolean; unlocked: boolean }> => ({ exists: true, unlocked: true })),
@@ -81,6 +85,8 @@ vi.mock("../../api/client", () => ({
     vaultCreate: (item: unknown, surface: string) => mockVault.create(item, surface),
     vaultUpdate: (id: string, item: unknown, surface: string) => mockVault.update(id, item, surface),
     vaultUnlock: (master: string, surface: string) => mockVault.unlock(master, surface),
+    getHtrStatus: (host?: string) => mockGetHtrStatus(host),
+    listHtrTabs: (host?: string) => mockListHtrTabs(host),
   },
   ApiError: class ApiError extends Error {
     readonly status: number;
@@ -126,6 +132,10 @@ function resetBrowserFixtures() {
   mockOpenTabOrigin.mockImplementation(async () => ({ kind: "unavailable" }));
   mockMintGrant.mockImplementation(async () => "GRANT123");
   mockHtrNotice.mockReturnValue("");
+  mockGetHtrStatus.mockImplementation(async () => ({ running: false }));
+  mockListHtrTabs.mockImplementation(async () => ({
+    tabs: [{ id: 42, url: "https://example.com/", title: "", active: true, browser: "chrome" }],
+  }));
   mockIsRemoteSession.mockReturnValue(false);
   mockBrowseRemoteMode.mockReturnValue(false);
   mockStreamViaMain.mockReturnValue(false);
@@ -175,6 +185,22 @@ describe("BrowserPanel", () => {
 
     view.rerender(<BrowserPanel stateKey={"tab:abc" as any} mode="full" active={false} host="" />);
     await waitFor(() => expect(document.activeElement).not.toBe(input));
+  });
+
+  it("shows the htrcli connected banner with the daemon tab id", async () => {
+    mockGetHtrStatus.mockImplementation(async () => ({ running: true }));
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
+    const banner = await screen.findByTestId("htr-connected-banner");
+    expect(banner.textContent).toContain("Connected to htrcli");
+    expect(banner.textContent).toContain("tab 42");
+    expect(banner.textContent).toContain("chrome");
+  });
+
+  it("shows no htrcli banner while the daemon is off", async () => {
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
+    await waitFor(() => expect(mockGetHtrStatus).toHaveBeenCalled());
+    await waitFor(() => expect(mockListHtrTabs).not.toHaveBeenCalled());
+    expect(screen.queryByTestId("htr-connected-banner")).toBeNull();
   });
 
   it("keeps an HTR startup failure visible while browsing continues", async () => {

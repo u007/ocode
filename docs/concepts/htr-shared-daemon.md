@@ -11,7 +11,7 @@ tags:
   - native-host
   - settings
   - lifecycle
-timestamp: 2026-11-23T05:15:06Z
+timestamp: 2026-12-21T11:00:12Z
 ---
 ## Why this exists
 
@@ -137,6 +137,19 @@ ocode keeps its own `com.ocode.htrcontrol` native host (default `HTRNativeHostNa
 - config rejects `com.htrcontrol.host` outright — `validHTRNativeHostName` demands a `com.ocode.` prefix, pinned by `TestBrowserConfigRejectsStandaloneNativeHostName` (`internal/config/ocodeconfig_htr_test.go`);
 - `ensureNativeHostManifest` refuses to register under that name — `TestNativeHostManifestDoesNotTouchStandaloneHost` (`internal/browse/cdp/htr_test.go`) also proves an existing standalone `com.htrcontrol.host.json` manifest is left untouched;
 - the spawned daemon's env never carries it — `sharedServeEnv` test coverage (`htr_shared_lifecycle_test.go`) plus `TestEmbeddedExtensionNativeHostNameIsNamespaced`, which proves ocode's *own* embedded extension gets its `connectNative` name rewritten away from `com.htrcontrol.host` rather than shipping it.
+
+## The tab-strip and panel connection indicator
+
+The web SPA surfaces the shared htrcli daemon connection in the browser UI:
+
+- **Tab pills** (`UnifiedTabBar`) and the **mobile/tablet tab dropdown** show a green dot plus the daemon tab id (e.g. `#42`) next to the title when the daemon is running and the tab's URL matches a daemon tab. Users without HTR see no badge and no reserved space.
+- **Embedded BrowserPanel** shows a "Connected to htrcli — tab <id> (<browser>)" banner row under the address bar.
+
+**Matching rule.** `useHtrConnection` (`web/src/hooks/useHtrConnection.ts`) polls `GET /api/config/ocode/htr` (status) and, only while running, `GET /api/config/ocode/htr/tabs` every 5s; polls pause while `document.hidden`; failures log once at debug and de-escalate to disconnected; identical snapshots do not re-render (field-wise compare). One poll serves the whole tab bar — the connection is shared via props to the pills, never polled per pill — and one poll serves each `BrowserPanel`. Remote projects poll their own host's daemon: the API calls accept an optional host for remoteApiBase routing.
+
+`matchHtrTab` matches an embedded tab to a daemon tab by **exact URL**: a unique exact match wins; among duplicates the daemon's active tab wins.
+
+**Shortcut limitation.** There is no backend correlation between embedded browser surfaces (`tab:<spa-id>` state keys) and daemon tab ids, so the URL is a heuristic identity: the same page open in the user's own browser can false-match, and a proxied iframe URL never matches (the badge stays dark). The documented upgrade path is for the server to stamp the daemon tab id onto the `NavEvent` (CDP target id → daemon id) instead of matching here.
 
 ## Tests
 

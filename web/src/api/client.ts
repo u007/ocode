@@ -393,6 +393,10 @@ export interface HtrTab {
   title: string;
   active: boolean;
   browser?: string;
+  /** Embedding-host label the daemon stamped from the owning connection
+   *  ("ocode" for ocode's managed Chrome). Absent for standalone browsers
+   *  and for daemons/extensions that predate the field. */
+  origin?: string;
 }
 
 // Base path for API calls. When the SPA is served under a tailscale --set-path
@@ -2460,13 +2464,16 @@ export const api = {
 
   // Managed `htrcli serve` daemon lifecycle (Settings > Browser). start/stop
   // also persist htr_enabled; a failure is reported in status.error at HTTP 200.
-  getHtrStatus: () => fetchJSON<HtrStatus>("/api/config/ocode/htr"),
-  startHtr: () =>
-    fetchJSON<HtrStatus>("/api/config/ocode/htr/start", { method: "POST" }),
-  stopHtr: () =>
-    fetchJSON<HtrStatus>("/api/config/ocode/htr/stop", { method: "POST" }),
-  listHtrTabs: () =>
-    fetchJSON<{ tabs: HtrTab[]; error?: string }>("/api/config/ocode/htr/tabs"),
+  // `host` routes to a registered remote host's own server (its daemon), the
+  // same way other host-routed config reads do; undefined = this machine.
+  getHtrStatus: (host?: string) =>
+    fetchJSON<HtrStatus>("/api/config/ocode/htr", undefined, host),
+  startHtr: (host?: string) =>
+    fetchJSON<HtrStatus>("/api/config/ocode/htr/start", { method: "POST" }, host),
+  stopHtr: (host?: string) =>
+    fetchJSON<HtrStatus>("/api/config/ocode/htr/stop", { method: "POST" }, host),
+  listHtrTabs: (host?: string) =>
+    fetchJSON<{ tabs: HtrTab[]; error?: string }>("/api/config/ocode/htr/tabs", undefined, host),
 
   getGitConfig: () =>
     fetchJSON<{ pull_strategy: "rebase" | "merge" }>("/api/config/ocode/git"),

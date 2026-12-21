@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, act, within } from "@testing-library/react";
+import { fireEvent, render, screen, act, within, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
@@ -27,8 +27,15 @@ vi.mock("@/hooks/useTerminalConfig", () => ({
   useTerminalConfig: () => ({ available: true }),
 }));
 
+const mockGetHtrStatus = vi.hoisted(() => vi.fn());
+const mockListHtrTabs = vi.hoisted(() => vi.fn());
 vi.mock("../../api/client", () => ({
-  api: { setSessionTitle: vi.fn().mockResolvedValue(undefined), closeSession: vi.fn().mockResolvedValue({ cancelled: true }) },
+  api: {
+    setSessionTitle: vi.fn().mockResolvedValue(undefined),
+    closeSession: vi.fn().mockResolvedValue({ cancelled: true }),
+    getHtrStatus: (host?: string) => mockGetHtrStatus(host),
+    listHtrTabs: (host?: string) => mockListHtrTabs(host),
+  },
   // terminalStore (@/api/client → same resolved module) calls these when a
   // terminal tab is closed; the bare api mock would otherwise leave
   // authedFetch undefined and throw inside the close handler.
@@ -124,6 +131,11 @@ beforeEach(() => {
   projectDispatch.mockClear();
   (api.closeSession as unknown as ReturnType<typeof vi.fn>).mockClear?.();
   (api.setSessionTitle as unknown as ReturnType<typeof vi.fn>).mockClear?.();
+  // HTR off by default: no badge, and the tab list is never requested.
+  mockGetHtrStatus.mockReset();
+  mockGetHtrStatus.mockResolvedValue({ running: false });
+  mockListHtrTabs.mockReset();
+  mockListHtrTabs.mockResolvedValue({ tabs: [{ id: 42, url: "https://example.com/", title: "", active: true, browser: "chrome" }] });
   projectFake = {
     state: { activeProject: { path: "/proj", name: "proj" }, projects: [] },
     tabs: [{ id: "s1", projectPath: "/proj", title: "Chat One", activeSubTab: "chat" }],
@@ -211,6 +223,45 @@ describe("UnifiedTabBar", () => {
       }),
     );
     expect(within(pill).getByText("🌐")).toBeInTheDocument();
+  });
+
+  it("shows the htrcli badge with the daemon tab id once connected", async () => {
+    mockGetHtrStatus.mockResolvedValue({ running: true });
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: /new browser tab/i }));
+    const key = Object.keys(browserStore.state.byKey).find((k) => k.startsWith("tab:"))!;
+    const pill = screen.getByRole("tab", { name: /new tab/i });
+    // Disconnected until the first daemon read lands.
+    expect(within(pill).queryByTestId("tab-htr")).not.toBeInTheDocument();
+    act(() =>
+      browserActions.applyNavEvent(key as never, {
+        state_key: key,
+        url: "https://example.com/",
+        status: 200,
+        mode: "chrome",
+      }),
+    );
+    const badge = await waitFor(() => within(pill).getByTestId("tab-htr"));
+    expect(badge.textContent).toContain("#42");
+    expect(badge.getAttribute("title")).toContain("tab 42");
+  });
+
+  it("shows no htr badge and never lists daemon tabs while htrcli is off", async () => {
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: /new browser tab/i }));
+    const key = Object.keys(browserStore.state.byKey).find((k) => k.startsWith("tab:"))!;
+    const pill = screen.getByRole("tab", { name: /new tab/i });
+    act(() =>
+      browserActions.applyNavEvent(key as never, {
+        state_key: key,
+        url: "https://example.com/",
+        status: 200,
+        mode: "chrome",
+      }),
+    );
+    await waitFor(() => expect(mockGetHtrStatus).toHaveBeenCalled());
+    expect(within(pill).queryByTestId("tab-htr")).not.toBeInTheDocument();
+    expect(mockListHtrTabs).not.toHaveBeenCalled();
   });
 
   it("keeps the leading icon slot a fixed size across loading and idle states", () => {

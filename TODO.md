@@ -1,3 +1,7 @@
+## Open: htrcli tab badge URL matching is heuristic (2026-12-21)
+
+- **TODO: stamp the daemon tab id on `NavEvent` instead of matching by URL in the SPA.** `web/src/hooks/useHtrConnection.ts` (`matchHtrTab`) badges an embedded browser tab by exact-URL match against the daemon's tab list, because there is no backend correlation between embedded surfaces (`tab:<spa-id>` state keys) and daemon tab ids. Two known failures: a tab opened through ocode's local (reverse-proxy iframe) mode never matches, so its badge stays dark; and the same page open in the user's own browser (Chrome/Firefox via the extension) can false-match and show that tab's daemon id. Upgrade path: the browse server stamps the daemon tab id onto the `NavEvent` payload (CDP target id → daemon id, via the HTR extension preload) so the pill and panel read it directly. Documented in `docs/concepts/htr-shared-daemon.md` ("The tab-strip and panel connection indicator").
+
 ## Open: terminal URL hover affordance (2026-12-21)
 
 - **TODO: show the pointer cursor / underline for terminal URLs only while Ctrl/Cmd is held.** Activation is Ctrl/Cmd-click (desktop) / touch tap (mobile), but ghostty-web's hover underline and pointer cursor still show on a plain hover, which reads clickable yet only selects. The fork's `hover()` hook cannot know modifier state, so this needs a fork or provider-side affordance change — deliberately skipped for the gate itself.

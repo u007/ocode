@@ -419,6 +419,10 @@ type HTRTab struct {
 	Title   string `json:"title"`
 	Active  bool   `json:"active"`
 	Browser string `json:"browser,omitempty"`
+	// Origin is the embedding-host label the daemon stamped from the owning
+	// connection ("ocode" for ocode's managed Chrome). Empty for standalone
+	// browsers and for daemons/extensions that predate the field.
+	Origin string `json:"origin,omitempty"`
 }
 
 // HTRDaemonInfo is a read-only snapshot of the daemon for the settings UI.

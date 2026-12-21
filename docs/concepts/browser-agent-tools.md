@@ -845,6 +845,14 @@ open.
   number can exist in two browsers. The tool follows the daemon's own choice when
   that happens, and it does not detect it.
 
+- **The strip and the panel show the daemon connection too.** The web tab pills and
+  the mobile dropdown show a green dot plus the daemon tab id (`#42`) when htrcli is
+  running and the tab's URL matches a daemon tab, and the embedded BrowserPanel shows
+  a "Connected to htrcli — tab <id> (<browser>)" banner under the address bar. The
+  match is by exact URL and is heuristic (a same-URL tab in the user's own browser
+  can false-match; a proxied iframe never matches) — see "The tab-strip and panel
+  connection indicator" in htr-shared-daemon.md.
+
 ## Limits
 
 - `open` with a URL, `navigate`, `back`, `forward` and `reload` wait for the page to

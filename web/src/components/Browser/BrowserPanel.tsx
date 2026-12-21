@@ -7,6 +7,7 @@ import { useBrowserMessages } from "./useBrowserMessages";
 import { useLocalInspector } from "./useLocalInspector";
 import { browseOriginOf } from "./browseOrigin";
 import { REMOTE_STALL_AFTER_MS } from "../../hooks/useRemoteHostStatus";
+import { matchHtrTab, useHtrConnection } from "../../hooks/useHtrConnection";
 import { ChromeViewport, type VaultFillSender } from "./ChromeViewport";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { openExternalURL } from "../../lib/externalLinks";
@@ -64,6 +65,11 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
   // navigations keep the page visible and use just the top progress bar.
   const [everLoaded, setEverLoaded] = useState(false);
   const [htrNotice, setHtrNotice] = useState("");
+  // htrcli connection badge: one poll per panel (the tab bar polls its own
+  // snapshot for the pills; this panel polls for its own host). Silent while
+  // disconnected — see useHtrConnection.
+  const htrConnection = useHtrConnection(host);
+  const htrTab = htrConnection.connected ? matchHtrTab(s?.url ?? "", htrConnection.tabs) : null;
   const loadGeneration = useRef(0);
   // Origin of the document the iframe was last pointed at: the postMessage gate
   // and the restore-scroll target. Set just before iframe.src is assigned.
@@ -746,6 +752,15 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
         <div className="px-3 py-2 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-800 text-sm" role="alert" data-testid="htr-fallback-banner">
           <span className="font-medium">HTR automation unavailable</span>
           <span className="text-neutral-600 dark:text-neutral-400"> — {htrNotice}</span>
+        </div>
+      )}
+      {htrTab && (
+        <div className="px-3 py-1.5 bg-emerald-50/70 dark:bg-emerald-950/50 border-b border-emerald-200/50 dark:border-emerald-800/50 text-xs flex items-center gap-2" role="status" data-testid="htr-connected-banner">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
+          <span className="text-emerald-800 dark:text-emerald-200 font-medium">Connected to htrcli</span>
+          <span className="text-neutral-600 dark:text-neutral-400">—</span>
+          <span className="font-mono text-emerald-800 dark:text-emerald-200">tab {htrTab.id}</span>
+          {htrTab.browser && <span className="text-neutral-600 dark:text-neutral-400">({htrTab.browser})</span>}
         </div>
       )}
       {s.userMode === "chrome" && (
