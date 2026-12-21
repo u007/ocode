@@ -30,7 +30,7 @@ Four session-level modes, stored in `ocodeconfig.json` → `permissions.mode`:
 | `normal` (default) | Follow tool and bash-prefix rules. Read/edit tools allowed; delete, bash, webfetch, websearch, task ask by default. |
 | `yolo` | Allow all permission-gated tools without prompting. Still respects hard safety blocks and agent-mode restrictions. |
 | `locked` | Read/search tools only. All write/edit/bash/network tools denied. |
-| `sandbox` | Bash runs without prompts, but the OS confines **writes** to the classified allowed roots (workspace/extra paths, opencode data dir, language caches, `~/.claude`, temp dirs). Write-integrity only — reads, exec, and network egress stay open. Secrets (`auth.json`, `~/.ssh`, `.env`, keys/certs) and ocode-config writes still **ask** (routed to the auto-judge when `auto` is on). Repo-metadata dirs (`.git/`, `.github/workflows/`) ask on **write only** — listing/reading them (`ls .git/`, `cat .git/config`) auto-allows, matching normal mode. Fail-closed: with no OS backend (Windows) it degrades to normal prompting. |
+| `sandbox` | Bash runs without prompts, but the OS confines **writes** to the classified allowed roots (workspace/extra paths, opencode data dir, language caches, `~/.claude`, temp dirs). Write-integrity only — reads, exec, and network egress stay open. Secrets (`auth.json`, `~/.ssh`, `.env`, keys/certs) and ocode-config writes still **ask** (routed to the auto-judge when `auto` is on). Repo-metadata dirs (`.git/`, `.github/workflows/`) ask on **write only** — listing/reading them (`ls .git/`, `cat .git/config`) auto-allows, matching normal mode (with auto on and a model picked, the judge also sees them, as it does every auto-allowed bash call). Fail-closed: with no OS backend (Windows) it degrades to normal prompting. |
 
 Toggle via `Ctrl+O` / `/yolo [on|off|status]` (yolo), `/sandbox [on|off|status]` (sandbox), the TUI permission-mode cycle, or the web sidebar permission pill / `/sandbox` command. The **persisted default** (the mode a brand-new session starts in) lives in `ocodeconfig.json` → `permissions.mode` — `SavePermissionModeSwitch()` writes it verbatim, sandbox included (there is no longer a sandbox→normal clamp on the persist path).
 
@@ -545,8 +545,11 @@ rules are re-read lazily from two files: the global `ocodeconfig.json` and the p
   only if the manager still holds the value the file gave it, so session-only rules and
   in-session overrides survive.
 - Separate processes (two TUIs, a remote `ocode serve`) share only through the files.
-- Sandbox mode is unaffected: an allowed bash call still goes through the judge
-  (`agent.go` `sandbox.judge` gate).
+- Sandbox mode with auto on: an auto-allowed bash call goes through the permission judge only when
+  the user has picked a model (a session override, else the persisted `permissions.auto.model`; any
+  provider). With no model picked, the sandbox auto-allow runs without the judge. A command the user's
+  allow rules cover end to end skips the judge (the deterministic checks in `verifyAutoGrant` still run).
+  Gate: the `sandbox_judge_gate` tier in `agent.go`, keyed on `pickedAutoPermissionModel`.
 
 ## 10. TUI and web/desktop slash commands
 

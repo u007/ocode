@@ -30,7 +30,7 @@ An opaque payload (a heredoc, a base64 string, a downloaded script) offers no sa
 ## Entry and isolation
 
 - Entry: `Agent.SummarizeToolCallWithKeyCtx` (`internal/agent/tool_digest.go:108`). `SummarizeToolCallCtx` (`:87`) calls it with an empty request id. If the `tool_digest` prompt is disabled in Settings, the call returns an error before any work (`:115`).
-- One snapshot: `snapshotToolDigestState` (`internal/agent/agent.go:336`) copies the work dir, session id, profile, redaction hook and registry, the main client pointer and the config, then releases its locks. The lock order is `opencodeSessionMu` before `clientSnapshotMu` (`agent.go:597-598`). `applySpecModel` (`agent.go:6936`) swaps `a.client` under `clientSnapshotMu`.
+- One snapshot: `snapshotToolDigestState` (`internal/agent/agent.go:336`) copies the work dir, session id, profile, redaction hook and registry, the main client pointer and the config, then releases its locks. The lock order is `opencodeSessionMu` before `clientSnapshotMu` (`agent.go:597-598`). `applySpecModel` (`agent.go:6942`) swaps `a.client` under `clientSnapshotMu`.
 - Side client: `toolDigestSideClient` (`tool_digest.go:193`) builds a fresh agent value from snapshot fields only, with a zero thinking budget. It uses the small model when the small-model gate is on, and otherwise a no-thinking clone of the main client. Its clients are bound with `bindSideClient` (`agent.go:421`), which attaches the session's tier-1 redaction hook. It never falls back to the live main client: when neither option exists, the run fails with an explicit error.
 - Usage is reported through the snapshot's side-usage callback (`recordToolDigestUsage`, `tool_digest_loop.go:269`).
 

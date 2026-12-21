@@ -4759,13 +4759,15 @@ func (a *Agent) runToolCallWithContext(ctx context.Context, name string, args js
 			}
 		}
 
-		// Sandbox auto-allows bash because the OS wraps it, but when a decision
-		// judge (Jev) is configured every bash call still goes through it,
-		// whatever allowed it (allowlist, prefix rule or the sandbox itself):
-		// turn the Allow into an Ask so the auto-judge branch below renders the
-		// verdict. A denial or judge failure falls through to the human ask.
+		// Sandbox auto-allows bash because the OS wraps it, but when the user has
+		// picked a permission model (session override or persisted auto.model, any
+		// provider) every bash call still goes through it, whatever allowed it
+		// (allowlist, prefix rule or the sandbox itself): turn the Allow into an
+		// Ask so the auto-judge branch below renders the verdict. A denial or judge
+		// failure falls through to the human ask. The unset default does not gate:
+		// it must not change what sandbox runs silently.
 		if name == "bash" && decision.Level == PermissionAllow && !guardEscalated && autoEnabled &&
-			a.permissions.Mode() == PermissionModeSandbox && isDecisionModel(a.autoPermissionModelName()) {
+			a.permissions.Mode() == PermissionModeSandbox && a.pickedAutoPermissionModel() != "" {
 			judgeReq := bashPermissionRequest(args, bashCommand(args), "sandbox.judge", nil)
 			// A line the user allow-listed end to end stays allowed: the
 			// judge exists to second-guess the sandbox's blanket allow, not an
@@ -4958,20 +4960,24 @@ func denyToolMessage(name string, decision PermissionDecision) string {
 	return fmt.Sprintf("denied: tool %q is not permitted by permission rules. This call is blocked by policy — do not retry the same call; choose a different approach or ask the user.", name)
 }
 
-func (a *Agent) autoPermissionModelName() string {
+// pickedAutoPermissionModel returns the auto-permission judge model the user
+// picked: a non-empty session override, else the persisted permissions.auto.model.
+// "" means nothing was picked. A session override of "" means explicitly cleared,
+// so the persisted value is skipped (it may be stale in a bridged agent's own
+// config snapshot). The unset default from defaultPermissionModel is not a pick.
+func (a *Agent) pickedAutoPermissionModel() string {
 	if v, ok := a.AutoPermissionModelOverride(); ok {
-		// A non-nil empty override means the judge model was explicitly cleared
-		// this session — skip the persisted value, which may be stale in a
-		// bridged agent's own config snapshot.
-		if v != "" {
-			return v
-		}
-	} else {
-		if auto := a.autoPermissionConfig(); auto != nil {
-			if model := strings.TrimSpace(auto.Model); model != "" {
-				return model
-			}
-		}
+		return v
+	}
+	if auto := a.autoPermissionConfig(); auto != nil {
+		return strings.TrimSpace(auto.Model)
+	}
+	return ""
+}
+
+func (a *Agent) autoPermissionModelName() string {
+	if model := a.pickedAutoPermissionModel(); model != "" {
+		return model
 	}
 	if a.config == nil {
 		return "unavailable"

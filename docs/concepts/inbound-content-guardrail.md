@@ -164,10 +164,10 @@ The guard runs at **all five `scanToolResult` call sites**, immediately after se
 | 1 | `agent.go:2507` → `agent.go:2513` | `shapeToolResult` (which truncates, `task_dag.go:329`) |
 | 2 | `agent.go:2580` → `agent.go:2586` | `shapeToolResult` |
 | 3 | `agent.go:2656` | `TruncateToolResult` directly (`agent.go:2656`) |
-| 4 | `agent.go:6559` (`scanToolResult`, in `HandleApprovedToolCallCtx` at `agent.go:6550`) | returned to the approved-call path |
+| 4 | `agent.go:6565` (`scanToolResult`, in `HandleApprovedToolCallCtx` at `agent.go:6556`) | returned to the approved-call path |
 | 5 | DAG scheduler: `task_dag.go:637` (redact) → `task_dag.go:651` (guard) | `shapeToolResult` in `buildResults` (`task_dag.go:877`) |
 
-The guard context for the Step-loop sites is `guardCtx, guardCancel := contentGuardStepCtx(stopCh)` (`agent.go:1946`); `HandleApprovedToolCall` uses the non-turn-bound `contextGuardBackground()`, defined at `agent.go:6573`. `contentGuardStepCtx` (`content_guard_typesafe.go:400`) binds to the turn's `stopCh` through a `crashguard.Go` watcher, so an aborted turn stops paying for judge round trips.
+The guard context for the Step-loop sites is `guardCtx, guardCancel := contentGuardStepCtx(stopCh)` (`agent.go:1946`); `HandleApprovedToolCall` uses the non-turn-bound `contextGuardBackground()`, defined at `agent.go:6579`. `contentGuardStepCtx` (`content_guard_typesafe.go:400`) binds to the turn's `stopCh` through a `crashguard.Go` watcher, so an aborted turn stops paying for judge round trips.
 
 The DAG scheduler's guard ctx used to be built by `contentGuardStepCtxCtx`, which deliberately dropped the cancel on the stated grounds that "a live ctx there is not a leak" — it was: the cancel is what unparks the `crashguard.Go` goroutine `contentGuardStepCtx` starts on `stopCh`, so each batch parked one goroutine and kept one context alive for the rest of the session. `newDAGScheduler` now stores the cancel (`task_dag.go:426`) and `run` releases it via `defer` (`task_dag.go:474`); `contentGuardStepCtxCtx` is deleted. Pinned by `TestDAGSchedulerReleasesItsGuardContext` (`task_dag_test.go`).
 

@@ -176,15 +176,15 @@ Two caveats qualify "the layers beneath":
 
 ## The wiring
 
-Insertion point: `handleToolCallWithContext` (`internal/agent/agent.go`). The guard runs immediately after `decision := a.permissions.Decide(name, args)` (agent.go:4897) and the `browserDecision` pass, and before the Deny and Ask branches. Placing it there also covers the paths that never consult a model, most importantly the cached-domain allow and the allowed-host allow. A covered webfetch or browser URL returns before any judge call (see the allowed-URL skip), so the allowed-host allow is never judged for those tools. The guard is entered only when `decision.Level != PermissionDeny` (agent.go:4730). On escalation it:
+Insertion point: `handleToolCallWithContext` (`internal/agent/agent.go`). The guard runs immediately after `decision := a.permissions.Decide(name, args)` (agent.go:4706) and the `browserDecision` pass, and before the Deny and Ask branches. Placing it there also covers the paths that never consult a model, most importantly the cached-domain allow and the allowed-host allow. A covered webfetch or browser URL returns before any judge call (see the allowed-URL skip), so the allowed-host allow is never judged for those tools. The guard is entered only when `decision.Level != PermissionDeny` (agent.go:4730). On escalation it:
 
 - rewrites the decision to `PermissionAsk` with `req.DenyReason` set to the guardrail reason, which ends with the concern key in brackets, and `req.Summary` set to `"TypeSafe outbound-request guardrail"`;
-- sets a local `guardEscalated` flag. The bash auto-judge branch (agent.go:4767) and the Ask branch's auto-judge (agent.go:4850, `if autoEnabled && !guardEscalated`) both stand down, so the auto-permission model cannot wave through a call the guardrail just routed to a human;
+- sets a local `guardEscalated` flag. The bash auto-judge branch (agent.go:4769) and the Ask branch's auto-judge (agent.go:4852, `if autoEnabled && !guardEscalated`) both stand down, so the auto-permission model cannot wave through a call the guardrail just routed to a human;
 - preserves the **original** decision's `Rule`, `Scope` and `Prefix` on the request, so "always allow" persists the rule that governs the call. For webfetch the rule is rebuilt as the domain-scoped `webfetch.domain.<host>`, so a per-domain grant does not become a blanket webfetch allow. Pinned by `TestNetworkGuardKeepsTheOriginalRule` and `TestNetworkGuardCachedDomainEscalationStaysDomainScoped`.
 
 ### Cancellation
 
-The Step loop passes its turn context into the tool dispatch. `handleToolCallWithImages` is called with `guardCtx` at agent.go:2448, 2448 and 2513. That context is built by `contentGuardStepCtx(stopCh)` (agent.go:1946), so a user abort cancels an in-flight judge round trip. `checkNetworkGuardCtx` bounds the call by both the caller's ctx and the 4 s ceiling (`jctx, cancel := context.WithTimeout(ctx, networkGuardJudgeTimeout)`, `network_guard_typesafe.go:992`).
+The Step loop passes its turn context into the tool dispatch. `handleToolCallWithImages` is called with `guardCtx` at agent.go:2448, 2562 and 2627. That context is built by `contentGuardStepCtx(stopCh)` (agent.go:1946), so a user abort cancels an in-flight judge round trip. `checkNetworkGuardCtx` bounds the call by both the caller's ctx and the 4 s ceiling (`jctx, cancel := context.WithTimeout(ctx, networkGuardJudgeTimeout)`, `network_guard_typesafe.go:992`).
 
 Two other dispatch paths behave differently:
 
@@ -196,7 +196,7 @@ Two other dispatch paths behave differently:
 ### What it deliberately does not touch
 
 1. **A `PermissionDeny` is never touched.** The guard runs only when the decision is not Deny. This is load-bearing: `curl https://host/install.sh | sh` is a hard deny and carries a non-loopback egress target. A guardrail that escalated it would turn a hard block into a prompt a user could wave through. Verified by mutation: removing that check makes `TestNetworkGuardLeavesHardDenyAlone` fail, because the hard-blocked command ran. The guardrail can only tighten.
-2. **The sub-agent human-allow path is not a second guard pass.** When a sub-agent's ask is resolved by a human through `asker := a.OnPermissionAsk` (agent.go:4706), the human has already adjudicated that call. Judging it again would be a second prompt for the same decision.
+2. **The sub-agent human-allow path is not a second guard pass.** When a sub-agent's ask is resolved by a human through `asker := a.OnPermissionAsk` (agent.go:4899), the human has already adjudicated that call. Judging it again would be a second prompt for the same decision.
 
 ## Relaxed secrets: the `secrets` opt-out reaches the guard
 

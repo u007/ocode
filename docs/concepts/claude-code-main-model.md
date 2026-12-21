@@ -339,10 +339,10 @@ conversation and prompt cache carry over. Code: `internal/agent/claude_code_reus
   `claude_code_reuse.go:401`). A request that reaches an idle or interrupted process is
   refused with `ocode has no active turn for this Claude Code session, so the request was
   refused`. The same gate covers AskUserQuestion.
-- **Ending.** An idle run is closed by `Shutdown` (`internal/agent/agent.go:7448`, after reuse
-  is switched off at `internal/agent/agent.go:7447`), by `ResetClaudeCodeConversation`
+- **Ending.** An idle run is closed by `Shutdown` (`internal/agent/agent.go:7454`, after reuse
+  is switched off at `internal/agent/agent.go:7453`), by `ResetClaudeCodeConversation`
   (`internal/agent/agent.go:4232`), when the agent swaps its client
-  (`internal/agent/agent.go:7169`), by the idle timeout, or by EOF. `parkClaudeCodeIdle`
+  (`internal/agent/agent.go:7175`), by the idle timeout, or by EOF. `parkClaudeCodeIdle`
   checks reuse again after it parks (`claude_code_reuse.go:120`), so a turn still stopping when
   Shutdown ran cannot leave a process behind. An idle run keeps its approval bridge and MCP
   config until it is killed.

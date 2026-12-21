@@ -3,7 +3,7 @@ type: Gotcha
 title: Auto-Permission Judge — Credential Material Is Withheld from the Judge Context
 description: |-
   buildPermissionContext never embeds credential-bearing file contents in the LLM permission judge's prompt: a sensitive target file gets a "(contents withheld: sensitive file)" marker, while executed custom scripts and referenced files are skipped entirely. Documents the full judge context inventory (project_context), the withholding invariant, and the side-task-client redaction chokepoint Agent.bindSideClient (nine call sites, the askPermissionModel registry-gated exception, the open permission_interpreter.go leak).
-resource: internal/agent/agent.go:5750; internal/agent/agent.go:4919
+resource: internal/agent/agent.go:5756; internal/agent/agent.go:4921
 timestamp: 2026-12-12T06:20:44Z
 tags:
   - security
@@ -22,7 +22,7 @@ tags:
 The auto-permission judge is an **LLM**. Shipping a credential-bearing file
 (`.env`, `auth.json`, SSH keys, …) into its prompt is the exact exposure the
 permission layer exists to prevent. `buildPermissionContext`
-(`internal/agent/agent.go:5750`) therefore assembles the judge's
+(`internal/agent/agent.go:5756`) therefore assembles the judge's
 `project_context` while refusing to embed sensitive file contents — the same
 predicate family `scanToolResult` uses for tool results, but here the raw
 content never reaches the judge at all.
@@ -64,7 +64,7 @@ sensitiveContextFile := func(p string) bool {
 }
 ```
 
-`internal/agent/agent.go:5702`. `redact.IsSensitiveFile`
+`internal/agent/agent.go:5708`. `redact.IsSensitiveFile`
 (`internal/redact/sensitive.go:55`) and `isSecretMaterialPath`
 (`internal/agent/permissions.go:4087`) cover `.env` / `.env.*` (except the
 committed `.env.example|.sample|.template|.dist`), `*.pem|*.key|*.p12|*.pfx|
@@ -80,9 +80,9 @@ Behaviour differs by section, deliberately:
 
 | Section | Sensitive file behaviour | Code |
 |---|---|---|
-| Target file (path-scoped tools) | Path still shown; contents replaced by `(contents withheld: sensitive file)`. The parent-directory listing is still emitted. | `agent.go:5858` |
-| Executed custom script | Skipped entirely — no `Executed custom script:` section is added. | `agent.go:5951-5953` |
-| Referenced file | Skipped entirely — no `Referenced file:` section. | `agent.go:5984` |
+| Target file (path-scoped tools) | Path still shown; contents replaced by `(contents withheld: sensitive file)`. The parent-directory listing is still emitted. | `agent.go:5864` |
+| Executed custom script | Skipped entirely — no `Executed custom script:` section is added. | `agent.go:5957-5959` |
+| Referenced file | Skipped entirely — no `Referenced file:` section. | `agent.go:5990` |
 | Non-sensitive file | Included as before. | positive control |
 
 The target-file marker exists so the judge does not misread a withheld file as
@@ -125,7 +125,7 @@ Nine side-task sites route through it:
 | Memory maintenance | `memoryMaintenanceClient` | `memory_maintenance.go:205` |
 | Task contract | `TaskTool.verifierClient` | `task_contract.go:98` |
 
-(The spec-model swap, `applySpecModel` at `agent.go:6828`, also binds on its
+(The spec-model swap, `applySpecModel` at `agent.go:6834`, also binds on its
 freshly-built client *before* installing it as the main client — its old
 hand-rolled "re-wire the hook onto `a.client`" block was removed.)
 
@@ -135,9 +135,9 @@ onto the live main client would race with its own in-flight use (the hook is
 already wired there by `SetRedactionHook`, `agent.go:4035`).
 
 **Deliberate exception — the auto-permission judge.** `askPermissionModel`
-(`agent.go:4919`) still uses `bindOpenCodeSessionID` alone (`agent.go:4948`) and
+(`agent.go:4921`) still uses `bindOpenCodeSessionID` alone (`agent.go:4950`) and
 attaches the hook itself only when `a.judgeMaskRegistry() != nil`
-(`agent.go:4955`): the mask hook only makes sense when there is a registry to
+(`agent.go:4957`): the mask hook only makes sense when there is a registry to
 **unmask** with, so without one the judge must see raw text. The registry check
 is load-bearing, not a shortcut.
 
