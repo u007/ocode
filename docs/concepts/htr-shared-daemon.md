@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Shared HTR daemon (htrcli serve)
-description: 'Why one shared htrcli daemon serves both ocode and the user''s extension: coordinates from ~/.htrcli/config.json, browser.htr_shared/htr_token config keys (incl. htr_token precedence over htrcli''s config), AdoptOnly, the StartedByPID stop rule, Settings endpoints addressing the resolved port, lifecycle limits, and reaping a stale ssh -R relay whose root-owned listener the holder probe cannot see.'
+description: 'Why one shared htrcli daemon serves both ocode and the user''s extension: coordinates from ~/.htrcli/config.json, browser.htr_shared/htr_token config keys (incl. htr_token precedence over htrcli''s config), AdoptOnly, the StartedByPID stop rule, Settings endpoints addressing the resolved port, lifecycle limits, and reaping a stale ssh -R relay whose root-owned listener the holder probe cannot see, plus a pinned extension key giving every ocode version one Chrome ID and a profile native-host manifest sync at launch.'
 tags:
   - browser
   - htr
@@ -11,7 +11,7 @@ tags:
   - native-host
   - settings
   - lifecycle
-timestamp: 2026-12-21T11:00:12Z
+timestamp: 2026-12-22T16:45:08Z
 ---
 ## Why this exists
 
@@ -137,6 +137,22 @@ ocode keeps its own `com.ocode.htrcontrol` native host (default `HTRNativeHostNa
 - config rejects `com.htrcontrol.host` outright — `validHTRNativeHostName` demands a `com.ocode.` prefix, pinned by `TestBrowserConfigRejectsStandaloneNativeHostName` (`internal/config/ocodeconfig_htr_test.go`);
 - `ensureNativeHostManifest` refuses to register under that name — `TestNativeHostManifestDoesNotTouchStandaloneHost` (`internal/browse/cdp/htr_test.go`) also proves an existing standalone `com.htrcontrol.host.json` manifest is left untouched;
 - the spawned daemon's env never carries it — `sharedServeEnv` test coverage (`htr_shared_lifecycle_test.go`) plus `TestEmbeddedExtensionNativeHostNameIsNamespaced`, which proves ocode's *own* embedded extension gets its `connectNative` name rewritten away from `com.htrcontrol.host` rather than shipping it.
+
+## Stable extension identity across ocode versions
+
+An unpacked extension's ID is derived by Chrome from its manifest `key`, so each extract used to mint a **random key per ocode version** and got a different ID. The native-host manifest's `allowed_origins` is written from that ID, so when two ocode versions shared one persistent Chrome profile, the manifest written for one version forbade the other's extension: `connectNative` returned "forbidden" and the relay died.
+
+The fix pins one constant key:
+
+- `pinExtensionKey` (`internal/browse/cdp/htr_assets.go:51`) writes `embeddedExtensionKey` (`internal/browse/cdp/htr_assets.go:41`) — a fixed RSA-2048 public key, SPKI DER base64, **public half only**, no private key anywhere — into every embedded extract's manifest, overwriting any random or upstream key. One key = one ID: `fmjeacjaeipecnodpgglipcacolphkag` at time of writing, derived the Chrome way (SHA-256 of the SPKI DER, first 16 bytes, each nibble mapped to `'a' + nibble`) and asserted by `TestEmbeddedExtensionKeyIsRealPKIX` (`internal/browse/cdp/htr_test.go:387`), which also pins that two extracts pinned the same way agree — that agreement is the cross-version stability the fix exists for.
+
+The one-time ID change on upgrade is healed on the same launch:
+
+- `ensureNativeHostManifest` (`internal/browse/cdp/native_host.go:125`) recomputes `allowed_origins` from the pinned manifest.
+- `syncProfileNativeHostManifest` (`internal/browse/cdp/profile.go:70`, called from `internal/browse/cdp/launch.go:268`) copies the system manifest's exact bytes into the persistent profile's NativeMessagingHosts folder at launch, so a stale profile-local copy can never shadow the refreshed system manifest.
+- `refreshNativeHostManifest` (`internal/browse/cdp/htr.go:1533`) re-runs `ensureNativeHostManifest` on both adopt paths — own-alive (`internal/browse/cdp/htr.go:1559`) and foreign-alive (`internal/browse/cdp/htr.go:1568`) — so an adopted daemon's manifest can't go stale either.
+
+**Limitation (do not overclaim):** managed tab registration into the daemon's tab list (the extension register path) was not observed live in this session; badge matching itself is unit-tested.
 
 ## The tab-strip and panel connection indicator
 
