@@ -80,7 +80,7 @@ func TestContentAllowlistChoiceAvailable(t *testing.T) {
 			}
 			// The new choice must never reopen the blanket always-allow buttons.
 			if tc.req.Scope == PermissionScopeContent {
-				if AlwaysRuleChoiceAvailable(tc.req) {
+				if NewPermissionManager().AlwaysRuleChoiceAvailable(tc.req) {
 					t.Error("AlwaysRuleChoiceAvailable = true for a content ask")
 				}
 				if AlwaysToolChoiceAvailable(tc.req) {

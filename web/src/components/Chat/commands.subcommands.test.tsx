@@ -120,7 +120,7 @@ describe("/recap subcommands", () => {
 });
 
 describe("/agents limit", () => {
-  const LIMITS = { max_steps: 40, image_max_dim: 2000, max_concurrent_agents: 4, undo_max_age_delta: 10 };
+  const LIMITS = { max_steps: 40, image_max_dim: 2000, max_concurrent_agents: 4, undo_max_age_delta: 10, loop_stuck_threshold_minutes: 30 };
 
   it("bare `limit` reports the current ceiling", async () => {
     const result = await dispatchCommand(

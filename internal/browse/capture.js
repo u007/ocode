@@ -1553,6 +1553,21 @@
     return tag === "input" || tag === "textarea" || tag === "select" || !!el.isContentEditable;
   }
 
+  // Middle-click on a link opens a background browser tab in the SPA (the
+  // parent owns the tab strip; this script only reports the URL). Only
+  // http(s) anchors, button 1 only. The parent re-validates and
+  // rate-limits: a page can forge these messages.
+  document.addEventListener("auxclick", function (e) {
+    if (e.button !== 1 || e.defaultPrevented || window.parent === window) return;
+    var el = elOf(e.target);
+    var a = el && el.closest ? el.closest("a[href]") : null;
+    if (!a) return;
+    var href = a.href || "";
+    if (!/^https?:\/\//i.test(href)) return;
+    e.preventDefault();
+    post({ type: "ocode:browse:newtab", url: href, ts: Date.now() });
+  }, true);
+
   window.addEventListener("contextmenu", function (e) {
     if (pickOn || e.defaultPrevented) return;
     var selected = window.getSelection ? String(window.getSelection() || "") : "";

@@ -261,7 +261,7 @@ func TestMutateUpstashBoxGuardedUndoOnSaveFailure(t *testing.T) {
 	setHomeTree(t, t.TempDir())
 
 	undone := 0
-	restore := SetUpstashBoxSaveForTest(func(*OcodeConfig) error { return errors.New("disk full") })
+	restore := SetUpstashBoxSaveForTest(func(*OcodeConfig) (bool, error) { return false, errors.New("disk full") })
 	err := MutateUpstashBoxGuarded(func(c *UpstashBoxConfig) (func(), error) {
 		if err := c.AddAccount(validUpstashAccount("ub_1", "box")); err != nil {
 			return nil, err
@@ -299,9 +299,9 @@ func TestMutateUpstashBoxGuardedRefusalWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	writes := 0
-	restore := SetUpstashBoxSaveForTest(func(cfg *OcodeConfig) error {
+	restore := SetUpstashBoxSaveForTest(func(cfg *OcodeConfig) (bool, error) {
 		writes++
-		return SaveOcodeConfig(cfg)
+		return saveOcodeConfigChanged(cfg)
 	})
 	defer restore()
 

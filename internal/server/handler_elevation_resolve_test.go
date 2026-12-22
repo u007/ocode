@@ -33,7 +33,7 @@ func TestChildPermResolveStagesPasswordForSubAgent(t *testing.T) {
 	req.ElevationKey = elevationKey
 	const reqID = "childperm-elev-1"
 	respCh := make(chan agent.PermissionResponse, 1)
-	if !as.childAsks.add(reqID, &childPermAsk{req: req, event: newPermissionEvent(reqID, req), respCh: respCh}) {
+	if !as.childAsks.add(reqID, &childPermAsk{req: req, event: newPermissionEvent(reqID, req, nil), respCh: respCh}) {
 		t.Fatal("could not park child elevation ask")
 	}
 

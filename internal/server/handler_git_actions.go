@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -392,14 +393,51 @@ func (h *Handler) HandleGitPull(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		oldHead, err := remoteRunGit(r.Context(), rw, remoteGitCommand(rw.Path, "rev-parse", "HEAD"))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
+			return
+		}
 		if err := remoteRunNetwork(r.Context(), rw, remoteGitCommandWithProfile(h, rw, "pull", flag)); err != nil {
 			writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
 			return
 		}
-		writeRemoteGitStatus(w, r.Context(), rw)
+		pulled, err := countPulledCommits(r.Context(), oldHead, func(args ...string) (string, error) {
+			return remoteRunGit(r.Context(), rw, remoteGitCommand(rw.Path, args...))
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
+			return
+		}
+		status, err := remoteGitStatus(r.Context(), rw)
+		if err != nil {
+			writeRemoteGitError(w, rw, err)
+			return
+		}
+		status.PulledCommits = &pulled
+		writeJSON(w, http.StatusOK, status)
 		return
 	}
 	h.gitPullLocal(w, r, flag)
+}
+
+// countPulledCommits counts the upstream commits a completed pull integrated:
+// everything reachable from @{u} but not from the pre-pull HEAD. Never
+// old..HEAD, because a rebase re-creates the local commits with new ids and
+// would count them as pulled.
+//
+// run must be the same local/remote git runner the pull used. A failure is an
+// error, never 0: 0 reads as "nothing to pull" in the client.
+func countPulledCommits(ctx context.Context, oldHead string, run func(args ...string) (string, error)) (int, error) {
+	out, err := run("rev-list", "--count", strings.TrimSpace(oldHead)+"..@{u}")
+	if err != nil {
+		return 0, fmt.Errorf("could not count pulled commits: %w", err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("could not count pulled commits: %q is not a number", strings.TrimSpace(out))
+	}
+	return n, nil
 }
 
 func (h *Handler) gitPullLocal(w http.ResponseWriter, r *http.Request, flag string) {
@@ -407,11 +445,29 @@ func (h *Handler) gitPullLocal(w http.ResponseWriter, r *http.Request, flag stri
 	if !ok {
 		return
 	}
+	oldHead, err := gitRunInDir(dir, "rev-parse", "HEAD")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
+		return
+	}
 	if err := runGitNetwork(r.Context(), dir, "pull", flag); err != nil {
 		writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
 		return
 	}
-	writeLocalGitStatus(w, dir)
+	pulled, err := countPulledCommits(r.Context(), oldHead, func(args ...string) (string, error) {
+		return gitRunInDir(dir, args...)
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "git pull failed: "+err.Error())
+		return
+	}
+	status, err := gitStatusForDir(dir)
+	if err != nil {
+		writeLocalGitError(w, dir, err)
+		return
+	}
+	status.PulledCommits = &pulled
+	writeJSON(w, http.StatusOK, status)
 }
 
 // HandleGitPush pushes the current branch. A forced push uses

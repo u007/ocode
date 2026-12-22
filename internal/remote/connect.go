@@ -375,11 +375,16 @@ func openBrowserURL(url string) error {
 	return cmd.Start()
 }
 
-// startTunnelWithRetry picks a free local port and starts the tunnel; per
+// startTunnelWithRetry picks a free local API port and starts the tunnel; per
 // the spec's error-handling table, a bind failure (port grabbed by another
 // process between FreeLocalPort's probe and ssh's actual bind — an
 // accepted, narrow TOCTOU race) gets exactly one retry with a fresh port
 // before the failure is surfaced with ssh's own stderr.
+//
+// The browse forward keeps the remote browse port number: ConnectWeb opens
+// the remote server's page directly through the API tunnel, so its
+// /api/browse/config answer names the remote browse port and the browser
+// reaches it only on the same local number.
 func startTunnelWithRetry(sup *tool.ProcessSupervisor, target Target, remotePort, browsePort int) (localPort int, tunnelCmd *exec.Cmd, err error) {
 	// Reclaim the fixed browse port if a stale ocode tunnel holds it from a
 	// previous ungraceful exit. Every attempt shares the same browse port, so
@@ -393,7 +398,7 @@ func startTunnelWithRetry(sup *tool.ProcessSupervisor, target Target, remotePort
 		if err != nil {
 			return 0, nil, err
 		}
-		tunnelCmd, err = StartTunnel(sup, target, localPort, remotePort, browsePort)
+		tunnelCmd, err = StartTunnel(sup, target, localPort, remotePort, browsePort, browsePort)
 		if err == nil {
 			return localPort, tunnelCmd, nil
 		}

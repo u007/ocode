@@ -19,6 +19,7 @@ import (
 
 	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/filelock"
+	"github.com/u007/ocode/internal/projects"
 )
 
 // maxPersistedTabPorts caps tab-ports.json. Past the cap the entry used least
@@ -394,6 +395,41 @@ func (s *Server) mintBrowseGrant(r *http.Request, stateKey string) string {
 	return s.browse.MintGrant(stateKey, requestOrigin(r))
 }
 
+// browsePartitionForProject derives the shared-login pool key for a LOCAL
+// project path the SPA named. The path is trusted only when it exactly
+// matches an allowedProjectRoots() entry (after ~ expansion and Clean);
+// anything else — a forged path, a remote record's path, an unknown
+// project — returns "" and the grant keeps today's per-surface pool. The
+// pool key is "local:<canonical root>": it never collides with a remote
+// pool key, and the local server never pools a remote project's login.
+func (s *Server) browsePartitionForProject(projectPath string) string {
+	if projectPath == "" || s.handler == nil {
+		return ""
+	}
+	expanded, err := projects.ExpandHome(projectPath)
+	if err != nil {
+		return ""
+	}
+	cleaned := filepath.Clean(expanded)
+	for _, root := range s.handler.allowedProjectRoots() {
+		if filepath.Clean(root) == cleaned {
+			return "local:" + cleaned
+		}
+	}
+	return ""
+}
+
+// mintBrowseGrantForProject is mintBrowseGrant with the project pool
+// recorded when projectPath validates. A forged or unknown path silently
+// degrades to the legacy per-surface grant — it NEVER pools, so a client
+// cannot join another project's login by naming it.
+func (s *Server) mintBrowseGrantForProject(r *http.Request, stateKey, projectPath string) string {
+	if p := s.browsePartitionForProject(projectPath); p != "" {
+		return s.browse.MintGrantPartition(stateKey, p, requestOrigin(r))
+	}
+	return s.mintBrowseGrant(r, stateKey)
+}
+
 // tabBindingHost is the host of an upstream URL with its scheme's default port
 // removed, so https://h:443/ and https://h/ share one binding.
 func tabBindingHost(u *url.URL) string {
@@ -422,6 +458,11 @@ func (s *Server) handleBrowseTabOrigin(w http.ResponseWriter, r *http.Request) {
 		StateKey string `json:"state_key"`
 		URL      string `json:"url"`
 		Host     string `json:"host"`
+		// ProjectPath names the owning project for the shared-login pool.
+		// It is validated server-side (local: allowedProjectRoots exact
+		// match; remote: forwarded to the host, which validates against
+		// ITS roots). Forged/unknown values degrade to per-surface.
+		ProjectPath string `json:"project_path"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "tab origin: bad request body: "+err.Error())
@@ -498,7 +539,7 @@ func (s *Server) handleBrowseTabOrigin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	grant, ok := s.tabGrant(w, r, projectHost, req.StateKey)
+	grant, ok := s.tabGrant(w, r, projectHost, req.StateKey, req.ProjectPath)
 	if !ok {
 		return
 	}
@@ -534,10 +575,12 @@ func (s *Server) tailnetTabOriginAvailable() bool {
 
 // tabGrant mints the one-time grant for stateKey on the browse origin that serves the
 // tab: this machine's for a local project, the project host's for a remote one. It
-// writes the error and returns false when the host refuses.
-func (s *Server) tabGrant(w http.ResponseWriter, r *http.Request, projectHost, stateKey string) (string, bool) {
+// writes the error and returns false when the host refuses. projectPath joins
+// the owning project's login pool when it validates (locally here; on the
+// host for remote projects).
+func (s *Server) tabGrant(w http.ResponseWriter, r *http.Request, projectHost, stateKey, projectPath string) (string, bool) {
 	if projectHost == "" {
-		return s.mintBrowseGrant(r, stateKey), true
+		return s.mintBrowseGrantForProject(r, stateKey, projectPath), true
 	}
-	return s.mintRemoteGrant(w, r, projectHost, stateKey)
+	return s.mintRemoteGrant(w, r, projectHost, stateKey, projectPath)
 }

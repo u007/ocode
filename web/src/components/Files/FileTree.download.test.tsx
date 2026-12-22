@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/react";
-import FileTree, { dropDestination, transferHasFolder } from "./FileTree";
+import FileTree, { archiveNameFromResponse, dropDestination, transferHasFolder } from "./FileTree";
 
 const mocks = vi.hoisted(() => ({
   fsDownloadStream: vi.fn(),
+  fsArchiveStream: vi.fn(),
+  fsCompress: vi.fn(),
   fsUpload: vi.fn(),
   saveResponseAsFile: vi.fn(),
   getPathsConfig: vi.fn(),
@@ -17,6 +19,8 @@ vi.mock("@/api/client", async () => {
       ...actual.api,
       getPathsConfig: mocks.getPathsConfig,
       fsDownloadStream: mocks.fsDownloadStream,
+      fsArchiveStream: mocks.fsArchiveStream,
+      fsCompress: mocks.fsCompress,
       fsUpload: mocks.fsUpload,
     },
     apiPath: (p: string) => p,
@@ -148,6 +152,15 @@ describe("FileTree download and drop", () => {
     vi.clearAllMocks();
     mocks.getPathsConfig.mockResolvedValue({ extra_allowed_paths: [], upload_dir: "" });
     mocks.fsDownloadStream.mockResolvedValue(new Response("remote bytes", { headers: { "Content-Length": "12" } }));
+    mocks.fsArchiveStream.mockResolvedValue(
+      new Response("zip bytes", {
+        headers: {
+          "Content-Length": "9",
+          "Content-Disposition": `attachment; filename="archive.zip"; filename*=UTF-8''archive.zip`,
+        },
+      }),
+    );
+    mocks.fsCompress.mockResolvedValue({ success: true, path: "/proj/src.zip" });
     mocks.fsUpload.mockResolvedValue({ success: true, path: "/proj/a.png" });
     fetchSpy = mockTree();
   });
@@ -164,17 +177,124 @@ describe("FileTree download and drop", () => {
   }
 
   describe("right-click Download", () => {
-    it("is offered on files and not on folders", async () => {
+    it("offers Download, archive downloads and compress formats on files and folders", async () => {
       await renderTree();
 
       fireEvent.contextMenu(screen.getByText("a.ts"));
       expect(await screen.findByRole("menuitem", { name: /^Download$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Download as ZIP$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Download as TGZ$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Compress as ZIP$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Compress as TGZ$/ })).toBeTruthy();
       cleanup();
 
       await renderTree();
       fireEvent.contextMenu(screen.getByText("src"));
-      await screen.findByRole("menuitem", { name: /^Copy$/ });
-      expect(screen.queryByRole("menuitem", { name: /^Download$/ })).toBeNull();
+      expect(await screen.findByRole("menuitem", { name: /^Download$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Download as ZIP$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Download as TGZ$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Compress as ZIP$/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Compress as TGZ$/ })).toBeTruthy();
+    });
+
+    it("compresses a selection into the project and refreshes the tree", async () => {
+      await renderTree();
+      fireEvent.click(screen.getByRole("button", { name: "src — select" }));
+      fireEvent.click(screen.getByRole("button", { name: "a.ts — select" }));
+      fireEvent.contextMenu(screen.getByText("src"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Compress as ZIP$/ }));
+
+      await waitFor(() =>
+        expect(mocks.fsCompress).toHaveBeenCalledWith(["/proj/src", "/proj/a.ts"], "zip", "/proj", undefined),
+      );
+      await waitFor(() => expect(screen.getByText("Compressed as ZIP")).toBeTruthy());
+      expect(mocks.saveResponseAsFile).not.toHaveBeenCalled();
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/files/tree"))).toBe(true);
+    });
+
+    it("compresses as TGZ from the columns view", async () => {
+      localStorage.setItem("ocode.ui.filetree_view.v1", "columns");
+      await renderTree();
+      fireEvent.contextMenu(screen.getByText("src"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Compress as TGZ$/ }));
+
+      await waitFor(() =>
+        expect(mocks.fsCompress).toHaveBeenCalledWith(["/proj/src"], "tgz", "/proj", undefined),
+      );
+    });
+
+    it("surfaces a compress failure as a notice", async () => {
+      mocks.fsCompress.mockRejectedValueOnce(
+        new Error("zip is not installed on the remote host; use tgz instead"),
+      );
+      await renderTree();
+      fireEvent.contextMenu(screen.getByText("a.ts"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Compress as ZIP$/ }));
+
+      await waitFor(() =>
+        expect(screen.getByText("Error: zip is not installed on the remote host; use tgz instead")).toBeTruthy(),
+      );
+    });
+
+    it("auto-zips a folder on Download", async () => {
+      mocks.fsArchiveStream.mockResolvedValueOnce(
+        new Response("zip bytes", {
+          headers: { "Content-Disposition": `attachment; filename="src.zip"; filename*=UTF-8''src.zip` },
+        }),
+      );
+      await renderTree();
+      fireEvent.contextMenu(screen.getByText("src"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Download$/ }));
+
+      await waitFor(() =>
+        expect(mocks.fsArchiveStream).toHaveBeenCalledWith(["/proj/src"], "zip", "/proj", undefined),
+      );
+      expect(mocks.fsDownloadStream).not.toHaveBeenCalled();
+      const [, name] = mocks.saveResponseAsFile.mock.calls[0];
+      expect(name).toBe("src.zip");
+      await waitFor(() => expect(screen.getByText("Downloaded src.zip")).toBeTruthy());
+    });
+
+    it("downloads a file as TGZ from the context menu", async () => {
+      mocks.fsArchiveStream.mockResolvedValueOnce(
+        new Response("tgz bytes", {
+          headers: { "Content-Disposition": `attachment; filename="a.ts.tgz"; filename*=UTF-8''a.ts.tgz` },
+        }),
+      );
+      await renderTree();
+      fireEvent.contextMenu(screen.getByText("a.ts"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Download as TGZ$/ }));
+
+      await waitFor(() =>
+        expect(mocks.fsArchiveStream).toHaveBeenCalledWith(["/proj/a.ts"], "tgz", "/proj", undefined),
+      );
+      const [, name] = mocks.saveResponseAsFile.mock.calls[0];
+      expect(name).toBe("a.ts.tgz");
+    });
+
+    it("bundles a multi-selection into one archive", async () => {
+      await renderTree();
+      fireEvent.click(screen.getByRole("button", { name: "src — select" }));
+      fireEvent.click(screen.getByRole("button", { name: "a.ts — select" }));
+      fireEvent.contextMenu(screen.getByText("src"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Download as ZIP$/ }));
+
+      await waitFor(() =>
+        expect(mocks.fsArchiveStream).toHaveBeenCalledWith(["/proj/src", "/proj/a.ts"], "zip", "/proj", undefined),
+      );
+      const [, name] = mocks.saveResponseAsFile.mock.calls[0];
+      expect(name).toBe("archive.zip");
+    });
+
+    it("surfaces an archive failure as a notice", async () => {
+      mocks.fsArchiveStream.mockRejectedValueOnce(new Error("zip is not installed on the remote host; use tgz instead"));
+      await renderTree();
+      fireEvent.contextMenu(screen.getByText("a.ts"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Download as ZIP$/ }));
+
+      await waitFor(() =>
+        expect(screen.getByText("Error: zip is not installed on the remote host; use tgz instead")).toBeTruthy(),
+      );
     });
 
     it("saves the file under its own name, fetched relative to the project root", async () => {
@@ -220,6 +340,33 @@ describe("FileTree download and drop", () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: /^Download$/ }));
 
       await waitFor(() => expect(mocks.fsDownloadStream).toHaveBeenCalledWith("/proj/a.ts", "/proj", undefined));
+    });
+
+    it("offers archive download for a folder from the columns view", async () => {
+      localStorage.setItem("ocode.ui.filetree_view.v1", "columns");
+      await renderTree();
+      fireEvent.contextMenu(screen.getByText("src"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^Download as TGZ$/ }));
+
+      await waitFor(() =>
+        expect(mocks.fsArchiveStream).toHaveBeenCalledWith(["/proj/src"], "tgz", "/proj", undefined),
+      );
+    });
+  });
+
+  describe("archiveNameFromResponse", () => {
+    it("reads the RFC 5987 filename from Content-Disposition", () => {
+      const res = new Response("x", {
+        headers: { "Content-Disposition": `attachment; filename="caf_.zip"; filename*=UTF-8''caf%C3%A9.zip` },
+      });
+      expect(archiveNameFromResponse(res, "zip")).toBe("café.zip");
+    });
+
+    it("falls back to the plain filename or archive.<ext>", () => {
+      const plain = new Response("x", { headers: { "Content-Disposition": `attachment; filename="src.tgz"` } });
+      expect(archiveNameFromResponse(plain, "tgz")).toBe("src.tgz");
+      expect(archiveNameFromResponse(new Response("x"), "tgz")).toBe("archive.tgz");
+      expect(archiveNameFromResponse(new Response("x"), "zip")).toBe("archive.zip");
     });
   });
 

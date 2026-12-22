@@ -2,6 +2,7 @@ package usage
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,4 +147,136 @@ func containsKey(b []byte, key string) bool {
 	}
 	_, ok := m[key]
 	return ok
+}
+
+// BenchmarkSessionSpend measures SessionSpend over a ledger of a few thousand
+// records spread across many sessions, the shape a long-running server sees
+// when it totals one session's spend on every status poll.
+func BenchmarkSessionSpend(b *testing.B) {
+	tmpDir := b.TempDir()
+	origDir := dataDirFn
+	dataDirFn = func() (string, error) {
+		return filepath.Join(tmpDir, "usage"), nil
+	}
+	b.Cleanup(func() { dataDirFn = origDir })
+
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	const records = 3000
+	const sessions = 60
+	for i := 0; i < records; i++ {
+		sid := fmt.Sprintf("ses_%02d", i%sessions)
+		if err := RecordUsageForSession(now.Add(time.Duration(i)*time.Second), sid, "model-x", "prov", 100, 50, 0, 150, 0.0001*float64(i%7+1)); err != nil {
+			b.Fatalf("seed record %d: %v", i, err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		got, err := SessionSpend("ses_07")
+		if err != nil {
+			b.Fatalf("SessionSpend: %v", err)
+		}
+		if got <= 0 {
+			b.Fatalf("SessionSpend = %v, want > 0", got)
+		}
+	}
+}
+
+// TestSessionSpendIndexIncremental pins the shared ledger index that serves
+// SessionSpend and LastModelForSession: spend must follow appends without
+// double-counting, ignore a torn tail until its newline lands, rebuild after
+// the ledger shrinks, and count a record whose model is empty (the model is
+// then not attributed, but the spend still is).
+func TestSessionSpendIndexIncremental(t *testing.T) {
+	withTempUsageDir(t)
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	const eps = 1e-9
+
+	spend := func(sid string) float64 {
+		t.Helper()
+		got, err := SessionSpend(sid)
+		if err != nil {
+			t.Fatalf("SessionSpend(%s): %v", sid, err)
+		}
+		return got
+	}
+	wantSpend := func(sid string, want float64) {
+		t.Helper()
+		if got := spend(sid); got < want-eps || got > want+eps {
+			t.Fatalf("SessionSpend(%s) = %v, want %v", sid, got, want)
+		}
+	}
+
+	// 1. Empty-model record: spend counts, no model is attributed.
+	if err := RecordUsageForSession(now, "ses_x", "", "", 1, 1, 0, 2, 0.25); err != nil {
+		t.Fatalf("record empty-model: %v", err)
+	}
+	wantSpend("ses_x", 0.25)
+	if got, _ := LastModelForSession("ses_x"); got != "" {
+		t.Fatalf("empty-model row attributed model %q, want none", got)
+	}
+
+	// 2. Append a row with a model; the same index answers both questions.
+	if err := RecordUsageForSession(now.Add(time.Minute), "ses_x", "m", "p", 1, 1, 0, 2, 0.5); err != nil {
+		t.Fatalf("record x2: %v", err)
+	}
+	wantSpend("ses_x", 0.75)
+	if got, _ := LastModelForSession("ses_x"); got != "p/m" {
+		t.Fatalf("LastModelForSession(ses_x) = %q, want p/m", got)
+	}
+	// Repeated queries with no new rows must not re-add the same lines.
+	wantSpend("ses_x", 0.75)
+	wantSpend("ses_x", 0.75)
+
+	// 3. A second session is tallied separately.
+	if err := RecordUsageForSession(now.Add(2*time.Minute), "ses_y", "m", "p", 1, 1, 0, 2, 1.0); err != nil {
+		t.Fatalf("record y: %v", err)
+	}
+	wantSpend("ses_y", 1.0)
+	wantSpend("ses_x", 0.75)
+
+	// 4. Append again after a query; only the new row is added.
+	if err := RecordUsageForSession(now.Add(3*time.Minute), "ses_x", "m", "p", 1, 1, 0, 2, 0.1); err != nil {
+		t.Fatalf("record x3: %v", err)
+	}
+	wantSpend("ses_x", 0.85)
+
+	// 5. A torn tail (no newline yet) is not consumed; completing it counts it once.
+	path, err := recordsPath()
+	if err != nil {
+		t.Fatalf("recordsPath: %v", err)
+	}
+	torn := `{"t":"2026-12-02T10:05:00Z","m":"m","p":"p","sid":"ses_x","sp":0.2}`
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open ledger: %v", err)
+	}
+	if _, err := f.WriteString(torn); err != nil {
+		f.Close()
+		t.Fatalf("write torn row: %v", err)
+	}
+	f.Close()
+	wantSpend("ses_x", 0.85)
+	f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("reopen ledger: %v", err)
+	}
+	if _, err := f.WriteString("\n"); err != nil {
+		f.Close()
+		t.Fatalf("complete torn row: %v", err)
+	}
+	f.Close()
+	wantSpend("ses_x", 1.05)
+
+	// 6. Shrink: a replaced, smaller ledger must rebuild the index from scratch.
+	replacement := `{"t":"2026-12-02T11:00:00Z","m":"n","p":"q","sid":"ses_x","sp":0.01}` + "\n"
+	if err := os.WriteFile(path, []byte(replacement), 0o644); err != nil {
+		t.Fatalf("replace ledger: %v", err)
+	}
+	wantSpend("ses_x", 0.01)
+	wantSpend("ses_y", 0)
+	if got, _ := LastModelForSession("ses_x"); got != "q/n" {
+		t.Fatalf("LastModelForSession after shrink = %q, want q/n", got)
+	}
 }

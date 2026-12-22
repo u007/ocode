@@ -1808,8 +1808,9 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 		}
 		// A live /goal judges the natural stop (the triage judge stood aside
 		// in autoContinueShouldResume). A goal resume is not an auto-continue,
-		// so autoContinueCount is left alone.
-		if as.agent.GoalEvaluable() && !h.sessionHasOutstandingAsk(as) {
+		// so autoContinueCount is left alone. A stuck-loop stop suppresses
+		// the goal judge too — resuming would re-enter the flagged loop.
+		if as.agent.GoalEvaluable() && !as.agent.LoopStuckHit() && !h.sessionHasOutstandingAsk(as) {
 			if prompt, ok := h.goalShouldResume(sessionID, as, headless); ok {
 				messages = append(messages, prompt)
 				messages, turnBaseLen = h.compactBeforeResume(sessionID, as, headless, messages, turnBaseLen)
@@ -1834,8 +1835,13 @@ func (h *Handler) runTurn(sessionID string, as *agentSession, content string, op
 
 	// The chain has settled. Surface WHY the turn ended when it is not a
 	// natural completion, so the web UI shows "cut off / declined" instead of
-	// silently looking done (the TUI parity gap this closes).
-	if detail := as.agent.StepLimitHitDetail(nil); detail != "" {
+	// silently looking done (the TUI parity gap this closes). A stuck-loop
+	// stop is surfaced first: its notice names the detector, and the
+	// triage detail above already carried the same text, so only one of
+	// the two rows should land.
+	if detail := as.agent.LoopStuckHitDetail(); detail != "" {
+		h.appendTranscriptNotice(as, headless, detail)
+	} else if detail := as.agent.StepLimitHitDetail(nil); detail != "" {
 		h.appendTranscriptNotice(as, headless, detail)
 	}
 
@@ -1930,6 +1936,7 @@ const (
 	stopReasonJudgeDeclined = "judge_declined" // the auto-continue judge returned a non-resume verdict (floor rejection, veto, invalid answer)
 	stopReasonProviderError = "provider_error" // the Step died on a turn-level error
 	stopReasonCancelled     = "cancelled"      // the user pressed Stop
+	stopReasonLoopStuck     = "loop_stuck"     // the stuck-loop detector stopped the turn
 )
 
 // sessionHasOutstandingAsk reports whether the session is waiting on the user
@@ -1972,6 +1979,13 @@ func (h *Handler) sessionHasOutstandingAsk(as *agentSession) bool {
 func (h *Handler) autoContinueShouldResume(sessionID string, as *agentSession, chainCount int, prior []string) (fire autoContinueFire, detail string, reason string) {
 	if as == nil || as.agent == nil {
 		return autoContinueFire{}, "", ""
+	}
+	// A turn the stuck-loop detector stopped must stay stopped: resuming it
+	// would hand the loop straight back to the behaviour the judge just
+	// called stuck. This gate sits above the question-answer path for the
+	// same reason — a stopped turn has no open ask worth answering.
+	if as.agent.LoopStuckHit() {
+		return autoContinueFire{}, as.agent.LoopStuckHitDetail(), stopReasonLoopStuck
 	}
 	if fire, answerDetail, handled := h.autoContinueAnswerQuestion(sessionID, as, chainCount, prior); handled {
 		// An answered ask resumes the turn (no stop); a deferred one leaves the

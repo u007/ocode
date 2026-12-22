@@ -787,6 +787,7 @@ function AssistantChat({
           prefix={pendingPermission.prefix}
           prefixCandidates={pendingPermission.prefix_candidates}
           outOfScopePath={pendingPermission.out_of_scope_path}
+          alwaysRuleAvailable={pendingPermission.always_rule_available}
           untrustedContent={pendingPermission.untrusted_content}
           untrustedSource={pendingPermission.untrusted_source}
           untrustedSummary={pendingPermission.untrusted_summary}

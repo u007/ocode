@@ -95,15 +95,15 @@ func TestPermissions_BoxStartOffersNoAlwaysChoice(t *testing.T) {
 	if dec.Request == nil {
 		t.Fatal("start raised no request")
 	}
-	if AlwaysRuleChoiceAvailable(*dec.Request) {
-		t.Error("AlwaysRuleChoiceAvailable(box start) = true; want false")
+	if NewPermissionManager().AlwaysRuleChoiceAvailable(*dec.Request) {
+		t.Error("NewPermissionManager().AlwaysRuleChoiceAvailable(box start) = true; want false")
 	}
 	if AlwaysToolChoiceAvailable(*dec.Request) {
 		t.Error("AlwaysToolChoiceAvailable(box start) = true; want false")
 	}
 	// The other browser asks keep both choices: the withholding is for this category only.
 	click := pm.Decide("browser", json.RawMessage(`{"action":"click","x":1,"y":2}`))
-	if click.Request == nil || !AlwaysRuleChoiceAvailable(*click.Request) {
+	if click.Request == nil || !NewPermissionManager().AlwaysRuleChoiceAvailable(*click.Request) {
 		t.Error("a browser click lost its always-rule choice; only the box start category may withhold it")
 	}
 }
@@ -128,7 +128,7 @@ func TestPermissions_RetainedBoxStartIsVisiblyDifferent(t *testing.T) {
 	if plain.Request == nil || plain.Request.Command == retained.Request.Command {
 		t.Fatalf("a plain start and a retained start share the summary %q", retained.Request.Command)
 	}
-	if AlwaysRuleChoiceAvailable(*retained.Request) || AlwaysToolChoiceAvailable(*retained.Request) {
+	if NewPermissionManager().AlwaysRuleChoiceAvailable(*retained.Request) || AlwaysToolChoiceAvailable(*retained.Request) {
 		t.Error("a retained start offers an always-allow choice; the category must withhold it")
 	}
 }

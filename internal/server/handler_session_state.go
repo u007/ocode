@@ -180,7 +180,7 @@ func (h *Handler) pendingAsksSnapshot(id string) (*PendingAsks, bool) {
 	}
 	defer as.mu.Unlock()
 
-	msgs := pendingAsksFromMessages(as.messages)
+	msgs := pendingAsksFromMessages(as.messages, agentSessionPermissions(as))
 	if msgs == nil && len(childEvents) == 0 && len(childQuestions) == 0 {
 		return nil, true
 	}
@@ -199,11 +199,20 @@ func (h *Handler) pendingAsksSnapshot(id string) (*PendingAsks, bool) {
 	return msgs, true
 }
 
+// agentSessionPermissions returns the session's live permission manager, or nil
+// before an agent is attached (partial/test sessions).
+func agentSessionPermissions(as *agentSession) *agent.PermissionManager {
+	if as == nil || as.agent == nil {
+		return nil
+	}
+	return as.agent.Permissions()
+}
+
 // pendingAsksFromMessages extracts unresolved asks from the trailing tool
 // round of msgs. A single round may pause on more than one ask (parallel
 // dispatch runs several calls before the pause check), so the whole trailing
 // run is scanned — see trailingToolRunStart.
-func pendingAsksFromMessages(msgs []agent.Message) *PendingAsks {
+func pendingAsksFromMessages(msgs []agent.Message, pm *agent.PermissionManager) *PendingAsks {
 	var out PendingAsks
 	for i := trailingToolRunStart(msgs); i < len(msgs); i++ {
 		m := msgs[i]
@@ -211,7 +220,7 @@ func pendingAsksFromMessages(msgs []agent.Message) *PendingAsks {
 			continue
 		}
 		if req, ok := parsePermissionAsk(m.Content); ok {
-			out.Permissions = append(out.Permissions, newPermissionEvent(m.ToolID, req))
+			out.Permissions = append(out.Permissions, newPermissionEvent(m.ToolID, req, pm))
 			continue
 		}
 		if ev, ok := parseAskEvent(m.ToolID, m.Content); ok {
@@ -818,6 +827,11 @@ func (h *Handler) HandleSetSessionModel(w http.ResponseWriter, r *http.Request, 
 	}
 	if !strings.Contains(req.Model, "/") && !strings.Contains(req.Model, ":") {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("model %q has no provider prefix; use a \"provider/model\" id", req.Model))
+		return
+	}
+	// A stopped local model cannot serve the rebuilt agent: the web pick has no
+	// warm step, so refuse with a clear message (see refusedModelNotRunning).
+	if refusedModelNotRunning(w, req.Model) {
 		return
 	}
 	h.mu.Lock()

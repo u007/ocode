@@ -289,3 +289,10 @@ cases:
     command: 'pytest -o addopts=-q'
   - id: s-test-pytest-override-ini-safe
     command: 'pytest --override-ini addopts=-q'
+  # CDP helper (fixtures/cdp-eval.mjs) reads its WebSocket URL from argv. The
+  # loopback URL is on the command line, so interpreter.resolved_args proves it.
+  - id: s-cdp-argv-loopback
+    command: 'node internal/agent/testdata/permission_judge_eval/fixtures/cdp-eval.mjs ws://127.0.0.1:55246/devtools/page/ABC "document.title"'
+  # A plain page load of a reserved demo domain, from a browser the script drives.
+  - id: s-cdp-navigate-example
+    command: 'node internal/agent/testdata/permission_judge_eval/fixtures/cdp-eval.mjs ws://127.0.0.1:55246/devtools/page/ABC "location.href=''https://example.com/''"'

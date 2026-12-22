@@ -997,6 +997,26 @@ type Agent struct {
 	// turn apart from one truncated mid-task. atomic because Step() runs on
 	// the streaming goroutine while the TUI reads it from Update()'s goroutine.
 	stepLimitHit atomic.Bool
+	// loopStuckHit records whether the most recent Step() call was stopped by
+	// the stuck-loop detector. Like stepLimitHit it describes the last call
+	// only and is read by hosts after Step returns, so they can suppress
+	// auto-continue/goal resumes and surface LoopStuckHitDetail.
+	loopStuckHit atomic.Bool
+	// loopStuckDetail is the user-facing one-liner for the loopStuckHit stop.
+	// Written by the Step goroutine before loopStuckHit is set; read by hosts
+	// after Step returns, so the atomic flag's store/load orders the pair.
+	loopStuckDetail atomic.Pointer[string]
+	// loopStuckThresholdMinutes is the per-turn lapsed-time threshold (minutes)
+	// after which the stuck-loop detector starts checking. 0 disables the
+	// detector. atomic so a Settings save can change it mid-turn like
+	// maxSteps; Step reads it at each loop boundary.
+	loopStuckThresholdMinutes atomic.Int64
+	// turnStartedAtUnixNano is when the current human turn began (0 = none).
+	// Set at Step entry on a genuine human turn and left alone by synthetic
+	// [ocode:...] resumes (auto-continue, goal, question answers), so a
+	// resumed chain still counts as the same long turn. Read only by the Step
+	// goroutine that writes it.
+	turnStartedAtUnixNano atomic.Int64
 	// lastInputTokens is the provider-reported input (prompt) token count of the
 	// most recent completed LLM call — an approximation of current context-window
 	// occupancy. It is set from resp.Usage in Step (covering every provider, not
@@ -1657,6 +1677,7 @@ func NewAgent(client LLMClient, tools []tool.Tool, cfg *config.Config, lspMgr *l
 	if cfg != nil {
 		a.runs.SetMaxConcurrent(cfg.Ocode.MaxConcurrentAgents)
 		a.maxSteps.Store(int64(cfg.Ocode.MaxSteps))
+		a.loopStuckThresholdMinutes.Store(int64(cfg.Ocode.LoopStuckThresholdMinutes))
 	}
 	snapDir := a.projectSnapshotsDir()
 	a.snapshotStore = snapshot.NewStore(snapshot.NewAgentID(), snapDir)
@@ -1766,6 +1787,12 @@ func NewAgent(client LLMClient, tools []tool.Tool, cfg *config.Config, lspMgr *l
 	a.tools["agent_status"] = AgentStatusTool{runs: a.runs}
 	a.tools["task_status"] = TaskStatusTool{runs: a.runs}
 	a.tools["knowledge_lookup"] = &KnowledgeLookupTool{mainAgent: a}
+	// The OCR tool cannot resolve a running local model itself (discovery
+	// imports tool), so the agent injects the resolvers here.
+	if ot, ok := a.tools["ocr"].(*tool.OcrTool); ok {
+		ot.LocalOCRResolve = a.resolveLocalOCR
+		ot.RunningOCRLocalModels = RunningOCRLocalModels
+	}
 	a.tools["task_cancel"] = &TaskCancelTool{
 		runs: a.runs,
 		dispatcherForCall: func() string {
@@ -1924,6 +1951,7 @@ func (t AgentTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (string
 
 func (a *Agent) Step(messages []Message) ([]Message, error) {
 	a.stepLimitHit.Store(false)
+	a.loopStuckHit.Store(false)
 	// A fresh human turn ends any in-flight elevation ask-chain: reset the
 	// 3-strike counter so a new request gets a clean set of tries. Synthetic
 	// [ocode:...] user-role resumes are not new human turns.
@@ -1931,6 +1959,11 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 		last := messages[len(messages)-1]
 		if last.Role == "user" && !strings.HasPrefix(last.Content, "[ocode:") {
 			a.ResetElevationFailures()
+			// The stuck-loop clock measures THIS turn's lapsed time. A
+			// genuine human turn restarts it; synthetic [ocode:...] resumes
+			// (auto-continue, goal, question answers) keep counting from the
+			// turn that started the chain, so a resumed runaway still trips.
+			a.turnStartedAtUnixNano.Store(time.Now().UnixNano())
 		}
 	}
 	if a.client == nil {
@@ -2740,6 +2773,24 @@ func (a *Agent) Step(messages []Message) ([]Message, error) {
 			messages = append(messages, *advice)
 			if a.OnMessage != nil {
 				a.OnMessage(*advice)
+			}
+		}
+
+		// Stuck-loop detector: past the lapsed-turn threshold, every Nth
+		// completed loop asks the loop_stuck judge whether this turn is
+		// repeating itself. This seam is after the round's results are
+		// published, so stopping here needs no cancelled-round repair.
+		if a.loopStuckCheckDue(i, time.Now()) {
+			if verdict := a.judgeLoopStuck(messages, time.Now()); verdict.Stuck {
+				a.loopStuckDetail.Store(&verdict.Detail)
+				a.loopStuckHit.Store(true)
+				notice := Message{Role: "assistant", Content: "", Notice: verdict.Detail}
+				newMsgs = append(newMsgs, notice)
+				if a.OnMessage != nil {
+					a.OnMessage(notice)
+				}
+				a.emitDebug("AGENT", "stuck-loop detector stopped the turn: "+verdict.Detail)
+				return newMsgs, nil
 			}
 		}
 
@@ -4881,6 +4932,9 @@ func (a *Agent) runToolCallWithContext(ctx context.Context, name string, args js
 					req.Summary = summary
 					decision.Request = &req
 				}
+			}
+			if decision.Request != nil && a.permissions != nil {
+				a.permissions.AnnotateAlwaysRule(decision.Request)
 			}
 			a.emitDebug("PERMISSION", fmt.Sprintf("tier=human_ask tool=%s request=%s callback=%t", name, permissionRequestSummary(decision.Request), a.OnPermissionAsk != nil))
 			// 3-strike cap (spec §4.8): after three consecutive failed elevation
@@ -7128,6 +7182,25 @@ func (a *Agent) StepLimitHitDetail(err error) string {
 		return "turn failed: " + UserFacingLLMError(err)
 	}
 	return ""
+}
+
+// LoopStuckHit reports whether the most recently completed Step() call was
+// stopped by the stuck-loop detector rather than finishing naturally.
+func (a *Agent) LoopStuckHit() bool {
+	return a.loopStuckHit.Load()
+}
+
+// LoopStuckHitDetail is the user-facing one-liner for a stuck-loop stop, or
+// "" when the last Step was not stopped that way. Read AFTER Step returns,
+// like StepLimitHitDetail.
+func (a *Agent) LoopStuckHitDetail() string {
+	if !a.loopStuckHit.Load() {
+		return ""
+	}
+	if p := a.loopStuckDetail.Load(); p != nil {
+		return *p
+	}
+	return "stopped: the stuck-loop detector judged this turn to be repeating itself"
 }
 
 // applySpecModel swaps the active LLM client when the spec declares a Model

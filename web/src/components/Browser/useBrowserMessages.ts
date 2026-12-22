@@ -27,6 +27,10 @@ interface Handlers {
    *  picker. It carries no credentials and fills nothing by itself. Captured
    *  logins never arrive here: they come over the panel's private port. */
   onRequestFill?: (key: StateKey) => void;
+  /** Local-mode middle-click on a link (capture.js auxclick): open the URL
+   *  in a new background browser tab. The page can forge these messages, so
+   *  the handler must validate the URL and rate-limit. */
+  onNewTab?: (key: StateKey, url: string) => void;
 }
 
 /** The hint kind capture.js sent. Anything unrecognised is a replace, the
@@ -48,7 +52,7 @@ export interface BrowseMessageSource {
 // tabs' origins, other frames — is dropped. "ocode:browse:nav" is a same-document
 // hint only: the receiver accepts it solely for the tab's current origin.
 export function useBrowserMessages(stateKey: StateKey, browseBase: string | null, source: BrowseMessageSource, h: Handlers) {
-  const { pushConsole, pushNetwork, pushResponseBody, fillNetworkStatus, onTitle, onScroll, onNav, onContextMenu, onPicked, onReset, onRequestFill } = h;
+  const { pushConsole, pushNetwork, pushResponseBody, fillNetworkStatus, onTitle, onScroll, onNav, onContextMenu, onPicked, onReset, onRequestFill, onNewTab } = h;
   const { originRef, frameRef } = source;
   useEffect(() => {
     if (!browseBase) return;
@@ -153,6 +157,14 @@ export function useBrowserMessages(stateKey: StateKey, browseBase: string | null
           break;
         case "ocode:browse:request-fill":
           onRequestFill?.(stateKey);
+          break;
+        case "ocode:browse:newtab":
+          // Middle-clicked link from the embedded page. URL is page-controlled
+          // (forgeable): accept http/https only; the panel handler
+          // rate-limits and opens in the background.
+          if (typeof d.url === "string" && /^https?:\/\//i.test(d.url)) {
+            onNewTab?.(stateKey, d.url);
+          }
           break;
         default:
           break;

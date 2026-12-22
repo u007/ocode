@@ -82,6 +82,7 @@ describe("PermissionDialog sub-agent attribution", () => {
       scope: "tool",
       rule: "tool.delete",
       agentName: "docs",
+      alwaysRuleAvailable: true,
     });
     expect(screen.getByText("Always allow rule")).toBeTruthy();
     expect(screen.getByText("Always allow tool")).toBeTruthy();

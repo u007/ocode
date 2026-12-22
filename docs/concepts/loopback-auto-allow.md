@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Loopback network commands are auto-allowed (and what still asks)
-description: Why a curl, wget, httpie or nc aimed at 127.0.0.0/8, ::1 or localhost does not prompt — the static allow in decideSingleCommand, the same exemption in the exfiltration, interpreter-effect and outbound-guard layers, and the several things that still turn a loopback line into an Ask (a permission or config route, a redirecting environment assignment, an unprovable target, or a `%`/glob in the path).
+description: Why a curl, wget, httpie or nc aimed at 127.0.0.0/8, ::1 or localhost does not prompt — the static allow in decideSingleCommand, the same exemption in the exfiltration, interpreter-effect and outbound-guard layers, and the several things that still turn a loopback line into an Ask (a permission or config route, a redirecting environment assignment, an unprovable target, or a `%`/glob in the path), and how the Jev judge proves a script's loopback destination from `interpreter.resolved_args`.
 resource: internal/agent/permissions.go
 tags:
   - permissions
@@ -11,7 +11,7 @@ tags:
   - network
   - bash
   - self-escalation
-timestamp: 2026-12-16T03:51:57Z
+timestamp: 2026-12-21T16:16:39Z
 ---
 # Loopback network commands are auto-allowed
 
@@ -76,10 +76,43 @@ The carve-out is a shared premise, not one check:
 | Exfiltration risk | `isExfiltrationRiskCommandWithVars` | Secrets in headers or data sent to loopback are never "harmful"; returns `false` before the curl/wget/httpie risk tables. |
 | Interpreter effects | `permission_interpreter.go:554` | A network subprocess is skipped when `subprocessTargetsLocalhost` holds, so `verifyInterpreterEffects` does not deny it. Pinned by the `loopback network targets auto-allow` subtest of `TestVerifyInterpreterEffects`. |
 | Outbound-network guard | `network_guard_typesafe.go:28` | Scope is **non-loopback only**: a request that provably stays on this host is never escalated to the judge. Pinned by `TestNetworkGuardBashLoopbackIsNotJudged`. |
+| Jev permission judge, script source | `permission_judge.txt` loopback bullet, fed by `interpreter.resolved_env` and `interpreter.resolved_args` | A destination counts as loopback only when the source or a verified fact shows it. See [The Jev judge on a script](#the-jev-judge-on-a-script). |
 
 A connection-redirecting flag (`--proxy`, `--resolve`, `-x`, `--connect-to`, …)
 voids the proof, because `curl -x proxy http://localhost/` still leaves the
 machine — see `TestLoopbackCarveOutRejectsConnectionRedirectFlags`.
+
+## The Jev judge on a script
+
+A script run (`node tool.mjs …`, `python3 tool.py …`) is also judged on its
+source. The judge applies the loopback rule to each destination in that source,
+and it treats a destination as proven only from text ocode has verified. Two
+facts carry the proof past literals in the source:
+
+- `interpreter.resolved_env`: the environment values the source reads
+  (`os.environ[...]`, `os.getenv`). Secret-looking names stay `<redacted>`.
+- `interpreter.resolved_args`: the literal words after the script, in order.
+  The first is `process.argv[2]` in node and bun, and `sys.argv[1]` in python.
+  `interpreterResolvedArgs` (`internal/agent/permission_interpreter_env.go`)
+  builds it, and `buildTypesafePermissionState`
+  (`internal/agent/permission_typesafe.go`) attaches it whenever the source was
+  acquired. When the source could not be acquired, the source is marked
+  unavailable and no argv is sent.
+
+`resolved_args` is a prefix, on purpose:
+
+- It stops at the first word containing `$`, a backtick, `*`, `?`, `[`, `{` or
+  `%`. An expansion shifts every later position, and quoting is gone after
+  parsing, so no later word can be shown as what the script receives.
+- Only `script_file` runs get it. A bun entrypoint joined with `--cwd` does not
+  match the entrypoint word, so `resolved_args` is absent for that run. Absent
+  means unproven, so the destination counts as off-host (fails closed).
+- A secret-looking word keeps its position as `<redacted>`.
+
+The fact allows nothing by itself. A script whose loopback URL arrives as its
+first argument is loopback once `resolved_args` shows that URL. An argument that
+is not listed, or a `<redacted>` entry, is not proven, and the normal network
+rules apply to it.
 
 ## What still asks
 
@@ -208,6 +241,9 @@ for a line that puts `-H` or `--header` before a data flag.
 - The proof is textual. A target the text cannot prove loopback — a variable
   host, a `--resolve` or `--proxy` redirect, a scheme-less dotted host — is
   treated as non-loopback and falls to the normal rules.
+- For the Jev judge, a script's argv counts as proven only through
+  `interpreter.resolved_args`, and an environment value only through
+  `interpreter.resolved_env`. Anything else in the script is off-host.
 - `isLoopbackHostForPermissionGuard` is deliberately
   permissive, for the **guard** only: it also reads `0.0.0.0`, `::`, the
   inet_aton zero forms, `localhost.` and any `*.localhost` name as loopback.

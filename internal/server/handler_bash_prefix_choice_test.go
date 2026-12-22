@@ -158,7 +158,7 @@ func TestHandleResolvePermissionRefusesToolLevelBashAllow(t *testing.T) {
 
 // The SSE frame must carry the candidates, or the dialog has nothing to offer.
 func TestPermissionEventCarriesPrefixCandidates(t *testing.T) {
-	ev := newPermissionEvent("call-1", bashAskWithCandidates())
+	ev := newPermissionEvent("call-1", bashAskWithCandidates(), nil)
 	if len(ev.PrefixCandidates) != 3 || ev.PrefixCandidates[0] != "pnpm add example-pkg" {
 		t.Fatalf("PrefixCandidates = %q", ev.PrefixCandidates)
 	}
@@ -175,7 +175,7 @@ func TestPermissionEventCarriesPrefixCandidates(t *testing.T) {
 	}
 
 	// Non-bash frames stay byte-identical to before (omitempty).
-	plain := newPermissionEvent("call-2", samplePermissionRequest())
+	plain := newPermissionEvent("call-2", samplePermissionRequest(), nil)
 	if plain.PrefixCandidates != nil {
 		t.Fatalf("unexpected candidates on a bash ask without them: %q", plain.PrefixCandidates)
 	}

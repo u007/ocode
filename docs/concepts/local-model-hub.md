@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Local Model Hub (Models view)
-description: "Models view for local GGUF chat models: Hugging Face downloads, model card, fit estimate, MoE label, installed-model store, per-model ports, start/stop/remove rules, loopback API gateway."
+description: "Models view for local GGUF chat models: Hugging Face downloads, model card, fit estimate, MoE label, installed-model store, per-model ports, start/stop/remove rules, loopback API gateway, and how a started model reaches the chat/advisor pickers and the OCR tool."
 resource: internal/localhub
 tags:
   - local-models
@@ -50,6 +50,50 @@ Invariants:
 - **A whole-map save never drops a live port.** It refuses to drop an id whose loopback port still accepts a connection (a 500 ms dial). That save fails with `ErrLocalModelPortInUse` and writes nothing, and `HandleSetLocalModelsConfig` maps it to 409. Dropping such an id would free its port for the next new model while a server still holds it.
 - **Every write runs under `withOcodeConfigLock`.** Never write back a snapshot of the map. Port reads (`LocalModelPort`, `LocalModelConfigs`, `LocalModelForPort`) load the file fresh.
 - **Known limit:** an older ocode binary that is still running rewrites `local_models` without `port` and strips it. Restart that binary.
+
+## Selecting a started model
+
+A registered local model is reachable from the chat pickers once its server is up:
+
+- **TUI main and advisor pickers** list every registered `enabled` entry under a
+  `Local Models` header (`appendChatModelLocalModels`, `internal/tui/picker.go`),
+  appended after the async provider list and again on refresh. Picking one warms
+  a stopped server first: the main model through `handleModelCmd` →
+  `warmLocalModelIfNeededCmd`, the advisor inside `AdvisorTool.ExecuteCtx` under
+  the call context with `advisorLocalWarmTimeout`.
+- **Web/desktop pickers** (`web/src/components/Layout/ModelDialog.tsx`) read
+  `GET /api/local/models` instead of `GET /api/models`: the main picker offers
+  only a model whose `state` is `ready`, the advisor picker every enabled one.
+  The list is read for the session's host, so a remote project sees its own
+  server's models. The main web pick has no warm step, so `HandleSetSessionModel`
+  and `HandleSetModel` refuse a stopped `local/` pick through
+  `refusedModelNotRunning`: a 409 when nothing serves its port (or it has no
+  port yet), a 500 when its config cannot be read. Start it here first. The advisor is different:
+  its pick goes through `HandleSetAdvisor` (no 409), and `AdvisorTool` starts a
+  stopped local advisor before building its client. The picker list is cached per open, so a just-started model may
+  need the Refresh button (`docs/gotchas/web-model-picker-cached-not-live.md`).
+
+## OCR with a local model
+
+The OCR tool (`internal/tool/ocr.go`) reads the OCR settings from disk on every
+call; the `*config.Config` captured on the tool is only a fallback.
+
+- `ocr.model = local/<id>` binds a registered local model. The tool resolves the live base URL per call
+  (`discovery.LocalModelBaseURL`), so a restarted model on a new port is
+  followed, and refuses a model whose manifest has no vision projector
+  (`MMProjPath`) or whose server is not enabled/running.
+- With no OCR model configured, exactly one running vision-capable local model is auto-bound and the
+  result names it. Two or more candidates refuse with a list instead of
+  guessing. Auto-bind sends a plain OpenAI-compatible request: it drops the
+  configured endpoint's API key and LM Studio native mode, since llama-server
+  needs neither. The resolve is cancellable: the tool is a `ContextualTool`
+  (`ExecuteCtx`), so a Stop ends a pending start wait instead of blocking the
+  turn for the resolve timeout.
+- A web pick of a local model with no persisted port is refused like a stopped
+  one: a 409 that points at the Models view.
+- `internal/tool` cannot import `internal/discovery` (discovery imports tool),
+  so `NewAgent` injects the resolvers into the builtin OCR tool
+  (`OcrTool.LocalOCRResolve`, `OcrTool.RunningOCRLocalModels`).
 
 ## Installed models
 

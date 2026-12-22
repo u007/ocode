@@ -1032,6 +1032,11 @@ func defaultJudgeModelConfig() JudgeModelConfig {
 // gate's status tools) report the same value instead of repeating the literal.
 func DefaultJudgeModel() string { return defaultJudgeModel }
 
+// DefaultLoopStuckThresholdMinutes is the per-turn lapsed-time threshold after
+// which the stuck-loop detector starts asking its decision judge. Exported so
+// the agent package and the Settings limits endpoint read the same default.
+const DefaultLoopStuckThresholdMinutes = 30
+
 // LocalModelConfig is one user-registered local chat/completion model
 // instance (see internal/discovery/instances.go). MaxParallel is the number
 // of concurrent request slots (1 or 2) the running server process is
@@ -1312,6 +1317,18 @@ type OcodeConfig struct {
 	// a write. Never read or write this field from a background goroutine;
 	// route runtime limit changes through the registry instead.
 	MaxConcurrentAgents int `json:"max_concurrent_agents"`
+	// LoopStuckThresholdMinutes is the per-turn lapsed-time threshold (minutes)
+	// after which the stuck-loop detector starts checking. Once the CURRENT
+	// turn has been running this long, the agent loop asks the loop_stuck
+	// decision judge whether the turn is stuck repeating itself; a confident
+	// "stuck" verdict stops the turn with a notice. This is lapsed TURN time,
+	// never total session age. Defaults to 30. 0 disables the detector
+	// entirely. Negative values are normalized to the default at load.
+	LoopStuckThresholdMinutes int `json:"loop_stuck_threshold_minutes,omitempty"`
+	// LoopStuck selects the decision-judge model for the stuck-loop detector.
+	// Like every other judge slot it defaults to defaultJudgeModel; a blank
+	// or unconfigured backend simply disables the checks (fail open).
+	LoopStuck JudgeModelConfig
 
 	// UploadDir overrides the default directory used by the /upload and
 	// /api/uploads endpoints. When empty, files are stored under
@@ -1720,6 +1737,10 @@ type browserRunConfigFile struct {
 	JudgeModel string `json:"judge_model,omitempty"`
 }
 
+type loopStuckConfigFile struct {
+	JudgeModel string `json:"judge_model,omitempty"`
+}
+
 // browserConfigFile is the on-disk mirror of BrowserConfig. Extensions is read
 // purely to detect (and reject) the reserved-but-unimplemented key.
 type browserConfigFile struct {
@@ -1778,6 +1799,7 @@ type ocodeConfigFile struct {
 	Goal                       goalConfigFile              `json:"goal"`
 	AdvisorGate                advisorGateConfigFile       `json:"advisor_gate"`
 	BrowserRun                 browserRunConfigFile        `json:"browser_run"`
+	LoopStuck                  loopStuckConfigFile         `json:"loop_stuck"`
 	MemoryEnabled              *bool                       `json:"memory_enabled,omitempty"`
 	DocPromptEnabled           *bool                       `json:"doc_prompt_enabled,omitempty"`
 	SuggestedResponsesEnabled  *bool                       `json:"suggested_responses_enabled,omitempty"`
@@ -1827,6 +1849,7 @@ type ocodeConfigFile struct {
 	CommitMsgPrompt            string                      `json:"commit_msg_prompt,omitempty"`
 	TUI                        tuiConfigFile               `json:"tui"`
 	MaxSteps                   int                         `json:"max_steps,omitempty"`
+	LoopStuckThresholdMinutes  *int                        `json:"loop_stuck_threshold_minutes,omitempty"`
 	MaxImageDim                int                         `json:"image_max_dim,omitempty"`
 	UploadDir                  string                      `json:"upload_dir,omitempty"`
 	BackendURL                 string                      `json:"backend_url,omitempty"`
@@ -1903,31 +1926,33 @@ func defaultOcodeConfig() OcodeConfig {
 		ContextModelEnabled:       false,
 		// Summarising before speech is the DEFAULT experience (listen instead of
 		// reading a wall of code); every sibling gate above defaults false.
-		SpeechSummaryEnabled:     true,
-		Security:                 defaultSecurityConfig(),
-		Discovery:                defaultDiscoveryConfig(),
-		DocSearch:                defaultJudgeModelConfig(),
-		Search:                   defaultJudgeModelConfig(),
-		NetworkGuard:             defaultJudgeModelConfig(),
-		ContentGuard:             defaultJudgeModelConfig(),
-		Goal:                     defaultJudgeModelConfig(),
-		AdvisorGate:              defaultJudgeModelConfig(),
-		BrowserRun:               defaultJudgeModelConfig(),
-		RecapTimeoutSeconds:      120,
-		UndoMaxAgeDelta:          10,
-		MaxConcurrentAgents:      2,
-		FakeAgent:                DefaultFakeAgent,
-		LocalAPI:                 defaultLocalAPIConfig(),
-		TerminalScrollbackLines:  DefaultTerminalScrollbackLines,
-		TerminalAppearanceSource: DefaultTerminalAppearanceSource,
-		TUI:                      defaultTUIConfig(),
-		Ocr:                      ocr.DefaultOcrConfig(),
-		Extra:                    make(map[string]json.RawMessage),
-		ImageGen:                 DefaultImageGenConfig(),
-		VideoGen:                 DefaultVideoGenConfig(),
-		AudioGen:                 DefaultAudioGenConfig(),
-		ComputerUse:              DefaultComputerUseConfig(),
-		SystemPermissions:        sysperm.DefaultConfig(),
+		SpeechSummaryEnabled:      true,
+		Security:                  defaultSecurityConfig(),
+		Discovery:                 defaultDiscoveryConfig(),
+		DocSearch:                 defaultJudgeModelConfig(),
+		Search:                    defaultJudgeModelConfig(),
+		NetworkGuard:              defaultJudgeModelConfig(),
+		ContentGuard:              defaultJudgeModelConfig(),
+		Goal:                      defaultJudgeModelConfig(),
+		AdvisorGate:               defaultJudgeModelConfig(),
+		BrowserRun:                defaultJudgeModelConfig(),
+		LoopStuck:                 defaultJudgeModelConfig(),
+		LoopStuckThresholdMinutes: DefaultLoopStuckThresholdMinutes,
+		RecapTimeoutSeconds:       120,
+		UndoMaxAgeDelta:           10,
+		MaxConcurrentAgents:       2,
+		FakeAgent:                 DefaultFakeAgent,
+		LocalAPI:                  defaultLocalAPIConfig(),
+		TerminalScrollbackLines:   DefaultTerminalScrollbackLines,
+		TerminalAppearanceSource:  DefaultTerminalAppearanceSource,
+		TUI:                       defaultTUIConfig(),
+		Ocr:                       ocr.DefaultOcrConfig(),
+		Extra:                     make(map[string]json.RawMessage),
+		ImageGen:                  DefaultImageGenConfig(),
+		VideoGen:                  DefaultVideoGenConfig(),
+		AudioGen:                  DefaultAudioGenConfig(),
+		ComputerUse:               DefaultComputerUseConfig(),
+		SystemPermissions:         sysperm.DefaultConfig(),
 	}
 }
 
@@ -2272,6 +2297,11 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	if _, ok := raw["browser_run"]; ok {
 		applyJudgeModelConfig(&cfg.BrowserRun.JudgeModel, file.BrowserRun.JudgeModel)
 		delete(raw, "browser_run")
+	}
+
+	if _, ok := raw["loop_stuck"]; ok {
+		applyJudgeModelConfig(&cfg.LoopStuck.JudgeModel, file.LoopStuck.JudgeModel)
+		delete(raw, "loop_stuck")
 	}
 
 	if _, ok := raw["browser"]; ok {
@@ -2678,6 +2708,21 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 			cfg.MaxSteps = file.MaxSteps
 		}
 		delete(raw, "max_steps")
+	}
+
+	if _, ok := raw["loop_stuck_threshold_minutes"]; ok {
+		// A pointer, because 0 is a valid explicit value here (detector off)
+		// while an absent key must keep the default. Negative normalizes back
+		// to the default so a hand-edited file cannot silently disable checks
+		// with a typo.
+		if file.LoopStuckThresholdMinutes != nil {
+			v := *file.LoopStuckThresholdMinutes
+			if v < 0 {
+				v = DefaultLoopStuckThresholdMinutes
+			}
+			cfg.LoopStuckThresholdMinutes = v
+		}
+		delete(raw, "loop_stuck_threshold_minutes")
 	}
 
 	if _, ok := raw["image_max_dim"]; ok {
@@ -3264,11 +3309,19 @@ func mergeDiscoveryIgnorePaths(base, extra []string) []string {
 }
 
 func SaveOcodeConfig(cfg *OcodeConfig) error {
+	_, err := saveOcodeConfigChanged(cfg)
+	return err
+}
+
+// saveOcodeConfigChanged is SaveOcodeConfig that also reports whether the file
+// content changed. Every OnConfigSaved.Fire() site needs that answer: an
+// identical save writes nothing and must not wake the listeners.
+func saveOcodeConfigChanged(cfg *OcodeConfig) (bool, error) {
 	path, err := ActiveOcodeConfigPath()
 	if err != nil {
-		return err
+		return false, err
 	}
-	return writeOcodeConfigFile(path, cfg)
+	return writeOcodeConfigFileChanged(path, cfg)
 }
 
 // STTConfig is the persisted speech-to-text selection. Model is a catalog id
@@ -3384,21 +3437,35 @@ func withOcodeConfigLock(fn func(cfg *OcodeConfig) error) error {
 	if err := fn(cfg); err != nil {
 		return err
 	}
-	if err := SaveOcodeConfig(cfg); err != nil {
+	changed, err := saveOcodeConfigChanged(cfg)
+	if err != nil {
 		return err
 	}
-	OnConfigSaved.Fire()
+	if changed {
+		OnConfigSaved.Fire()
+	}
 	return nil
 }
 
+// writeOcodeConfigFile is writeOcodeConfigFileChanged for callers that do not
+// need to know whether the file changed.
 func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
+	_, err := writeOcodeConfigFileChanged(path, cfg)
+	return err
+}
+
+// writeOcodeConfigFileChanged writes cfg to path, unless the serialized bytes
+// already equal the file's bytes. It reports whether it wrote. An identical
+// save skips the snapshot backup and the rename, so mtime does not move and
+// no OnConfigSaved listener is woken for a no-op.
+func writeOcodeConfigFileChanged(path string, cfg *OcodeConfig) (bool, error) {
 	if cfg == nil {
 		d := defaultOcodeConfig()
 		cfg = &d
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
+		return false, err
 	}
 
 	discoveryMap := map[string]interface{}{
@@ -3634,7 +3701,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	if len(dbEnvTemplatesCanonical) > 0 {
 		raw, err := json.Marshal(dbEnvTemplatesCanonical)
 		if err != nil {
-			return fmt.Errorf("marshal %s: %w", DBEnvTemplatesKey, err)
+			return false, fmt.Errorf("marshal %s: %w", DBEnvTemplatesKey, err)
 		}
 		payload[DBEnvTemplatesKey] = json.RawMessage(raw)
 	} else if _, err := dbEnvTemplates(cfg.Extra); err != nil {
@@ -3652,7 +3719,7 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 	if len(dbEnvFilesCanonical) > 0 {
 		raw, err := json.Marshal(dbEnvFilesCanonical)
 		if err != nil {
-			return fmt.Errorf("marshal %s: %w", DBEnvFilesKey, err)
+			return false, fmt.Errorf("marshal %s: %w", DBEnvFilesKey, err)
 		}
 		payload[DBEnvFilesKey] = json.RawMessage(raw)
 	} else if _, err := dbEnvFiles(cfg.Extra); err != nil {
@@ -3679,20 +3746,43 @@ func writeOcodeConfigFile(path string, cfg *OcodeConfig) error {
 
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
-		return err
+		return false, err
 	}
 	data = append(data, '\n')
+	// Identical bytes: nothing to write. Skipping the backup and the rename keeps
+	// mtime still, and the caller skips OnConfigSaved. Only the mode is fixed up,
+	// because the rename used to leave it at 0644 on every save; chmod changes
+	// neither content nor mtime.
+	if existing, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(existing, data) {
+		return false, correctOcodeConfigMode(path)
+	}
 	if err := snapshot.Backup(path); err != nil {
-		return fmt.Errorf("backup ocode config: %w", err)
+		return false, fmt.Errorf("backup ocode config: %w", err)
 	}
 	// Atomic write: a crash mid-write must not truncate the live config (every
 	// saver re-reads this file, so a corrupt write would cascade to defaults).
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return fmt.Errorf("write ocode config tmp: %w", err)
+		return false, fmt.Errorf("write ocode config tmp: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("rename ocode config: %w", err)
+		return false, fmt.Errorf("rename ocode config: %w", err)
+	}
+	return true, nil
+}
+
+// correctOcodeConfigMode sets ocodeconfig.json to 0644, the mode every rewrite
+// has always produced. It is the only thing an identical save touches.
+func correctOcodeConfigMode(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() == 0o644 {
+		return nil
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		return fmt.Errorf("chmod ocode config: %w", err)
 	}
 	return nil
 }
@@ -5646,12 +5736,15 @@ func SaveOcodePathsConfig(extraAllowedPaths []string, uploadDir string) error {
 // SaveOcodeLimits persists the execution limits in one atomic lock-held write.
 // It does not replace SaveMaxSteps/SaveMaxConcurrentAgents, which remain for
 // the TUI commands that use them.
-func SaveOcodeLimits(maxSteps, maxImageDim, maxConcurrentAgents, undoMaxAgeDelta int) error {
+func SaveOcodeLimits(maxSteps, maxImageDim, maxConcurrentAgents, undoMaxAgeDelta, loopStuckThresholdMinutes int) error {
 	return withOcodeConfigLock(func(c *OcodeConfig) error {
 		c.MaxSteps = maxSteps
 		c.MaxImageDim = maxImageDim
 		c.MaxConcurrentAgents = maxConcurrentAgents
 		c.UndoMaxAgeDelta = undoMaxAgeDelta
+		// The Settings form always submits the current threshold, so 0 here
+		// means the user explicitly turned the detector off.
+		c.LoopStuckThresholdMinutes = loopStuckThresholdMinutes
 		return nil
 	})
 }

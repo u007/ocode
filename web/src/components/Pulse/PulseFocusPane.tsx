@@ -260,6 +260,7 @@ export function PulseFocusPane({ row, onClose }: { row: PulseRow; onClose: () =>
           prefix={asks.permission.prefix}
           prefixCandidates={asks.permission.prefix_candidates}
           outOfScopePath={asks.permission.out_of_scope_path}
+          alwaysRuleAvailable={asks.permission.always_rule_available}
           agentName={asks.permission.agent_name}
           requestId={asks.permission.request_id}
           onDecide={decide}

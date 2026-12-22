@@ -33,7 +33,7 @@ func contentAskRequest() agent.PermissionRequest {
 // user is deciding whether to hand this content to the model and needs the
 // underlying numbers.
 func TestPermissionRequestBodyContentAskShowsEachScore(t *testing.T) {
-	body := renderPermissionRequestBody(contentAskRequest())
+	body := renderPermissionRequestBody(contentAskRequest(), nil)
 	for _, want := range []string{
 		"Judge scores:",
 		"chunk 1/2",
@@ -55,7 +55,7 @@ func TestPermissionRequestBodyContentAskShowsEachScore(t *testing.T) {
 func TestPermissionRequestBodyContentAskShowsFailure(t *testing.T) {
 	req := contentAskRequest()
 	req.UntrustedFailure = "the guardrail could not reach its judge (timeout)"
-	body := renderPermissionRequestBody(req)
+	body := renderPermissionRequestBody(req, nil)
 	if !strings.Contains(body, "Guardrail could not clear this result") {
 		t.Errorf("dialog body did not surface the guardrail failure: %s", body)
 	}
@@ -68,7 +68,7 @@ func TestPermissionRequestBodyContentAskShowsFailure(t *testing.T) {
 func TestPermissionRequestBodyContentAskWithoutScores(t *testing.T) {
 	req := contentAskRequest()
 	req.UntrustedScores = nil
-	body := renderPermissionRequestBody(req)
+	body := renderPermissionRequestBody(req, nil)
 	if strings.Contains(body, "Judge scores:") {
 		t.Errorf("dialog invented a scores section:\n%s", body)
 	}
@@ -80,7 +80,7 @@ func TestPermissionRequestBodyContentAskWithoutScores(t *testing.T) {
 // The dialog's whole purpose is to let the user read the flagged result. If the
 // body omits it the ask is unreviewable and the guard is theatre.
 func TestPermissionRequestBodyContentAskShowsFullResult(t *testing.T) {
-	body := renderPermissionRequestBody(contentAskRequest())
+	body := renderPermissionRequestBody(contentAskRequest(), nil)
 	if !strings.Contains(body, contentAskRequest().UntrustedContent) {
 		t.Fatalf("dialog body does not contain the flagged content:\n%s", body)
 	}
@@ -95,7 +95,7 @@ func TestPermissionRequestBodyContentAskShowsFullResult(t *testing.T) {
 // A content ask must not wear the auto-deny chrome: the auto-permission judge
 // never saw this request, so attributing the block to it would be a lie.
 func TestPermissionRequestBodyContentAskHasNoAutoDenyBanner(t *testing.T) {
-	body := renderPermissionRequestBody(contentAskRequest())
+	body := renderPermissionRequestBody(contentAskRequest(), nil)
 	if strings.Contains(body, "Auto-denied by LLM permission model") {
 		t.Errorf("content ask is misattributed to the auto-permission model:\n%s", body)
 	}
@@ -107,14 +107,14 @@ func TestPermissionRequestBodyContentAskHasNoAutoDenyBanner(t *testing.T) {
 // Neither always-allow affordance may be offered: a content ask is one-shot.
 func TestPermissionRequestBodyContentAskOffersNoPersistChoice(t *testing.T) {
 	req := contentAskRequest()
-	body := renderPermissionRequestBody(req)
+	body := renderPermissionRequestBody(req, nil)
 	if strings.Contains(body, "always this rule") || strings.Contains(body, "always this tool") {
 		t.Errorf("content ask advertised a persistable allow:\n%s", body)
 	}
-	if permAlwaysRuleAvailable(req) || permAlwaysToolAvailable(req) {
+	if permAlwaysRuleAvailable(req, nil) || permAlwaysToolAvailable(req) {
 		t.Error("the shared helpers must report no persist choice for a content ask")
 	}
-	prompt := renderPermissionPrompt(req)
+	prompt := renderPermissionPrompt(req, nil)
 	if !strings.Contains(prompt, "Deliver this result to the model?") {
 		t.Errorf("content prompt headline is wrong:\n%s", prompt)
 	}
@@ -131,7 +131,7 @@ func TestPermissionRequestBodyToolAskIsUnchanged(t *testing.T) {
 		Prefix:   "git",
 		Rule:     "bash.git",
 	}
-	body := renderPermissionRequestBody(req)
+	body := renderPermissionRequestBody(req, nil)
 	if strings.Contains(body, "Content guardrail") {
 		t.Errorf("a tool ask rendered the content-guardrail header:\n%s", body)
 	}

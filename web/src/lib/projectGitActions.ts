@@ -26,22 +26,26 @@ export interface ProjectGitTarget {
 
 const inFlight = new Set<string>();
 
-// commitsTransferred reports how many commits the mutation moved, computed
-// from the ahead/behind delta between the status before and after.
+// commitsTransferred reports how many commits the mutation moved. For push
+// and fetch that is the ahead/behind delta between the status before and
+// after; for pull it is the server's own count.
 // `ahead` = local commits not yet pushed; `behind` = remote commits not yet
-// integrated. A successful push clears ahead; a successful pull/fetch
-// clears behind. Returns 0 when nothing changed, or when ahead/behind is
-// unavailable (e.g. no upstream branch), so the caller can say so explicitly.
+// integrated. A successful push clears ahead; a successful fetch grows
+// behind.
+//
+// A PULL CANNOT USE THE DELTA. `behind` only reflects the remote-tracking ref,
+// which is stale until a fetch runs: pulling commits the user never fetched
+// leaves behind at 0 before AND after, so the delta is always 0 and the toast
+// said "nothing to pull" right after a pull that brought commits in. The pull
+// handler counts `oldHEAD..@{u}` itself and returns it as `pulled_commits`.
 //
 // DO NOT gate on `has_upstream` here. The server's HasUpstream does NOT mean
 // "the branch has an upstream" — it means "the branch currently DIVERGES
 // from its upstream": internal/server/handler_git.go skips the "+0"/"-0"
 // entries of `git status --porcelain=v2 --branch`, and only falls back to
 // `rev-parse @{upstream}` when that line is ABSENT. So HasUpstream is FALSE
-// whenever the branch is in sync — which is exactly the state right after a
-// successful push or pull, i.e. precisely when the `after` snapshot is
-// taken. Gating on it therefore forced the count to 0 for every successful
-// push and pull ("nothing to push" after pushing 2 commits).
+// whenever the branch is in sync. Gating on it therefore forced the count to
+// 0 for every successful push ("nothing to push" after pushing 2 commits).
 //
 // `ahead`/`behind` are real numbers in both states (0 when in sync), so the
 // delta is computable without the flag.
@@ -50,13 +54,12 @@ export function commitsTransferred(
   before: GitStatus | null,
   after: GitStatus | null,
 ): number {
+  if (op === "pull") return after?.pulled_commits ?? 0;
   if (!before || !after) return 0;
   const clamp = (n: number) => Math.max(0, n);
   switch (op) {
     case "push":
       return clamp(clamp(before.ahead) - clamp(after.ahead));
-    case "pull":
-      return clamp(clamp(before.behind) - clamp(after.behind));
     case "fetch":
       // A fetch advances the remote-tracking ref without moving HEAD, so
       // `behind` GROWS when newly discovered remote commits appear. A fetch

@@ -66,12 +66,12 @@ sensitiveContextFile := func(p string) bool {
 
 `internal/agent/agent.go:5708`. `redact.IsSensitiveFile`
 (`internal/redact/sensitive.go:55`) and `isSecretMaterialPath`
-(`internal/agent/permissions.go:4087`) cover `.env` / `.env.*` (except the
+(`internal/agent/permissions.go:4096`) cover `.env` / `.env.*` (except the
 committed `.env.example|.sample|.template|.dist`), `*.pem|*.key|*.p12|*.pfx|
 *.secrets`, `id_rsa|id_dsa|id_ecdsa|id_ed25519`, `.npmrc|.netrc|.pypirc|
 .pgpass`, `*credentials*`, `secrets.*`, `auth.json`, `ocodeconfig.json`,
 `opencode.json`. `isLoginStatePath`
-(`internal/agent/permissions.go:3891`) withholds a browser login-state file
+(`internal/agent/permissions.go:3900`) withholds a browser login-state file
 (cookies and storage) too: it matches a login-state path segment, or a resolved
 path under a login-state root, so an alias to a state file is caught even though
 its own name is ordinary.

@@ -2,6 +2,7 @@ import { render, waitFor, act, fireEvent, screen, within } from "@testing-librar
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ANNOTATION_NO_CHAT_ERROR } from "./annotation";
 import type { StateKey } from "../../lib/browserStore";
+import { __resetHtrSharedForTests } from "../../hooks/useHtrConnection";
 import { normalizeBrowseURL as realNormalizeBrowseURL } from "../../lib/browseURL";
 
 const mockBypass = vi.hoisted(() => vi.fn(async () => {}));
@@ -125,6 +126,7 @@ vi.mock("./ChromeViewport", () => ({
 
 /** Resets the shared fixture and mock defaults before each case. */
 function resetBrowserFixtures() {
+  __resetHtrSharedForTests();
   vi.clearAllMocks();
   mockVault.status.mockImplementation(async () => ({ exists: true, unlocked: true }));
   mockVault.match.mockImplementation(async () => ({ items: [] }));
@@ -132,7 +134,7 @@ function resetBrowserFixtures() {
   mockOpenTabOrigin.mockImplementation(async () => ({ kind: "unavailable" }));
   mockMintGrant.mockImplementation(async () => "GRANT123");
   mockHtrNotice.mockReturnValue("");
-  mockGetHtrStatus.mockImplementation(async () => ({ running: false }));
+  mockGetHtrStatus.mockImplementation(async () => ({ enabled: true, running: false }));
   mockListHtrTabs.mockImplementation(async () => ({
     tabs: [{ id: 42, url: "https://example.com/", title: "", active: true, browser: "chrome" }],
   }));
@@ -188,7 +190,7 @@ describe("BrowserPanel", () => {
   });
 
   it("shows the htrcli connected banner with the daemon tab id", async () => {
-    mockGetHtrStatus.mockImplementation(async () => ({ running: true }));
+    mockGetHtrStatus.mockImplementation(async () => ({ enabled: true, running: true }));
     render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     const banner = await screen.findByTestId("htr-connected-banner");
     expect(banner.textContent).toContain("Connected to htrcli");

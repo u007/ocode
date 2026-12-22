@@ -131,7 +131,9 @@ type chromeTarget interface {
 // chromeManager is the subset of cdp.Manager used by the browse server.
 type chromeManager interface {
 	Attach(ctx context.Context, stateKey string, sink cdp.FrameSink) (chromeTarget, error)
+	AttachPartition(ctx context.Context, partition, stateKey string, sink cdp.FrameSink) (chromeTarget, error)
 	Revoke(stateKey string)
+	RevokePartition(partition string)
 	SetFiles(ctx context.Context, stateKey string, paths []string) error
 	SetScreencastQuality(quality int)
 	Close(ctx context.Context) error
@@ -150,6 +152,18 @@ func (r *realManagerAdapter) Attach(ctx context.Context, stateKey string, sink c
 		return nil, err
 	}
 	return t, nil
+}
+
+func (r *realManagerAdapter) AttachPartition(ctx context.Context, partition, stateKey string, sink cdp.FrameSink) (chromeTarget, error) {
+	t, err := r.Manager.AttachPartition(ctx, partition, stateKey, sink)
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (r *realManagerAdapter) RevokePartition(partition string) {
+	r.Manager.RevokePartition(partition)
 }
 
 // wsOut is one outbound WS message queued to the single writer goroutine.
@@ -368,7 +382,9 @@ func (s *Server) SetCDPManager(m chromeManager) { s.cdp = m }
 // implement it; a manager without it makes the agent accessors fail loudly.
 type headlessAttacher interface {
 	EnsureHeadless(ctx context.Context, stateKey string) (*cdp.Target, bool, error)
+	EnsureHeadlessPartition(ctx context.Context, partition, stateKey string) (*cdp.Target, bool, error)
 	OpenHeadless(ctx context.Context) (*cdp.Target, string, error)
+	OpenHeadlessPartition(ctx context.Context, partition string) (*cdp.Target, string, error)
 	CloseTarget(ctx context.Context, stateKey string) error
 }
 
@@ -411,7 +427,18 @@ func (s *Server) AgentTarget(ctx context.Context, stateKey, url string) (*cdp.Ta
 	if err != nil {
 		return nil, "", err
 	}
-	t, created, err := ha.EnsureHeadless(ctx, stateKey)
+	// The caller's project pool (cdp.WithPartition on ctx, set by the
+	// browser tool from its projectKey) decides the Chrome context for a
+	// newly attached target, so the agent shares the user's project
+	// login. An existing target keeps its original context.
+	partition := cdp.PartitionFromContext(ctx)
+	var t *cdp.Target
+	var created bool
+	if partition != "" {
+		t, created, err = ha.EnsureHeadlessPartition(ctx, partition, stateKey)
+	} else {
+		t, created, err = ha.EnsureHeadless(ctx, stateKey)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -492,7 +519,13 @@ func (s *Server) OpenAgentTab(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	t, stateKey, err := ha.OpenHeadless(ctx)
+	var t *cdp.Target
+	var stateKey string
+	if partition := cdp.PartitionFromContext(ctx); partition != "" {
+		t, stateKey, err = ha.OpenHeadlessPartition(ctx, partition)
+	} else {
+		t, stateKey, err = ha.OpenHeadless(ctx)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -548,6 +581,47 @@ func (s *Server) MintGrant(stateKey, spaOrigin string) string {
 	return s.auth.mint(stateKey, spaOrigin)
 }
 
+// MintGrantPartition issues a one-time grant whose session joins the given
+// server-validated project login pool. partition must come from the main
+// server's project validation (allowedProjectRoots / saved-project host),
+// never from a raw client string.
+func (s *Server) MintGrantPartition(stateKey, partition, spaOrigin string) string {
+	return s.auth.mintPartition(stateKey, partition, spaOrigin)
+}
+
+// PartitionKeyForCookie resolves a session cookie value to its pool key:
+// the session's partition when set, else its stateKey. Used by local mode
+// to pick the shared cookie jar.
+func (s *Server) PartitionKeyForCookie(cookie string) (string, bool) {
+	return s.auth.partitionForCookie(cookie)
+}
+
+// JarKeyForRequest resolves the jar key for an authenticated serveBoundTarget
+// request: the session's partition pool when it has one, else the surface's
+// stateKey (legacy behaviour).
+func (s *Server) JarKeyForRequest(r *http.Request, cookieName, stateKey string) string {
+	if c, err := r.Cookie(cookieName); err == nil {
+		if k, ok := s.auth.partitionForCookie(c.Value); ok {
+			return k
+		}
+	}
+	return stateKey
+}
+
+// partitionForRequest is JarKeyForRequest for handleLocal, which serves both
+// prefix mode (browseCookie) and tab listeners (per-tab cookie name) and is
+// not handed cookieName. It tries both names, then the surface's own key.
+func (s *Server) partitionForRequest(r *http.Request, stateKey string) string {
+	for _, name := range []string{browseCookie, tabCookieName(stateKey)} {
+		if c, err := r.Cookie(name); err == nil {
+			if k, ok := s.auth.partitionForCookie(c.Value); ok {
+				return k
+			}
+		}
+	}
+	return stateKey
+}
+
 // SetFiles answers stateKey's pending Chrome-mode file chooser with local
 // file paths (already saved by the main server's upload endpoint).
 func (s *Server) SetFiles(ctx context.Context, stateKey string, paths []string) error {
@@ -557,9 +631,23 @@ func (s *Server) SetFiles(ctx context.Context, stateKey string, paths []string) 
 	return s.cdp.SetFiles(ctx, stateKey, paths)
 }
 
+// Revoke tears down ONE surface: its sessions, its CDP target, its socket,
+// bypass, titles and tab listeners. It deliberately does NOT clear a shared
+// project cookie jar or Chrome context: signing in on one tab of a project
+// must keep the login for its sibling tabs. The pool dies only via
+// RevokePartition (project removal or an explicit sign-out). A legacy
+// per-surface session (no partition) still clears its own jar here.
 func (s *Server) Revoke(stateKey string) {
+	// Capture the surface's pools BEFORE its sessions die: a legacy session
+	// (partition "") still clears its own stateKey jar; a pooled session
+	// leaves the shared jar for its sibling tabs.
+	pools := s.auth.partitionsForStateKey(stateKey)
 	s.auth.revoke(stateKey)
-	s.cookies.Clear(stateKey)
+	for _, p := range pools {
+		if p == "" {
+			s.cookies.Clear(stateKey)
+		}
+	}
 	if s.cdp != nil {
 		s.cdp.Revoke(stateKey)
 	}
@@ -578,6 +666,21 @@ func (s *Server) Revoke(stateKey string) {
 	delete(s.procURL, stateKey)
 	s.procMu.Unlock()
 	s.closeTabListeners(func(k tabKey) bool { return k.stateKey == stateKey })
+}
+
+// RevokePartition wipes one whole project login pool: every session in it,
+// its cookie jar, and its pooled Chrome context (with that context's
+// targets). Called on project removal and by an explicit sign-out; never by
+// an ordinary tab close. partition must be the server-derived pool key.
+func (s *Server) RevokePartition(partition string) {
+	if partition == "" {
+		return
+	}
+	s.auth.revokePartition(partition)
+	s.cookies.ClearJar(partition)
+	if s.cdp != nil {
+		s.cdp.RevokePartition(partition)
+	}
 }
 
 func (s *Server) Close(ctx context.Context) error {

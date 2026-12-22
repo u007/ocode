@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MarkdownLink from "./MarkdownLink";
 import { OPEN_FILE_EVENT, type OpenFileDetail } from "../../lib/fileLinks";
 import { URLOpenOwnerProvider } from "../../lib/urlOpenContext";
+import { BrowserTabsProvider, useAllBrowserTabs } from "../../stores/browserTabsStore";
 
 const requestURL = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/externalLinks", async (importOriginal) => {
@@ -47,6 +48,34 @@ describe("MarkdownLink", () => {
     const event = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
     expect(fireEvent(getByText("link"), event)).toBe(false);
     expect(requestURL).toHaveBeenCalledWith("https://example.com/x", undefined);
+  });
+
+  it("middle-click with an owner project opens a background tab and skips the chooser", () => {
+    const seen: string[] = [];
+    function StripProbe() {
+      for (const t of useAllBrowserTabs()) seen.push(`${t.projectPath}:${t.tab.id}`);
+      return null;
+    }
+    const { getByText, rerender } = render(
+      <BrowserTabsProvider>
+        <URLOpenOwnerProvider projectPath="/proj/a">
+          <MarkdownLink href="https://example.com/x">link</MarkdownLink>
+        </URLOpenOwnerProvider>
+        <StripProbe />
+      </BrowserTabsProvider>,
+    );
+    const event = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
+    expect(fireEvent(getByText("link"), event)).toBe(false);
+    expect(requestURL).not.toHaveBeenCalled();
+    rerender(
+      <BrowserTabsProvider>
+        <URLOpenOwnerProvider projectPath="/proj/a">
+          <MarkdownLink href="https://example.com/x">link</MarkdownLink>
+        </URLOpenOwnerProvider>
+        <StripProbe />
+      </BrowserTabsProvider>,
+    );
+    expect(seen.some((s) => s.startsWith("/proj/a:"))).toBe(true);
   });
 
   it("keeps href/target/rel so the link stays copyable and middle-clickable", () => {

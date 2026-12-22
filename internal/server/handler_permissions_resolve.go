@@ -72,6 +72,10 @@ type PermissionEvent struct {
 	// answer persists this path root to extra_allowed_paths instead of any
 	// bash-prefix/tool rule.
 	OutOfScopePath string `json:"out_of_scope_path,omitempty"`
+	// AlwaysRuleAvailable is the server's gate result for the "always allow
+	// this rule" choice (agent.PermissionManager.AlwaysRuleChoiceAvailable).
+	// The web dialog reads this flag instead of duplicating the Go rules.
+	AlwaysRuleAvailable bool `json:"always_rule_available,omitempty"`
 	// UntrustedContent/Source/Summary carry a content-guardrail ask (scope
 	// "content") through SSE and the pending_asks reconcile payload. They are
 	// omitempty so every ordinary permission frame is byte-identical to before.
@@ -98,7 +102,7 @@ type PermissionEvent struct {
 // newPermissionEvent projects a parsed PermissionRequest onto the SSE frame the
 // browser renders. Command falls back to the raw args JSON so file/edit tools
 // (which carry no Command) still surface what the agent wants to do.
-func newPermissionEvent(requestID string, req agent.PermissionRequest) PermissionEvent {
+func newPermissionEvent(requestID string, req agent.PermissionRequest, pm *agent.PermissionManager) PermissionEvent {
 	command := req.Command
 	if command == "" && len(req.Args) > 0 {
 		command = string(req.Args)
@@ -107,27 +111,32 @@ func newPermissionEvent(requestID string, req agent.PermissionRequest) Permissio
 	if req.Scope != "" {
 		scope = string(req.Scope)
 	}
+	available := pm.AlwaysRuleChoiceAvailable(req)
+	if req.AlwaysRuleAvailable != nil {
+		available = *req.AlwaysRuleAvailable
+	}
 	return PermissionEvent{
-		RequestID:        requestID,
-		Tool:             req.ToolName,
-		Command:          command,
-		Args:             req.Args,
-		Rule:             req.Rule,
-		Summary:          req.Summary,
-		DenyReason:       req.DenyReason,
-		ModelUnavailable: req.ModelUnavailable,
-		Scope:            scope,
-		Prefix:           req.Prefix,
-		PrefixCandidates: req.PrefixCandidates,
-		OutOfScopePath:   req.OutOfScopePath,
-		UntrustedContent: req.UntrustedContent,
-		UntrustedSource:  req.UntrustedSource,
-		UntrustedSummary: req.UntrustedSummary,
-		UntrustedScores:  req.UntrustedScores,
-		UntrustedFailure: req.UntrustedFailure,
-		AgentName:        req.AgentName,
-		NeedsPassword:    req.NeedsPassword,
-		ElevationCommand: req.ElevationCommand,
+		RequestID:           requestID,
+		Tool:                req.ToolName,
+		Command:             command,
+		Args:                req.Args,
+		Rule:                req.Rule,
+		Summary:             req.Summary,
+		DenyReason:          req.DenyReason,
+		ModelUnavailable:    req.ModelUnavailable,
+		Scope:               scope,
+		Prefix:              req.Prefix,
+		PrefixCandidates:    req.PrefixCandidates,
+		OutOfScopePath:      req.OutOfScopePath,
+		UntrustedContent:    req.UntrustedContent,
+		UntrustedSource:     req.UntrustedSource,
+		UntrustedSummary:    req.UntrustedSummary,
+		UntrustedScores:     req.UntrustedScores,
+		UntrustedFailure:    req.UntrustedFailure,
+		AgentName:           req.AgentName,
+		NeedsPassword:       req.NeedsPassword,
+		ElevationCommand:    req.ElevationCommand,
+		AlwaysRuleAvailable: available,
 	}
 }
 
@@ -324,7 +333,7 @@ func (h *Handler) HandleResolvePermission(w http.ResponseWriter, r *http.Request
 		log.Printf("serve: content allowlist added for %s (session=%s)", host, sessID)
 	}
 	if decision == PermDecisionAlwaysRule || decision == PermDecisionAlwaysTool {
-		if decision == PermDecisionAlwaysRule && !agent.AlwaysRuleChoiceAvailable(permReq) {
+		if decision == PermDecisionAlwaysRule && !agentSessionPermissions(as).AlwaysRuleChoiceAvailable(permReq) {
 			as.mu.Unlock()
 			writeError(w, http.StatusConflict,
 				"always-allow rule is not available for this request — it must be approved individually")
@@ -458,7 +467,7 @@ func (h *Handler) HandleResolvePermission(w http.ResponseWriter, r *http.Request
 			// so the generic sentinel emitter in handler.go never saw it. Without
 			// this explicit frame the client never learns the question exists.
 			h.broadcastEvent(SSEEvent{SessionID: sessID, Event: "permission",
-				Data: newPermissionEvent(working[askIdx].ToolID, newAsk)})
+				Data: newPermissionEvent(working[askIdx].ToolID, newAsk, agentSessionPermissions(as))})
 			return
 		}
 
@@ -638,7 +647,7 @@ func (h *Handler) handleChildPermResolve(w http.ResponseWriter, sessionID, reque
 	}
 	var chosenPrefix string
 	if decision == PermDecisionAlwaysRule || decision == PermDecisionAlwaysTool {
-		if decision == PermDecisionAlwaysRule && !agent.AlwaysRuleChoiceAvailable(ask.req) {
+		if decision == PermDecisionAlwaysRule && !agentSessionPermissions(as).AlwaysRuleChoiceAvailable(ask.req) {
 			writeError(w, http.StatusConflict,
 				"always-allow rule is not available for this request — it must be approved individually")
 			return true
@@ -799,7 +808,7 @@ func (h *Handler) persistAlwaysAllow(decision, chosenPrefix string, permReq agen
 	case decision == PermDecisionAlwaysRule && strings.HasPrefix(permReq.Prefix, "bash.interpreter."):
 		// Exact script grant, never a per-language prefix rule (see
 		// PersistInterpreterScriptGrant). Heredoc/inline source cannot be saved.
-		if err := pm.PersistInterpreterScriptGrant(permReq.Command, config.SaveAutoGrant); err != nil {
+		if err := pm.PersistInterpreterScriptGrantIfUnchanged(permReq.Command, permReq.InterpreterScriptSHA256, config.SaveAutoGrant); err != nil {
 			log.Printf("serve: interpreter always-allow not saved for %q: %v", permReq.Command, err)
 		}
 	case decision == PermDecisionAlwaysRule && permReq.Scope == agent.PermissionScopeBashPrefix && chosenPrefix != "":

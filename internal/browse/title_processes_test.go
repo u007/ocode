@@ -57,7 +57,11 @@ type procFakeManager struct {
 func (f *procFakeManager) Attach(ctx context.Context, _ string, _ cdp.FrameSink) (chromeTarget, error) {
 	return nil, nil
 }
+func (f *procFakeManager) AttachPartition(_ context.Context, _, _ string, _ cdp.FrameSink) (chromeTarget, error) {
+	return nil, nil
+}
 func (f *procFakeManager) Revoke(_ string)                                        {}
+func (f *procFakeManager) RevokePartition(_ string)                              {}
 func (f *procFakeManager) SetFiles(_ context.Context, _ string, _ []string) error { return nil }
 func (f *procFakeManager) SetScreencastQuality(_ int)                             {}
 func (f *procFakeManager) Close(_ context.Context) error                          { return nil }

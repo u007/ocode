@@ -808,6 +808,15 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 					if env := a.interpreterResolvedEnv(judgeCmd, source, shellVarRecords); len(env) > 0 {
 						interp["resolved_env"] = env
 					}
+					// argv is the same kind of fact: the literal words the script
+					// receives, so a host it reads from argv is judgeable.
+					if args := interpreterResolvedArgs(ie, judgeCmd); len(args) > 0 {
+						shown := make([]string, len(args))
+						for i, w := range args {
+							shown[i] = redactFileText(w, maskReg)
+						}
+						interp["resolved_args"] = shown
+					}
 				} else {
 					interp["source"] = map[string]any{"truncated": true, "text": "", "unavailable": true}
 				}

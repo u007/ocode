@@ -137,6 +137,8 @@ export interface ChromeViewportProps {
   browseBase: string | null;
   /** The tab's project host ("" = this machine); keys the socket's grant and stream routing. */
   host: string;
+  /** Owning project path for the shared-login pool ("" = per-surface). */
+  projectPath?: string;
   url: string;
   /** Whether this viewport is the visible, interactive browser surface. The
    * socket remains connected while false so the remote page stays alive, but
@@ -164,8 +166,8 @@ export type VaultFillSender = (username: string, password: string, origin: strin
  *  page — chrome is only the address bar's status row above it. Coordinates
  *  are CSS pixels relative to the canvas rect (Chrome expects CSS px; the
  *  screencast frames are device px and are only used for the backing store). */
-export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active = true, onVaultCaptured, onVaultRequestFill, vaultFillRef }: ChromeViewportProps) {
-  const { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured: subscribeVaultCaptured, onVaultRequestFill: subscribeVaultRequestFill, sendVaultFill, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds } = useCdpSocket(stateKey, browseBase, host, true, active);
+export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active = true, onVaultCaptured, onVaultRequestFill, vaultFillRef, projectPath }: ChromeViewportProps) {
+  const { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured: subscribeVaultCaptured, onVaultRequestFill: subscribeVaultRequestFill, sendVaultFill, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds } = useCdpSocket(stateKey, browseBase, host, true, active, projectPath);
   const surface = useBrowserStore(stateKey);
   const actions = useBrowserActions();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

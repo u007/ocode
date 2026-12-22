@@ -307,3 +307,25 @@ func TestWorkspaceEnsureBinaryProvisionsVelo(t *testing.T) {
 	}
 	t.Fatalf("velo was never probed; commands: %q", ft.execCalls)
 }
+
+// Two workspaces sharing one remote browse port must expose distinct local
+// tunnel ports, and BrowseURL must point at the local tunnel end.
+func TestWorkspaceBrowseURLUsesLocalTunnelPort(t *testing.T) {
+	a := &RemoteWorkspace{State: ServeState{BrowsePort: 46215}, localBrowsePort: 50001}
+	b := &RemoteWorkspace{State: ServeState{BrowsePort: 46215}, localBrowsePort: 50002}
+	if got, want := a.BrowseURL(), "http://127.0.0.1:50001"; got != want {
+		t.Errorf("a.BrowseURL() = %q, want %q", got, want)
+	}
+	if got, want := b.BrowseURL(), "http://127.0.0.1:50002"; got != want {
+		t.Errorf("b.BrowseURL() = %q, want %q", got, want)
+	}
+	if a.BrowseURL() == b.BrowseURL() {
+		t.Fatalf("workspaces sharing remote browse port 46215 got the same local URL: %q", a.BrowseURL())
+	}
+	if got := (&RemoteWorkspace{State: ServeState{BrowsePort: 46215}}).BrowseURL(); got != "" {
+		t.Errorf("BrowseURL() before connect = %q, want empty", got)
+	}
+	if got := (&RemoteWorkspace{State: ServeState{BrowsePort: 0}, localBrowsePort: 50001}).BrowseURL(); got != "" {
+		t.Errorf("BrowseURL() without remote browse origin = %q, want empty", got)
+	}
+}

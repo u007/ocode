@@ -9,7 +9,7 @@ tags:
   - auto-permission
   - always-allow
   - prefix
-timestamp: 2026-12-09T09:00:00Z
+timestamp: 2026-12-22T08:49:40Z
 ---
 
 # Bash Prefix Always-Allow Rules
@@ -36,14 +36,14 @@ Examples: `npm run build` → `["npm run build", "npm run", "npm"]`; `go test ./
 
 ## The synthetic-prefix closure (`AlwaysRuleChoiceAvailable`)
 
-`AlwaysRuleChoiceAvailable` now returns `false` for every bash ask without a real command prefix. That closes a previous blanket-bash bug: before, asks whose scope was `"tool"` (no literal command head, e.g. a `.sensitive_path`-scoped ask) or synthetic prefixes (`sandbox.sensitive`, `sandbox.exfiltration_risk`, `bash.interpreter.python3`, `permission.escalation`) could fall through to the `permissions.tools.bash = allow` tool-level rule and blanket-approve every future shell command. Out-of-scope path asks (persist the path root) and interpreter script grants (exact file + command + cwd) still offer their own always-allow path.
+`AlwaysRuleChoiceAvailable` is now a method on `*PermissionManager` (`internal/agent/permissions.go`) and returns `false` for every bash ask without a real command prefix — including interpreter asks whose source does not pass the shared `interpreterScriptGrant` validation (`SourceMode == "script_file"`, entrypoint inside allowed roots, not under a temp dir, readable, valid UTF-8/non-binary) and elevation asks. That closes a previous blanket-bash bug: before, asks whose scope was `"tool"` (no literal command head, e.g. a `.sensitive_path`-scoped ask) or synthetic prefixes (`sandbox.sensitive`, `sandbox.exfiltration_risk`, `bash.interpreter.python3`, `permission.escalation`) could fall through to the `permissions.tools.bash = allow` tool-level rule and blanket-approve every future shell command. Out-of-scope path asks (persist the path root) still offer their own always-allow path. Only `script_file` interpreter runs that pass the shared gate still offer their own always-allow path; transient heredoc, inline-eval and stdin-pipe source offers no always-allow choice, mirrored in the TUI and the web dialog.
 
 ## Where the pieces live (file names, not line anchors)
 
 - Derivation: `internal/agent/bash_prefix_candidates.go` (`BashPrefixCandidates`, `IsSyntheticBashPrefix`, `validBashPrefixCandidates`, `singleCommandWords`).
 - Request field: `PermissionRequest.PrefixCandidates` in `internal/agent/permissions.go`; event serialization in `internal/server/handler_permissions_resolve.go` (`PermissionEvent.PrefixCandidates`, JSON `prefix_candidates`).
 - Resolution + persistence: `agent.ResolveBashPrefixChoice` (`internal/agent/permissions.go`) validates the requested prefix against the ask's candidates; `config.SaveSingleBashPrefixRule` writes `permissions.bash.prefixes` (`internal/config/ocodeconfig.go`).
-- Always-rule gate: `AlwaysRuleChoiceAvailable` (`internal/agent/permissions.go`); confirmation UI: web `PermissionDialog.tsx`, TUI `model.go`.
+- Always-rule gate: `AlwaysRuleChoiceAvailable` (`internal/agent/permissions.go`, a `*PermissionManager` method); the permission event carries `always_rule_available`, computed server-side once in `newPermissionEvent` (`internal/server/handler_permissions_resolve.go`, JSON `always_rule_available`, omitted when false); confirmation UI: web `PermissionDialog.tsx` reads the flag (no `alwaysRuleAvailable` TypeScript mirror), TUI `model.go`.
 - Matching persisted rules: `matchBashPrefixRuleWords` honors broader rules (`permissions.bash.prefixes`) in addition to the exact key lookup, so a broader persisted prefix stops re-asking; `ValidateBashPrefixRule` is unchanged (`"git"` denied; `"rm"` / `"curl"` still persistable because destructive-rm and exfiltration gates run before prefix matching).
 
 ## The harmful-always guard and out-of-workspace path asks

@@ -292,6 +292,18 @@ type browserTool struct {
 	spaces map[string]*browserTabSpace
 }
 
+// browsePartitionKey derives the shared-login pool key for a project root.
+// It MUST match browsePartitionForProject's local derivation (same
+// "local:<clean root>" shape) so the agent's browser joins the pool the
+// user's tabs minted grants into. projectKey is the session's own project
+// root (server-resolved at session build), never client input.
+func browsePartitionKey(projectKey string) string {
+	if projectKey == "" {
+		return ""
+	}
+	return "local:" + filepath.Clean(projectKey)
+}
+
 // newBrowserTool builds the tool for one project. maxSide is the longest edge a
 // screenshot is downscaled to; it must not exceed the agent's image cap, or the
 // agent would rescale the image and the click coordinates would drift.
@@ -686,6 +698,10 @@ func (b *browserTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (str
 	}
 	actCtx, cancel := context.WithTimeout(ctx, browserDeadline(p))
 	defer cancel()
+	// The agent joins this project's shared-login pool: Surface carries
+	// the partition on ctx to the pooled Chrome context. projectKey is
+	// this session's server-validated project root, never client input.
+	actCtx = cdp.WithPartition(actCtx, browsePartitionKey(b.projectKey))
 	if tgt.surfaces == nil {
 		return "", errors.New("browser: no Chrome is available to this server")
 	}
@@ -1366,6 +1382,7 @@ func (b *browserTool) open(ctx context.Context, tgt browserTarget, p browserArgs
 	b.dropShot()
 	actCtx, cancel := context.WithTimeout(ctx, browserActionTimeout)
 	defer cancel()
+	actCtx = cdp.WithPartition(actCtx, browsePartitionKey(b.projectKey))
 	if tgt.surfaces == nil {
 		return "", errors.New("browser: no Chrome is available to this server")
 	}

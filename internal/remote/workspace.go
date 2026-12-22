@@ -30,6 +30,8 @@ type RemoteWorkspace struct {
 	tunnelCmd   *exec.Cmd
 	tunnelID    string
 	localAPIURL string
+	// localBrowsePort is the local end of the tunnel to State.BrowsePort.
+	localBrowsePort int
 }
 
 // NewRemoteWorkspace creates a remote workspace session. Connect must be
@@ -123,41 +125,36 @@ func (rw *RemoteWorkspace) Connect() error {
 		return nil
 	}
 
-	apiPort, err := FreeLocalPort()
+	apiPort, localBrowsePort, err := allocateTunnelLocalPorts(rw.State.BrowsePort)
 	if err != nil {
 		return fmt.Errorf("find API local port: %w", err)
 	}
 
-	// Reclaim the fixed browse port if a stale ocode tunnel holds it from a
-	// previous ungraceful exit (SIGKILL / force quit / crash). The tunnel ssh
-	// runs in its own session, so a dead ocode leaves it listening on the
-	// browse port forever and every new connect fails with "connection refused".
-	if err := reclaimStaleTunnelPort(rw.State.BrowsePort); err != nil {
-		log.Printf("remote: reclaim browse port %d: %v", rw.State.BrowsePort, err)
+	// Reclaim the local browse port if a stale ocode tunnel holds it from a
+	// previous ungraceful exit (SIGKILL / force quit / crash).
+	if err := reclaimStaleTunnelPort(localBrowsePort); err != nil {
+		log.Printf("remote: reclaim browse port %d: %v", localBrowsePort, err)
 	}
 
-	// Tunnel: local apiPort → remote API port.
-	// Browse port uses the same local number as remote (per StartTunnel
-	// contract: -L localBrowsePort:127.0.0.1:remoteBrowsePort where both
-	// are ServeState.BrowsePort). This preserves /api/browse/config URL
-	// validity on the SPA side.
-	cmd, err := StartTunnel(rw.Sup, rw.Target, apiPort, rw.State.Port, rw.State.BrowsePort)
+	// Tunnel: local apiPort → remote API port, local localBrowsePort → remote
+	// browse port. A fresh local browse port means another local ocode
+	// instance's tunnel to the same host cannot block this connect.
+	cmd, err := StartTunnel(rw.Sup, rw.Target, apiPort, rw.State.Port, localBrowsePort, rw.State.BrowsePort)
 	if err != nil {
 		return fmt.Errorf("start tunnel: %w", err)
 	}
 	rw.tunnelCmd = cmd
 	rw.tunnelID = fmt.Sprintf("remote-tunnel-%d", apiPort)
 	rw.APIPort = apiPort
+	rw.localBrowsePort = localBrowsePort
 	rw.localAPIURL = fmt.Sprintf("http://127.0.0.1:%d", apiPort)
 
-	// Wait on the API port, not the browse port: a dial of the browse port
-	// proves nothing, because that number is the remote's and a colliding
-	// local listener accepts just as well. tunnelArgs binds the browse
+	// Wait on the API port, not the browse port: tunnelArgs binds the browse
 	// forward first under ExitOnForwardFailure, so the API listener (a port
 	// nobody else holds) only ever appears after the browse bind succeeded.
 	if err := waitForTunnelReady(apiPort); err != nil {
 		_ = rw.Disconnect()
-		return fmt.Errorf("tunnel not ready (api port %d, browse port %d): %w", apiPort, rw.State.BrowsePort, err)
+		return fmt.Errorf("tunnel not ready (api port %d, browse port %d (remote %d)): %w", apiPort, localBrowsePort, rw.State.BrowsePort, err)
 	}
 
 	return nil
@@ -223,12 +220,11 @@ func (rw *RemoteWorkspace) ServeTransport() Transport {
 
 // BrowseURL returns the local URL for the browse origin via the SSH tunnel.
 // Returns empty string when the remote server has no browse origin.
-// The local port matches the remote port (per StartTunnel contract).
 func (rw *RemoteWorkspace) BrowseURL() string {
-	if rw.State.BrowsePort == 0 {
+	if rw.State.BrowsePort == 0 || rw.localBrowsePort == 0 {
 		return ""
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", rw.State.BrowsePort)
+	return fmt.Sprintf("http://127.0.0.1:%d", rw.localBrowsePort)
 }
 
 // SyncConfig pushes the local auth-profile store and global config files

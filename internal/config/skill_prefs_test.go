@@ -326,7 +326,7 @@ func TestSaveProjectSkillPrefsDeletesEmptyBlock(t *testing.T) {
 		"skills":              map[string]any{"disabled": []string{"docx"}},
 	})
 
-	if err := saveProjectSkillPrefs(root, SkillsConfig{}); err != nil {
+	if _, err := saveProjectSkillPrefs(root, SkillsConfig{}); err != nil {
 		t.Fatalf("save empty: %v", err)
 	}
 	data, err := os.ReadFile(ProjectSettingsPathForRoot(root))

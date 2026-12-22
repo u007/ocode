@@ -63,6 +63,10 @@ export function parsePermissionFromMessage(
           : JSON.stringify(argsRaw);
     }
     const toolCallId = (msg.tool_call_id as string | undefined) ?? "";
+    const alwaysRuleAvailable =
+      typeof req["always_rule_available"] === "boolean"
+        ? (req["always_rule_available"] as boolean)
+        : undefined;
     return {
       tool: toolName,
       command: command || undefined,
@@ -78,6 +82,9 @@ export function parsePermissionFromMessage(
         ? (req["prefix_candidates"] as string[])
         : undefined,
       out_of_scope_path: (req["out_of_scope_path"] as string) || undefined,
+      ...(alwaysRuleAvailable === undefined
+        ? {}
+        : { always_rule_available: alwaysRuleAvailable }),
       untrusted_content: (req["untrusted_content"] as string) || undefined,
       untrusted_source: (req["untrusted_source"] as string) || undefined,
       untrusted_summary: (req["untrusted_summary"] as string) || undefined,
@@ -295,6 +302,8 @@ export interface PermissionRequest {
   prefix_candidates?: string[];
   /** Out-of-workspace target path; "always" persists this root to extra_allowed_paths. */
   out_of_scope_path?: string;
+  /** Server-computed gate for the "always allow this rule" choice. */
+  always_rule_available?: boolean;
   /** Content-guardrail ask (scope "content"): the flagged result text. */
   untrusted_content?: string;
   /** Content-guardrail ask: one-line origin of the flagged content. */

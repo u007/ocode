@@ -110,6 +110,13 @@ export function useBrowserTabsDispatch() {
   return ctx.dispatch;
 }
 
+/** Like useBrowserTabsDispatch but null outside the provider, for surfaces
+ *  (markdown links) that degrade to the URL chooser when no strip exists. */
+export function useOptionalBrowserTabsDispatch() {
+  const ctx = useContext(BrowserTabsContext);
+  return ctx?.dispatch ?? null;
+}
+
 /**
  * Enumerate browser-strip tabs across all projects. The strip is metadata only;
  * callers that render live surfaces should still decide which tabs have been

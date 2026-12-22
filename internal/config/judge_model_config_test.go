@@ -46,6 +46,7 @@ func TestJudgeModelConfigDefaults(t *testing.T) {
 		{"ContentGuard.JudgeModel", cfg.ContentGuard.JudgeModel},
 		{"BrowserRun.JudgeModel", cfg.BrowserRun.JudgeModel},
 		{"AdvisorGate.JudgeModel", cfg.AdvisorGate.JudgeModel},
+		{"LoopStuck.JudgeModel", cfg.LoopStuck.JudgeModel},
 	}
 	for _, c := range checks {
 		if c.got != defaultJudgeModel {
@@ -69,7 +70,8 @@ func TestJudgeModelConfigLoadsIndependently(t *testing.T) {
 	  "network_guard": {"judge_model": "cloudflare-workers/@cf/cloudflare/clef"},
 	  "content_guard": {"judge_model": "typesafe/jev-1.13.0"},
 	  "browser_run":   {"judge_model": "cloudflare-workers/@cf/cloudflare/clef-flash"},
-	  "advisor_gate":  {"judge_model": "cloudflare-workers/@cf/cloudflare/clef-pro"}
+	  "advisor_gate":  {"judge_model": "cloudflare-workers/@cf/cloudflare/clef-pro"},
+	  "loop_stuck":    {"judge_model": "typesafe/jev-latest"}
 	}`
 	if err := os.WriteFile(filepath.Join(configDir, "ocodeconfig.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -87,6 +89,7 @@ func TestJudgeModelConfigLoadsIndependently(t *testing.T) {
 		"ContentGuard.JudgeModel": "typesafe/jev-1.13.0",
 		"BrowserRun.JudgeModel":   "cloudflare-workers/@cf/cloudflare/clef-flash",
 		"AdvisorGate.JudgeModel":  "cloudflare-workers/@cf/cloudflare/clef-pro",
+		"LoopStuck.JudgeModel":    "typesafe/jev-latest",
 	}
 	got := map[string]string{
 		"Discovery.JudgeModel":    cfg.Ocode.Discovery.JudgeModel,
@@ -96,6 +99,7 @@ func TestJudgeModelConfigLoadsIndependently(t *testing.T) {
 		"ContentGuard.JudgeModel": cfg.Ocode.ContentGuard.JudgeModel,
 		"BrowserRun.JudgeModel":   cfg.Ocode.BrowserRun.JudgeModel,
 		"AdvisorGate.JudgeModel":  cfg.Ocode.AdvisorGate.JudgeModel,
+		"LoopStuck.JudgeModel":    cfg.Ocode.LoopStuck.JudgeModel,
 	}
 	for k, w := range want {
 		if got[k] != w {
@@ -138,5 +142,37 @@ func TestJudgeModelConfigBlankKeepsDefault(t *testing.T) {
 	}
 	if got := cfg.Ocode.BrowserRun.JudgeModel; got != defaultJudgeModel {
 		t.Errorf("empty judge_model cleared the slot: BrowserRun.JudgeModel = %q", got)
+	}
+}
+
+// TestLoopStuckThresholdLoads pins the three-way semantics the pointer field
+// exists for: absent key keeps the 30-minute default, an explicit 0 turns
+// the detector off, and a negative normalizes back to the default.
+func TestLoopStuckThresholdLoads(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"absent keeps default", `{}`, DefaultLoopStuckThresholdMinutes},
+		{"explicit zero disables", `{"loop_stuck_threshold_minutes": 0}`, 0},
+		{"explicit value", `{"loop_stuck_threshold_minutes": 45}`, 45},
+		{"negative normalizes to default", `{"loop_stuck_threshold_minutes": -5}`, DefaultLoopStuckThresholdMinutes},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chdirTempForConfigTest(t)
+			configDir := isolateConfigEnv(t)
+			if err := os.WriteFile(filepath.Join(configDir, "ocodeconfig.json"), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var cfg Config
+			if err := LoadOcodeConfig(&cfg); err != nil {
+				t.Fatalf("LoadOcodeConfig: %v", err)
+			}
+			if got := cfg.Ocode.LoopStuckThresholdMinutes; got != tc.want {
+				t.Errorf("LoopStuckThresholdMinutes = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

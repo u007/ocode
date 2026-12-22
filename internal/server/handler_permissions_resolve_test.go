@@ -63,7 +63,7 @@ func TestParsePermissionAsk(t *testing.T) {
 func TestNewPermissionEvent(t *testing.T) {
 	reqWithArgs := samplePermissionRequest()
 	reqWithArgs.Args = json.RawMessage(`{"command":"rm -rf build","timeout":600,"run_in_background":false,"nested":{"values":[null,true,1]}}`)
-	fullEvent := newPermissionEvent("call-full", reqWithArgs)
+	fullEvent := newPermissionEvent("call-full", reqWithArgs, nil)
 	wire, err := json.Marshal(fullEvent)
 	if err != nil {
 		t.Fatal(err)
@@ -75,15 +75,43 @@ func TestNewPermissionEvent(t *testing.T) {
 	if string(decoded.Args) != string(reqWithArgs.Args) || decoded.Command != reqWithArgs.Command {
 		t.Fatalf("full args or command lost in permission event: %s", wire)
 	}
-	ev := newPermissionEvent("call-1", samplePermissionRequest())
+	ev := newPermissionEvent("call-1", samplePermissionRequest(), nil)
 	if ev.RequestID != "call-1" || ev.Tool != "bash" || ev.Command != "rm -rf build" {
 		t.Fatalf("unexpected event: %+v", ev)
 	}
 	// Command falls back to raw args when the request carries no Command.
 	req := agent.PermissionRequest{ToolName: "write", Args: json.RawMessage(`{"path":".env"}`)}
-	ev = newPermissionEvent("call-2", req)
+	ev = newPermissionEvent("call-2", req, nil)
 	if ev.Command != `{"path":".env"}` {
 		t.Fatalf("expected command to fall back to args JSON, got %q", ev.Command)
+	}
+}
+
+func TestPermissionEventCarriesAlwaysRuleAvailable(t *testing.T) {
+	pm := agent.NewPermissionManager()
+	allowed := agent.PermissionRequest{ToolName: "bash", Scope: agent.PermissionScopeBashPrefix, Prefix: "rm", Rule: "bash.prefix.rm"}
+	ev := newPermissionEvent("call-1", allowed, pm)
+	if !ev.AlwaysRuleAvailable {
+		t.Fatal("bash prefix ask must carry always_rule_available=true")
+	}
+	wire, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"always_rule_available":true`) {
+		t.Fatalf("flag missing from event JSON: %s", wire)
+	}
+	denied := agent.PermissionRequest{ToolName: "bash", Scope: agent.PermissionScopeBashPrefix, Prefix: "git push", Rule: "bash.prefix.git push"}
+	ev = newPermissionEvent("call-2", denied, pm)
+	if ev.AlwaysRuleAvailable {
+		t.Fatal("git prefix ask must carry always_rule_available=false")
+	}
+	wire, err = json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "always_rule_available") {
+		t.Fatalf("false flag should be omitted: %s", wire)
 	}
 }
 
@@ -752,6 +780,18 @@ func TestHandleResolvePermissionAlwaysAvailabilityGuards(t *testing.T) {
 			},
 			decision: "always_rule",
 		},
+		{
+			name: "always_rule unavailable for transient interpreter source",
+			askReq: agent.PermissionRequest{
+				ToolName: "bash",
+				Command:  "python3 - <<'EOF'\nprint(1)\nEOF",
+				Args:     json.RawMessage(`{"command":"python3 - <<'EOF'\nprint(1)\nEOF"}`),
+				Scope:    agent.PermissionScopeBashPrefix,
+				Prefix:   "bash.interpreter.python",
+				Rule:     "bash.interpreter.python",
+			},
+			decision: "always_rule",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -775,6 +815,53 @@ func TestHandleResolvePermissionAlwaysAvailabilityGuards(t *testing.T) {
 				t.Fatalf("availability refusal must keep the ask pending")
 			}
 		})
+	}
+}
+
+func TestHandleResolvePermissionAlwaysRuleScriptFileInterpreterStillAvailable(t *testing.T) {
+	isolatedConfigHome(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "script.py"), []byte("print(1)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler()
+	ag := agent.NewAgent(questionFakeClient{}, nil, nil, nil)
+	ag.SetWorkDir(dir)
+	askReq := agent.PermissionRequest{
+		ToolName: "bash",
+		Command:  "python3 script.py",
+		Args:     json.RawMessage(`{"command":"python3 script.py"}`),
+		Scope:    agent.PermissionScopeBashPrefix,
+		Prefix:   "bash.interpreter.python",
+		Rule:     "bash.interpreter.python",
+	}
+	as := &agentSession{
+		agent: ag,
+		model: "fake-model",
+		messages: []agent.Message{
+			{Role: "user", Content: "run the script"},
+			{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1"}}},
+			{Role: "tool", ToolID: "call-1", Content: permissionAskContent(t, askReq)},
+		},
+	}
+
+	rec := resolveBody(t, h, as, `{"request_id":"call-1","decision":"always_rule"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	cfg, ok := savedOcodeConfig(t)
+	if !ok {
+		t.Fatal("expected ocodeconfig.json to be written by interpreter grant persistence")
+	}
+	perms, _ := cfg["permissions"].(map[string]any)
+	auto, _ := perms["auto"].(map[string]any)
+	grants, _ := auto["grants"].([]any)
+	if len(grants) != 1 {
+		t.Fatalf("expected one persisted grant, got %v", grants)
+	}
+	grant, _ := grants[0].(map[string]any)
+	if grant["kind"] != "interpreter_exact" || grant["language"] != "python" || grant["source_mode"] != "script_file" {
+		t.Fatalf("unexpected grant: %v", grant)
 	}
 }
 
@@ -1033,7 +1120,7 @@ func TestNewPermissionEventCarriesElevationFields(t *testing.T) {
 		NeedsPassword:    true,
 		ElevationCommand: "sudo whoami",
 	}
-	ev := newPermissionEvent("call-elev", req)
+	ev := newPermissionEvent("call-elev", req, nil)
 	if !ev.NeedsPassword || ev.ElevationCommand != "sudo whoami" {
 		t.Fatalf("elevation fields not carried on event: %+v", ev)
 	}
@@ -1045,7 +1132,7 @@ func TestNewPermissionEventCarriesElevationFields(t *testing.T) {
 		t.Fatalf("elevation fields missing from event JSON: %s", wire)
 	}
 
-	plain, err := json.Marshal(newPermissionEvent("call-1", samplePermissionRequest()))
+	plain, err := json.Marshal(newPermissionEvent("call-1", samplePermissionRequest(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}

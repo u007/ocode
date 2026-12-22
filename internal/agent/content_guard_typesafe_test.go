@@ -415,7 +415,7 @@ func TestContentGuardFlaggedResultBecomesAsk(t *testing.T) {
 		t.Fatal("ask did not carry a summary")
 	}
 	// One-shot: no persist choice may be offered for a content ask.
-	if AlwaysRuleChoiceAvailable(req) {
+	if NewPermissionManager().AlwaysRuleChoiceAvailable(req) {
 		t.Error("AlwaysRuleChoiceAvailable must be false for a content ask")
 	}
 	if AlwaysToolChoiceAvailable(req) {
@@ -669,7 +669,7 @@ func TestContentGuardFlaggedResultCannotAutoApproveFollowOnEgress(t *testing.T) 
 	if pm.Check("some_mcp") == PermissionAllow {
 		t.Fatal("the MCP tool must not have become auto-allowed")
 	}
-	if AlwaysRuleChoiceAvailable(asked) || AlwaysToolChoiceAvailable(asked) {
+	if NewPermissionManager().AlwaysRuleChoiceAvailable(asked) || AlwaysToolChoiceAvailable(asked) {
 		t.Fatal("a content ask must never offer a persistable allow")
 	}
 	_ = got

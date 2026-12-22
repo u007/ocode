@@ -64,9 +64,14 @@ func (c *cookieJar) Apply(stateKey string, req *http.Request) {
 	}
 }
 
-// Clear drops every cookie held for stateKey (panel close / revoke).
-func (c *cookieJar) Clear(stateKey string) {
+// Clear drops every cookie held for key. Panel close no longer calls this
+// for a shared project pool: the jar survives until the pool itself is
+// revoked (Server.RevokePartition). Legacy per-surface pools clear here.
+func (c *cookieJar) Clear(key string) {
 	c.mu.Lock()
-	delete(c.jars, stateKey)
+	delete(c.jars, key)
 	c.mu.Unlock()
 }
+
+// ClearJar drops one pool's jar by partition key.
+func (c *cookieJar) ClearJar(key string) { c.Clear(key) }

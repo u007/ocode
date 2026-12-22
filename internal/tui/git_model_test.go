@@ -704,6 +704,35 @@ func TestCmdNetworkOpPushReportsCount(t *testing.T) {
 	}
 }
 
+// TestCmdNetworkOpPullReportsUnfetchedCommits pins the case the behind delta
+// could not see: the upstream moved but this clone never fetched, so behind is
+// 0 before AND after the pull. The count must still report the commits.
+func TestCmdNetworkOpPullReportsUnfetchedCommits(t *testing.T) {
+	local, remote, git := makeNetworkTestRepo(t)
+	other := filepath.Join(t.TempDir(), "other")
+	git(filepath.Dir(other), "clone", remote, other)
+	git(other, "config", "user.email", "t@t.co")
+	git(other, "config", "user.name", "T")
+	git(other, "commit", "--allow-empty", "-m", "upstream one")
+	git(other, "commit", "--allow-empty", "-m", "upstream two")
+	git(other, "push", "origin", "HEAD")
+
+	// The premise: no fetch, so behind is still 0 in this clone.
+	if got := git(local, "rev-list", "--count", "HEAD..@{u}"); got != "0" {
+		t.Fatalf("test premise broken: behind = %q before the pull, want 0", got)
+	}
+
+	m := gitModel{workDir: local}
+	msg := m.cmdNetworkOp("pull", "pull", "--rebase")()
+	gs, ok := msg.(gitStatusMsg)
+	if !ok {
+		t.Fatalf("expected gitStatusMsg, got %T", msg)
+	}
+	if got := gs.text; got != "pulled 2 commits" {
+		t.Fatalf("expected 'pulled 2 commits', got %q", got)
+	}
+}
+
 func TestCmdNetworkOpNothingPushed(t *testing.T) {
 	local, _, git := makeNetworkTestRepo(t)
 	// Nothing ahead: a push is a no-op.
@@ -746,10 +775,13 @@ func TestGitNetworkKeysRunNoGitInHandler(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell stub for git")
 	}
-	cases := []struct{ key, op, want string }{
-		{"ctrl+g", "fetch", "nothing fetched"},
-		{"ctrl+p", "pull", "nothing to pull"},
-		{"ctrl+o", "push", "nothing to push"},
+	cases := []struct {
+		key, op, want string
+		calls         int
+	}{
+		{"ctrl+g", "fetch", "nothing fetched", 5},
+		{"ctrl+p", "pull", "nothing to pull", 3},
+		{"ctrl+o", "push", "nothing to push", 5},
 	}
 	for _, c := range cases {
 		t.Run(c.key, func(t *testing.T) {
@@ -774,8 +806,9 @@ func TestGitNetworkKeysRunNoGitInHandler(t *testing.T) {
 			}
 
 			// Every git child is stubbed, so the sequence inside the Cmd is:
-			// two before-count rev-list calls, the network op, two after-count
-			// rev-list calls (ahead + behind on each side).
+			// for push/fetch, two before-count rev-list calls, the network op,
+			// two after-count rev-list calls (ahead + behind on each side);
+			// for pull, rev-parse HEAD, the op, and one oldHead..@{u} count.
 			gs, ok := cmd().(gitStatusMsg)
 			if !ok {
 				t.Fatalf("%s: expected gitStatusMsg from Cmd", c.key)
@@ -787,8 +820,8 @@ func TestGitNetworkKeysRunNoGitInHandler(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: before counts did not run inside the Cmd: %v", c.key, err)
 			}
-			if got := strings.Count(string(b), "call"); got != 5 {
-				t.Fatalf("%s: want 5 git calls (2 before counts, op, 2 after counts) inside the Cmd, got %d", c.key, got)
+			if got := strings.Count(string(b), "call"); got != c.calls {
+				t.Fatalf("%s: want %d git calls inside the Cmd, got %d", c.key, c.calls, got)
 			}
 		})
 	}

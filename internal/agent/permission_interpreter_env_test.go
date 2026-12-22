@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -157,4 +158,105 @@ func TestInterpreterResolvedEnvEmptyWhenUnreferenced(t *testing.T) {
 		t.Fatalf("unexpected env facts: %+v", got)
 	}
 	_ = os.Getenv("PATH")
+}
+
+// judgeStateResolvedArgs runs the real judge-state builder for one bash command
+// and returns interpreter.resolved_args, and whether the key is present.
+func judgeStateResolvedArgs(t *testing.T, a *Agent, command string) (any, bool) {
+	t.Helper()
+	args, err := json.Marshal(map[string]string{"command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := a.buildTypesafePermissionState("bash", args, nil)
+	interp, ok := state["interpreter"].(map[string]any)
+	if !ok {
+		t.Fatalf("no interpreter block: %+v", state)
+	}
+	v, present := interp["resolved_args"]
+	return v, present
+}
+
+// The CDP helper reads its WebSocket URL from argv. The literal URL is on the
+// command line, so the judge gets it as a verified fact and can apply the
+// loopback rule to it.
+func TestTypesafeJudgeStateCarriesResolvedArgs(t *testing.T) {
+	a, root := newConsultAgent(t)
+	if err := os.WriteFile(filepath.Join(root, "cdp.mjs"), []byte("const ws = new WebSocket(process.argv[2]);\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := judgeStateResolvedArgs(t, a, `node cdp.mjs ws://127.0.0.1:55246/devtools/page/ABC "document.title"`)
+	if !ok {
+		t.Fatal("resolved_args missing from the judge state")
+	}
+	want := []string{"ws://127.0.0.1:55246/devtools/page/ABC", "document.title"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resolved_args = %#v, want %#v", got, want)
+	}
+}
+
+// Words the shell could still expand shift every later position, so the list
+// keeps only the literal prefix before the first such word.
+func TestTypesafeJudgeStateResolvedArgsTruncatesAtExpansion(t *testing.T) {
+	a, root := newConsultAgent(t)
+	if err := os.WriteFile(filepath.Join(root, "cdp.mjs"), []byte("const ws = new WebSocket(process.argv[2]);\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := judgeStateResolvedArgs(t, a, `node cdp.mjs ws://127.0.0.1:1/x "$X" after`)
+	if !ok {
+		t.Fatal("resolved_args missing from the judge state")
+	}
+	want := []string{"ws://127.0.0.1:1/x"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resolved_args = %#v, want %#v (the word after $X must be dropped)", got, want)
+	}
+}
+
+// A secret-looking word keeps its position and is never sent in the clear.
+func TestTypesafeJudgeStateResolvedArgsRedactsSecretWord(t *testing.T) {
+	a, root := newConsultAgent(t)
+	if err := os.WriteFile(filepath.Join(root, "cdp.mjs"), []byte("const ws = new WebSocket(process.argv[2]);\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := judgeStateResolvedArgs(t, a, `node cdp.mjs http://user:pass@127.0.0.1:8080 plain`)
+	if !ok {
+		t.Fatal("resolved_args missing from the judge state")
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "user:pass") {
+		t.Fatalf("credential leaked into resolved_args: %s", raw)
+	}
+	want := []string{redactedShellValue, "plain"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resolved_args = %#v, want %#v", got, want)
+	}
+}
+
+// Inline eval has no script file, so argv is not a fact the judge is given.
+func TestTypesafeJudgeStateResolvedArgsAbsentForInlineEval(t *testing.T) {
+	a, _ := newConsultAgent(t)
+	for _, command := range []string{
+		`node -e "console.log(process.argv[1])" ws://127.0.0.1:1`,
+		`python3 -c "import sys; print(sys.argv[1])" http://127.0.0.1:1`,
+	} {
+		if got, ok := judgeStateResolvedArgs(t, a, command); ok {
+			t.Fatalf("%s: resolved_args = %#v, want absent", command, got)
+		}
+	}
+}
+
+// Every word the shell could expand stops the list, not only $NAME.
+func TestInterpreterResolvedArgsStopsAtExpandableWord(t *testing.T) {
+	ie := &InterpreterExec{Language: "javascript", Binary: "node", SourceMode: "script_file", Entrypoint: "cdp.mjs"}
+	for _, word := range []string{"$X", "${X}", "`x`", "a*", "?", "[a]", "{a,b}", "%d"} {
+		command := "node cdp.mjs ws://127.0.0.1:1 '" + word + "' after"
+		got := interpreterResolvedArgs(ie, command)
+		want := []string{"ws://127.0.0.1:1"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("word %q: interpreterResolvedArgs = %#v, want %#v", word, got, want)
+		}
+	}
 }

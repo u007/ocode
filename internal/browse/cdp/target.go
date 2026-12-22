@@ -182,6 +182,9 @@ func (t *Target) DescribeNode(ctx context.Context, nodeId int, opts any) (map[st
 type Target struct {
 	manager          *Manager
 	stateKey         string
+	// partition is the project login pool this tab's browser context
+	// belongs to ("" = unpartitioned: fresh context per tab).
+	partition        string
 	browserContextID string
 	// sharedContext is set for tabs Chrome opened from one of ours (popup,
 	// middle-click): they live in the opener's browser context, which must

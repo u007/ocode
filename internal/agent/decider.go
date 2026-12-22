@@ -32,6 +32,9 @@ const (
 	// slotAdvisorGate decides whether an advisor review is worth running
 	// (config key advisor_gate.judge_model).
 	slotAdvisorGate judgeSlot = "advisor_gate"
+	// slotLoopStuck decides whether a long-running turn is stuck repeating
+	// itself, so the loop can stop it (config key loop_stuck.judge_model).
+	slotLoopStuck judgeSlot = "loop_stuck"
 )
 
 // defaultJudgeModel is what every slot resolves to when nothing is configured.
@@ -121,6 +124,8 @@ func (a *Agent) slotModel(slot judgeSlot) string {
 		v = oc.BrowserRun.JudgeModel
 	case slotAdvisorGate:
 		v = oc.AdvisorGate.JudgeModel
+	case slotLoopStuck:
+		v = oc.LoopStuck.JudgeModel
 	case slotPulseActivation:
 		v = oc.PulseActivationModel
 	}

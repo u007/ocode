@@ -672,6 +672,8 @@ export interface SSEPermissionEvent {
   prefix_candidates?: string[];
   /** Out-of-workspace target path; "always" persists this root to extra_allowed_paths. */
   out_of_scope_path?: string;
+  /** Server-computed gate for the "always allow this rule" choice. */
+  always_rule_available?: boolean;
   /** Name of the sub-agent that raised the ask; absent for a main-agent ask. */
   agent_name?: string;
   /** Elevation ask (leading sudo/su): show a masked password field. The server
@@ -908,6 +910,10 @@ export interface GitStatus {
   ahead: number;
   behind: number;
   has_upstream: boolean;
+  /** Present only on a pull reply: upstream commits the pull integrated,
+   *  counted by the server (`oldHEAD..@{u}`). The ahead/behind delta cannot
+   *  report this, because behind is stale until a fetch runs. */
+  pulled_commits?: number;
 }
 
 export interface GitDiffFile {

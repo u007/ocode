@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Browser agent tool — agents see and drive the browser tabs of their session's machine
-description: 'The single browser tool (action enum) that any agent of a web/desktop session can use to list, open, screenshot, read, snapshot, find, find_all, controls, click, dblclick, drag_refs, hover, fill, type, check, select, pick, fill forms, scroll_to, upload files, wait on, read the console and network, and extract attributes/html/values/page info, collect/extract data, handle dialogs, mock/block/unmock network, and recordings/context/trace of browser tabs. Covers how a session reaches tabs (the browsertabs strip, tab:<id> stateKeys, headless attach-if-absent that never replaces a panel sink, agent-opened tabs), the backend-neutral tool schema and the static [ocode:htr_routing] shell-htrcli availability fragment, element refs and their stale rule, same-origin iframe frames, upload confinement, remote-project sessions driving their host''s Chrome or, with an htrcli token, the client''s browser over htrcli, subagents (own instances, same permission asks), the optional Upstash box backend (the backend field, start and terminate, retained boxes, the box start ask, login states), the screenshot coordinate contract, timed frames contact sheets (view-only) and then_text waits, permission classes, the human-only cdp/command escape hatches (eval follows the ordinary browser rule since 2026-12-10), which page-derived results the inbound guard scans, Stop cancellation on the image path, and known limits.'
+description: 'The single browser tool (action enum) that any agent of a web/desktop session can use to list, open, screenshot, read, snapshot, find, find_all, controls, click, dblclick, drag_refs, hover, fill, type, check, select, pick, fill forms, scroll_to, upload files, wait on, read the console and network, and extract attributes/html/values/page info, collect/extract data, handle dialogs, mock/block/unmock network, and recordings/context/trace of browser tabs. Covers how a session reaches tabs (the browsertabs strip, tab:<id> stateKeys, headless attach-if-absent that never replaces a panel sink, agent-opened tabs), the backend-neutral tool schema and the static [ocode:htr_routing] shell-htrcli availability fragment, element refs and their stale rule, same-origin iframe frames, upload confinement, remote-project sessions driving their host''s Chrome or, with an htrcli token, the client''s browser over htrcli, subagents (own instances, same permission asks), the optional Upstash box backend (the backend field, start and terminate, retained boxes, the box start ask, login states), the screenshot coordinate contract, timed frames contact sheets (view-only) and then_text waits, permission classes, the human-only cdp/command escape hatches (eval follows the ordinary browser rule since 2026-12-10), which page-derived results the inbound guard scans, Stop cancellation on the image path, and known limits. The agent's browser tabs join the project's pooled Chrome login pool, keyed by a server-validated project partition.'
 tags:
   - browser
   - agent
@@ -15,7 +15,7 @@ tags:
   - desktop
   - htr
   - htrcli
-timestamp: 2026-12-03T12:44:00Z
+timestamp: 2026-12-21T12:00:00Z
 ---
 # Browser agent tool
 
@@ -270,6 +270,49 @@ checks this under `-race`.
 Headless attach ignores the panel's effective mode. A local-mode (private-host)
 tab can be driven headless, and the panel keeps its iframe. The agent's navigate
 ask is what gates that network access, as it does for bash.
+
+## Project login pool: the agent shares the tab's Chrome context
+
+The browser tool is bound to the session's project root (`projectKey`,
+`internal/server/browser_tool.go:300`). Before every attach it sets
+`cdp.WithPartition(ctx, browsePartitionKey(projectKey))`
+(`internal/browse/cdp/manager.go:924`, `:296`) on the action context, so
+`AgentTarget` and `OpenAgentTab`
+(`internal/browse/server.go:425`, `:517`) attach through
+`EnsureHeadlessPartition` / `OpenHeadlessPartition`
+(`internal/browse/cdp/manager.go:862`, `:885`): agent tabs live in the
+project's pooled Chrome context, and every tab of the project shares its
+login cookies until `RevokePartition`
+(`internal/browse/cdp/manager.go:1175`). An existing target keeps its
+original context; a tab attached without a partition (a panel tab minted
+with a legacy grant) keeps today's per-tab context. The CDP socket path
+joins the same pool: `internal/browse/cdpsocket.go:366` wraps the request
+context with `WithPartition` from the redeemed grant's partition before
+`AttachPartition` (`:367`).
+
+The cookie the browser sends stays per-surface (`tabCookieName`, per
+stateKey — browsers match cookies by host, not port, so a per-project name
+would clobber sibling tabs). Only the server-side jar and the Chrome
+context are pooled, keyed by the partition
+(`internal/browse/server.go:614`, `internal/browse/cookiejar.go:77`).
+Closing one tab (`Server.Revoke`, `:640`) ends that surface only — the
+pool, its jar and its context survive for the project's other tabs. The
+whole pool (sessions, jar, pooled context and its targets) is wiped by
+`Server.RevokePartition` (`:675`) on local project removal
+(`handleRemoveProject`, `internal/server/server.go:3761`, host empty) and
+by an explicit sign-out; never by an ordinary tab close.
+
+**Accepted risk.** Everyone driving tabs of one project — the panel
+iframes, the agent tool, peer `session browser` actions — shares that
+project's login pool: signing one project out ends it for all of that
+project's surfaces. Cross-project isolation holds because the partition is
+server-derived from `allowedProjectRoots`
+(`browsePartitionForProject`, `internal/server/browse_tab_origin.go:405`);
+the grant endpoint (`POST /api/browse/grant`,
+`internal/server/server.go:1873`) records it, and a forged or unknown
+project path degrades to the legacy per-surface grant. A remote project's
+login is pooled on its host, never here; an old host that ignores
+`project_path` gets a legacy grant.
 
 ## Peer sessions: `ocode session browser`
 
@@ -995,7 +1038,9 @@ open.
   (`BoxBrowserURLDenyReason`), `internal/agent/permissions.go` (`BrowserBoxStartRule`,
   `IsBrowserBoxStartRequest`).
 - `internal/browse/cdp/manager.go`: `attachMu`, `Attach`, `attachLocked`,
-  `EnsureHeadless`, `OpenHeadless`, `CloseTarget`, `closeTarget`, `LookupTarget`.
+  `EnsureHeadless`, `OpenHeadless`, `CloseTarget`, `closeTarget`,
+  `LookupTarget`, `EnsureHeadlessPartition`, `OpenHeadlessPartition`,
+  `WithPartition`, `AttachPartition`, `RevokePartition`.
 - `internal/browse/cdp/target_agent.go`: `Screenshot`, `PageText`, `Click`,
   `ScrollPage`, `PressKey`, `RawCDP`, `EvaluateValue`.
 - `internal/browse/cdp/keys.go`: `namedKeys`, `NamedKeys`.

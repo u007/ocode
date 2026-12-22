@@ -294,6 +294,10 @@ func (m *fakeManager) Attach(_ context.Context, stateKey string, sink cdp.FrameS
 	m.mu.Unlock()
 	return t, nil
 }
+func (m *fakeManager) AttachPartition(_ context.Context, partition, stateKey string, sink cdp.FrameSink) (chromeTarget, error) {
+	return m.Attach(context.Background(), stateKey, sink)
+}
+func (m *fakeManager) RevokePartition(_ string) {}
 func (m *fakeManager) Revoke(stateKey string) {
 	m.mu.Lock()
 	m.revoked = append(m.revoked, stateKey)

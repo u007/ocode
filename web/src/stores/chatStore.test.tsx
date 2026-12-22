@@ -1199,6 +1199,53 @@ describe("chatStore reload rehydration from transcript snapshot", () => {
     expect(ask?.elevation_command).toBe("sudo whoami");
   });
 
+  it("keeps the server always-rule flag when rehydrating an ask after reload", () => {
+    const state = chatReducer(initial(), {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: [
+        {
+          role: "tool",
+          tool_call_id: "call-allow",
+          content:
+            "PERMISSION_ASK:" +
+            JSON.stringify({
+              tool_name: "bash",
+              command: "python3 script.py",
+              scope: "bash_prefix",
+              prefix: "bash.interpreter.python",
+              rule: "bash.interpreter.python",
+              always_rule_available: true,
+            }),
+        },
+      ],
+    });
+    const ask = getSessionSlice(state, "a").pendingPermission;
+    expect(ask?.always_rule_available).toBe(true);
+
+    const legacy = chatReducer(initial(), {
+      type: "SET_MESSAGES",
+      sessionId: "a",
+      messages: [
+        {
+          role: "tool",
+          tool_call_id: "call-legacy",
+          content:
+            "PERMISSION_ASK:" +
+            JSON.stringify({
+              tool_name: "bash",
+              command: "python3 script.py",
+              scope: "bash_prefix",
+              prefix: "bash.interpreter.python",
+            }),
+        },
+      ],
+    });
+    expect(
+      getSessionSlice(legacy, "a").pendingPermission?.always_rule_available,
+    ).toBeUndefined();
+  });
+
   const makeAskMsg = (
     id: string,
     toolName = "bash",

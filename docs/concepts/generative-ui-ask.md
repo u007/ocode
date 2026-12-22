@@ -361,7 +361,7 @@ the full toolset is unaffected.
 
 Permission defaults are `allow` for both tools (`internal/config/ocodeconfig.go:1966`-`1967`).
 The form is the gate, not a permission prompt. Both tools are also in the
-read-only default list (`internal/agent/permissions.go:2060`, `:7904`) and in
+read-only default list (`internal/agent/permissions.go:2069`, `:7904`) and in
 the mode gate `gateToolCall` (`internal/agent/mode.go:181`).
 
 ## Catalog drift guard

@@ -27,15 +27,6 @@ import type { AskContext } from "@/stores/chatStore";
 import type { ContentGuardScore } from "@/stores/chatStore";
 import AskContextPreview from "./AskContextPreview";
 
-// Shell control-flow keywords are not real commands, so an "always allow
-// prefix" rule for them is meaningless. Mirrors agent.ShellControlKeywords.
-const SHELL_CONTROL_KEYWORDS = new Set([
-  "if", "else", "elif", "fi",
-  "then", "while", "do", "done",
-  "for", "case", "esac", "until",
-  "function", "select", "time",
-]);
-
 // Characters of a flagged result rendered at once. Layout cost of one text block
 // grows with its size (measured headless Chrome: ~86 ms at 50 KB, ~6 s at 500 KB),
 // so the rest of the result is revealed a page at a time, never dropped.
@@ -116,6 +107,8 @@ interface Props {
   prefixCandidates?: string[];
   /** Out-of-workspace target path for path-scope asks. */
   outOfScopePath?: string;
+  /** Server-computed gate for the "Always allow this rule" choice. */
+  alwaysRuleAvailable?: boolean;
   /** Content-guardrail ask (scope "content"): the flagged result text. */
   untrustedContent?: string;
   /** Content-guardrail ask: one-line origin of the flagged content. */
@@ -160,43 +153,6 @@ interface Props {
  *  shows inline; whether the dialog stays mounted after a failure is the
  *  parent's call (useChat dismisses asks the server no longer holds). */
 export type PermissionDecideResult = { ok: true } | { ok: false; error: string };
-
-/** Whether the "Always allow this rule" choice is offered, mirroring the
- *  TUI's permAlwaysRuleAvailable / agent.AlwaysRuleChoiceAvailable: git
- *  prefixes would blanket-approve every future invocation of that subcommand
- *  (e.g. all git push), and shell control keywords are not real commands. */
-function alwaysRuleAvailable(
-  tool: string,
-  scope?: string,
-  prefix?: string,
-  rule?: string,
-  outOfScopePath?: string,
-  prefixCandidates?: string[],
-): boolean {
-  if (scope === "content") return false;
-  if (tool === "bash") {
-    // An out-of-workspace ask persists the PATH ROOT, not a bash rule, so it is
-    // only offered when that root is present (the server 409s without it).
-    if (outOfScopePath || /\.(out_of_scope|path_pattern)$/.test(rule ?? "")) {
-      return Boolean(outOfScopePath);
-    }
-    // An interpreter ask persists an exact script grant (file hash + command +
-    // cwd), which is a real rule even though its prefix is synthetic.
-    if ((prefix ?? "").startsWith("bash.interpreter.")) return true;
-    // A bash ask with no real command prefix has no rule worth persisting;
-    // offering one used to fall through to a blanket `tools.bash = allow`.
-    if (scope !== "bash_prefix") return false;
-    const p = (prefix ?? "").trim();
-    if (!p) return false;
-    if (p.startsWith("sandbox.") || p.startsWith("permission.")) return false;
-    if (p.startsWith("git ") || p === "git") return false;
-    if (SHELL_CONTROL_KEYWORDS.has(p)) return false;
-    // The always-rule confirmation persists one of the server-offered candidates;
-    // with none offered there is no rule to pick, so the choice is not shown.
-    if (!prefixCandidates || prefixCandidates.length === 0) return false;
-  }
-  return true;
-}
 
 /** Whether the "Always allow this tool" choice is offered, mirroring the
  *  TUI's permAlwaysToolAvailable / agent.AlwaysToolChoiceAvailable: a
@@ -283,6 +239,7 @@ export default function PermissionDialog({
   prefix,
   prefixCandidates,
   outOfScopePath,
+  alwaysRuleAvailable,
   untrustedContent,
   untrustedSource,
   untrustedSummary,
@@ -335,10 +292,7 @@ export default function PermissionDialog({
   const [digestError, setDigestError] = useState<string | null>(null);
   const digestAbort = useRef<AbortController | null>(null);
 
-  const canAlwaysRule = useMemo(
-    () => alwaysRuleAvailable(tool, scope, prefix, rule, outOfScopePath, prefixCandidates),
-    [tool, scope, prefix, rule, outOfScopePath, prefixCandidates],
-  );
+  const canAlwaysRule = alwaysRuleAvailable === true;
   const canAlwaysTool = useMemo(() => alwaysToolAvailable(tool, scope), [tool, scope]);
   const contentHost = useMemo(
     () => contentAllowlistHost(tool, scope, args),

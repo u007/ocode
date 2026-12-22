@@ -7,7 +7,7 @@ import { useBrowserMessages } from "./useBrowserMessages";
 import { useLocalInspector } from "./useLocalInspector";
 import { browseOriginOf } from "./browseOrigin";
 import { REMOTE_STALL_AFTER_MS } from "../../hooks/useRemoteHostStatus";
-import { matchHtrTab, useHtrConnection } from "../../hooks/useHtrConnection";
+import { htrBadgeHost, matchHtrTab, useHtrConnection } from "../../hooks/useHtrConnection";
 import { ChromeViewport, type VaultFillSender } from "./ChromeViewport";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { openExternalURL } from "../../lib/externalLinks";
@@ -52,7 +52,7 @@ function isLoopbackHost(hostname: string): boolean {
  *  could not be resolved): the panel then loads nothing, because treating an
  *  unknown project as local would fetch a remote project's `localhost` page
  *  from this machine. */
-export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey: StateKey; mode: "side" | "full"; active?: boolean; host: string | null }) {
+export function BrowserPanel({ stateKey, mode, active = true, host, projectPath, onNewTab }: { stateKey: StateKey; mode: "side" | "full"; active?: boolean; host: string | null; projectPath?: string; onNewTab?: (id: string, project?: string) => void }) {
   const s = useBrowserStore(stateKey);
   const actions = useBrowserActions();
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -65,10 +65,11 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
   // navigations keep the page visible and use just the top progress bar.
   const [everLoaded, setEverLoaded] = useState(false);
   const [htrNotice, setHtrNotice] = useState("");
-  // htrcli connection badge: one poll per panel (the tab bar polls its own
-  // snapshot for the pills; this panel polls for its own host). Silent while
-  // disconnected — see useHtrConnection.
-  const htrConnection = useHtrConnection(host);
+  // htrcli connection badge: reads the shared per-key snapshot (one poll
+  // across the tab bar and every panel). htrBadgeHost keeps `null` (unknown
+  // project) as no-poll and maps a remote project to this machine's daemon.
+  // Silent while disconnected — see useHtrConnection.
+  const htrConnection = useHtrConnection(htrBadgeHost(host));
   const htrTab = htrConnection.connected ? matchHtrTab(s?.url ?? "", htrConnection.tabs) : null;
   const loadGeneration = useRef(0);
   // Origin of the document the iframe was last pointed at: the postMessage gate
@@ -83,6 +84,9 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
   // and cleared when that load fails. A page nav hint that lands during those awaits
   // supersedes the load (onNav) and overwrites the record with the URL it reported.
   const loadedRef = useRef<LoadRecord | null>(null);
+  // Timestamps of background tabs this pane opened from forged-able page
+  // messages (capture.js newtab); the handler rate-limits against it.
+  const newTabTimesRef = useRef<number[]>([]);
   // A scheduled retry while a remote host is still connecting (503 Retry-After),
   // and the navigation that started connecting, for the remote stall guard.
   const connectRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -412,6 +416,20 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
       actions.clearDom(key);
     },
     onRequestFill: () => openPicker("local"),
+    // Middle-click inside the embedded page (capture.js auxclick): open a
+    // background standalone tab under THIS panel's project. The page can
+    // forge these messages, so accept http/https only (useBrowserMessages
+    // already filters) and rate-limit to a handful per pane.
+    onNewTab: (_key, url) => {
+      if (!onNewTab) return;
+      const now = Date.now();
+      const recent = (newTabTimesRef.current = newTabTimesRef.current.filter((t) => now - t < 5000));
+      if (recent.length >= 5) return;
+      recent.push(now);
+      const id = `nt-${now.toString(36)}-${recent.length}`;
+      onNewTab(id, projectPath);
+      actions.open(`tab:${id}` as StateKey, url);
+    },
   });
 
   const showIframe = !!s && s.panelOpen && !s.collapsed;
@@ -459,7 +477,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
     supersedeLoad();
     const generation = loadGeneration.current;
     try {
-      const tab = await openBrowseTabOrigin(stateKey, url, host);
+      const tab = await openBrowseTabOrigin(stateKey, url, host, projectPath);
       if (generation !== loadGeneration.current) return;
       if (tab.kind === "connecting") {
         // The remote host is still connecting. Retry once after the server's
@@ -497,7 +515,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
         // the base change causes does not load the same page a second time.
         if (loadedRef.current?.frame === iframe) loadedRef.current.base = origin;
       }
-      const grant = await mintBrowseGrant(stateKey, host);
+      const grant = await mintBrowseGrant(stateKey, host, projectPath);
       if (generation !== loadGeneration.current) return;
       pageOriginRef.current = browseOriginOf(origin);
       iframe.src = browseSrc(origin, grant, stateKey, url);
@@ -813,6 +831,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host }: { stateKey
             stateKey={stateKey}
             browseBase={base}
             host={host}
+            projectPath={projectPath}
             url={s.url}
             navSeq={s.historyIndex}
             active={active}

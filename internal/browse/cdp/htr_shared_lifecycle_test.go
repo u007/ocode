@@ -41,9 +41,25 @@ func withStubbedProbes(t *testing.T, own, foreign bool) {
 	t.Cleanup(func() { htrHealthyForInstanceFn, htrHealthyForeignFn = origOwn, origForeign })
 }
 
+// stubNativeHostRefresh replaces the manifest-write seam so adoption cases
+// never touch the developer's real NativeMessagingHosts folder. It returns a
+// counter the test reads after EnsureHTRServe.
+func stubNativeHostRefresh(t *testing.T) *int {
+	t.Helper()
+	calls := new(int)
+	orig := ensureNativeHostManifestFn
+	ensureNativeHostManifestFn = func(name, binaryPath, extensionDir, browserPath string) error {
+		*calls++
+		return nil
+	}
+	t.Cleanup(func() { ensureNativeHostManifestFn = orig })
+	return calls
+}
+
 func TestOwnAliveReusesWithoutSpawning(t *testing.T) {
 	isolateHTROwnerState(t)
 	withStubbedProbes(t, true, false)
+	stubNativeHostRefresh(t)
 
 	st, err := EnsureHTRServe(nil, HTROptions{
 		Enabled: true, Port: 3845,
@@ -63,6 +79,7 @@ func TestOwnAliveReusesWithoutSpawning(t *testing.T) {
 func TestForeignAliveIsAdoptedWithoutSpawnAndWithoutMarker(t *testing.T) {
 	isolateHTROwnerState(t)
 	withStubbedProbes(t, false, true)
+	stubNativeHostRefresh(t)
 
 	st, err := EnsureHTRServe(nil, HTROptions{
 		Enabled: true, Port: 3845,
@@ -154,6 +171,7 @@ func TestDaemonOutputIsCapturedNotInherited(t *testing.T) {
 func TestAdoptOnlyStillAdoptsForeignDaemon(t *testing.T) {
 	isolateHTROwnerState(t)
 	withStubbedProbes(t, false, true)
+	stubNativeHostRefresh(t)
 
 	st, err := EnsureHTRServe(nil, HTROptions{
 		Enabled: true, Port: 3845,
@@ -167,6 +185,32 @@ func TestAdoptOnlyStillAdoptsForeignDaemon(t *testing.T) {
 	}
 	if _, err := readHTROwner(); err == nil {
 		t.Error("adopting a foreign daemon must not write an ocode owner marker")
+	}
+}
+
+// Adoption must refresh ocode's namespaced native-host manifest: it returns
+// before the spawn-site asset resolution, so without the refresh the
+// manifest keeps an older ocode's binary path and extension origin, the
+// preloaded extension launches a stale (or refused) relay, and its tabs
+// never register against the adopted daemon.
+func TestAdoptionRefreshesNativeHostManifest(t *testing.T) {
+	requireEmbeddedHTRAssets(t)
+	isolateHTROwnerState(t)
+	withStubbedProbes(t, false, true)
+	calls := stubNativeHostRefresh(t)
+
+	st, err := EnsureHTRServe(nil, HTROptions{
+		Enabled: true, Port: 3845,
+		Shared: SharedDaemon{Mode: "shared", Port: 3845, Socket: "/tmp/x.sock", Token: "tok"},
+	}, discardLogger())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !st.Running {
+		t.Fatal("expected Running")
+	}
+	if *calls < 1 {
+		t.Fatal("adoption must refresh the native-host manifest exactly on the adopt path")
 	}
 }
 

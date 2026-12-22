@@ -19,7 +19,7 @@ func TestApplyLimitsToLiveSessionsDoesNotBlockOnRunningTurn(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.applyLimitsToLiveSessions(42, 3)
+		h.applyLimitsToLiveSessions(42, 3, 15)
 		close(done)
 	}()
 	select {
@@ -29,5 +29,8 @@ func TestApplyLimitsToLiveSessionsDoesNotBlockOnRunningTurn(t *testing.T) {
 	}
 	if got := ag.GetMaxSteps(); got != 42 {
 		t.Fatalf("GetMaxSteps = %d, want 42", got)
+	}
+	if got := ag.GetLoopStuckThresholdMinutes(); got != 15 {
+		t.Fatalf("GetLoopStuckThresholdMinutes = %d, want 15", got)
 	}
 }

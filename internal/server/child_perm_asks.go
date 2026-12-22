@@ -347,7 +347,7 @@ func (h *Handler) parkPermissionAsk(ctx context.Context, sessionID string, as *a
 	respCh := make(chan agent.PermissionResponse, 1)
 	ask := &childPermAsk{
 		req:    req,
-		event:  newPermissionEvent(id, req),
+		event:  newPermissionEvent(id, req, agentSessionPermissions(as)),
 		respCh: respCh,
 	}
 	if !reg.add(id, ask) {

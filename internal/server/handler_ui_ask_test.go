@@ -110,7 +110,7 @@ func TestUIAskSentinelCarriesSpecHookAndKind(t *testing.T) {
 	if !tool.UnansweredAsk(content) {
 		t.Fatal("a ui ask must count as pending (advisor and goal gates key on UnansweredAsk)")
 	}
-	pending := pendingAsksFromMessages([]agent.Message{{Role: "tool", ToolID: "ui-1", Content: content}})
+	pending := pendingAsksFromMessages([]agent.Message{{Role: "tool", ToolID: "ui-1", Content: content}}, nil)
 	if pending == nil || len(pending.Questions) != 1 || !isUIAskEvent(pending.Questions[0]) {
 		t.Fatalf("pending asks = %+v; want one ui ask", pending)
 	}

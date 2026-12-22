@@ -79,7 +79,7 @@ func TestPermPrefixChoice_ConfirmUsesNarrowestByDefault(t *testing.T) {
 // permissions.tools.bash = allow.
 func TestPermPrefixChoice_NoCandidatesOffersNoAlwaysRule(t *testing.T) {
 	req := agent.PermissionRequest{ToolName: "bash", Scope: agent.PermissionScopeTool, Rule: "tool.bash", Command: "echo $((1+1"}
-	if permAlwaysRuleAvailable(req) {
+	if permAlwaysRuleAvailable(req, nil) {
 		t.Fatal("a bash ask with no command prefix must not offer always-rule")
 	}
 }

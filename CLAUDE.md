@@ -83,9 +83,9 @@ two when both exist, so a second file would never be seen. Do not recreate it.
   compaction, small-model or interpreter-effects paths. `*TypesafeClient`
   satisfies it unchanged; `isDecisionModel` is the single place that decides
   which ids route to a decision backend. `resolveDecider(slot)` resolves one of
-  eleven `judgeSlot`s (permission, auto_continue, discovery, doc_search,
+  twelve `judgeSlot`s (permission, auto_continue, discovery, doc_search,
   code_search, network_guard, content_guard, goal, pulse_activation,
-  browser_run, advisor_gate); all currently default to `typesafe/jev-1.16.0`. Auto-continue
+  browser_run, advisor_gate, loop_stuck); all currently default to `typesafe/jev-1.16.0`. Auto-continue
   selection is not a slot: it scores with the verdict's own Decider. Judges label
   their requests with `deciderLabel(client)`
   — provider-qualified, never a hardcoded prefix — so the usage ledger does not
@@ -218,6 +218,36 @@ diff.
   These files often contain secrets, API keys, or configuration that is
   different from local dev — blindly replacing them can break deployments
   or leak credentials. When in doubt, ask.
+
+## Local models in the pickers and OCR
+
+A started local model (`local_models` in ocodeconfig.json, the Models view) is
+selectable in the MAIN chat and advisor pickers, in both the TUI and the web.
+The two surfaces differ on a stopped model, on purpose:
+
+- **TUI** lists every enabled entry and WARMS a stopped one on pick
+  (`handleModelCmd` → `warmLocalModelIfNeededCmd`); the advisor warms it in
+  `AdvisorTool.ExecuteCtx`, bounded by the call context.
+- **Web** main picker lists only a RUNNING model (`GET /api/local/models`,
+  `state: "ready"`, read for the SESSION'S host) because an HTTP pick has no
+  warm step, and both model setters refuse a stopped `local/` pick through
+  `refusedModelNotRunning`: a 409 when the model has a port but nothing serves
+  it (or it has no port yet), and a 500 when its config cannot be read. Start it
+  in the Models view first. The web advisor picker lists every ENABLED model
+  instead, because the advisor starts a stopped one itself (the advisor pick
+  goes through `HandleSetAdvisor`, not the model setters); a local advisor that
+  is disabled or cancelled is refused with a clear error, never swapped for the
+  default model.
+
+The OCR tool (`internal/tool/ocr.go`) reads its settings from disk on every
+call, never the captured `OcrTool.Config`. `ocr.model = local/<id>` binds an
+ocode local model: the agent injects the resolvers (`NewAgent`), the port is
+resolved per call (`LocalModelBaseURL`), and the manifest must carry a vision
+projector (`MMProjPath`). The resolve is cancellable (`ExecuteCtx`), so Stop
+ends the wait. With no OCR model configured, exactly one running vision-capable
+local model is auto-bound (the result says so, and the configured endpoint's key
+and LM Studio native mode are dropped); two or more refuse instead of guessing. `internal/tool` cannot import `internal/discovery`
+(it would cycle), which is why the resolvers are injected fields.
 
 ## Sandbox permission mode
 

@@ -1809,6 +1809,7 @@ function HomeApp() {
       nonce={previewNonce}
       onConsumeActivation={consumePreviewActivation}
       sessionId={sidePanelKind === "chat" ? activeTabId : null}
+      onNewTab={openBackgroundBrowserTab}
     />
   ) : null;
   // Chat-session-bound dialogs (the permission/question asks, and any future
@@ -2699,6 +2700,8 @@ function HomeApp() {
                             mode="full"
                             active={isActive}
                             host={hostForProject(projectState.projects, projectPath)}
+                            projectPath={projectPath}
+                            onNewTab={openBackgroundBrowserTab}
                           />
                         </div>
                       );
@@ -2965,6 +2968,7 @@ function HomeApp() {
           prefix={pendingPermission.prefix}
           prefixCandidates={pendingPermission.prefix_candidates}
           outOfScopePath={pendingPermission.out_of_scope_path}
+          alwaysRuleAvailable={pendingPermission.always_rule_available}
           untrustedContent={pendingPermission.untrusted_content}
           untrustedSource={pendingPermission.untrusted_source}
           untrustedSummary={pendingPermission.untrusted_summary}

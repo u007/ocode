@@ -95,6 +95,11 @@ func (s *Server) chooseLocalTransport(t target) *http.Transport {
 // every root-relative path this handler emits (Location headers, rewritten
 // HTML/CSS URLs) is prefixed with it. See basepath.go.
 func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request, t target, basePath string) {
+	// The jar key is the session's project pool when partitioned, else the
+	// surface's own stateKey. serveBoundTarget already authenticated this
+	// request against a live session, so the lookup hits; the fallback
+	// keeps the legacy per-surface jar if it ever misses.
+	jarKey := s.partitionForRequest(r, t.StateKey)
 	// Service workers are never allowed on the browse origin: a site-controlled
 	// worker would persist across restarts scoped to /b/.
 	if isServiceWorkerRequest(r) {
@@ -115,10 +120,11 @@ func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request, t target, b
 			if t.Foreign {
 				trimForeignReferer(req.Header, t)
 			}
-			// Site cookies come from the per-stateKey server-side jar; this
-			// also drops the browser's Cookie header (the browse session
-			// cookie must never go upstream). See cookiejar.go.
-			s.cookies.Apply(t.StateKey, req)
+			// Site cookies come from the session's server-side jar: the
+			// project pool when partitioned, else the surface's own jar.
+			// This also drops the browser's Cookie header (the browse
+			// session cookie must never go upstream). See cookiejar.go.
+			s.cookies.Apply(jarKey, req)
 			// Strip the grant marker if it somehow survived.
 			req.Header.Del("X-Ocode-Grant")
 		},
@@ -128,7 +134,7 @@ func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request, t target, b
 			// proxied host, so a browser-stored cookie would leak across
 			// hosts and tabs. Runs first so redirects (login flows) keep
 			// their session cookie too.
-			s.cookies.Store(t.StateKey, resp.Request.URL, resp)
+			s.cookies.Store(jarKey, resp.Request.URL, resp)
 			resp.Header.Del("Set-Cookie")
 			// Local → Chrome hand-off: if a document request received a 3xx
 			// whose Location resolves to a non-private host, do not follow it

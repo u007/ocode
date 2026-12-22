@@ -601,7 +601,7 @@ func TestSessionAskReadsChildPermissionAsk(t *testing.T) {
 	as := h.lookupAgentSession(id)
 	// Park a sub-agent permission ask the way runTurn/child dispatch does.
 	req := samplePermissionRequest()
-	ev := newPermissionEvent("c-9", req)
+	ev := newPermissionEvent("c-9", req, nil)
 	if as.childAsks == nil {
 		as.childAsks = newChildPermAsks()
 	}
@@ -693,7 +693,7 @@ func TestPulseRefusesWindowsShapedElevationAsk(t *testing.T) {
 		ElevationCommand: "sudo whoami",
 	}
 	const reqID = "c-elev-win"
-	ev := newPermissionEvent(reqID, req)
+	ev := newPermissionEvent(reqID, req, nil)
 	if as.childAsks == nil {
 		as.childAsks = newChildPermAsks()
 	}

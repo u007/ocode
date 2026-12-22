@@ -463,21 +463,49 @@ func TestFreeLocalPort(t *testing.T) {
 	ln.Close()
 }
 
-// TestTunnelArgsForwardsBrowsePortOnSameNumber pins the forward ORDER as well
-// as the numbers: the browse forward precedes the api forward and ssh runs
-// with ExitOnForwardFailure, so a local collision on the browse port exits
-// ssh before the api listener exists (RemoteWorkspace.Connect waits on the
-// api port for exactly that reason).
-func TestTunnelArgsForwardsBrowsePortOnSameNumber(t *testing.T) {
-	got := tunnelArgs(5001, 4096, 39321, "user@host")
-	want := append(append([]string{"-N"}, keepaliveArgs...), "-o", "ExitOnForwardFailure=yes", "-L", "39321:127.0.0.1:39321", "-L", "5001:127.0.0.1:4096", "user@host")
+// TestTunnelArgsForwardsBrowsePortOnDistinctLocalPort pins the forward ORDER
+// as well as the numbers: the browse forward precedes the api forward, binds
+// a local port different from the remote browse port, and ssh runs with
+// ExitOnForwardFailure, so a local collision on either port exits ssh before
+// the api listener exists (RemoteWorkspace.Connect waits on the api port for
+// exactly that reason).
+func TestTunnelArgsForwardsBrowsePortOnDistinctLocalPort(t *testing.T) {
+	got := tunnelArgs(5001, 4096, 39322, 39321, "user@host")
+	want := append(append([]string{"-N"}, keepaliveArgs...), "-o", "ExitOnForwardFailure=yes", "-L", "39322:127.0.0.1:39321", "-L", "5001:127.0.0.1:4096", "user@host")
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("tunnelArgs = %q, want %q", got, want)
 	}
 }
 
+func TestTunnelArgsTwoLocalPortsShareOneRemoteBrowsePort(t *testing.T) {
+	a := strings.Join(tunnelArgs(5001, 4096, 39322, 39321, "user@host"), " ")
+	b := strings.Join(tunnelArgs(5002, 4096, 39323, 39321, "user@host"), " ")
+	if a == b {
+		t.Fatalf("two tunnels to the same remote browse port produced identical argv: %q", a)
+	}
+	if !strings.Contains(a, "-L 39322:127.0.0.1:39321") || !strings.Contains(b, "-L 39323:127.0.0.1:39321") {
+		t.Fatalf("browse forwards do not share the remote port with distinct local ports: %q / %q", a, b)
+	}
+}
+
+func TestAllocateTunnelLocalPortsSeparatesBrowseFromAPIAndRemote(t *testing.T) {
+	apiPort, browsePort, err := allocateTunnelLocalPorts(12345)
+	if err != nil {
+		t.Fatalf("allocateTunnelLocalPorts: %v", err)
+	}
+	if apiPort <= 0 || browsePort <= 0 {
+		t.Fatalf("ports = %d/%d, want positive", apiPort, browsePort)
+	}
+	if browsePort == apiPort || browsePort == 12345 {
+		t.Fatalf("browsePort = %d collides with apiPort %d or remote browse port 12345", browsePort, apiPort)
+	}
+	if _, zeroBrowse, err := allocateTunnelLocalPorts(0); err != nil || zeroBrowse != 0 {
+		t.Fatalf("allocateTunnelLocalPorts(0) browse = %d, err = %v; want 0, nil", zeroBrowse, err)
+	}
+}
+
 func TestTunnelArgsSkipsBrowseForwardWhenUnset(t *testing.T) {
-	got := tunnelArgs(5001, 4096, 0, "user@host")
+	got := tunnelArgs(5001, 4096, 0, 0, "user@host")
 	want := append(append([]string{"-N"}, keepaliveArgs...), "-o", "ExitOnForwardFailure=yes", "-L", "5001:127.0.0.1:4096", "user@host")
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("tunnelArgs = %q, want %q", got, want)
@@ -488,7 +516,7 @@ func TestTunnelArgsSkipsBrowseForwardWhenUnset(t *testing.T) {
 // hangs forever on a silently-dead transport: without ServerAlive* the ssh -N
 // process never exits, so the proxied terminal never disconnects.
 func TestTunnelArgsHasKeepalive(t *testing.T) {
-	joined := strings.Join(tunnelArgs(5001, 4096, 0, "user@host"), " ")
+	joined := strings.Join(tunnelArgs(5001, 4096, 0, 0, "user@host"), " ")
 	for _, opt := range []string{"ServerAliveInterval=15", "ServerAliveCountMax=3", "ConnectTimeout=15"} {
 		if !strings.Contains(joined, opt) {
 			t.Fatalf("tunnel ssh missing %s: %q", opt, joined)

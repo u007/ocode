@@ -238,6 +238,15 @@ type Manager struct {
 	launchFn func(context.Context) (*Conn, <-chan int, func(), error)
 
 	targets map[string]*Target
+	// partitionCtxs pools one Chrome browser context per project partition
+	// (launch mode): every tab of a project shares its login cookies, and
+	// the context is disposed only by RevokePartition. Guarded by mu. The
+	// "" key is never used here: unpartitioned tabs keep today's fresh
+	// context per tab.
+	partitionCtxs map[string]string
+	// partitionOf records which pool each stateKey's target lives in (""
+	// = unpartitioned). Guarded by mu.
+	partitionOf map[string]string
 	// trusted holds hosts the user explicitly accepted a bad certificate
 	// for ("Continue anyway"), per stateKey. Kept on the manager, not the
 	// target, so a revoke/re-attach cycle does not forget the decision.
@@ -264,9 +273,11 @@ type Manager struct {
 // NewManager creates a Manager. Does not launch Chrome.
 func NewManager(opts ManagerOptions) *Manager {
 	m := &Manager{
-		opts:    opts,
-		targets: make(map[string]*Target),
-		pending: make(map[string]string),
+		opts:          opts,
+		targets:       make(map[string]*Target),
+		pending:       make(map[string]string),
+		partitionCtxs: make(map[string]string),
+		partitionOf:  make(map[string]string),
 	}
 	m.launchFn = m.defaultLaunch
 	return m
@@ -461,6 +472,10 @@ func (m *Manager) handleChromeExit(conn *Conn) {
 	// Simpler: clear map so next Attach creates new.
 	m.targets = make(map[string]*Target)
 	m.pending = make(map[string]string)
+	// Pooled contexts died with this browser; drop them so the next launch
+	// creates fresh ones instead of reusing ids Chrome no longer knows.
+	m.partitionCtxs = make(map[string]string)
+	m.partitionOf = make(map[string]string)
 	// Cancel browser subs
 	for _, fn := range m.browserCancel {
 		fn()
@@ -844,6 +859,43 @@ func (m *Manager) EnsureHeadless(ctx context.Context, stateKey string) (t *Targe
 	return t, true, nil
 }
 
+// EnsureHeadlessPartition is EnsureHeadless in the project's pooled
+// context. An existing target is returned untouched.
+func (m *Manager) EnsureHeadlessPartition(ctx context.Context, partition, stateKey string) (t *Target, created bool, err error) {
+	if partition == "" {
+		return m.EnsureHeadless(ctx, stateKey)
+	}
+	if err := m.preflightChrome(ctx, stateKey); err != nil {
+		return nil, false, err
+	}
+	m.attachMu.Lock()
+	defer m.attachMu.Unlock()
+	if existing, ok := m.LookupTarget(stateKey); ok {
+		return existing, false, nil
+	}
+	t, err = m.attachLockedBody(ctx, partition, stateKey, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	return t, true, nil
+}
+
+// OpenHeadlessPartition creates a new headless tab under a fresh stateKey in
+// the project's pooled context.
+func (m *Manager) OpenHeadlessPartition(ctx context.Context, partition string) (*Target, string, error) {
+	stateKey := "tab:" + newTabID()
+	if err := m.preflightChrome(ctx, stateKey); err != nil {
+		return nil, "", err
+	}
+	m.attachMu.Lock()
+	defer m.attachMu.Unlock()
+	t, err := m.attachLockedBody(ctx, partition, stateKey, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	return t, stateKey, nil
+}
+
 // OpenHeadless creates a new headless tab under a fresh stateKey and returns
 // that key with its target. It has no FrameSink, so no panel shows it.
 func (m *Manager) OpenHeadless(ctx context.Context) (*Target, string, error) {
@@ -860,8 +912,61 @@ func (m *Manager) OpenHeadless(ctx context.Context) (*Target, string, error) {
 	return t, stateKey, nil
 }
 
+// PartitionFromContext returns the project login pool carried on ctx by
+// WithPartition ("" when absent: legacy per-surface behaviour).
+func PartitionFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(partitionCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithPartition returns a context carrying the project login pool for a
+// browser attach. The agent browser tool sets it from its projectKey; the
+// panel/socket path sets it from the redeemed grant's partition.
+func WithPartition(ctx context.Context, partition string) context.Context {
+	if partition == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, partitionCtxKey{}, partition)
+}
+
+type partitionCtxKey struct{}
+
+// AttachPartition lazily launches Chrome and creates the target in the
+// project's pooled browser context. partition must be non-empty.
+func (m *Manager) AttachPartition(ctx context.Context, partition, stateKey string, sink FrameSink) (*Target, error) {
+	if err := m.preflightChrome(ctx, stateKey); err != nil {
+		return nil, err
+	}
+	m.attachMu.Lock()
+	defer m.attachMu.Unlock()
+	return m.attachLockedPartition(ctx, partition, stateKey, sink)
+}
+
+// attachLockedPartition is attachLocked with an explicit project pool. A
+// target that already exists keeps its original context; attachLocked
+// returns it untouched apart from the sink.
+func (m *Manager) attachLockedPartition(ctx context.Context, partition, stateKey string, sink FrameSink) (*Target, error) {
+	if partition == "" {
+		return m.attachLocked(ctx, stateKey, sink)
+	}
+	return m.attachLockedWithPartition(ctx, partition, stateKey, sink)
+}
+
+func (m *Manager) attachLockedWithPartition(ctx context.Context, partition, stateKey string, sink FrameSink) (*Target, error) {
+	// Same body as attachLocked, but the browser context comes from the
+	// project pool. Kept as its own function so the unpartitioned path —
+	// and every test pinning it — stays byte-for-byte the old behaviour.
+	return m.attachLockedBody(ctx, partition, stateKey, sink)
+}
+
 // attachLocked is Attach's body. The caller holds attachMu.
 func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameSink) (*Target, error) {
+	return m.attachLockedBody(ctx, "", stateKey, sink)
+}
+
+func (m *Manager) attachLockedBody(ctx context.Context, partition, stateKey string, sink FrameSink) (*Target, error) {
 	if err := m.ensureChrome(ctx); err != nil {
 		if errors.Is(err, ErrChromeNotFound) || errors.Is(err, ErrUnsupportedPlatform) {
 			if m.opts.EmitNav != nil {
@@ -902,8 +1007,17 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 		return nil, errors.New("chrome not running")
 	}
 
-	// 1. createBrowserContext
-	bcID, err := m.browserContextFor(ctx, conn, proxyURL)
+	// 1. createBrowserContext: the project's pooled context when
+	// partitioned, else today's per-tab context (launch) or the one
+	// shared context (attach mode).
+	var bcID string
+	var err error
+	pooled := partition != "" && !m.attachMode
+	if pooled {
+		bcID, err = m.browserContextForPartition(ctx, conn, partition, proxyURL)
+	} else {
+		bcID, err = m.browserContextFor(ctx, conn, proxyURL)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -916,7 +1030,7 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 		"browserContextId": bcID,
 	}, &tgtRes)
 	if err != nil {
-		if !m.attachMode {
+		if !m.attachMode && !pooled {
 			_ = conn.Call(context.Background(), "", "Target.disposeBrowserContext", map[string]string{"browserContextId": bcID}, nil)
 		}
 		return nil, err
@@ -933,7 +1047,7 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 	}, &attRes)
 	if err != nil {
 		_ = conn.Call(context.Background(), "", "Target.closeTarget", map[string]string{"targetId": targetID}, nil)
-		if !m.attachMode {
+		if !m.attachMode && !pooled {
 			_ = conn.Call(context.Background(), "", "Target.disposeBrowserContext", map[string]string{"browserContextId": bcID}, nil)
 		}
 		return nil, err
@@ -961,11 +1075,14 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 	t := &Target{
 		manager:          m,
 		stateKey:         stateKey,
+		partition:        partition,
 		proxyUser:        proxyUser,
 		proxyPass:        proxyPass,
 		browserContextID: bcID,
-		// A shared context is never disposed: attach mode puts every tab in it.
-		sharedContext: m.attachMode,
+		// A shared context is never disposed on tab close: attach mode
+		// puts every tab in it, and a pooled project context holds the
+		// project's login until RevokePartition.
+		sharedContext: m.attachMode || pooled,
 		targetID:      targetID,
 		sessionID:     sessionID,
 		sink:          sink,
@@ -996,6 +1113,10 @@ func (m *Manager) attachLocked(ctx context.Context, stateKey string, sink FrameS
 
 	m.mu.Lock()
 	m.targets[stateKey] = t
+	if m.partitionOf == nil {
+		m.partitionOf = make(map[string]string)
+	}
+	m.partitionOf[stateKey] = partition
 	delete(m.pending, targetID)
 	// Cancel idle timer if any
 	if m.idleTimer != nil {
@@ -1051,6 +1172,38 @@ func (m *Manager) isTrusted(stateKey, hostname, hostport string) bool {
 	return hosts[hostname] || hosts[hostport]
 }
 
+// RevokePartition closes every target in one project pool and disposes its
+// pooled browser context. Called on project removal / explicit sign-out;
+// never on ordinary tab close (which keeps the pooled context and login).
+func (m *Manager) RevokePartition(partition string) {
+	if partition == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	m.attachMu.Lock()
+	defer m.attachMu.Unlock()
+	m.mu.Lock()
+	var keys []string
+	for k, p := range m.partitionOf {
+		if p == partition {
+			keys = append(keys, k)
+		}
+	}
+	bcID := m.partitionCtxs[partition]
+	delete(m.partitionCtxs, partition)
+	conn := m.conn
+	m.mu.Unlock()
+	for _, k := range keys {
+		if err := m.closeTarget(ctx, k); err != nil && !errors.Is(err, ErrNoTarget) && m.opts.Log != nil {
+			m.opts.Log.Printf("browse cdp: revoke partition %s tab %s: %v", partition, k, err)
+		}
+	}
+	if conn != nil && bcID != "" {
+		_ = conn.Call(ctx, "", "Target.disposeBrowserContext", map[string]string{"browserContextId": bcID}, nil)
+	}
+}
+
 // Revoke closes target + disposes context; no-op if absent.
 func (m *Manager) Revoke(stateKey string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1084,6 +1237,7 @@ func (m *Manager) closeTarget(ctx context.Context, stateKey string) error {
 	}
 	delete(m.targets, stateKey)
 	delete(m.trusted, stateKey)
+	delete(m.partitionOf, stateKey)
 	delete(m.pending, t.targetID)
 	needIdle := len(m.targets) == 0 && m.opts.IdleTimeout > 0
 	conn := m.conn
@@ -1128,6 +1282,9 @@ func (m *Manager) armIdleLocked() {
 			m.cleanup = nil
 			m.conn = nil
 			m.exited = nil
+			// Chrome is about to close: pooled contexts go with it.
+			m.partitionCtxs = make(map[string]string)
+			m.partitionOf = make(map[string]string)
 		}
 		m.mu.Unlock()
 		if should {
@@ -1165,6 +1322,8 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.attachContexts = nil
 	m.sharedBC = ""
 	m.sharedBCOwner = nil
+	m.partitionCtxs = make(map[string]string)
+	m.partitionOf = make(map[string]string)
 	m.mu.Unlock()
 
 	if conn != nil {

@@ -689,7 +689,7 @@ func TestHandleSetLimitsConfigPersists(t *testing.T) {
 
 	// Note: the on-wire key is image_max_dim (the struct JSON tag), not
 	// max_image_dim — struct tags are the source of truth (plan constraint #19).
-	body := `{"max_steps":150,"image_max_dim":2500,"max_concurrent_agents":4,"undo_max_age_delta":8}`
+	body := `{"max_steps":150,"image_max_dim":2500,"max_concurrent_agents":4,"undo_max_age_delta":8,"loop_stuck_threshold_minutes":45}`
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/config/ocode/limits", strings.NewReader(body))
 	h.HandleSetLimitsConfig(w, r)
@@ -705,6 +705,48 @@ func TestHandleSetLimitsConfigPersists(t *testing.T) {
 	}
 	if got.UndoMaxAgeDelta != 8 {
 		t.Errorf("undo_max_age_delta not updated: %d", got.UndoMaxAgeDelta)
+	}
+	if got.LoopStuckThresholdMinutes != 45 {
+		t.Errorf("loop_stuck_threshold_minutes not updated: %d", got.LoopStuckThresholdMinutes)
+	}
+}
+
+// TestHandleSetLimitsConfigLoopStuckThreshold pins the absent/zero/negative
+// split: a request that omits the field keeps the current value (an older
+// client must not silently disable the detector), an explicit 0 turns it
+// off, and a negative is rejected without touching config.
+func TestHandleSetLimitsConfigLoopStuckThreshold(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		wantCode int
+		want     int
+	}{
+		{"absent keeps current", `{"max_steps":10,"image_max_dim":100,"max_concurrent_agents":1,"undo_max_age_delta":2}`, http.StatusOK, 30},
+		{"explicit zero disables", `{"max_steps":10,"image_max_dim":100,"max_concurrent_agents":1,"undo_max_age_delta":2,"loop_stuck_threshold_minutes":0}`, http.StatusOK, 0},
+		{"negative rejected", `{"max_steps":10,"image_max_dim":100,"max_concurrent_agents":1,"undo_max_age_delta":2,"loop_stuck_threshold_minutes":-1}`, http.StatusBadRequest, 30},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := testConfigHandler(t)
+			h.mu.Lock()
+			h.cfg.Ocode.LoopStuckThresholdMinutes = 30
+			h.mu.Unlock()
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("PUT", "/api/config/ocode/limits", strings.NewReader(tc.body))
+			h.HandleSetLimitsConfig(w, r)
+
+			if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d, body=%s", w.Code, tc.wantCode, w.Body.String())
+			}
+			h.mu.Lock()
+			got := h.cfg.Ocode.LoopStuckThresholdMinutes
+			h.mu.Unlock()
+			if got != tc.want {
+				t.Errorf("LoopStuckThresholdMinutes = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

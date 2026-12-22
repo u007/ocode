@@ -122,19 +122,25 @@ func LoadSkillsForRoot(root string) []Skill {
 	skills := append(loadSkillsFromPaths(paths), loadPluginSkills(pluginRoots)...)
 	sortSkills(skills)
 
+	// Store a private copy: the slice returned below must not share a backing
+	// array with the entry that later hits are copied from.
 	skillCacheMu.Lock()
-	skillCache[key] = skillCacheEntry{skills: skills, ts: time.Now()}
+	skillCache[key] = skillCacheEntry{skills: append([]Skill(nil), skills...), ts: time.Now()}
 	skillCacheMu.Unlock()
 	return skills
 }
 
-// InvalidateSkillCache clears the skill-load cache. Call after skills are
-// installed, upgraded, or removed on disk so subsequent loads reflect the
-// change immediately instead of waiting for the TTL to expire.
+// InvalidateSkillCache clears the skill-load cache and the per-file parse cache
+// (loader_file_cache.go). Call after skills are installed, upgraded, or removed
+// on disk so subsequent loads reflect the change immediately instead of waiting
+// for the TTL to expire.
 func InvalidateSkillCache() {
 	skillCacheMu.Lock()
 	skillCache = map[string]skillCacheEntry{}
 	skillCacheMu.Unlock()
+	skillFileMu.Lock()
+	skillFileCache = map[string]skillFileEntry{}
+	skillFileMu.Unlock()
 	InvalidateDisabledSkillCache()
 }
 
@@ -147,37 +153,43 @@ func loadSkillsFromPaths(paths []string) []Skill {
 		if err != nil {
 			continue
 		}
+		// Resolved once per search dir; entries join onto it so the per-file
+		// cache key is the real location and aliases of one file share a parse.
+		resolvedDir := resolvedPathOrSelf(dir)
 		for _, entry := range entries {
+			name := entry.Name()
 			// entry.IsDir() is false for a symlink (its DirEntry.Type() carries
 			// ModeSymlink, not ModeDir) even when the target is a directory —
 			// stat through the link so skill dirs installed as symlinks (the
 			// common layout under ~/.config/opencode/skills) aren't skipped.
 			isDir := entry.IsDir()
+			keyDir := filepath.Join(resolvedDir, name)
 			if !isDir && entry.Type()&os.ModeSymlink != 0 {
-				if info, err := os.Stat(filepath.Join(dir, entry.Name())); err == nil {
+				if info, err := os.Stat(filepath.Join(dir, name)); err == nil {
 					isDir = info.IsDir()
+				}
+				if isDir {
+					keyDir = resolvedPathOrSelf(filepath.Join(dir, name))
 				}
 			}
 			if !isDir {
 				continue
 			}
-			name := entry.Name()
 			if seen[name] {
 				continue
 			}
 
-			skillPath := filepath.Join(dir, name, "SKILL.md")
-			content, err := os.ReadFile(skillPath)
-			if err != nil {
+			// The parse is cached per file (loadSkillFile). Source and the
+			// directory-name Name fallback depend on this search path, not on the
+			// file, so they are set here on the returned copy.
+			skill, ok := loadSkillFile(filepath.Join(keyDir, "SKILL.md"))
+			if !ok {
 				continue
 			}
-
-			skill := parseSkillMetadata(string(content))
 			if skill.Name == "" {
 				skill.Name = name
 			}
-			skill.Content = string(content)
-			skill.Source = skillPath
+			skill.Source = filepath.Join(dir, name, "SKILL.md")
 
 			seen[name] = true
 			skills = append(skills, skill)

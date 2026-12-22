@@ -425,8 +425,8 @@ export interface CommandContext {
     getAdvisor?: (host?: string, sessionId?: string) => Promise<{ model: string }>;
 
     // ── Slash-command parity additions ──
-    getLimitsConfig?: () => Promise<{ max_steps: number; image_max_dim: number; max_concurrent_agents: number; undo_max_age_delta: number }>;
-    setLimitsConfig?: (fields: { max_steps: number; image_max_dim: number; max_concurrent_agents: number; undo_max_age_delta: number }) => Promise<unknown>;
+    getLimitsConfig?: () => Promise<{ max_steps: number; image_max_dim: number; max_concurrent_agents: number; undo_max_age_delta: number; loop_stuck_threshold_minutes: number }>;
+    setLimitsConfig?: (fields: { max_steps: number; image_max_dim: number; max_concurrent_agents: number; undo_max_age_delta: number; loop_stuck_threshold_minutes: number }) => Promise<unknown>;
     getThinkingBudget?: (host?: string) => Promise<{ budget: number; level: string; levels: { level: string; budget: number }[] }>;
     setThinkingBudget?: (level: string, host?: string) => Promise<unknown>;
     // `name` is the canonical provider-qualified id (what the setters accept);

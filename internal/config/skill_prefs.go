@@ -134,13 +134,15 @@ func loadProjectSkillPrefs(root string) (SkillsConfig, error) {
 // everything else survive a toggle and a git-tracked settings file diffs by
 // just the skills lines. A file that is not a JSON(C) object is refused, never
 // overwritten.
-func saveProjectSkillPrefs(root string, prefs SkillsConfig) error {
+// It reports whether it wrote: an unchanged file is left alone, mtime included,
+// so the caller can skip OnConfigSaved for a no-op.
+func saveProjectSkillPrefs(root string, prefs SkillsConfig) (bool, error) {
 	path := ProjectSettingsPathForRoot(root)
 	if path == "" {
-		return fmt.Errorf("empty project root")
+		return false, fmt.Errorf("empty project root")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create .ocode directory: %w", err)
+		return false, fmt.Errorf("create .ocode directory: %w", err)
 	}
 
 	var existing []byte
@@ -150,7 +152,7 @@ func saveProjectSkillPrefs(root string, prefs SkillsConfig) error {
 	} else if os.IsNotExist(err) {
 		exists = false
 	} else {
-		return fmt.Errorf("read settings file: %w", err)
+		return false, fmt.Errorf("read settings file: %w", err)
 	}
 
 	block := skillsConfigFile{
@@ -161,19 +163,22 @@ func saveProjectSkillPrefs(root string, prefs SkillsConfig) error {
 	// ends up all-default leaves settings.json exactly as it found it.
 	empty := len(block.Disabled) == 0 && len(block.Enabled) == 0
 	if empty && !exists {
-		return nil
+		return false, nil
 	}
 	out, err := spliceTopLevelKey(existing, projectSettingsSkillsKey, block, empty)
 	if err != nil {
-		return fmt.Errorf("parse existing settings: %w", err)
+		return false, fmt.Errorf("parse existing settings: %w", err)
 	}
 	if exists && bytes.Equal(out, existing) {
-		return nil
+		return false, nil
 	}
 	if len(bytes.TrimSpace(existing)) == 0 {
 		out = append(out, '\n') // a file we just created ends with a newline
 	}
-	return writeFileAtomic(path, out, 0o644)
+	if err := writeFileAtomic(path, out, 0o644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // writeFileAtomic writes via a temp file + rename so a reader (the skill loader,
@@ -340,10 +345,13 @@ func withProjectSkillsLock(root string, fn func(prefs *SkillsConfig)) error {
 		return err
 	}
 	fn(&prefs)
-	if err := saveProjectSkillPrefs(root, prefs); err != nil {
+	changed, err := saveProjectSkillPrefs(root, prefs)
+	if err != nil {
 		return err
 	}
-	OnConfigSaved.Fire()
+	if changed {
+		OnConfigSaved.Fire()
+	}
 	return nil
 }
 

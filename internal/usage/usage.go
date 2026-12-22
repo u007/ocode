@@ -320,10 +320,11 @@ func Query(from, to time.Time) ([]Record, error) {
 }
 
 // SessionSpend sums the spend of every ledger record attributed to sessionID.
-// It reads the records file directly rather than going through the time-window
-// query cache, which is shaped for [from,to] lookups, not session filters.
-// Records are append-only, so a full scan is bounded by the file size and only
-// runs on the fallback path (a session with no persisted metadata total).
+// It reads the ledger through the shared per-session index (see
+// refreshLedgerIndexLocked): only complete lines appended since the previous
+// call are parsed, so a repeat call costs one stat and a map lookup instead of
+// a full scan of the records file. Lines are folded in file order, so the total
+// is the same float a full scan produces.
 func SessionSpend(sessionID string) (float64, error) {
 	if sessionID == "" {
 		return 0, nil
@@ -332,51 +333,29 @@ func SessionSpend(sessionID string) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("usage: open records file: %w", err)
+	ledgerIdxMu.Lock()
+	defer ledgerIdxMu.Unlock()
+	if err := refreshLedgerIndexLocked(path); err != nil {
+		return 0, err
 	}
-	defer f.Close()
-
-	var total float64
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var rec Record
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			continue // skip corrupt lines, mirroring queryCached
-		}
-		if rec.SessionID == sessionID {
-			total += rec.Spend
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return 0, fmt.Errorf("usage: scan records file: %w", err)
-	}
-	return total, nil
+	return ledgerIdxSpend[sessionID], nil
 }
 
-// Last-model index. The ledger is append-only and every record carries the
-// model that produced it, so the newest record attributed to a session id is
-// the model that chat actually last ran. effectiveSessionModel consults this
-// for sessions that predate per-session model pinning: their transcript
-// metadata carries no override, and without this fallback switching back to
-// such a chat runs whatever the process-wide default has become since.
+// Session index. The ledger is append-only and every record carries the model
+// that produced it and the spend it cost, so one incremental pass over it yields
+// two per-session answers: the newest model (effectiveSessionModel consults it
+// for sessions that predate per-session model pinning) and the summed spend
+// (SessionSpend, the fallback when a session has no persisted metadata total).
 //
 // Incremental like queryCached: only complete lines appended since the previous
 // call are parsed, so a status poll that asks about one session never re-reads
 // the (multi-megabyte) file. Keyed by path so a data-dir change starts clean.
 var (
-	lastModelMu     sync.Mutex
-	lastModelPath   string
-	lastModelOffset int64
-	lastModelBySID  map[string]string
+	ledgerIdxMu     sync.Mutex
+	ledgerIdxPath   string
+	ledgerIdxOffset int64
+	ledgerIdxModel  map[string]string  // session id -> newest provider-qualified model
+	ledgerIdxSpend  map[string]float64 // session id -> summed spend
 )
 
 // LastModelForSession returns the provider-qualified model id from the newest
@@ -391,65 +370,95 @@ func LastModelForSession(sessionID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lastModelMu.Lock()
-	defer lastModelMu.Unlock()
-	if lastModelBySID == nil || path != lastModelPath {
-		lastModelPath, lastModelOffset, lastModelBySID = path, 0, map[string]string{}
+	ledgerIdxMu.Lock()
+	defer ledgerIdxMu.Unlock()
+	if err := refreshLedgerIndexLocked(path); err != nil {
+		return "", err
+	}
+	return ledgerIdxModel[sessionID], nil
+}
+
+// resetLedgerIndexLocked empties the index and points it at path. Caller holds
+// ledgerIdxMu.
+func resetLedgerIndexLocked(path string) {
+	ledgerIdxPath, ledgerIdxOffset = path, 0
+	ledgerIdxModel = map[string]string{}
+	ledgerIdxSpend = map[string]float64{}
+}
+
+// refreshLedgerIndexLocked brings the index up to date with the ledger at path.
+// A missing ledger leaves the index empty; a shrink or a path change rebuilds it
+// from the start. Caller holds ledgerIdxMu.
+func refreshLedgerIndexLocked(path string) error {
+	if ledgerIdxModel == nil || path != ledgerIdxPath {
+		resetLedgerIndexLocked(path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", nil
+			resetLedgerIndexLocked(path)
+			return nil
 		}
-		return "", fmt.Errorf("usage: open records file: %w", err)
+		return fmt.Errorf("usage: open records file: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", fmt.Errorf("usage: stat records file: %w", err)
+		return fmt.Errorf("usage: stat records file: %w", err)
 	}
-	if info.Size() < lastModelOffset {
+	if info.Size() < ledgerIdxOffset {
 		// The ledger is append-only; a shrink means it was replaced or pruned.
 		// Rescan from the start rather than keep a stale index.
-		lastModelOffset, lastModelBySID = 0, map[string]string{}
+		resetLedgerIndexLocked(path)
 	}
-	if size := info.Size(); size > lastModelOffset {
-		if _, err := f.Seek(lastModelOffset, io.SeekStart); err != nil {
-			return "", fmt.Errorf("usage: seek records file: %w", err)
+	if size := info.Size(); size > ledgerIdxOffset {
+		if err := consumeLedgerLocked(f, size); err != nil {
+			// A part-applied read must not survive: the next call would resume
+			// from the old offset and double-count the spend already folded in.
+			resetLedgerIndexLocked(path)
+			return err
 		}
-		chunk := make([]byte, size-lastModelOffset)
-		if _, err := io.ReadFull(f, chunk); err != nil {
-			return "", fmt.Errorf("usage: read records file: %w", err)
-		}
-		// Consume only complete lines: a record appended while we were reading
-		// can leave a torn tail, and advancing past it would drop that record
-		// permanently. Leaving the tail for the next call keeps the index exact.
-		var consumed int64
-		for consumed < int64(len(chunk)) {
-			rest := chunk[consumed:]
-			nl := bytes.IndexByte(rest, '\n')
-			if nl < 0 {
-				break
-			}
-			consumed += int64(nl) + 1
-			line := strings.TrimSpace(string(rest[:nl]))
-			if line == "" {
-				continue
-			}
-			var rec Record
-			if err := json.Unmarshal([]byte(line), &rec); err != nil {
-				continue // skip corrupt lines, mirroring queryCached
-			}
-			if rec.SessionID == "" {
-				continue
-			}
-			if id := providerQualifiedModel(rec.Model, rec.Provider); id != "" {
-				lastModelBySID[rec.SessionID] = id
-			}
-		}
-		lastModelOffset += consumed
 	}
-	return lastModelBySID[sessionID], nil
+	return nil
+}
+
+// consumeLedgerLocked folds the complete lines in [ledgerIdxOffset, size) into
+// the index and advances the offset past them. Caller holds ledgerIdxMu.
+func consumeLedgerLocked(f *os.File, size int64) error {
+	if _, err := f.Seek(ledgerIdxOffset, io.SeekStart); err != nil {
+		return fmt.Errorf("usage: seek records file: %w", err)
+	}
+	// Bound the read to the size the caller observed so a concurrent append
+	// mid-scan can't hand us a torn trailing line; the next call picks it up.
+	br := bufio.NewReader(io.LimitReader(f, size-ledgerIdxOffset))
+	for {
+		raw, err := br.ReadBytes('\n')
+		if err == io.EOF {
+			// No trailing newline yet: a record still being written. Leave it
+			// unconsumed so the next call reads it whole.
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("usage: read records file: %w", err)
+		}
+		ledgerIdxOffset += int64(len(raw))
+		line := bytes.TrimSpace(raw)
+		if len(line) == 0 {
+			continue
+		}
+		var rec Record
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue // skip corrupt lines, mirroring queryCached
+		}
+		if rec.SessionID == "" {
+			continue
+		}
+		// Spend counts for every attributed row, even one with no model.
+		ledgerIdxSpend[rec.SessionID] += rec.Spend
+		if id := providerQualifiedModel(rec.Model, rec.Provider); id != "" {
+			ledgerIdxModel[rec.SessionID] = id
+		}
+	}
 }
 
 // providerQualifiedModel rebuilds the canonical "provider/model" id the rest of

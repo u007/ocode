@@ -550,16 +550,15 @@ func sshForwardBaseArgs() []string {
 // being rebuilt.
 // tunnelArgs builds the ssh argv for the api/browse tunnel. The browse forward
 // comes BEFORE the api forward, and ExitOnForwardFailure=yes makes ssh exit
-// on the first forward it cannot bind: the browse port is the remote's own
-// number, so a local collision (another server's browse listener, a leftover
-// forward) is possible, and without the exit ssh would keep running while a
-// dial of that port reached the unrelated local service. With this order, the
-// api listener (a fresh FreeLocalPort) exists only once the browse bind
-// succeeded, so a successful dial of the api port proves both forwards.
-func tunnelArgs(localPort, remotePort, browsePort int, target string) []string {
+// on the first forward it cannot bind. The browse forward uses its own local
+// port (not the remote's) so two local ocode instances can tunnel to the same
+// remote host without fighting over one local port. With this order, the api
+// listener (a fresh FreeLocalPort) exists only once the browse bind succeeded,
+// so a successful dial of the api port proves both forwards.
+func tunnelArgs(localPort, remotePort, localBrowsePort, remoteBrowsePort int, target string) []string {
 	args := sshForwardBaseArgs()
-	if browsePort > 0 {
-		args = append(args, "-L", fmt.Sprintf("%d:127.0.0.1:%d", browsePort, browsePort))
+	if remoteBrowsePort > 0 {
+		args = append(args, "-L", fmt.Sprintf("%d:127.0.0.1:%d", localBrowsePort, remoteBrowsePort))
 	}
 	args = append(args, "-L", fmt.Sprintf("%d:127.0.0.1:%d", localPort, remotePort))
 	return append(args, target)
@@ -583,11 +582,51 @@ func FreeLocalPort() (int, error) {
 	return strconv.Atoi(portStr)
 }
 
+// freeLocalPortExcept returns a free loopback port that matches none of
+// exclude, so a new browse forward never reuses a remote browse port number
+// still held locally by an older tunnel or the same tunnel's API port.
+func freeLocalPortExcept(exclude ...int) (int, error) {
+	for {
+		port, err := FreeLocalPort()
+		if err != nil {
+			return 0, err
+		}
+		ok := true
+		for _, e := range exclude {
+			if port == e {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return port, nil
+		}
+	}
+}
+
+// allocateTunnelLocalPorts picks the local API port and, when the remote has a
+// browse origin, a separate local browse port. Keeping the browse port local
+// and fresh lets several local ocode instances tunnel to one remote server.
+func allocateTunnelLocalPorts(remoteBrowsePort int) (apiPort, browsePort int, err error) {
+	apiPort, err = FreeLocalPort()
+	if err != nil {
+		return 0, 0, err
+	}
+	if remoteBrowsePort > 0 {
+		browsePort, err = freeLocalPortExcept(remoteBrowsePort, apiPort)
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	return apiPort, browsePort, nil
+}
+
 // StartTunnel starts `ssh -N -L localPort:127.0.0.1:remotePort [-L
-// browsePort:127.0.0.1:browsePort] <target>` under sup's supervision. The
-// browse origin is forwarded on the same port number (skipped when
-// browsePort is 0) because the SPA learns that port from the remote's
-// /api/browse/config and cannot be told about a different local one. It does not wait for the tunnel to establish or
+// localBrowsePort:127.0.0.1:remoteBrowsePort] <target>` under sup's
+// supervision. The browse origin is forwarded from a fresh local port to the
+// remote's browse port (skipped when remoteBrowsePort is 0); the local port is
+// stored by the caller so BrowseURL() points at the tunnel end. It does not
+// wait for the tunnel to establish or
 // for it to exit — see ConnectWeb for the foreground supervise loop. Only
 // meaningful for KindSSH targets; WSL never tunnels — Windows forwards
 // WSL2 localhost natively, so the browser can reach the WSL server's port
@@ -600,8 +639,8 @@ func FreeLocalPort() (int, error) {
 // FreeLocalPort + a second StartTunnel call on the same supervisor, after a
 // first bind failure) would otherwise always fail with "already
 // registered." A fresh port on each retry makes the ID naturally unique.
-func StartTunnel(sup *tool.ProcessSupervisor, target Target, localPort, remotePort, browsePort int) (*exec.Cmd, error) {
-	args := tunnelArgs(localPort, remotePort, browsePort, target.String())
+func StartTunnel(sup *tool.ProcessSupervisor, target Target, localPort, remotePort, localBrowsePort, remoteBrowsePort int) (*exec.Cmd, error) {
+	args := tunnelArgs(localPort, remotePort, localBrowsePort, remoteBrowsePort, target.String())
 	if target.Port > 0 {
 		args = append(args[:len(args)-1], "-p", strconv.Itoa(target.Port), args[len(args)-1])
 	}

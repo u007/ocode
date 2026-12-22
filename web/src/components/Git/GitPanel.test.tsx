@@ -980,11 +980,13 @@ describe("GitPanel", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // behind = 5 before the pull, 0 after → 5 commits pulled.
+      // The pull reply carries the server's own count; the reloaded workspace
+      // reports has_upstream false and no count at all.
       stageNetwork(
         { behind: 5, has_upstream: true },
         { ...workspace.status, ahead: 0, behind: 0, has_upstream: false },
       );
+      mocks.gitPull.mockResolvedValue({ ...workspace.status, pulled_commits: 5 });
 
       const pullBtn = screen.getByLabelText("Pull from remote");
       await act(async () => {
@@ -1031,11 +1033,13 @@ describe("GitPanel", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // behind = 2 before, 0 after → 2 commits pulled.
+      // The count comes from the pull reply, never the behind delta: behind is
+      // stale until a fetch runs, which is the bug this pins.
       stageNetwork(
-        { behind: 2 },
+        { behind: 0 },
         { ...workspace.status, behind: 0, has_upstream: true },
       );
+      mocks.gitPull.mockResolvedValue({ ...workspace.status, pulled_commits: 2 });
 
       const pullBtn = screen.getByLabelText("Pull from remote");
       await act(async () => {

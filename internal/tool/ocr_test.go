@@ -51,14 +51,20 @@ func TestOcrToolUsesSavedLmStudioToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tool := &OcrTool{Config: &config.Config{Ocode: config.OcodeConfig{Ocr: ocr.OcrConfig{
+	// Execute re-reads the OCR settings from disk, so the enabled/model values
+	// must be persisted too, not just set on the captured Config.
+	ocrCfg := ocr.OcrConfig{
 		Enabled: true,
 		Backend: "lmstudio",
 		OpenAI: ocr.OpenAICfg{
 			BaseURL: srv.URL,
 			Model:   "deepseek-ocr",
 		},
-	}}}}
+	}
+	if err := config.SaveOcrConfig(ocrCfg); err != nil {
+		t.Fatalf("save ocr config: %v", err)
+	}
+	tool := &OcrTool{Config: &config.Config{Ocode: config.OcodeConfig{Ocr: ocrCfg}}}
 
 	args, err := json.Marshal(map[string]string{"image_path": img})
 	if err != nil {
@@ -99,7 +105,7 @@ func TestOcrToolPrefersExplicitApiKeyOverSavedToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tool := &OcrTool{Config: &config.Config{Ocode: config.OcodeConfig{Ocr: ocr.OcrConfig{
+	ocrCfg := ocr.OcrConfig{
 		Enabled: true,
 		Backend: "lmstudio",
 		OpenAI: ocr.OpenAICfg{
@@ -107,7 +113,11 @@ func TestOcrToolPrefersExplicitApiKeyOverSavedToken(t *testing.T) {
 			Model:   "deepseek-ocr",
 			APIKey:  "config-token",
 		},
-	}}}}
+	}
+	if err := config.SaveOcrConfig(ocrCfg); err != nil {
+		t.Fatalf("save ocr config: %v", err)
+	}
+	tool := &OcrTool{Config: &config.Config{Ocode: config.OcodeConfig{Ocr: ocrCfg}}}
 
 	args, err := json.Marshal(map[string]string{"image_path": img})
 	if err != nil {

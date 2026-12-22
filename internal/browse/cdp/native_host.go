@@ -1,6 +1,7 @@
 package cdp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -147,7 +148,16 @@ func ensureNativeHostManifest(name, binaryPath, extensionDir, browserPath string
 		return err
 	}
 	path := filepath.Join(dir, name+".json")
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+	content := append(data, '\n')
+	// Skip the write when the manifest already carries exactly these bytes:
+	// EnsureHTRServe runs at boot, on every settings save, and through the
+	// TUI's EnsureSharedHTRDaemon, and the Windows branch below shells out
+	// to `reg ADD` — rewriting an identical file every time is noise and a
+	// needless subprocess on a hot-ish path.
+	if existing, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(existing, content) {
+		return nil
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
 		return fmt.Errorf("write native host manifest: %w", err)
 	}
 	if runtime.GOOS == "windows" {

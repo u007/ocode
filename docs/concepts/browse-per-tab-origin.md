@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs
-description: 'Why client routers (TanStack Router SPA mode, React Router, Vue Router) failed inside the embedded browser with "Expected to find a match below the root match", and how local, remote and tailnet tabs now load on a root-mounted per-tab origin: one loopback listener per (stateKey, scheme, host), a stable persisted port, a per-tab cookie, a reserved route for foreign upstreams, a root-mode request header for remote projects, and one tailnet HTTPS port per tab for non-local clients while the Tailscale share runs.'
+description: 'Why client routers (TanStack Router SPA mode, React Router, Vue Router) failed inside the embedded browser with "Expected to find a match below the root match", and how local, remote and tailnet tabs now load on a root-mounted per-tab origin: one loopback listener per (stateKey, scheme, host), a stable persisted port, a per-tab cookie, a reserved route for foreign upstreams, a root-mode request header for remote projects, and one tailnet HTTPS port per tab for non-local clients while the Tailscale share runs. Browse login is pooled per project: grants carry a server-validated project partition ("local:<canonical root>"), and the cookie jar and pooled Chrome context follow it; the per-tab cookie name is unchanged.'
 resource: internal/browse/tab_origin.go
 tags:
   - browser
@@ -10,7 +10,7 @@ tags:
   - spa
   - routing
   - tailscale
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-21T12:00:00Z
 status: active
 ---
 
@@ -73,16 +73,37 @@ share) keep prefix mode.
   entries past 512. Every successful POST writes the entry.
 - Cookie: `tabCookieName` is `ocode_browse_` plus the first 16 hex characters of
   SHA-256(stateKey). Cookies are scoped by host, not by port, so every tab origin on one
-  host shares one jar. The per-tab name keeps two tabs from overwriting each other's
-  session. The cookie path is `/` (root mount).
+  host shares one cookie namespace; the per-stateKey name keeps one tab's session cookie
+  from overwriting another's, and the path is `/` (root mount). The NAME stays per
+  surface: browsers match cookies by host, not port, so a per-project name would clobber
+  sibling tabs on the same host — that was the advisor blocker, resolved by keeping the
+  name per-surface and keying the server-side jar by partition instead.
+- Server-side jar: `partitionForRequest`
+  (`internal/browse/server.go:614`) resolves the jar key from the request's session
+  cookie: the session's partition pool (`"local:<canonical root>"`) when the project
+  path validated against `allowedProjectRoots()`, else the surface's stateKey (legacy
+  behaviour). `handleLocal` uses it for both prefix mode (`browseCookie`) and tab
+  listeners (`tabCookieName`) (`internal/browse/local.go:102`). Every tab origin of one
+  project shares one jar, so site cookies — and logins — are shared across the project's
+  tabs. Cookies set from page JavaScript stay in the browser and are never forwarded
+  (`cookiejar.go`).
 - Binding check: `serveBoundTarget` answers 403 "state key mismatch" when the target's
   stateKey differs from the authenticated session's. A cookie minted for one panel
   therefore cannot read another panel's upstream. This is the cookie-tossing defence.
   The check compares the stateKey only (see Known gaps).
-- Grant: a `__grant` redeemed on a binding's own origin sets the per-tab cookie and
-  redirects to the clean path (`authenticate`). A grant minted for another panel is
-  refused (`refuseGrantForPanel`). A grant on the reserved foreign route is refused and
-  left unconsumed (`refuseGrantOnForeignRoute`).
+- Grant: `mintBrowseGrantForProject`
+  (`internal/server/browse_tab_origin.go:426`) mints the one-time grant via
+  `MintGrantPartition` (`internal/browse/server.go:588`), recording the
+  server-validated partition (`browsePartitionForProject`, `:405`) on the grant.
+  Redeeming binds the session cookie to that partition
+  (`partitionForCookie`, `internal/browse/auth.go:143`). A forged or unknown
+  project path silently degrades to the legacy per-surface grant (partition
+  `""`), so a client can never join another project's pool by naming it. A grant
+  minted for another panel is still refused (`refuseGrantForPanel`), and a grant
+  on the reserved foreign route is refused and left unconsumed
+  (`refuseGrantOnForeignRoute`). The tab-origin endpoint and `POST
+  /api/browse/grant` (`internal/server/server.go:1873`) both go through
+  `mintBrowseGrantForProject`.
 
 ### Reserved route for foreign upstreams
 
@@ -135,6 +156,10 @@ share) keep prefix mode.
 - A remote tab's grant is minted on the host through its API proxy (`mintRemoteGrant`,
   `remoteBrowseCall`, `/api/remote/<host>/api/browse/grant`), so the host's own session
   records it. The host's bearer token stays in the proxy.
+- The grant call carries `project_path` (`POST /api/browse/grant` body). The host
+  derives the partition for its own saved roots and mints the pooled grant; this
+  machine never pools a remote project's login. An older host that ignores
+  `project_path` answers with a legacy per-surface grant.
 
 ### Tailnet clients: one tailnet HTTPS port per tab
 
@@ -143,9 +168,9 @@ listener on this machine. Before 2026-11-17 it got 409 and stayed in prefix mode
 root-basepath routers fail. Now it gets a tab origin on the tailnet, when the Tailscale
 share is running with its browse mount.
 
-- **Gate.** `tailnetTabOriginAvailable` (`internal/server/browse_tab_origin.go:527`) is
+- **Gate.** `tailnetTabOriginAvailable` (`internal/server/browse_tab_origin.go:568`) is
   true when the share is running and has a browse URL. It is the same predicate
-  `browseOriginFor` (`internal/server/server.go:1651`) uses to hand such a client the
+  `browseOriginFor` (`internal/server/server.go:1658`) uses to hand such a client the
   shared browse URL. Without it the endpoint answers the 409 prefix-mode refusal.
 - **Expose.** `tailscaleShare.exposeTab` (`internal/server/tailscale_share.go:565`) runs
   `tailscale serve --bg --https=<port> http://<bind host>:<port>` through
@@ -160,24 +185,25 @@ share is running with its browse mount.
 - **Choice by client, not project.** Locality decides the origin. A tailnet client gets
   the tailnet origin for a local project's tab and for a remote project's forwarding tab
   alike. A local client keeps its loopback origin.
-- **Self-route scheme.** `listenerScheme` (`internal/browse/tab_origin.go:282`) now also
+- **Self-route scheme.** `listenerScheme` (`internal/browse/tab_origin.go:299`) now also
   reads `X-Forwarded-Proto: https`, because tailscale serve terminates TLS and forwards plain
-  HTTP. It is used only in `tabTarget` (`:201`), to recognise a reserved-route URL that names
+  HTTP. It is used only in `tabTarget` (`:203`), to recognise a reserved-route URL that names
   this origin itself, and only together with an exact Host match. It never chooses an
   upstream. `TestListenerSchemeFollowsForwardedProto` covers it.
 - **Failure.** An exposure failure is a 503 `tab origin unavailable: …`
-  (`handleBrowseTabOrigin`, `browse_tab_origin.go:494-497`). It never falls back to the
+  (`handleBrowseTabOrigin`, `browse_tab_origin.go:456`; the 503 block is `:492-494`). It never falls back to the
   loopback origin or to prefix mode.
 - **Bookkeeping.** Each exposed port is recorded in `tailscaleShare.tabPorts`
   (`tailscale_share.go:99`). `stopLocked` (`tailscale_share.go:357`) removes every
   recorded mount. A panel's revoke removes the mounts of its dropped listeners in one
-  background goroutine (`forgetTabOrigins`, `browse_tab_origin.go:336`, goroutine at
+  background goroutine (`forgetTabOrigins`, `browse_tab_origin.go:337`, goroutine at
   `:355`), so the revoke does not wait on the tailscale CLI. `removeTab` makes a second
   removal a no-op.
 
 **Boot order.** The auto-share must start after the browse proxy exists. The share reads
 the browse-proxy port that `StartBrowse` records (`setBrowseProxyPort`,
-`internal/server/server.go:1574`). `internal/desktop/boot.go` used to call
+`internal/server/tailscale_share.go:131`, called from `internal/server/server.go:1581`).
+`internal/desktop/boot.go` used to call
 `startAutoShareIfEnabled` before `server.StartBrowse`. The auto-share goroutine could finish `start` while the port was still 0,
 so `browseExpose` returned no URL and the browse mount was never created. `start` is
 first-wins, so the mount was never created later either. The share then had no browse
@@ -281,7 +307,16 @@ an error on the tab, and prefix mode is not tried.
   and its source is the iframe window (`isTrustedBrowseMessage`).
 - Revoke closes the panel's tab listeners and drops its persisted ports
   (`TestTabOriginRevokeClosesListeners`, `TestRemoteTabRevokeClosesForwardersAndHostSession`).
-  For a remote binding it also revokes the host's session.
+  It ends ONE surface: sessions, the CDP target, the socket, bypass and tab listeners —
+  but NOT the shared project jar or the pooled Chrome context, so a project's sibling
+  tabs keep the login. A legacy per-surface session still clears its own jar here.
+  The pool dies only via `Server.RevokePartition`
+  (`internal/browse/server.go:675`), which wipes every session in the pool, its jar
+  (`ClearJar`, `internal/browse/cookiejar.go:77`) and its pooled Chrome context
+  (`cdp.RevokePartition`, `internal/browse/cdp/manager.go:1175`). It is called on
+  local project removal (`handleRemoveProject`, `internal/server/server.go:3761`,
+  host empty) and by an explicit sign-out; never by an ordinary tab close. For a remote
+  binding it also revokes the host's session.
 
 ## Known gaps
 
@@ -334,8 +369,9 @@ and re-checked against the code. Items the code has since overtaken are left out
 - **Port file written on every POST.** Each successful call rewrites `tab-ports.json` under
   the lock. Fine for navigation, not for polling.
 - **Session cookie jar is in memory only.** Persisting `cookiejar.go` across restart is
-  new scope, awaiting the user's confirmation. Stable ports keep a tab's origin, but its
-  site cookies do not survive a restart.
+  new scope, awaiting the user's confirmation. The jar is keyed by partition now, but a
+  restart still drops every project's site cookies: stable ports keep a tab's origin,
+  its cookies do not survive a restart.
 - **Remote 503 loses `Retry-After`.** `mintRemoteGrant` relays the host's status through
   `writeError`, which copies no headers. The SPA therefore shows an error instead of
   retrying. Fix in `browse_tab_remote.go`.
@@ -403,6 +439,13 @@ Automated, run on 2026-11-02 (macOS) for this page:
   upstream, store merge, LRU eviction, revoke drops the persisted port) and
   `browse_tab_remote_test.go` (forwarded page through the host, old host fails closed 502,
   connecting 503, port keyed by project host, revoke, revoke needs a stateKey).
+- Partition tests: `internal/browse/partition_test.go` (the jar is shared within a project
+  and survives a surface revoke; legacy per-surface grants are unchanged),
+  `internal/browse/cdp/partition_test.go` (one pooled Chrome context per project,
+  cross-project isolation, `RevokePartition` disposes the pool, `EnsureHeadlessPartition`
+  joins the pool) and `internal/server/browse_partition_test.go`
+  (`browsePartitionForProject` validation: exact `allowedProjectRoots()` match after
+  `ExpandHome`+`Clean`; forged or unknown paths yield `""`).
 - Chrome-gated repro tests: `go test -tags repro -run Repro ./internal/browse/ ./internal/server/`.
   They skip unless Chrome is at `OCODE_CHROME_PATH` or `/Applications/Google Chrome.app`, and
   they use a temporary profile. They passed on this machine: `TestReproPrefixModePathnameIsProxyPath`

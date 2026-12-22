@@ -31,6 +31,7 @@ func TestDecider_SlotModelDefaults(t *testing.T) {
 		slotPulseActivation,
 		slotBrowserRun,
 		slotAdvisorGate,
+		slotLoopStuck,
 	}
 	for _, s := range slots {
 		if got := a.slotModel(s); got != defaultJudgeModel {

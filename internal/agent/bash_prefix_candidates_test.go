@@ -2,6 +2,8 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -188,39 +190,87 @@ func TestPersistedPrefixAllowsNarrowerInvocations(t *testing.T) {
 }
 
 func TestAlwaysRuleChoiceAvailableBashNeedsARealPrefix(t *testing.T) {
+	pm := NewPermissionManager()
 	t.Run("bash ask with no prefix offers no rule", func(t *testing.T) {
 		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeTool, Rule: "tool.bash"}
-		if AlwaysRuleChoiceAvailable(req) {
+		if pm.AlwaysRuleChoiceAvailable(req) {
 			t.Fatal("a bash ask with no command prefix must not offer always-rule")
 		}
 	})
 	t.Run("sensitive path ask offers no rule", func(t *testing.T) {
 		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeTool, Rule: "bash.redirection.sensitive_path", Command: "cat ~/.ssh/id_rsa"}
-		if AlwaysRuleChoiceAvailable(req) {
+		if pm.AlwaysRuleChoiceAvailable(req) {
 			t.Fatal("a sensitive-path ask must not offer always-rule")
 		}
 	})
 	t.Run("synthetic sandbox scope offers no rule", func(t *testing.T) {
 		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "sandbox.sensitive", Command: "cat .env"}
-		if AlwaysRuleChoiceAvailable(req) {
+		if pm.AlwaysRuleChoiceAvailable(req) {
 			t.Fatal("a synthetic sandbox scope must not offer always-rule")
 		}
 	})
 	t.Run("out-of-scope path ask still offers a path rule", func(t *testing.T) {
 		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeTool, Rule: "bash.redirection.out_of_scope", OutOfScopePath: "/tmp/elsewhere"}
-		if !AlwaysRuleChoiceAvailable(req) {
+		if !pm.AlwaysRuleChoiceAvailable(req) {
 			t.Fatal("an out-of-scope path ask must still offer its path root")
 		}
 	})
-	t.Run("interpreter ask still offers its script grant", func(t *testing.T) {
-		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "bash.interpreter.python3", Command: "python3 script.py"}
-		if !AlwaysRuleChoiceAvailable(req) {
-			t.Fatal("an interpreter ask must still offer its exact script grant")
+	t.Run("interpreter script grant requires a saveable script", func(t *testing.T) {
+		dir := t.TempDir()
+		script := filepath.Join(dir, "script.py")
+		if err := os.WriteFile(script, []byte("print(1)\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		spm := NewPermissionManager()
+		spm.SetWorkDir(dir)
+		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "bash.interpreter.python", Command: "python3 script.py"}
+		if !spm.AlwaysRuleChoiceAvailable(req) {
+			t.Fatal("a saveable project script must offer its exact script grant")
+		}
+		if err := os.WriteFile(script, []byte("print(1)\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if spm.AlwaysRuleChoiceAvailable(req) {
+			t.Fatal("a binary script must not offer always-rule")
+		}
+		if err := os.WriteFile(script, []byte(strings.Repeat("a", maxInterpreterSourceBytes+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if spm.AlwaysRuleChoiceAvailable(req) {
+			t.Fatal("an oversized script must not offer always-rule")
+		}
+		if err := os.Remove(script); err != nil {
+			t.Fatal(err)
+		}
+		if spm.AlwaysRuleChoiceAvailable(req) {
+			t.Fatal("a missing script must not offer always-rule")
+		}
+		outsideReq := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "bash.interpreter.python", Command: "python3 /etc/hosts"}
+		if spm.AlwaysRuleChoiceAvailable(outsideReq) {
+			t.Fatal("a script outside the allowed roots must not offer always-rule")
+		}
+	})
+	t.Run("heredoc and inline interpreter asks offer no rule", func(t *testing.T) {
+		for _, command := range []string{
+			"python3 - <<'EOF'\nprint(1)\nEOF",
+			"python3 -c 'print(1)'",
+			"python3 < script.py",
+		} {
+			req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "bash.interpreter.python", Command: command}
+			if pm.AlwaysRuleChoiceAvailable(req) {
+				t.Fatalf("transient interpreter source must not offer always-rule: %q", command)
+			}
+		}
+	})
+	t.Run("elevation asks offer no rule", func(t *testing.T) {
+		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "rm", ElevationCommand: "sudo rm -rf build"}
+		if pm.AlwaysRuleChoiceAvailable(req) {
+			t.Fatal("an elevation ask must not offer always-rule")
 		}
 	})
 	t.Run("real command prefix still offered", func(t *testing.T) {
 		req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "npm run build", PrefixCandidates: []string{"npm run build", "npm run", "npm"}}
-		if !AlwaysRuleChoiceAvailable(req) {
+		if !pm.AlwaysRuleChoiceAvailable(req) {
 			t.Fatal("a real command prefix must offer always-rule")
 		}
 	})

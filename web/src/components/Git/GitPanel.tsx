@@ -595,12 +595,16 @@ export default function GitPanel({
   // `successMessage` may be a static string or a formatter that receives the
   // GitStatus before and after the mutation. The formatter is how pull/push/
   // fetch report the commit count ("pulled 3") or that nothing changed
-  // ("nothing to pull") based on the ahead/behind delta.
+  // ("nothing to pull"). It also gets the mutation's own reply: a pull's reply
+  // carries `pulled_commits`, which the workspace reload cannot reproduce
+  // (behind is stale until a fetch runs).
   const runMutation = useCallback(
-    async (
-      fn: () => Promise<unknown>,
+    async <T,>(
+      fn: () => Promise<T>,
       // The formatter may return `null` to suppress the notice (nothing changed).
-      successMessage?: string | ((before: GitStatus | null, after: GitStatus | null) => string | null),
+      successMessage?:
+        | string
+        | ((before: GitStatus | null, after: GitStatus | null, reply: T) => string | null),
     ) => {
       if (mutationInFlight.current) return;
       mutationInFlight.current = true;
@@ -611,11 +615,11 @@ export default function GitPanel({
       // tests and production alike).
       const before = workspace?.status ? { ...workspace.status } : null;
       try {
-        await fn();
+        const reply = await fn();
         const after = (await load())?.status ?? null;
         let message: string | null = null;
         if (typeof successMessage === "function") {
-          message = successMessage(before, after);
+          message = successMessage(before, after, reply);
         } else if (successMessage) {
           message = successMessage;
         }
@@ -765,8 +769,10 @@ export default function GitPanel({
       networkActionMessage("fetch", b, a),
     );
   const doPull = () =>
-    runMutation(() => api.gitPull(projectPath, projectHost), (b, a) =>
-      networkActionMessage("pull", b, a),
+    // The pull REPLY is the after-status, not the reloaded workspace: only the
+    // reply carries pulled_commits.
+    runMutation(() => api.gitPull(projectPath, projectHost), (b, _a, reply) =>
+      networkActionMessage("pull", b, reply),
     );
   const doPush = () =>
     runMutation(() => api.gitPush(projectPath, false, projectHost), (b, a) =>

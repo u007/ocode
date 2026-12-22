@@ -2,6 +2,8 @@ import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { openFile } from "../../lib/fileLinks";
 import { isHTTPURL, requestURLOpen } from "../../lib/externalLinks";
 import { useURLOpenOwner } from "../../lib/urlOpenContext";
+import { useOptionalBrowserTabsDispatch } from "../../stores/browserTabsStore";
+import { browserActions } from "../../lib/browserStore";
 
 type MarkdownLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   children?: ReactNode;
@@ -61,6 +63,7 @@ function isHomeFileHref(href: string): boolean {
  */
 export default function MarkdownLink({ href, children, node: _node, ...props }: MarkdownLinkProps) {
   const owner = useURLOpenOwner();
+  const browserTabsDispatch = useOptionalBrowserTabsDispatch();
   return (
     <a
       href={href}
@@ -88,7 +91,18 @@ export default function MarkdownLink({ href, children, node: _node, ...props }: 
         if (event.button !== 1 || !href || event.defaultPrevented) return;
         if (!isHTTPURL(href)) return;
         event.preventDefault();
-        requestURLOpen(href, owner ?? undefined);
+        // Middle-click opens a background embedded tab directly (the
+        // browser convention), skipping the chooser plain clicks get.
+        // The tab files under the link owner's project and shares that
+        // project's login pool.
+        const project = owner?.projectPath;
+        if (!project || !browserTabsDispatch) {
+          requestURLOpen(href, owner ?? undefined);
+          return;
+        }
+        const id = `mc-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+        browserTabsDispatch({ type: "OPEN_BACKGROUND", project, id });
+        browserActions.open(`tab:${id}`, href);
       }}
     >
       {children}

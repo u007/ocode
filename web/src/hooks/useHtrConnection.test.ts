@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { matchHtrTab, useHtrConnection } from "./useHtrConnection";
+import {
+  __resetHtrSharedForTests,
+  htrBadgeHost,
+  matchHtrTab,
+  useHtrConnection,
+} from "./useHtrConnection";
+import { __resetRemoteReadGatesForTests } from "../lib/remoteHostGate";
 import type { HtrTab } from "../api/client";
 
 function tab(id: number, url: string, active = false, origin?: string): HtrTab {
@@ -53,8 +59,8 @@ describe("matchHtrTab", () => {
 });
 
 const hoisted = vi.hoisted(() => ({
-  getHtrStatus: vi.fn(async (_host?: string) => ({ running: true })),
-  listHtrTabs: vi.fn(async (_host?: string) => ({ tabs: [] as HtrTab[] })),
+  getHtrStatus: vi.fn(async (_host?: string) => ({ enabled: true, running: true })),
+  listHtrTabs: vi.fn(async (_host?: string): Promise<{ tabs: HtrTab[]; error?: string }> => ({ tabs: [] })),
 }));
 
 vi.mock("../api/client", () => ({
@@ -64,12 +70,22 @@ vi.mock("../api/client", () => ({
   },
 }));
 
+describe("htrBadgeHost", () => {
+  it("keeps null as no-poll and maps every known project to this machine", () => {
+    expect(htrBadgeHost(null)).toBeNull();
+    expect(htrBadgeHost("")).toBeUndefined();
+    expect(htrBadgeHost("devbox")).toBeUndefined();
+  });
+});
+
 describe("useHtrConnection", () => {
   beforeEach(() => {
+    __resetHtrSharedForTests();
+    __resetRemoteReadGatesForTests();
     hoisted.getHtrStatus.mockReset();
     hoisted.listHtrTabs.mockReset();
     // Local daemon: tab 42 on example.com. Remote daemon: tab 7 on the same URL.
-    hoisted.getHtrStatus.mockImplementation(async (_host?: string) => ({ running: true }));
+    hoisted.getHtrStatus.mockImplementation(async (_host?: string) => ({ enabled: true, running: true }));
     hoisted.listHtrTabs.mockImplementation(async (host?: string) =>
       host === "devbox"
         ? { tabs: [tab(7, "https://example.com/")] }
@@ -82,6 +98,39 @@ describe("useHtrConnection", () => {
     await waitFor(() => expect(result.current.connected).toBe(true));
     expect(result.current.tabs.map((t) => t.id)).toEqual([42]);
     expect(hoisted.getHtrStatus).toHaveBeenCalledWith(undefined);
+  });
+
+  it("shares one fetch across two mounted hooks for the same host", async () => {
+    const a = renderHook(() => useHtrConnection());
+    const b = renderHook(() => useHtrConnection());
+    await waitFor(() => expect(a.result.current.connected).toBe(true));
+    await waitFor(() => expect(b.result.current.connected).toBe(true));
+    expect(b.result.current.tabs.map((t) => t.id)).toEqual([42]);
+    // One shared poll, not one per hook: a second mount must not re-read.
+    expect(hoisted.getHtrStatus).toHaveBeenCalledTimes(1);
+    expect(hoisted.listHtrTabs).toHaveBeenCalledTimes(1);
+    a.unmount();
+    b.unmount();
+  });
+
+  it("stays dark and skips the tab list when HTR is disabled but a daemon answers", async () => {
+    hoisted.getHtrStatus.mockResolvedValue({ enabled: false, running: true });
+    const { result } = renderHook(() => useHtrConnection());
+    await waitFor(() => expect(hoisted.getHtrStatus).toHaveBeenCalled());
+    expect(result.current.connected).toBe(false);
+    expect(result.current.tabs).toEqual([]);
+    expect(hoisted.listHtrTabs).not.toHaveBeenCalled();
+  });
+
+  it("de-escalates to disconnected and logs when the tab list errors", async () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    hoisted.listHtrTabs.mockResolvedValue({ tabs: [], error: "daemon unreachable" });
+    const { result } = renderHook(() => useHtrConnection());
+    await waitFor(() => expect(hoisted.listHtrTabs).toHaveBeenCalled());
+    expect(result.current.connected).toBe(false);
+    expect(result.current.tabs).toEqual([]);
+    expect(debug.mock.calls.some((c) => String(c[1] ?? "").includes("daemon unreachable"))).toBe(true);
+    debug.mockRestore();
   });
 
   it("clears the previous host's snapshot on a project switch and re-polls at once", async () => {
@@ -102,7 +151,7 @@ describe("useHtrConnection", () => {
   });
 
   it("never requests the tab list while the daemon is off", async () => {
-    hoisted.getHtrStatus.mockResolvedValue({ running: false });
+    hoisted.getHtrStatus.mockResolvedValue({ enabled: true, running: false });
     const { result } = renderHook(() => useHtrConnection());
     await waitFor(() => expect(hoisted.getHtrStatus).toHaveBeenCalled());
     expect(result.current.connected).toBe(false);

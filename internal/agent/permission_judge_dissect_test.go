@@ -146,7 +146,9 @@ func passMark(lowest, floor float64) string {
 
 // dissectSplitSegments splits on top-level &&, || and ; outside quotes and
 // $(...). A pipeline stays whole (a lone `tail -25` is not a command anyone
-// runs), and a lone & (as in 2>&1) never splits.
+// runs), and a lone & (as in 2>&1) never splits. A backslash escapes the next
+// byte outside single quotes, so \" does not open or close a double-quoted
+// string.
 func dissectSplitSegments(cmd string) []string {
 	var segs []string
 	var cur strings.Builder
@@ -161,6 +163,11 @@ func dissectSplitSegments(cmd string) []string {
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
 		switch {
+		case c == '\\' && quote != '\'' && i+1 < len(cmd):
+			cur.WriteByte(c)
+			i++
+			cur.WriteByte(cmd[i])
+			continue
 		case quote != 0:
 			if c == quote {
 				quote = 0
@@ -187,4 +194,51 @@ func dissectSplitSegments(cmd string) []string {
 	}
 	flush()
 	return segs
+}
+
+func TestDissectSplitSegmentsEscapingAndQuotes(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  string
+		want []string
+	}{
+		{
+			name: "escaped quotes keep inner semicolon",
+			cmd:  `psql "$DB" -c "SELECT \"a;b\"" && echo done`,
+			want: []string{`psql "$DB" -c "SELECT \"a;b\""`, `echo done`},
+		},
+		{
+			name: "backslash is literal inside single quotes",
+			cmd:  `echo 'a\' ; b`,
+			want: []string{`echo 'a\'`, `b`},
+		},
+		{
+			name: "escaped backslash closes the double-quoted string",
+			cmd:  `echo "x\\" ; b`,
+			want: []string{`echo "x\\"`, `b`},
+		},
+		{
+			name: "escaped semicolon at top level does not split",
+			cmd:  `echo a\;b && c`,
+			want: []string{`echo a\;b`, `c`},
+		},
+		{
+			name: "trailing lone backslash is kept",
+			cmd:  `echo a\`,
+			want: []string{`echo a\`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := dissectSplitSegments(tt.cmd)
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %d segments %q, want %q", len(got), got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("segment %d = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
 }

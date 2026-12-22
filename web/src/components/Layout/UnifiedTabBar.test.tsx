@@ -7,6 +7,7 @@ import { ChatProvider, useChatDispatch } from "../../stores/chatStore";
 import { TerminalProvider, useTerminalState } from "../../stores/terminalStore";
 import { BrowserTabsProvider } from "../../stores/browserTabsStore";
 import { browserStore, browserActions } from "../../lib/browserStore";
+import { __resetHtrSharedForTests } from "../../hooks/useHtrConnection";
 import type { FocusedKind } from "../../lib/viewPersistence";
 import UnifiedTabBar from "./UnifiedTabBar";
 
@@ -120,6 +121,7 @@ function applyFakeDispatch(action: { type: string; id?: string; subTab?: string 
 }
 
 beforeEach(() => {
+  __resetHtrSharedForTests();
   window.localStorage.clear();
   // browserStore is a module singleton; without this a leaked tab: slice from
   // an earlier case could satisfy the open-slice assertion by accident.
@@ -133,7 +135,7 @@ beforeEach(() => {
   (api.setSessionTitle as unknown as ReturnType<typeof vi.fn>).mockClear?.();
   // HTR off by default: no badge, and the tab list is never requested.
   mockGetHtrStatus.mockReset();
-  mockGetHtrStatus.mockResolvedValue({ running: false });
+  mockGetHtrStatus.mockResolvedValue({ enabled: true, running: false });
   mockListHtrTabs.mockReset();
   mockListHtrTabs.mockResolvedValue({ tabs: [{ id: 42, url: "https://example.com/", title: "", active: true, browser: "chrome" }] });
   projectFake = {
@@ -226,7 +228,7 @@ describe("UnifiedTabBar", () => {
   });
 
   it("shows the htrcli badge with the daemon tab id once connected", async () => {
-    mockGetHtrStatus.mockResolvedValue({ running: true });
+    mockGetHtrStatus.mockResolvedValue({ enabled: true, running: true });
     renderBar();
     fireEvent.click(screen.getByRole("button", { name: /new browser tab/i }));
     const key = Object.keys(browserStore.state.byKey).find((k) => k.startsWith("tab:"))!;

@@ -400,6 +400,12 @@ var (
 	htrHealthyForeignFn     = htrHealthyForeign
 )
 
+// ensureNativeHostManifestFn is the indirection EnsureHTRServe uses to
+// refresh the namespaced native-host manifest on the adoption paths.
+// Tests stub it so adoption cases never write into the developer's real
+// NativeMessagingHosts folder. Production code never reassigns it.
+var ensureNativeHostManifestFn = ensureNativeHostManifest
+
 // HTRHealthy probes the daemon HTTP API and accepts only the managed daemon
 // described by the ocode owner marker. A random service on the configured
 // loopback port is never adopted.
@@ -1506,12 +1512,51 @@ func EnsureHTRServe(sup *tool.ProcessSupervisor, opts HTROptions, lg *log.Logger
 		return opts.sharedMode() && htrHealthyForeignFn(port, socketPath, opts.Shared.Token)
 	}
 
+	// refreshNativeHostManifest rewrites ocode's namespaced native-host
+	// manifest for the already-running daemon case. Adoption below returns
+	// before the asset resolution at the spawn site, so without this the
+	// manifest keeps whatever binary path and extension origin an older
+	// ocode wrote: the preloaded extension then launches a stale relay (or
+	// is refused outright when the pinned extension key rotated), and its
+	// tabs never register against the adopted daemon. The manifest is
+	// ocode's own file — rewriting it is not spawning, so adopt-only and
+	// no-supervisor adoption still refresh it. Failure is logged, not
+	// fatal: adoption of a healthy daemon must not fail over a stale
+	// manifest write.
+	//
+	// The manifest name is shared by every ocode on the machine, so with two
+	// ocode versions running concurrently each adoption flips the relay path
+	// to its own htrcli binary; the last writer wins and the other version's
+	// preload talks to a relay from the wrong build until it next ensures.
+	// Acceptable: both binaries speak the same native-messaging protocol to
+	// the same daemon socket, and the flip self-heals on the next ensure.
+	refreshNativeHostManifest := func() {
+		assets, aerr := ResolveHTRAssetsForHost(opts.ExtensionDir, opts.CliPath, effectiveHTRNativeHostName(opts.NativeHostName))
+		if aerr != nil {
+			lg.Printf("htr: refresh native host manifest on adopted daemon: resolve assets: %v", aerr)
+			return
+		}
+		bin := assets.CliPath
+		if bin == "" {
+			var berr error
+			bin, berr = ResolveHTRCliBinary(opts.CliPath)
+			if berr != nil {
+				lg.Printf("htr: refresh native host manifest on adopted daemon: resolve htrcli: %v", berr)
+				return
+			}
+		}
+		if merr := ensureNativeHostManifestFn(effectiveHTRNativeHostName(opts.NativeHostName), bin, assets.ExtensionDir, opts.BrowserPath); merr != nil {
+			lg.Printf("htr: refresh native host manifest on adopted daemon: %v", merr)
+		}
+	}
+
 	// The four states, in resolution order: own-alive, foreign-alive, adopt-only
 	// refusal, spawn. Adoption MUST precede the `sup == nil` guard below — a
 	// caller without a supervisor (the TUI bridge, the settings API) must still
 	// attach to a daemon the user is already running.
 	if opts.sharedMode() {
 		if identity != "" && htrHealthyForInstanceFn(port, socketPath, identity) {
+			refreshNativeHostManifest()
 			return adoptHTRServe(sup, addr, socketPath, lease, lg), nil
 		}
 		if foreignAlive() {
@@ -1520,6 +1565,7 @@ func EnsureHTRServe(sup *tool.ProcessSupervisor, opts HTROptions, lg *log.Logger
 			// the same marker, so leaving it absent is what keeps a foreign
 			// daemon out of ocode's stop path.
 			lg.Printf("htr: adopting the running htrcli daemon on %s (not started by ocode)", addr)
+			refreshNativeHostManifest()
 			return adoptHTRServe(sup, addr, socketPath, lease, lg), nil
 		}
 		if opts.Shared.AdoptOnly {

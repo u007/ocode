@@ -151,6 +151,39 @@ func (m *model) prependPermissionModelClearOption() {
 	m.pickerIsHeader = append([]bool{false}, m.pickerIsHeader...)
 }
 
+// appendChatModelLocalModels adds the enabled local models to the MAIN chat and
+// advisor pickers. A stopped-but-enabled entry is listed on purpose: selecting
+// one in the TUI warms it first (handleModelCmd -> warmLocalModelIfNeededCmd, or
+// the advisor's own warm step), so hiding it would remove a working feature.
+// Only enabled entries appear: a disabled model is not ocode's to start.
+func (m *model) appendChatModelLocalModels() {
+	if (m.pickerKind != "model" && m.pickerKind != "advisor") || m.config == nil {
+		return
+	}
+	shown := make(map[string]bool, len(m.pickerValues))
+	for _, v := range m.pickerValues {
+		shown[v] = true
+	}
+	ids := make([]string, 0, len(m.config.Ocode.LocalModels))
+	for id, lm := range m.config.Ocode.LocalModels {
+		if lm.Enabled && !shown[id] {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	sort.Strings(ids)
+	m.pickerItems = append(m.pickerItems, "Local Models")
+	m.pickerValues = append(m.pickerValues, "")
+	m.pickerIsHeader = append(m.pickerIsHeader, true)
+	for _, id := range ids {
+		m.pickerItems = append(m.pickerItems, "  "+id)
+		m.pickerValues = append(m.pickerValues, id)
+		m.pickerIsHeader = append(m.pickerIsHeader, false)
+	}
+}
+
 // appendRedactionModelLocalModels adds an enabled-local-models section to the
 // redaction (tier-2 scanning) model picker. Only enabled entries are listed —
 // a registered-but-disabled model cannot be started by the local-model
@@ -319,11 +352,9 @@ func (m *model) openModelPicker() tea.Cmd {
 		appendHeader("")
 	}
 
-	// Enabled /localmodel entries are intentionally NOT listed here (nor in
-	// the async full list below): the local-model instance manager design
-	// explicitly scopes /localmodel to start/stop/query, with active-chat-model
-	// selection via the picker a future concern. Select local models by typing
-	// the id (e.g. "/model local/bonsai-8b-1bit"), which warms the server.
+	// Enabled /localmodel entries are listed by appendChatModelLocalModels
+	// (called when the async full list arrives, and on refresh): selecting one
+	// warms its server first, exactly as typing "/model local/<id>" does.
 	m.pickerKind = "model"
 	m.pickerItems = items
 	m.pickerValues = values
@@ -521,6 +552,7 @@ func (m *model) buildFullModelPickerItems() {
 	m.pickerItems = items
 	m.pickerValues = values
 	m.pickerIsHeader = isHeader
+	m.appendChatModelLocalModels()
 }
 
 func splitPickerModel(s string) (string, string) {

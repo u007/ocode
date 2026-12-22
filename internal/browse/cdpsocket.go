@@ -288,7 +288,7 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 		http.Error(w, "browse: missing grant", http.StatusUnauthorized)
 		return
 	}
-	_, sk, ok := s.auth.redeem(grant, false)
+	cookieVal, sk, ok := s.auth.redeem(grant, false)
 	if !ok {
 		http.Error(w, "browse: invalid grant", http.StatusUnauthorized)
 		return
@@ -297,6 +297,10 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 		http.Error(w, "browse: state key mismatch", http.StatusForbidden)
 		return
 	}
+	// The grant's project pool (if any) decides which pooled Chrome
+	// context this panel's target joins, so its login matches its
+	// sibling surfaces of the same project.
+	partition := s.auth.sessionPartition(cookieVal)
 	expectedOrigin := s.spaOriginFor(stateKey)
 	origin := r.Header.Get("Origin")
 	if origin != expectedOrigin {
@@ -359,7 +363,8 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 	s.cdpMu.Unlock()
 
 	// Attach to Chrome (or fake). Handle known errors with JSON error+1011.
-	target, err := s.cdp.Attach(r.Context(), stateKey, sink)
+	attachCtx := cdp.WithPartition(r.Context(), partition)
+	target, err := s.cdp.AttachPartition(attachCtx, partition, stateKey, sink)
 	if err != nil {
 		msg := err.Error()
 		if errors.Is(err, cdp.ErrUnsupportedPlatform) {

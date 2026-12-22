@@ -548,6 +548,20 @@ func TestResolveChildAskEnforcesAlwaysAllowGuards(t *testing.T) {
 			wantMsg: "always-allow rule is not available",
 		},
 		{
+			// Heredoc/inline interpreter source is transient: no durable grant.
+			name:     "always_rule on a transient interpreter ask",
+			decision: PermDecisionAlwaysRule,
+			req: agent.PermissionRequest{
+				ToolName:  "bash",
+				Command:   "python3 - <<'EOF'\nprint(1)\nEOF",
+				Scope:     agent.PermissionScopeBashPrefix,
+				Prefix:    "bash.interpreter.python",
+				Rule:      "bash.interpreter.python",
+				AgentName: "scout",
+			},
+			wantMsg: "always-allow rule is not available",
+		},
+		{
 			// A tool-level bash allow would blanket-approve every shell command.
 			name:     "always_tool on a bash tool-level ask",
 			decision: PermDecisionAlwaysTool,
@@ -940,7 +954,7 @@ func TestChildPermRequestIDsAreUnguessable(t *testing.T) {
 // permission frame must stay byte-identical — the same omitempty precedent as
 // the Untrusted* fields.
 func TestPermissionEventAgentNameOmittedForMainAgent(t *testing.T) {
-	ev := newPermissionEvent("call-1", samplePermissionRequest())
+	ev := newPermissionEvent("call-1", samplePermissionRequest(), nil)
 	if ev.AgentName != "" {
 		t.Fatalf("main-agent event carries agent_name %q, want empty", ev.AgentName)
 	}
@@ -951,7 +965,7 @@ func TestPermissionEventAgentNameOmittedForMainAgent(t *testing.T) {
 	if strings.Contains(string(raw), "agent_name") {
 		t.Fatalf("agent_name leaked into a main-agent frame: %s", raw)
 	}
-	ev = newPermissionEvent("childperm-1", childAskRequest())
+	ev = newPermissionEvent("childperm-1", childAskRequest(), nil)
 	if ev.AgentName != "context" {
 		t.Fatalf("child event agent_name = %q, want %q", ev.AgentName, "context")
 	}
@@ -1104,7 +1118,7 @@ func TestPendingPermissionAsksCountsChildAsksWhileTurnLockHeld(t *testing.T) {
 	parkedID := newChildPermRequestID()
 	if !parked.childAsks.add(parkedID, &childPermAsk{
 		req:    childAskRequest(),
-		event:  newPermissionEvent(parkedID, childAskRequest()),
+		event:  newPermissionEvent(parkedID, childAskRequest(), nil),
 		respCh: make(chan agent.PermissionResponse, 1),
 	}) {
 		t.Fatal("add failed")

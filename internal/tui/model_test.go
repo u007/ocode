@@ -59,6 +59,19 @@ func chdirTempForConfigTest(t *testing.T) {
 	})
 }
 
+func TestNewRCPermissionEventCarriesAlwaysRuleAvailable(t *testing.T) {
+	pm := agent.NewPermissionManager()
+	req := agent.PermissionRequest{
+		ToolName: "bash",
+		Scope:    agent.PermissionScopeBashPrefix,
+		Prefix:   "rm",
+		Rule:     "bash.prefix.rm",
+	}
+	if !newRCPermissionEvent("call-1", req, pm).AlwaysRuleAvailable {
+		t.Fatal("RC mirror event must carry always_rule_available=true for a persistable rule")
+	}
+}
+
 func TestNewRCPermissionEventPropagatesDecisionMetadata(t *testing.T) {
 	req := agent.PermissionRequest{
 		ToolName:         "bash",
@@ -69,7 +82,7 @@ func TestNewRCPermissionEventPropagatesDecisionMetadata(t *testing.T) {
 		ModelUnavailable: "local permission model is unavailable",
 	}
 
-	ev := newRCPermissionEvent("call-1", req)
+	ev := newRCPermissionEvent("call-1", req, nil)
 	if string(ev.Args) != string(req.Args) {
 		t.Fatalf("RC permission event lost execution args: %s", ev.Args)
 	}
@@ -806,7 +819,7 @@ func TestPermissionViewportIsSyncedDuringLayout(t *testing.T) {
 	m.layout()
 
 	contentWidth := max(0, m.panelWidth()-4)
-	want := permissionDialogVisibleBodyLines(renderPermissionRequestBody(req), contentWidth)
+	want := permissionDialogVisibleBodyLines(renderPermissionRequestBody(req, nil), contentWidth)
 	if got := m.permViewport.VisibleLineCount(); got != want {
 		t.Fatalf("expected permission viewport to be synced during layout, want %d visible lines, got %d", want, got)
 	}
@@ -1207,7 +1220,7 @@ func TestRenderPermissionPromptIsConciseAndNotJSON(t *testing.T) {
 		Rule:     "tool.read.out_of_scope",
 	}
 
-	got := renderPermissionPrompt(req)
+	got := renderPermissionPrompt(req, nil)
 
 	if strings.Contains(got, `{"path"`) {
 		t.Fatalf("expected permission prompt to avoid raw JSON, got %q", got)
@@ -1230,7 +1243,7 @@ func TestRenderPermissionRequestBodyIncludesBashPrefixScope(t *testing.T) {
 		Rule:     "bash.prefix.git",
 	}
 
-	got := renderPermissionRequestBody(req)
+	got := renderPermissionRequestBody(req, nil)
 
 	if !strings.Contains(got, "$ git push origin main") {
 		t.Fatalf("expected bash command summary, got %q", got)
@@ -1251,7 +1264,7 @@ func TestRenderPermissionRequestBodyIncludesModelSummary(t *testing.T) {
 		DenyReason: "writes outside the allowed roots",
 	}
 
-	got := renderPermissionRequestBody(req)
+	got := renderPermissionRequestBody(req, nil)
 
 	if !strings.Contains(got, "Model summary:") {
 		t.Fatalf("expected model summary label, got %q", got)
@@ -1280,7 +1293,7 @@ func TestRenderPermissionModelUnavailableIsNotShownAsDenial(t *testing.T) {
 		ModelUnavailable: `local model unavailable: local chat server for "local/bonsai-8b-1bit" did not become healthy on http://localhost:11458`,
 	}
 
-	body := renderPermissionRequestBody(req)
+	body := renderPermissionRequestBody(req, nil)
 	if strings.Contains(body, "Auto-denied") {
 		t.Fatalf("unavailable model must not render an auto-denied banner, got %q", body)
 	}
@@ -1296,7 +1309,7 @@ func TestRenderPermissionModelUnavailableIsNotShownAsDenial(t *testing.T) {
 		t.Fatalf("command %q must be visible when model is unavailable, got %q", req.Command, body)
 	}
 
-	prompt := renderPermissionPrompt(req)
+	prompt := renderPermissionPrompt(req, nil)
 	if !strings.Contains(prompt, "Allow this action?") {
 		t.Fatalf("expected the ordinary allow prompt, got %q", prompt)
 	}
@@ -1329,7 +1342,7 @@ func TestRenderPermissionRequestBodyClarifiesOutOfScopePathBehavior(t *testing.T
 		Rule:     "tool.read.out_of_scope",
 	}
 
-	got := renderPermissionRequestBody(req)
+	got := renderPermissionRequestBody(req, nil)
 	if !strings.Contains(got, "Path scope: target is outside the workspace") {
 		t.Fatalf("expected out-of-scope hint, got %q", got)
 	}
@@ -3131,7 +3144,54 @@ func TestDebugLogMsgPromotesOnlyNewUserFacingEntries(t *testing.T) {
 	}
 }
 
-func TestModelPickerExcludesEnabledLocalModel(t *testing.T) {
+func TestModelPickerListsEnabledLocalModel(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	m := model{config: &config.Config{Ocode: config.OcodeConfig{
+		LocalModels: map[string]config.LocalModelConfig{
+			"local/foo":  {Enabled: true, MaxParallel: 1},
+			"local/bar":  {Enabled: false, MaxParallel: 1},
+			"local/baz":  {Enabled: true, MaxParallel: 1},
+			"lmstudio/x": {Enabled: true, MaxParallel: 1},
+		},
+	}}}
+	m.openModelPicker()
+	m.appendChatModelLocalModels()
+
+	// Enabled entries are selectable (the TUI warms a stopped one on pick);
+	// a disabled entry is not, since it is not ocode's to start.
+	for _, want := range []string{"local/baz", "local/foo"} {
+		if !containsString(m.pickerValues, want) {
+			t.Fatalf("expected %s in the picker, got values=%#v", want, m.pickerValues)
+		}
+	}
+	if containsString(m.pickerValues, "local/bar") {
+		t.Fatalf("disabled local model listed: %#v", m.pickerValues)
+	}
+	// Sorted, one header, and the section sits at the end.
+	idx := -1
+	for i, v := range m.pickerValues {
+		if v == "local/baz" {
+			idx = i
+		}
+	}
+	if idx < 0 || idx+1 >= len(m.pickerValues) || m.pickerValues[idx+1] != "local/foo" {
+		t.Fatalf("Local Models entries are not sorted: %#v", m.pickerValues)
+	}
+	headers := 0
+	for i, h := range m.pickerIsHeader {
+		if h && m.pickerItems[i] == "Local Models" {
+			headers++
+		}
+	}
+	if headers != 1 {
+		t.Fatalf("expected exactly one Local Models header, got %d", headers)
+	}
+}
+
+// A refresh re-renders the whole list; the local section must not appear twice.
+func TestModelPickerRefreshDoesNotDuplicateLocalModels(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 
@@ -3141,13 +3201,16 @@ func TestModelPickerExcludesEnabledLocalModel(t *testing.T) {
 		},
 	}}}
 	m.openModelPicker()
-
-	// The local-model instance manager design scopes /localmodel to
-	// start/stop/query — enabled entries must NOT be wired into the general
-	// model picker (active-chat-model selection via the picker is a future
-	// concern). Select them by typing "/model local/foo" instead.
-	if containsString(m.pickerValues, "local/foo") {
-		t.Fatalf("expected enabled local model to be excluded from the picker, got values=%#v", m.pickerValues)
+	m.appendChatModelLocalModels()
+	m.buildFullModelPickerItems()
+	count := 0
+	for _, v := range m.pickerValues {
+		if v == "local/foo" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("local/foo listed %d times after refresh, want 1: %#v", count, m.pickerValues)
 	}
 }
 
@@ -3749,7 +3812,7 @@ func TestAdvisorPickerPrependsClaudeCodeModels(t *testing.T) {
 	if !strings.Contains(gotItems, "Claude Code (Read-Only CLI)") {
 		t.Fatalf("expected Claude Code section header, got %#v", m.pickerItems)
 	}
-	for _, want := range []string{"claude-code/claude-sonnet-5", "claude-code/claude-sonnet-5-5", "claude-code/claude-opus-5", "claude-code/claude-opus-5-5"} {
+	for _, want := range []string{"claude-code/claude-sonnet-5", "claude-code/claude-sonnet-5-5", "claude-code/claude-sonnet-5-6", "claude-code/claude-opus-5", "claude-code/claude-opus-5-5", "claude-code/claude-opus-5-6"} {
 		if !containsString(m.pickerValues, want) {
 			t.Fatalf("expected advisor picker values to include %q, got %#v", want, m.pickerValues)
 		}
@@ -7826,6 +7889,47 @@ func TestOpenOcrModelPickerLabelsLMStudioBackend(t *testing.T) {
 	}
 	if !containsString(loaded.values, "lmstudio/deepseek-ocr") {
 		t.Fatalf("expected lmstudio-prefixed model in picker values: %v", loaded.values)
+	}
+}
+
+// A local model picked for OCR is stored whole ("local/<id>"), not split as
+// backend/model, and the status names the running state instead of a port.
+func TestHandleOcrModelAcceptsLocalModel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	chdirTempForConfigTest(t)
+
+	m := model{config: &config.Config{Ocode: config.OcodeConfig{Ocr: ocr.DefaultOcrConfig()}}}
+	m.handleOcrModel("local/paddleocr-vl-1.8")
+
+	if got, want := m.config.Ocode.Ocr.Backend, "openai-compat"; got != want {
+		t.Fatalf("expected backend %q, got %q", want, got)
+	}
+	if got, want := m.config.Ocode.Ocr.OpenAI.Model, "local/paddleocr-vl-1.8"; got != want {
+		t.Fatalf("expected OCR model %q, got %q", want, got)
+	}
+}
+
+// The OCR model picker offers enabled local models that carry a vision
+// projector, and nothing else from the local registry.
+func TestOpenOcrModelPickerListsEnabledLocalModels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	chdirTempForConfigTest(t)
+
+	m := model{config: &config.Config{Ocode: config.OcodeConfig{
+		Ocr: ocr.OcrConfig{Enabled: true, Backend: "openai-compat", OpenAI: ocr.OpenAICfg{BaseURL: "http://127.0.0.1:1/v1"}},
+		LocalModels: map[string]config.LocalModelConfig{
+			"local/qwen3-0.6b-q8": {Enabled: true, MaxParallel: 1},
+		},
+	}}}
+
+	msg := m.openOcrModelPicker()()
+	loaded, ok := msg.(modelPickerFullModelsLoadedMsg)
+	if !ok {
+		t.Fatalf("expected modelPickerFullModelsLoadedMsg, got %T", msg)
+	}
+	// qwen3-0.6b-q8 has no vision projector, so it is not OCR-capable.
+	if containsString(loaded.values, "local/qwen3-0.6b-q8") {
+		t.Fatalf("non-vision local model offered for OCR: %v", loaded.values)
 	}
 }
 

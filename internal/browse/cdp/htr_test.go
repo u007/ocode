@@ -1,6 +1,10 @@
 package cdp
 
 import (
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"net"
@@ -370,6 +374,53 @@ func TestEmbeddedExtensionGetsStableNativeMessagingOrigin(t *testing.T) {
 	}
 	if len(origins) != 1 || !strings.HasPrefix(origins[0], "chrome-extension://") || !strings.HasSuffix(origins[0], "/") {
 		t.Fatalf("origins = %#v", origins)
+	}
+}
+
+// TestEmbeddedExtensionKeyIsRealPKIX pins the advisor's acceptance test:
+// the committed constant must parse as a real RSA public key (a typed-
+// looking filler string would decode but fail ParsePKIXPublicKey), and
+// the ID derived from it the Chrome way (sha256 of the DER, first 16
+// bytes nibble-mapped, as nativeHostAllowedOrigins does) must be the
+// origin the pinned extract allows. Two extracts pinned the same way
+// must agree, which is the cross-version stability the fix exists for.
+func TestEmbeddedExtensionKeyIsRealPKIX(t *testing.T) {
+	der, err := base64.StdEncoding.DecodeString(embeddedExtensionKey)
+	if err != nil {
+		t.Fatalf("decode embeddedExtensionKey: %v", err)
+	}
+	pub, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		t.Fatalf("embeddedExtensionKey is not a valid PKIX public key: %v", err)
+	}
+	if _, ok := pub.(*rsa.PublicKey); !ok {
+		t.Fatalf("embeddedExtensionKey parsed as %T, want *rsa.PublicKey", pub)
+	}
+	sum := sha256.Sum256(der)
+	var id strings.Builder
+	for _, b := range sum[:16] {
+		id.WriteByte('a' + (b >> 4))
+		id.WriteByte('a' + (b & 0x0f))
+	}
+	want := "chrome-extension://" + id.String() + "/"
+
+	origins := make([]string, 0, 2)
+	for i := 0; i < 2; i++ {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"manifest_version":3,"name":"test"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := pinExtensionKey(dir); err != nil {
+			t.Fatal(err)
+		}
+		got, err := nativeHostAllowedOrigins(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origins = append(origins, got...)
+	}
+	if len(origins) != 2 || origins[0] != want || origins[1] != want {
+		t.Fatalf("origins = %#v, want [%q %q]", origins, want, want)
 	}
 }
 

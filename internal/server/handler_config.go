@@ -69,6 +69,11 @@ func (h *Handler) HandleSetModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("model %q has no provider prefix; use a \"provider/model\" id", req.Model))
 		return
 	}
+	// Same refusal as HandleSetSessionModel: a stopped local model cannot
+	// serve the next agent and the web has no warm step.
+	if refusedModelNotRunning(w, req.Model) {
+		return
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2281,34 +2286,55 @@ func sameExtraRoot(a, b string) bool {
 func (h *Handler) HandleGetLimitsConfig(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	maxSteps, maxImageDim, maxConcurrent, undoMaxAgeDelta := 0, 0, 0, 10
+	loopStuckThresholdMinutes := config.DefaultLoopStuckThresholdMinutes
 	if h.cfg != nil {
 		maxSteps = h.cfg.Ocode.MaxSteps
 		maxImageDim = h.cfg.Ocode.MaxImageDim
 		maxConcurrent = h.cfg.Ocode.MaxConcurrentAgents
 		undoMaxAgeDelta = h.cfg.Ocode.UndoMaxAgeDelta
+		loopStuckThresholdMinutes = h.cfg.Ocode.LoopStuckThresholdMinutes
 	}
 	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"max_steps":             maxSteps,
-		"image_max_dim":         maxImageDim,
-		"max_concurrent_agents": maxConcurrent,
-		"undo_max_age_delta":    undoMaxAgeDelta,
+		"max_steps":                    maxSteps,
+		"image_max_dim":                maxImageDim,
+		"max_concurrent_agents":        maxConcurrent,
+		"undo_max_age_delta":           undoMaxAgeDelta,
+		"loop_stuck_threshold_minutes": loopStuckThresholdMinutes,
 	})
 }
 
 // HandleSetLimitsConfig persists the execution limits.
 func (h *Handler) HandleSetLimitsConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		MaxSteps            int `json:"max_steps"`
-		ImageMaxDim         int `json:"image_max_dim"`
-		MaxConcurrentAgents int `json:"max_concurrent_agents"`
-		UndoMaxAgeDelta     int `json:"undo_max_age_delta"`
+		MaxSteps                  int  `json:"max_steps"`
+		ImageMaxDim               int  `json:"image_max_dim"`
+		MaxConcurrentAgents       int  `json:"max_concurrent_agents"`
+		UndoMaxAgeDelta           int  `json:"undo_max_age_delta"`
+		LoopStuckThresholdMinutes *int `json:"loop_stuck_threshold_minutes"`
 	}
 	if err := readBodyJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := config.SaveOcodeLimits(req.MaxSteps, req.ImageMaxDim, req.MaxConcurrentAgents, req.UndoMaxAgeDelta); err != nil {
+	// A pointer, because 0 is a valid explicit value (detector off) while an
+	// absent key must keep the current value: an older client or cached SPA
+	// that does not send the field must not silently turn the detector off
+	// on every Limits save.
+	h.mu.Lock()
+	loopStuckThresholdMinutes := config.DefaultLoopStuckThresholdMinutes
+	if h.cfg != nil {
+		loopStuckThresholdMinutes = h.cfg.Ocode.LoopStuckThresholdMinutes
+	}
+	if req.LoopStuckThresholdMinutes != nil {
+		loopStuckThresholdMinutes = *req.LoopStuckThresholdMinutes
+	}
+	h.mu.Unlock()
+	if loopStuckThresholdMinutes < 0 {
+		writeError(w, http.StatusBadRequest, "loop_stuck_threshold_minutes must be >= 0")
+		return
+	}
+	if err := config.SaveOcodeLimits(req.MaxSteps, req.ImageMaxDim, req.MaxConcurrentAgents, req.UndoMaxAgeDelta, loopStuckThresholdMinutes); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
 		return
 	}
@@ -2318,14 +2344,16 @@ func (h *Handler) HandleSetLimitsConfig(w http.ResponseWriter, r *http.Request) 
 		h.cfg.Ocode.MaxImageDim = req.ImageMaxDim
 		h.cfg.Ocode.MaxConcurrentAgents = req.MaxConcurrentAgents
 		h.cfg.Ocode.UndoMaxAgeDelta = req.UndoMaxAgeDelta
+		h.cfg.Ocode.LoopStuckThresholdMinutes = loopStuckThresholdMinutes
 	}
 	h.mu.Unlock()
-	h.applyLimitsToLiveSessions(req.MaxSteps, req.MaxConcurrentAgents)
+	h.applyLimitsToLiveSessions(req.MaxSteps, req.MaxConcurrentAgents, loopStuckThresholdMinutes)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"max_steps":             req.MaxSteps,
-		"image_max_dim":         req.ImageMaxDim,
-		"max_concurrent_agents": req.MaxConcurrentAgents,
-		"undo_max_age_delta":    req.UndoMaxAgeDelta,
+		"max_steps":                    req.MaxSteps,
+		"image_max_dim":                req.ImageMaxDim,
+		"max_concurrent_agents":        req.MaxConcurrentAgents,
+		"undo_max_age_delta":           req.UndoMaxAgeDelta,
+		"loop_stuck_threshold_minutes": loopStuckThresholdMinutes,
 	})
 }
 
@@ -3236,7 +3264,7 @@ func (h *Handler) applyRedactionToLiveSessions(rc config.RedactionConfig) {
 // are atomic, so no as.mu is taken: runTurn holds as.mu for the whole turn and
 // a blocking Lock here froze the Settings save (and the desktop UI) until the
 // running turn finished.
-func (h *Handler) applyLimitsToLiveSessions(maxSteps, maxConcurrent int) {
+func (h *Handler) applyLimitsToLiveSessions(maxSteps, maxConcurrent, loopStuckThresholdMinutes int) {
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.agents))
 	for id := range h.agents {
@@ -3249,6 +3277,7 @@ func (h *Handler) applyLimitsToLiveSessions(maxSteps, maxConcurrent int) {
 			continue
 		}
 		as.agent.SetMaxSteps(maxSteps)
+		as.agent.SetLoopStuckThresholdMinutes(loopStuckThresholdMinutes)
 		if as.agent.Runs() != nil {
 			as.agent.Runs().SetMaxConcurrent(maxConcurrent)
 		}

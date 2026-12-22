@@ -40,7 +40,7 @@ func TestAlwaysRuleChoiceAvailable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := AlwaysRuleChoiceAvailable(tc.req); got != tc.want {
+			if got := NewPermissionManager().AlwaysRuleChoiceAvailable(tc.req); got != tc.want {
 				t.Fatalf("AlwaysRuleChoiceAvailable(%+v) = %v, want %v", tc.req, got, tc.want)
 			}
 		})

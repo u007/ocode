@@ -116,6 +116,13 @@ func PromptCatalog() []PromptCatalogEntry {
 			Builtin:     goalJudgeInstructions,
 		},
 		{
+			Key:         "loop_stuck_judge",
+			Label:       "Stuck-loop judge",
+			Description: "Rubric the stuck-loop detector uses to decide whether a long-running turn is repeating itself without progress.",
+			Kind:        PromptKindJudge,
+			Builtin:     loopStuckJudgeInstructions,
+		},
+		{
 			Key:         "md_summary",
 			Label:       "Markdown file summary",
 			Description: "One-sentence summary prompt for project markdown files that feeds the discovery corpus.",

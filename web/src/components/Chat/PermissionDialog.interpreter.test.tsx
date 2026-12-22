@@ -43,4 +43,34 @@ describe("PermissionDialog interpreter script link", () => {
     fireEvent.click(link);
     expect(onOpenFile).toHaveBeenCalledWith("/tmp/script.py");
   });
+
+  it("follows the server's always_rule_available flag", () => {
+    const onDecide = vi.fn(async () => ({ ok: true as const }));
+    const base = {
+      container: document.body,
+      open: true,
+      tool: "bash",
+      command: "python3 - <<'EOF'\nprint(1)\nEOF",
+      scope: "bash_prefix",
+      prefix: "bash.interpreter.python",
+      rule: "bash.interpreter.python",
+      onDecide,
+    };
+    const shown = render(
+      <PermissionDialog {...base} alwaysRuleAvailable={true} requestId="r-shown" />,
+    );
+    expect(screen.getByText("Always allow rule")).toBeTruthy();
+    shown.unmount();
+
+    const hidden = render(
+      <PermissionDialog
+        {...base}
+        command="python3 script.py"
+        alwaysRuleAvailable={false}
+        requestId="r-hidden"
+      />,
+    );
+    expect(screen.queryByText("Always allow rule")).toBeNull();
+    hidden.unmount();
+  });
 });

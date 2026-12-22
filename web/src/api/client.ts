@@ -590,6 +590,17 @@ export function isRemoteSession(): boolean {
 
 /** Returns auth headers for fetch() calls. Exported for components that use raw
  *  fetch or EventSource (which cannot set headers). */
+// Streams an authenticated file/archive response without reading the body, so
+// saveResponseAsFile can forward it (desktop) or turn it into a blob (browser).
+async function fileStreamResponse(url: string): Promise<Response> {
+  const res = await fetch(apiPath(url), { headers: authHeaders() });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({ error: res.statusText }))) as { error?: string };
+    throw new Error(err.error || res.statusText);
+  }
+  return res;
+}
+
 export function authHeaders(): Record<string, string> {
   return _token ? { Authorization: `Bearer ${_token}` } : {};
 }
@@ -2430,12 +2441,14 @@ export const api = {
       image_max_dim: number;
       max_concurrent_agents: number;
       undo_max_age_delta: number;
+      loop_stuck_threshold_minutes: number;
     }>("/api/config/ocode/limits"),
   setLimitsConfig: (fields: {
     max_steps: number;
     image_max_dim: number;
     max_concurrent_agents: number;
     undo_max_age_delta: number;
+    loop_stuck_threshold_minutes: number;
   }) =>
     fetchJSON<typeof fields>("/api/config/ocode/limits", {
       method: "PUT",
@@ -2645,7 +2658,7 @@ export const api = {
   /** Cancels a download. Partial data is kept so a retry can resume. */
   cancelLocalDownload: (id: string) =>
     fetchEmpty(`/api/local/downloads/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  listLocalModels: () => fetchJSON<LocalModelsResponse>("/api/local/models"),
+  listLocalModels: (host?: string) => fetchJSON<LocalModelsResponse>("/api/local/models", undefined, host),
   startLocalModel: (id: string) =>
     fetchEmpty("/api/local/models/start", { method: "POST", body: JSON.stringify({ id }) }),
   stopLocalModel: (id: string) =>
@@ -3104,14 +3117,28 @@ export const api = {
   // (saveResponseAsFile) instead of pointing an <a href> at the URL. On the
   // desktop shell the body streams into the native save panel; browsers use a blob.
   fsDownloadStream: async (path: string, project?: string, host?: string): Promise<Response> => {
-    const res = await fetch(apiPath(`/api/fs/download${projQuery(project, host, { path })}`), {
-      headers: authHeaders(),
-    });
-    if (!res.ok) {
-      const err = (await res.json().catch(() => ({ error: res.statusText }))) as { error?: string };
-      throw new Error(err.error || res.statusText);
-    }
-    return res;
+    return fileStreamResponse(`/api/fs/download${projQuery(project, host, { path })}`);
+  },
+  // POST /api/fs/compress: write an archive of the selected paths into the
+  // project next to the selection (Finder "Compress" style).
+  fsCompress: (paths: string[], format: "zip" | "tgz", project?: string, host?: string) =>
+    fetchJSON<{ success: boolean; path: string }>(`/api/fs/compress${projQuery(project, host)}`, {
+      method: "POST",
+      body: JSON.stringify({ paths, format }),
+    }),
+  // GET /api/fs/archive: one or more project paths bundled as a zip or tgz.
+  fsArchiveStream: async (
+    paths: string[],
+    format: "zip" | "tgz",
+    project?: string,
+    host?: string,
+  ): Promise<Response> => {
+    const q = projQuery(project, host);
+    const parts: string[] = [];
+    if (q) parts.push(q.slice(1));
+    parts.push(`format=${encodeURIComponent(format)}`);
+    for (const p of paths) parts.push(`path=${encodeURIComponent(p)}`);
+    return fileStreamResponse(`/api/fs/archive?${parts.join("&")}`);
   },
   // --- Cron (jobs, outbox, runs, targets) + reminders and tasks ------------
   //
@@ -6220,10 +6247,10 @@ export function getBrowseRemoteMode(host: string): boolean {
 /** Mints a one-time grant for a stateKey on the origin's host; the first iframe
  *  navigation carries it and the browse origin exchanges it for an HttpOnly
  *  cookie. */
-export async function mintBrowseGrant(stateKey: string, host: string): Promise<string> {
+export async function mintBrowseGrant(stateKey: string, host: string, projectPath?: string): Promise<string> {
   const res = await authedFetch(browseApiPath(host, "grant"), {
     method: "POST",
-    body: JSON.stringify({ state_key: stateKey }),
+    body: JSON.stringify({ state_key: stateKey, ...(projectPath ? { project_path: projectPath } : {}) }),
   });
   if (!res.ok) throw new Error(`browse grant: ${res.status}`);
   const body = (await res.json()) as { grant: string };
@@ -6261,11 +6288,12 @@ export async function openBrowseTabOrigin(
   stateKey: string,
   url: string,
   host: string,
+  projectPath?: string,
 ): Promise<BrowseTabOrigin> {
   if (_tabOriginUnavailable.has(host)) return { kind: "unavailable" };
   const res = await authedFetch("/api/browse/tab-origin", {
     method: "POST",
-    body: JSON.stringify({ state_key: stateKey, url, host }),
+    body: JSON.stringify({ state_key: stateKey, url, host, ...(projectPath ? { project_path: projectPath } : {}) }),
   });
   if (res.ok) {
     const body = (await res.json()) as { origin: string; url: string };

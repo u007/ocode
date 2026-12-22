@@ -61,6 +61,39 @@ func NewAttachManager(opts ManagerOptions, dial func(context.Context) (*Conn, er
 	return m
 }
 
+// browserContextForPartition returns the one pooled browser context for a
+// project partition in launch mode, creating it behind proxyURL on first
+// use. The caller holds attachMu. partition must be non-empty.
+func (m *Manager) browserContextForPartition(ctx context.Context, conn *Conn, partition, proxyURL string) (string, error) {
+	m.mu.Lock()
+	if id, ok := m.partitionCtxs[partition]; ok && id != "" {
+		m.mu.Unlock()
+		return id, nil
+	}
+	m.mu.Unlock()
+	var res struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	err := conn.Call(ctx, "", "Target.createBrowserContext", map[string]string{
+		"proxyServer":     proxyURL,
+		"proxyBypassList": "<-loopback>",
+	}, &res)
+	if err != nil {
+		return "", err
+	}
+	id := res.BrowserContextID
+	if id == "" {
+		id = "ctx-auto:" + partition
+	}
+	m.mu.Lock()
+	if m.partitionCtxs == nil {
+		m.partitionCtxs = make(map[string]string)
+	}
+	m.partitionCtxs[partition] = id
+	m.mu.Unlock()
+	return id, nil
+}
+
 // browserContextFor returns the browser context a new tab is created in.
 // Launch mode gives every state key its own context behind proxyURL. Attach
 // mode keeps one shared context for every tab, and sends no proxy parameter.

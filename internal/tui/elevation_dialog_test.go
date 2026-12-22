@@ -40,7 +40,7 @@ func TestElevationDialogMaskedFieldOnlyForNeedsPassword(t *testing.T) {
 	}
 
 	// The always-allow bypass must not be offered for an elevation ask.
-	if permAlwaysRuleAvailable(elevated) || permAlwaysToolAvailable(elevated) {
+	if permAlwaysRuleAvailable(elevated, nil) || permAlwaysToolAvailable(elevated) {
 		t.Fatal("elevation ask must not offer always-allow choices")
 	}
 	for _, def := range m.permDialogBtnDefs() {

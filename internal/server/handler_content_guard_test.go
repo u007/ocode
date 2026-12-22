@@ -166,7 +166,7 @@ func TestNewPermissionEventCarriesContentPayload(t *testing.T) {
 		UntrustedSource:  "MCP some_mcp",
 		UntrustedSummary: "instruction_override, confidence 0.95",
 	}
-	ev := newPermissionEvent("call-1", req)
+	ev := newPermissionEvent("call-1", req, nil)
 	if ev.UntrustedContent != "payload text" {
 		t.Errorf("UntrustedContent = %q", ev.UntrustedContent)
 	}
@@ -184,7 +184,7 @@ func TestNewPermissionEventCarriesContentPayload(t *testing.T) {
 // An ordinary permission frame must stay byte-identical: the new fields are
 // omitempty so no existing client sees a changed payload.
 func TestNewPermissionEventOmitsContentFieldsForToolAsk(t *testing.T) {
-	ev := newPermissionEvent("call-1", agent.PermissionRequest{ToolName: "bash", Scope: agent.PermissionScopeBashPrefix})
+	ev := newPermissionEvent("call-1", agent.PermissionRequest{ToolName: "bash", Scope: agent.PermissionScopeBashPrefix}, nil)
 	b, err := json.Marshal(ev)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

@@ -151,7 +151,7 @@ func TestLoginStateAlwaysAllowPersistsNothing(t *testing.T) {
 			t.Fatalf("%s: decision %s has no login-state request", c.name, dec.Level)
 		}
 		req := *dec.Request
-		if AlwaysRuleChoiceAvailable(req) {
+		if NewPermissionManager().AlwaysRuleChoiceAvailable(req) {
 			t.Errorf("%s: AlwaysRuleChoiceAvailable = true, want false", c.name)
 		}
 		if AlwaysToolChoiceAvailable(req) {

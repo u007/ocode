@@ -53,6 +53,18 @@ Every pull path reads the same live config and always appends the flag explicitl
 
 **TUI side fix.** The TUI's network operations (`cmdNetworkOp`, `git_model.go`) now invoke the stubbable `gitBinary` with `gitexec.Env()` (`GIT_OPTIONAL_LOCKS=0`), so a `git pull` no longer acquires the optional index lock that ocode's concurrent probes are designed to avoid.
 
+## 3b. Reporting how many commits a pull brought in
+
+The pull reply used to be the plain `GitStatus`, and every surface derived the count from the ahead/behind delta (`before.behind - after.behind`). That is always 0 for a pull the user had not fetched first: `behind` is the remote-tracking ref's count, set only by a fetch, so it is 0 before AND after the pull even when commits arrived. The toast said "nothing to pull" right after a real pull.
+
+The count is now taken by the pull path itself, as `git rev-list --count <oldHEAD>..@{u}`:
+
+- **Server** (`HandleGitPull` / `gitPullLocal`, `handler_git_actions.go`): reads `rev-parse HEAD` before the pull, runs the pull, then counts and sets `GitStatus.PulledCommits` (`pulled_commits` in JSON, `omitempty`, so every other reply is unchanged). Local and remote (through the host's transport) both do this, and a failed count is a 500, never 0.
+- **Web / desktop** (`commitsTransferred`, `web/src/lib/projectGitActions.ts`): a pull takes `after.pulled_commits`; push and fetch keep the delta math, which is correct for them.
+- **TUI** (`cmdNetworkOp` + `pullActionMessage`, `git_model.go`): same count after the pull, rendered by the shared `networkActionMessage`.
+
+**Why `oldHEAD..@{u}`, not `oldHEAD..HEAD`:** a rebase pull re-creates the local commits with new ids, so `oldHEAD..HEAD` would count the user's own rebased commits as pulled. `oldHEAD..@{u}` counts exactly the upstream commits integrated.
+
 ## 4. Trade-offs (stated plainly)
 
 - **Rebase rewrites commits onto upstream.** If the user's local commits were already pushed, a later push requires `--force-with-lease` (or a manual reconciliation). This is standard `git pull --rebase` behaviour, not an ocode-specific risk.
@@ -65,3 +77,4 @@ Every pull path reads the same live config and always appends the flag explicitl
 - The TUI resolver mapping (`internal/tui/git_pull_strategy_test.go`) covers nil/unset/explicit config; mutation-verified (dropping `PullFlag()`, ignoring config, inverting the checkbox mapping all fail).
 - The web form covers both directions (`GitForm.test.tsx`, `SettingsPanel.git.test.tsx`) and asserts the effective command line (`--rebase` / `--no-rebase`).
 - Mutation-verified: removing the flag from either call site, ignoring the config, or inverting the checkbox mapping each breaks tests.
+- The pulled-commit count is pinned on a fixture where no fetch happened after the upstream moved (behind is 0 before the pull): `TestGitPullReportsPulledCommits` (rebase and merge), `TestRemoteGitPullReportsPulledCommits` (server), `TestCmdNetworkOpPullReportsUnfetchedCommits` (TUI), and the two pull cases in `web/src/lib/projectGitActions.test.ts`.

@@ -122,6 +122,14 @@ type PermissionRequest struct {
 	// extra_allowed_paths instead of a useless bash-prefix/tool rule, and so
 	// verifyAutoGrant refuses to silently auto-grant an out-of-scope command.
 	OutOfScopePath string `json:"out_of_scope_path,omitempty"`
+	// AlwaysRuleAvailable caches the server-computed always-rule gate on the
+	// ask itself so a persisted PERMISSION_ASK sentinel still carries it after a
+	// web reload. Nil on legacy asks; event builders recompute from the live
+	// manager in that case.
+	AlwaysRuleAvailable *bool `json:"always_rule_available,omitempty"`
+	// InterpreterScriptSHA256 is the approved script hash captured when the ask
+	// was created. Always-rule persistence refuses if the file changed since.
+	InterpreterScriptSHA256 string `json:"interpreter_script_sha256,omitempty"`
 	// JudgeEligible marks an out-of-scope ask that verifyAutoGrant leaves to the
 	// judge instead of vetoing: a toolchain cache/output variable (GOCACHE=/x)
 	// whose path is outside the roots. Set only by envVarPermissionRequest.
@@ -1949,7 +1957,15 @@ var ShellControlKeywords = map[string]bool{
 // content gate) has no rule worth persisting: offering "always this rule"
 // there used to fall through to a tool-level `permissions.tools.bash = allow`,
 // which blanket-approves every future shell command. Such asks are one-shot.
-func AlwaysRuleChoiceAvailable(req PermissionRequest) bool {
+//
+// pm supplies the workdir and allowed roots for interpreter script grants: the
+// gate runs the same validation as PersistInterpreterScriptGrant so the choice
+// is offered only when the save can actually succeed.
+func (pm *PermissionManager) AlwaysRuleChoiceAvailable(req PermissionRequest) bool {
+	// Elevation asks are human-only: no persisted rule may satisfy them.
+	if IsElevationRequest(req) {
+		return false
+	}
 	// A content ask has no rule to persist: approving it means "deliver THIS
 	// result", and there is no rule that would make the next remote result safe.
 	// Persisting anything here would silently convert a one-shot judgement into
@@ -1977,10 +1993,11 @@ func AlwaysRuleChoiceAvailable(req PermissionRequest) bool {
 		if IsOutOfScopePathRequest(req) {
 			return OutOfScopePathRoot(req) != ""
 		}
-		// Interpreter asks persist an exact script grant (file hash + command +
-		// cwd), which is a real rule even though the prefix is synthetic.
+		// Interpreter grants use the exact save validation: script_file only,
+		// inside the allowed roots, not under temp, readable and valid UTF-8.
 		if strings.HasPrefix(req.Prefix, "bash.interpreter.") {
-			return true
+			_, err := pm.interpreterScriptGrant(req.Command)
+			return err == nil
 		}
 		if req.Scope != PermissionScopeBashPrefix || req.Prefix == "" {
 			return false
@@ -1998,6 +2015,23 @@ func AlwaysRuleChoiceAvailable(req PermissionRequest) bool {
 		}
 	}
 	return true
+}
+
+// AnnotateAlwaysRule records the always-rule gate on an ask when it is built.
+// The persisted sentinel then survives web reloads with the same flag the live
+// event had, and interpreter asks also carry the approved script hash for the
+// resolve-time unchanged check.
+func (pm *PermissionManager) AnnotateAlwaysRule(req *PermissionRequest) {
+	if req == nil {
+		return
+	}
+	available := pm.AlwaysRuleChoiceAvailable(*req)
+	req.AlwaysRuleAvailable = &available
+	if available && strings.HasPrefix(req.Prefix, "bash.interpreter.") {
+		if grant, err := pm.interpreterScriptGrant(req.Command); err == nil {
+			req.InterpreterScriptSHA256 = grant.EntrypointSHA256
+		}
+	}
 }
 
 // ResolveBashPrefixChoice returns the bash prefix rule to persist for an
@@ -7446,6 +7480,51 @@ func (pm *PermissionManager) RemoveAutoGrant(index int) bool {
 	return true
 }
 
+// interpreterScriptGrant validates command and builds the exact grant that
+// PersistInterpreterScriptGrant saves, without writing anything. The
+// availability gate and the persistence path share this one check so the
+// dialog offers only grants that can actually be stored.
+func (pm *PermissionManager) interpreterScriptGrant(command string) (config.AutoGrant, error) {
+	if pm == nil {
+		return config.AutoGrant{}, fmt.Errorf("no permission manager")
+	}
+	ie, ok := classifyInterpreterExecution(command, pm.effectiveActiveWorkDir())
+	if !ok || ie.SourceMode != "script_file" {
+		return config.AutoGrant{}, fmt.Errorf("only script-file interpreter runs can be saved as an always-allow grant")
+	}
+	if ie.Entrypoint == "" || !pm.IsPathWithinAllowedRoots(ie.Entrypoint) {
+		return config.AutoGrant{}, fmt.Errorf("script %q is outside the allowed roots", ie.Entrypoint)
+	}
+	cwd := pm.effectiveActiveWorkDir()
+	resolved := resolvedInterpreterEntrypoint(ie, cwd)
+	if isUnderTempDir(resolved) {
+		return config.AutoGrant{}, fmt.Errorf("script %q is under the temp dir; move it into the project before granting (temp grants evaporate)", resolved)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return config.AutoGrant{}, fmt.Errorf("read script %q: %w", resolved, err)
+	}
+	if info.Size() > maxInterpreterSourceBytes {
+		return config.AutoGrant{}, fmt.Errorf("script %q exceeds %d bytes", resolved, maxInterpreterSourceBytes)
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return config.AutoGrant{}, fmt.Errorf("read script %q: %w", resolved, err)
+	}
+	if _, valid := sanitizeSource(string(data)); !valid {
+		return config.AutoGrant{}, fmt.Errorf("script %q is binary or not valid UTF-8", resolved)
+	}
+	return config.AutoGrant{
+		Kind:              "interpreter_exact",
+		Language:          ie.Language,
+		SourceMode:        ie.SourceMode,
+		NormalizedCommand: normalizeGrantCommand(command),
+		EntrypointPath:    resolved,
+		EntrypointSHA256:  hashBytes(data),
+		CWD:               cwd,
+	}, nil
+}
+
 // PersistInterpreterScriptGrant turns a user's "always allow" on a
 // bash.interpreter.<lang> ask into an exact grant keyed to the script that was
 // approved (language, normalized command, resolved path, cwd, sha256 of the
@@ -7455,33 +7534,24 @@ func (pm *PermissionManager) RemoveAutoGrant(index int) bool {
 // saved; heredoc and inline-eval source is transient, so the caller must tell
 // the user the approval covers this call only. save performs the durable write.
 func (pm *PermissionManager) PersistInterpreterScriptGrant(command string, save func(config.AutoGrant) error) error {
-	ie, ok := classifyInterpreterExecution(command, pm.effectiveActiveWorkDir())
-	if !ok || ie.SourceMode != "script_file" {
-		return fmt.Errorf("only script-file interpreter runs can be saved as an always-allow grant")
-	}
-	if ie.Entrypoint == "" || !pm.IsPathWithinAllowedRoots(ie.Entrypoint) {
-		return fmt.Errorf("script %q is outside the allowed roots", ie.Entrypoint)
-	}
-	cwd := pm.effectiveActiveWorkDir()
-	resolved := resolvedInterpreterEntrypoint(ie, cwd)
-	if isUnderTempDir(resolved) {
-		return fmt.Errorf("script %q is under the temp dir; move it into the project before granting (temp grants evaporate)", resolved)
-	}
-	data, err := os.ReadFile(resolved)
+	return pm.persistInterpreterScriptGrant(command, "", save)
+}
+
+// PersistInterpreterScriptGrantIfUnchanged is PersistInterpreterScriptGrant
+// for an ask that carried the approved script hash: it refuses to save when the
+// file changed between the ask and the decision. An empty expectedSHA256 keeps
+// the legacy (unhashed ask) behavior.
+func (pm *PermissionManager) PersistInterpreterScriptGrantIfUnchanged(command, expectedSHA256 string, save func(config.AutoGrant) error) error {
+	return pm.persistInterpreterScriptGrant(command, expectedSHA256, save)
+}
+
+func (pm *PermissionManager) persistInterpreterScriptGrant(command, expectedSHA256 string, save func(config.AutoGrant) error) error {
+	grant, err := pm.interpreterScriptGrant(command)
 	if err != nil {
-		return fmt.Errorf("read script %q: %w", resolved, err)
+		return err
 	}
-	if _, valid := sanitizeSource(string(data)); !valid {
-		return fmt.Errorf("script %q is binary or not valid UTF-8", resolved)
-	}
-	grant := config.AutoGrant{
-		Kind:              "interpreter_exact",
-		Language:          ie.Language,
-		SourceMode:        ie.SourceMode,
-		NormalizedCommand: normalizeGrantCommand(command),
-		EntrypointPath:    resolved,
-		EntrypointSHA256:  hashBytes(data),
-		CWD:               cwd,
+	if expectedSHA256 != "" && grant.EntrypointSHA256 != expectedSHA256 {
+		return fmt.Errorf("script %q changed since the approval; approve again", grant.EntrypointPath)
 	}
 	if err := save(grant); err != nil {
 		return err

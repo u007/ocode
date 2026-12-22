@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import ModelDialog, { type ModelDialogTab } from "./ModelDialog";
 import { ProjectProvider, useProjectDispatch } from "../../stores/projectStore";
 import { useSessionHost } from "../../hooks/useSessionHost";
-import type { ModelInfo } from "../../api/types";
+import type { LocalModel, ModelInfo } from "../../api/types";
 
 // Fixtures in the exact order GET /api/models returns them: Recently Used
 // first, then favorites, then provider-sorted remainder (see HandleListModels
@@ -40,6 +40,9 @@ const hoisted = vi.hoisted(() => {
     setSmallModel: vi.fn(async () => ({})),
     setAdvisorFull: vi.fn(async () => ({})),
     getLocalModelsConfig: vi.fn(async () => ({})),
+    // Rich source for the MAIN/advisor pickers: registered local models with
+    // their live state (GET /api/local/models).
+    listLocalModels: vi.fn(async (): Promise<{ models: LocalModel[] }> => ({ models: [] })),
     getPermissionModel: vi.fn(async () => ({ model: "" })),
     setPermissionModel: vi.fn(async () => ({})),
     getContextModel: vi.fn(async () => ({ model: "", enabled: true })),
@@ -772,6 +775,57 @@ describe("ModelDialog provider render cap", () => {
     await waitFor(() => expect(screen.getByText("bonsai-8b")).toBeInTheDocument());
     // The cap still trimmed the registry.
     expect(screen.queryByText("p5-m0")).toBeNull();
+  });
+});
+
+describe("ModelDialog main/advisor local models", () => {
+  const localModel = (id: string, over: Partial<LocalModel> = {}): LocalModel => ({
+    id,
+    source: "builtin" as const,
+    repo: "o/m",
+    file: "m.gguf",
+    size: 1,
+    engine: "llamacpp" as const,
+    registered: true,
+    enabled: true,
+    port: 11458,
+    max_parallel: 1,
+    context_size: 4096,
+    state: "ready" as const,
+    error: "",
+    ...over,
+  });
+
+  it("offers the MAIN picker only local models whose server is running", async () => {
+    hoisted.api.listLocalModels.mockResolvedValueOnce({
+      models: [
+        localModel("local/ready-vl", { state: "ready" }),
+        localModel("local/stopped-vl", { state: "stopped" }),
+        localModel("local/disabled-vl", { state: "ready", enabled: false }),
+      ],
+    });
+    render(<ModelDialog open onClose={vi.fn()} purpose="main" />);
+
+    await waitFor(() => expect(screen.getByText("local/ready-vl")).toBeInTheDocument());
+    expect(screen.queryByText("local/stopped-vl")).toBeNull();
+    expect(screen.queryByText("local/disabled-vl")).toBeNull();
+  });
+
+  it("offers the advisor picker every enabled local model, running or not", async () => {
+    // AdvisorTool warms a local advisor before building its client, so a
+    // stopped-but-enabled entry is usable there (unlike the main picker).
+    hoisted.api.listLocalModels.mockResolvedValueOnce({
+      models: [
+        localModel("local/ready-vl", { state: "ready" }),
+        localModel("local/stopped-vl", { state: "stopped" }),
+        localModel("local/disabled-vl", { state: "ready", enabled: false }),
+      ],
+    });
+    render(<ModelDialog open onClose={vi.fn()} purpose="advisor" />);
+
+    await waitFor(() => expect(screen.getByText("local/stopped-vl")).toBeInTheDocument());
+    expect(screen.getByText("local/ready-vl")).toBeInTheDocument();
+    expect(screen.queryByText("local/disabled-vl")).toBeNull();
   });
 });
 

@@ -95,7 +95,7 @@ func TestPermAskQueue_SecondAskDoesNotReplaceTheFirst(t *testing.T) {
 	// Both asks still get a transcript line so the user can read what is coming.
 	prompts := 0
 	for _, msg := range m.messages {
-		if msg.text == renderPermissionPrompt(m.permAskQueue[0].req) {
+		if msg.text == renderPermissionPrompt(m.permAskQueue[0].req, nil) {
 			prompts++
 		}
 	}
@@ -468,7 +468,7 @@ func TestPermAskQueue_NonTerminalAnswersKeepTheSameAsk(t *testing.T) {
 		if !agent.IsHarmfulRequest(harmful) {
 			t.Fatal("fixture is not classified harmful; the branch under test is unreachable")
 		}
-		if !permAlwaysRuleAvailable(harmful) {
+		if !permAlwaysRuleAvailable(harmful, nil) {
 			t.Fatal("fixture is not always-allowable, so permDialogInput(\"a\") would never reach the branch")
 		}
 		payload, err := json.Marshal(harmful)

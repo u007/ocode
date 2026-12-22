@@ -731,17 +731,46 @@ func aheadBehindCountsIn(dir string) (ahead, behind int) {
 	return ahead, behind
 }
 
+// pullActionMessage reports a completed pull. The count is oldHead..@{u},
+// never the behind delta: behind only moves after a fetch, so pulling commits
+// the user never fetched left it at 0 and the toast said "nothing to pull".
+// oldHead..@{u} also stays right under a rebase, which re-creates the local
+// commits with new ids and would be counted by oldHead..HEAD.
+func pullActionMessage(dir, oldHead string) string {
+	if oldHead == "" {
+		return "pulled"
+	}
+	out, err := gitRunInDir(dir, "rev-list", "--count", strings.TrimSpace(oldHead)+"..@{u}")
+	if err != nil {
+		return "pulled"
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return "pulled"
+	}
+	// Reuse the shared formatter: with 0 before and n "behind" it renders
+	// "pulled N commits", or "nothing to pull" when n is 0.
+	return networkActionMessage("pull", 0, n, 0, 0)
+}
+
 // cmdNetworkOp runs a network git op (pull/push/fetch) and reports how many
-// commits it transferred, computed from the ahead/behind delta. The before
-// counts are read inside the returned Cmd, right before the op runs, so the key
-// handler that builds the Cmd never blocks on git. After counts are read once
-// the op completes. Errors keep the "op failed: <git stderr>" label so
-// gitStatusIsError still classifies them as failures.
+// commits it transferred. A pull is counted by the server-style oldHead..@{u}
+// pair (see pullActionMessage); push and fetch use the ahead/behind delta. The
+// before counts are read inside the returned Cmd, right before the op runs, so
+// the key handler that builds the Cmd never blocks on git. After counts are
+// read once the op completes. Errors keep the "op failed: <git stderr>" label
+// so gitStatusIsError still classifies them as failures.
 func (m *gitModel) cmdNetworkOp(op string, args ...string) tea.Cmd {
 	workDir := m.workDir
 	statusFail := op + " failed"
 	return func() tea.Msg {
-		beforeAhead, beforeBehind := aheadBehindCountsIn(workDir)
+		var oldHead string
+		beforeAhead, beforeBehind := 0, 0
+		if op == "pull" {
+			oldHead, _ = gitRunInDir(workDir, "rev-parse", "HEAD")
+		} else {
+			beforeAhead, beforeBehind = aheadBehindCountsIn(workDir)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, gitBinary, args...)
@@ -759,6 +788,9 @@ func (m *gitModel) cmdNetworkOp(op string, args ...string) tea.Cmd {
 				msg = err.Error()
 			}
 			return gitStatusMsg{text: statusFail + ": " + msg}
+		}
+		if op == "pull" {
+			return gitStatusMsg{text: pullActionMessage(workDir, oldHead)}
 		}
 		afterAhead, afterBehind := aheadBehindCountsIn(workDir)
 		return gitStatusMsg{text: networkActionMessage(op, beforeAhead, beforeBehind, afterAhead, afterBehind)}

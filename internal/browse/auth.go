@@ -12,7 +12,12 @@ const browseCookie = "ocode_browse"
 
 type grantEntry struct {
 	stateKey string
-	expires  time.Time
+	// partition is the server-validated project login pool this grant's
+	// session belongs to ("" = legacy per-surface pool). The main server
+	// derives it from the requested project identity, never trusts a raw
+	// client string. See PartitionKey.
+	partition string
+	expires   time.Time
 }
 
 // browseSession is the server-authoritative per-session state. stateKey pins
@@ -26,7 +31,14 @@ type grantEntry struct {
 // probe the local network through the panel's session.
 type browseSession struct {
 	stateKey string
-	localDoc bool
+	// partition is the project login pool this session shares site
+	// cookies with ("" = legacy per-surface pool). The session cookie
+	// itself stays per-surface (tabCookieName(stateKey)): browsers match
+	// cookies by host, not port, so every tab origin on 127.0.0.1 would
+	// overwrite a project-named cookie. Sharing happens in the jar and
+	// the Chrome context, keyed by partition.
+	partition string
+	localDoc  bool
 }
 
 // authStore holds one-time grants and live browse sessions. Grants are
@@ -56,15 +68,22 @@ func randToken() string {
 	return hex.EncodeToString(b)
 }
 
-func (a *authStore) mint(stateKey, spaOrigin string) string {
+// MintPartition is mint with the project login pool recorded on the grant.
+// partition must already be server-validated by the caller (see
+// Server.MintGrantPartition); "" keeps the legacy per-surface pool.
+func (a *authStore) mintPartition(stateKey, partition, spaOrigin string) string {
 	tok := randToken()
 	a.mu.Lock()
-	a.grants[tok] = grantEntry{stateKey: stateKey, expires: time.Now().Add(60 * time.Second)}
+	a.grants[tok] = grantEntry{stateKey: stateKey, partition: partition, expires: time.Now().Add(60 * time.Second)}
 	if spaOrigin != "" {
 		a.origins[stateKey] = spaOrigin
 	}
 	a.mu.Unlock()
 	return tok
+}
+
+func (a *authStore) mint(stateKey, spaOrigin string) string {
+	return a.mintPartition(stateKey, "", spaOrigin)
 }
 
 func (a *authStore) originFor(stateKey string) (string, bool) {
@@ -87,7 +106,7 @@ func (a *authStore) redeem(grant string, localDoc bool) (cookie, stateKey string
 	}
 	delete(a.grants, grant)
 	cookie = randToken()
-	a.sessions[cookie] = browseSession{stateKey: e.stateKey, localDoc: localDoc}
+	a.sessions[cookie] = browseSession{stateKey: e.stateKey, partition: e.partition, localDoc: localDoc}
 	return cookie, e.stateKey, true
 }
 
@@ -109,6 +128,60 @@ func (a *authStore) sessionStateKey(cookie string) (string, bool) {
 	defer a.mu.Unlock()
 	s, ok := a.sessions[cookie]
 	return s.stateKey, ok
+}
+
+// sessionPartition reports the project login pool a session belongs to (""
+// for a legacy per-surface session). The jar and Chrome context key off it.
+func (a *authStore) sessionPartition(cookie string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessions[cookie].partition
+}
+
+// partitionForCookie resolves a request's session cookie to its jar key: the
+// session's partition when it has one, else its stateKey (legacy behaviour).
+func (a *authStore) partitionForCookie(cookie string) (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.sessions[cookie]
+	if !ok {
+		return "", false
+	}
+	if s.partition != "" {
+		return s.partition, true
+	}
+	return s.stateKey, true
+}
+
+// partitionsForStateKey returns the distinct pools the surface's live
+// sessions belong to ("" entries are legacy per-surface sessions).
+func (a *authStore) partitionsForStateKey(stateKey string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range a.sessions {
+		if s.stateKey == stateKey && !seen[s.partition] {
+			seen[s.partition] = true
+			out = append(out, s.partition)
+		}
+	}
+	return out
+}
+
+// revokePartition drops every session of one project pool. Tab close does
+// NOT call this: closing one surface ends only its own sessions (revoke).
+func (a *authStore) revokePartition(partition string) {
+	if partition == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for c, s := range a.sessions {
+		if s.partition == partition {
+			delete(a.sessions, c)
+		}
+	}
 }
 
 // isValidSession reports whether the cookie belongs to a live session for

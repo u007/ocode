@@ -22,8 +22,9 @@ import { useProjectState } from "../../stores/projectStore";
 import { useTerminalConfig } from "@/hooks/useTerminalConfig";
 import { useTerminalState, getProjectTerminals, terminalDisplayTitle, PROCESSES_TAB_ID } from "../../stores/terminalStore";
 import { useBrowserTabs } from "../../stores/browserTabsStore";
-import { matchHtrTab, useHtrConnection, type HtrConnection } from "../../hooks/useHtrConnection";
+import { htrBadgeHost, matchHtrTab, useHtrConnection, type HtrConnection } from "../../hooks/useHtrConnection";
 import { useBrowserPersistence } from "../Browser/browserPersistence";
+import { useSelector } from "@tanstack/react-store";
 import { browserActions, browserStore, projectBrowseHost, useBrowserStore, type StateKey } from "../../lib/browserStore";
 import { shouldLeaveTerminalView } from "../../lib/terminalFocusExit";
 import type { FocusedKind } from "../../lib/viewPersistence";
@@ -616,8 +617,16 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
   const activeProjectPath = projectState.activeProject?.path ?? "";
   const activeProjectHost = projectState.activeProject?.host;
   // One htrcli poll for the whole bar (never per pill): pills match their
-  // URL against this snapshot. Remote projects poll their own host's daemon.
-  const htrConnection = useHtrConnection(activeProjectHost || undefined);
+  // URL against this snapshot. htrBadgeHost maps a remote project to this
+  // machine's daemon (the one driving its tabs via the ssh -R forward) and
+  // keeps an unknown project (no active project) at null: no polling.
+  const htrConnection = useHtrConnection(
+    projectState.activeProject ? htrBadgeHost(activeProjectHost ?? "") : null,
+  );
+  // Subscribed (not a bare state read) so the mobile dropdown's htr badge
+  // follows the live URL: a navigation that changes the slice URL must
+  // re-derive the entry, or the dropdown keeps badgeing the old page's tab.
+  const browserSurfaces = useSelector(browserStore, (s) => s.byKey);
   useBrowserPersistence(activeProjectPath, activeProjectHost);
 
   const chatDispatch = useChatDispatch();
@@ -991,10 +1000,10 @@ export default function UnifiedTabBar({ focusedKind, onFocusKindChange, trailing
         emoji: "🌐",
         title: tab.manualTitle ?? tab.title,
         isActive: focusedKind === "browser" && activeBrowserId === id,
-        // The dropdown entry has no live page-title store read; match on the
-        // strip URL captured at slice open (the pill re-reads the live URL).
+        // The dropdown entry matches on the live slice URL (browserSurfaces
+        // is subscribed above, so a navigation re-derives this entry).
         htrTabId: htrConnection.connected
-          ? (matchHtrTab(browserStore.state.byKey[`tab:${id}`]?.url ?? "", htrConnection.tabs)?.id ?? null)
+          ? (matchHtrTab(browserSurfaces[`tab:${id}`]?.url ?? "", htrConnection.tabs)?.id ?? null)
           : null,
       };
     }

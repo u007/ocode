@@ -149,9 +149,9 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
   // explicit trailing `undefined` would change every local request's arity.
   const hostArgs = useMemo<[] | [string]>(() => (host ? [host] : []), [host]);
 
-  // Augment the registry list for the permission, Security & Redaction (mask),
-  // and auto-continue judge purposes with the user's enabled local/LM Studio
-  // models — mirroring the TUI's permission-model, redaction-model and
+  // Augment the registry list for the MAIN chat and advisor pickers (and the
+  // permission, Security & Redaction (mask) and auto-continue judge purposes)
+  // with the user's local/LM Studio models — mirroring the TUI's permission-model, redaction-model and
   // autocontinue-model pickers, which list enabled LocalModels. The permission
   // judge and auto-continue judge are typically local models, so they must be
   // selectable here. Shared by the initial cached load and the Refresh action.
@@ -179,6 +179,30 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
         if (!lmstudio || lmstudio.models.length === 0) return base;
         const extra = lmstudio.models.map((m) => ({ name: m, model: m, provider: LM_STUDIO_OCR_PROVIDER, active: false }));
         return [...extra, ...base];
+      }
+      if (purpose === "main" || purpose === "advisor") {
+        // Main: only a RUNNING local model is offered. The web pick has no
+        // warm step (unlike the TUI's handleModelCmd), so a stopped pick would
+        // rebuild the agent into a dead client; the server refuses it too.
+        // Advisor: every enabled model, because AdvisorTool warms a local
+        // advisor before building its client.
+        const runningOnly = purpose === "main";
+        try {
+          // The host matters: a remote project's local models live on ITS
+          // server, and a pick is sent there (the other calls in this dialog
+          // thread hostArgs for the same reason).
+          const resp = await api.listLocalModels(...hostArgs);
+          const extra: ModelInfo[] = resp.models
+            .filter((m) => m.registered && m.enabled && (!runningOnly || m.state === "ready"))
+            .map((m) => ({ name: m.id, model: m.id, provider: LOCAL_MODELS_PROVIDER, active: false }));
+          return extra.length > 0 ? [...base, ...extra] : base;
+        } catch (err) {
+          // The registry list still works without the local models, but a
+          // swallowed failure would look like "no local models exist".
+          console.error("load local models failed", err);
+          reportActionError(err, "Loading local models");
+          return base;
+        }
       }
       if (purpose !== "mask" && purpose !== "permission" && purpose !== "autocontinue") {
         return base;

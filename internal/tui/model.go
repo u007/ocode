@@ -347,6 +347,12 @@ func (m *model) agentAutoContinueDeclineDetail(streamErr error, stepLimitHit boo
 	if streamErr != nil {
 		return ""
 	}
+	// A stuck-loop stop outranks the step-cap lines below: the detector's
+	// notice already names the loop, and this hint is the durable trace in
+	// the transcript when the Notice was only delivered live.
+	if m.agent != nil && m.agent.LoopStuckHit() {
+		return m.agent.LoopStuckHitDetail()
+	}
 	if !stepLimitHit {
 		// Natural completion or a judge verdict pending — nothing to report
 		// yet (the judge path renders its own outcome line).
@@ -1735,6 +1741,7 @@ type model struct {
 	pendingToolArgs          json.RawMessage
 	pendingToolCallID        string
 	pendingPermission        agent.PermissionRequest
+	pendingPermAlwaysRule    bool                // cached gate result for pendingPermission
 	permDigest               string              // on-demand small-model explanation of the pending call
 	permDigestModel          string              // provider-qualified model id that produced permDigest
 	permDigestErr            string              // explanation failure, shown inside the dialog body
@@ -4511,6 +4518,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pickerValues = append(m.pickerValues, msg.values...)
 			m.pickerIsHeader = append(m.pickerIsHeader, msg.isHeader...)
 		}
+		// Enabled local models join the main chat and advisor pickers here,
+		// after the async provider list, so the section is always last.
+		m.appendChatModelLocalModels()
 	case modelsRefreshedMsg:
 		m.pickerRefreshing = false
 		// If the picker was closed while the refresh was in flight, just
@@ -5656,20 +5666,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// stays with the remote client or the TUI dialog, not the judge.
 		if m.pendingRC == nil && m.pendingRCAutoContinue {
 			m.settleAutoContinueChain()
-			stepLimitHit := msg.err == nil && m.agent != nil && m.agent.StepLimitHit()
+			stepLimitHit := msg.err == nil && m.agent != nil && m.agent.StepLimitHit() && !m.agent.LoopStuckHit()
 			if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
 				m.pendingRCAutoContinue = true
 				return m, m.fireStepLimitAutoContinue()
 			}
-			if m.rcGoalJudge(msg.err) {
-				// Goal judge in flight — leave the /rc listener un-armed until
-				// goalJudgeFinishedMsg resolves (it re-arms it either way).
-				return m, nil
-			}
-			if msg.err == nil && !stepLimitHit && !m.goalEvaluable() && m.maybeDispatchAutoContinueJudge(true) {
-				// Judge in flight — leave the /rc listener un-armed until it
-				// resolves (autoContinueJudgeFinishedMsg re-arms it either way).
-				return m, nil
+			if m.agent == nil || !m.agent.LoopStuckHit() {
+				if m.rcGoalJudge(msg.err) {
+					// Goal judge in flight — leave the /rc listener un-armed until
+					// goalJudgeFinishedMsg resolves (it re-arms it either way).
+					return m, nil
+				}
+				if msg.err == nil && !stepLimitHit && !m.goalEvaluable() && m.maybeDispatchAutoContinueJudge(true) {
+					// Judge in flight — leave the /rc listener un-armed until it
+					// resolves (autoContinueJudgeFinishedMsg re-arms it either way).
+					return m, nil
+				}
 			}
 			m.pendingRCAutoContinue = false
 			// Surface why the chain declined (off toggle / cap exhausted) — the
@@ -5724,7 +5736,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.broadcastRCSnapshot()
 			m.settleAutoContinueChain()
-			stepLimitHit := msg.err == nil && m.agent != nil && m.agent.StepLimitHit()
+			stepLimitHit := msg.err == nil && m.agent != nil && m.agent.StepLimitHit() && !m.agent.LoopStuckHit()
 			// RC-owned turn: the question judge never runs here (see the
 			// RC-chain continuation branch above).
 			if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
@@ -5735,11 +5747,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pendingRCAutoContinue = true
 				return m, m.fireStepLimitAutoContinue()
 			}
-			if m.rcGoalJudge(msg.err) {
-				return m, nil
-			}
-			if msg.err == nil && !stepLimitHit && !m.goalEvaluable() && m.maybeDispatchAutoContinueJudge(true) {
-				return m, nil
+			if m.agent == nil || !m.agent.LoopStuckHit() {
+				if m.rcGoalJudge(msg.err) {
+					return m, nil
+				}
+				if msg.err == nil && !stepLimitHit && !m.goalEvaluable() && m.maybeDispatchAutoContinueJudge(true) {
+					return m, nil
+				}
 			}
 			// Surface why the chain declined (off toggle / cap exhausted) — the
 			// same transient hint the generic streamDone path appends at :5143.
@@ -5903,7 +5917,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// optional judge model (if configured via /autocontinue model)
 				// is asked whether the reply still looks interrupted — its
 				// verdict lands later via autoContinueJudgeFinishedMsg.
-				stepLimitHit := m.agent != nil && m.agent.StepLimitHit()
+				stepLimitHit := m.agent != nil && m.agent.StepLimitHit() && !m.agent.LoopStuckHit()
 				if shouldAutoContinue(m.autoContinueLive(), stepLimitHit, m.autoContinueCount) {
 					return m, m.fireStepLimitAutoContinue()
 				}
@@ -5919,11 +5933,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rerenderTranscriptAndMaybeScroll()
 				}
 				// A goal that is still evaluable owns the post-turn verdict: the
-				// auto-continue judge is not dispatched alongside it.
-				if msg.err == nil && m.goalEvaluable() {
-					m.maybeDispatchGoalJudge(false)
-				} else if msg.err == nil && !stepLimitHit {
-					m.maybeDispatchAutoContinueJudge(false)
+				// auto-continue judge is not dispatched alongside it. A
+				// stuck-loop stop suppresses both — the detector already
+				// judged this turn, and resuming re-enters the flagged loop.
+				if m.agent == nil || !m.agent.LoopStuckHit() {
+					if msg.err == nil && m.goalEvaluable() {
+						m.maybeDispatchGoalJudge(false)
+					} else if msg.err == nil && !stepLimitHit {
+						m.maybeDispatchAutoContinueJudge(false)
+					}
 				}
 			} else if msg.err == nil {
 				// The turn ended paused on the question dialog: the question judge
@@ -7012,7 +7030,7 @@ func (m model) handleChatKeys(msg tea.KeyPressMsg, tiCmd, vpCmd tea.Cmd) (tea.Mo
 			m.permViewport.ScrollDown(m.scrollSpeed)
 			return m, nil
 		case "ctrl+y":
-			body := renderPermissionRequestBody(m.pendingPermission)
+			body := renderPermissionRequestBody(m.pendingPermission, m.permissionManager())
 			return m, copyToClipboard(body)
 		}
 		return m, nil
@@ -10870,14 +10888,44 @@ func (m *model) showOcrStatus() tea.Cmd {
 			modelText = ocrCfg.OpenAI.Model
 		}
 	}
+	extra := ""
+	if strings.HasPrefix(ocrCfg.OpenAI.Model, "local/") {
+		// The tool resolves the live port on every call, so only say whether
+		// the model is up right now, never a cached address.
+		state := "stopped"
+		if discovery.LocalModelBaseURL(ocrCfg.OpenAI.Model) != "" {
+			state = "running"
+		}
+		extra = fmt.Sprintf("\nLocal model server: %s", state)
+	} else {
+		if running := agent.RunningOCRLocalModels(); len(running) == 1 {
+			extra = fmt.Sprintf("\nNo OCR model configured; auto-bind will use the running local model %s.", running[0].ID)
+		} else if len(running) > 1 {
+			extra = "\nSeveral local OCR models are running; auto-bind will refuse. Pick one with /ocr model local/<name>."
+		}
+	}
 	m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf(
-		"OCR: %s\nBackend: %s\nModel: %s\n\nUse /ocr enable to turn on, /ocr model to select a model.\nLM Studio selections are shown as lmstudio/<model>.", status, backend, modelText)})
+		"OCR: %s\nBackend: %s\nModel: %s%s\n\nUse /ocr enable to turn on, /ocr model to select a model.\nLM Studio selections are shown as lmstudio/<model>.", status, backend, modelText, extra)})
 	return nil
 }
 
 func (m *model) handleOcrModel(modelName string) tea.Cmd {
 	if m.config == nil {
 		m.messages = append(m.messages, message{role: roleAssistant, text: "OCR requires a configuration."})
+		return nil
+	}
+	// A started ocode local model is an openai-compat endpoint on its own port;
+	// the "local/" prefix is part of the id the OCR tool resolves, so it is
+	// stored whole rather than split as backend/model.
+	if strings.HasPrefix(modelName, "local/") {
+		m.config.Ocode.Ocr.Backend = "openai-compat"
+		m.config.Ocode.Ocr.OpenAI.Model = modelName
+		if err := config.SaveOcrConfig(m.config.Ocode.Ocr); err != nil {
+			m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Error saving OCR model: %v", err)})
+			return nil
+		}
+		m.broadcastTUIStatus()
+		m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("OCR model set to: %s (its running server is resolved on each OCR call)", modelName)})
 		return nil
 	}
 	// Support "backend/model" format (e.g. "openai-compat/deepseek-ocr", "paddle/vl")
@@ -10937,6 +10985,15 @@ func (m *model) loadOcrModelsCmd() tea.Cmd {
 	// Read the configured OCR base URLs so we contact the user's actual
 	// endpoint, not always the default localhost:1234.
 	ocrCfg := m.config.Ocode.Ocr
+	// Local OCR models are listed from config here (the async command must not
+	// touch the model), and probed only for their running state by the tool.
+	localIDs := make([]string, 0, len(m.config.Ocode.LocalModels))
+	for id, lm := range m.config.Ocode.LocalModels {
+		if lm.Enabled && agent.IsLocalOCRModelID(id) {
+			localIDs = append(localIDs, id)
+		}
+	}
+	sort.Strings(localIDs)
 	return func() tea.Msg {
 		var items, values []string
 		var isHeader []bool
@@ -10993,6 +11050,17 @@ func (m *model) loadOcrModelsCmd() tea.Cmd {
 			for _, model := range models {
 				items = append(items, "  "+model)
 				values = append(values, displayName+"/"+model)
+				isHeader = append(isHeader, false)
+			}
+		}
+
+		if len(localIDs) > 0 {
+			items = append(items, "Local Models")
+			values = append(values, "")
+			isHeader = append(isHeader, true)
+			for _, id := range localIDs {
+				items = append(items, "  "+id)
+				values = append(values, id)
 				isHeader = append(isHeader, false)
 			}
 		}
@@ -15664,7 +15732,7 @@ func (m *model) appendAgentMessage(am agent.Message) {
 				// approve/deny buttons. The sentinel tool message stays in the
 				// transcript (raw: &copyMsg) so the resumed turn can find/replace it.
 				if m.pendingRC != nil && m.pendingRC.StreamCh != nil {
-					ev := newRCPermissionEvent(am.ToolID, req)
+					ev := newRCPermissionEvent(am.ToolID, req, m.permissionManager())
 					select {
 					case m.pendingRC.StreamCh <- server.SSEEvent{Event: "permission", Data: ev}:
 					default:
@@ -15678,7 +15746,7 @@ func (m *model) appendAgentMessage(am agent.Message) {
 					// locally but a web/desktop mirror is watching. Broadcast the
 					// permission ask so the mirror can show the same dialog and
 					// resolve it via /api/permissions/resolve → rc.ResolveCh.
-					ev := newRCPermissionEvent(am.ToolID, req)
+					ev := newRCPermissionEvent(am.ToolID, req, m.permissionManager())
 					m.broadcastRC("permission", ev)
 					m.rcPendingPerm = &rcPendingPerm{req: req, toolName: req.ToolName, args: req.Args, requestID: am.ToolID}
 				}
@@ -15705,7 +15773,7 @@ func (m *model) appendAgentMessage(am agent.Message) {
 				// replace every earlier one.
 				log.Printf("[perm] permission dialog shown: tool=%s rule=%s command=%q", req.ToolName, req.Rule, req.Command)
 				m.enqueuePermAsk(queuedPermAsk{req: req, toolCallID: am.ToolID})
-				m.messages = append(m.messages, message{role: roleAssistant, text: renderPermissionPrompt(req), raw: &copyMsg})
+				m.messages = append(m.messages, message{role: roleAssistant, text: renderPermissionPrompt(req, m.permissionManager()), raw: &copyMsg})
 			}
 		} else if prompts, ok := parseQuestionPrompt(am.Content); ok {
 			// rcAsk travels with the prompt through the queue instead of being
@@ -15932,6 +16000,7 @@ func (m *model) showPermAsk(q queuedPermAsk) {
 	m.activeTab = tabChat
 	m.chatUnread = false
 	m.pendingPermission = q.req
+	m.pendingPermAlwaysRule = permAlwaysRuleAvailable(q.req, m.permissionManager())
 	m.pendingToolName = q.req.ToolName
 	m.pendingToolArgs = q.req.Args
 	m.pendingToolCallID = q.toolCallID
@@ -16006,6 +16075,7 @@ func (m *model) clearPendingPermAskSlot() {
 	m.permChosenPrefix = ""
 	m.permHoverChoice = ""
 	m.pendingPermission = agent.PermissionRequest{}
+	m.pendingPermAlwaysRule = false
 	m.pendingToolName = ""
 	m.pendingToolArgs = nil
 	m.pendingToolCallID = ""
@@ -16050,7 +16120,7 @@ func parsePermissionRequest(content string) (agent.PermissionRequest, bool) {
 // event contract as the server-owned session stream. In particular, a missing
 // auto-permission model is not a denial and must remain distinguishable from a
 // model-generated deny reason in remote clients.
-func newRCPermissionEvent(requestID string, req agent.PermissionRequest) server.PermissionEvent {
+func newRCPermissionEvent(requestID string, req agent.PermissionRequest, pm *agent.PermissionManager) server.PermissionEvent {
 	command := req.Command
 	if command == "" && len(req.Args) > 0 {
 		command = string(req.Args)
@@ -16064,6 +16134,16 @@ func newRCPermissionEvent(requestID string, req agent.PermissionRequest) server.
 		Summary:          req.Summary,
 		DenyReason:       req.DenyReason,
 		ModelUnavailable: req.ModelUnavailable,
+		Scope:            string(req.Scope),
+		Prefix:           req.Prefix,
+		PrefixCandidates: req.PrefixCandidates,
+		OutOfScopePath:   req.OutOfScopePath,
+		AlwaysRuleAvailable: func() bool {
+			if req.AlwaysRuleAvailable != nil {
+				return *req.AlwaysRuleAvailable
+			}
+			return pm.AlwaysRuleChoiceAvailable(req)
+		}(),
 	}
 }
 
@@ -16086,7 +16166,7 @@ func permissionRequestSummary(req agent.PermissionRequest) string {
 	return "⚙ tool action"
 }
 
-func renderPermissionRequestBody(req agent.PermissionRequest) string {
+func renderPermissionRequestBody(req agent.PermissionRequest, pm *agent.PermissionManager) string {
 	var lines []string
 	if req.DenyReason != "" {
 		lines = append(lines, "⛔ Auto-denied by LLM permission model:")
@@ -16148,7 +16228,7 @@ func renderPermissionRequestBody(req agent.PermissionRequest) string {
 		lines = append(lines, "Path scope: target is outside the workspace")
 		lines = append(lines, fmt.Sprintf("Path root: %s", root))
 		lines = append(lines, "[y] once = temporary path access for this one call")
-		if permAlwaysRuleAvailable(req) {
+		if permAlwaysRuleAvailable(req, pm) {
 			lines = append(lines, "[a] always this rule = also persists this path root")
 		}
 		if permAlwaysToolAvailable(req) {
@@ -16237,13 +16317,13 @@ func newPermPasswordInput() textinput.Model {
 	return ti
 }
 
-func renderPermissionPrompt(req agent.PermissionRequest) string {
+func renderPermissionPrompt(req agent.PermissionRequest, pm *agent.PermissionManager) string {
 	var b strings.Builder
 	if req.Scope == agent.PermissionScopeContent {
 		// Distinct headline: this is a judgement about content, not about
 		// whether a command may run, and "allow this action?" would misread.
 		b.WriteString("Deliver this result to the model?\n\n")
-		b.WriteString(renderPermissionRequestBody(req))
+		b.WriteString(renderPermissionRequestBody(req, pm))
 		b.WriteString("\n\n[y] deliver  [n] withhold")
 		return b.String()
 	}
@@ -16252,9 +16332,9 @@ func renderPermissionPrompt(req agent.PermissionRequest) string {
 	} else {
 		b.WriteString("Allow this action?\n\n")
 	}
-	b.WriteString(renderPermissionRequestBody(req))
+	b.WriteString(renderPermissionRequestBody(req, pm))
 	b.WriteString("\n\n[y] once  [n] deny")
-	if permAlwaysRuleAvailable(req) {
+	if permAlwaysRuleAvailable(req, pm) {
 		b.WriteString("  [a] always this rule")
 		if len(permBashPrefixChoices(req)) > 1 {
 			b.WriteString(" (pick prefix)")
@@ -16307,7 +16387,7 @@ func (m *model) permDialogInput(choice string) (tea.Cmd, bool) {
 		// [a] on a git subcommand) so a stray keypress can't persist a rule the
 		// dialog deliberately withholds.
 		req := m.pendingPermission
-		if choice == "a" && !permAlwaysRuleAvailable(req) {
+		if choice == "a" && !permAlwaysRuleAvailable(req, m.permissionManager()) {
 			return nil, false
 		}
 		if choice == "t" && !permAlwaysToolAvailable(req) {
@@ -16400,7 +16480,7 @@ func (m *model) answerPermAsk(choice string) (tea.Cmd, bool) {
 			log.Printf("[perm] sub-agent permission ALLOWED once: tool=%s", toolName)
 			m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Allowed sub-agent %q once.", toolName), transient: true})
 		case "a", "always", "always allow":
-			if refusal := permAlwaysRefusal(agent.AlwaysDecisionRule, req); refusal != "" {
+			if refusal := permAlwaysRefusal(agent.AlwaysDecisionRule, req, m.permissionManager()); refusal != "" {
 				// Refused: nothing is delivered to the parked sub-agent and the
 				// dialog stays up, as for an invalid choice.
 				log.Printf("[perm] sub-agent permission ALWAYS ALLOW BLOCKED (rule): tool=%s", toolName)
@@ -16437,7 +16517,7 @@ func (m *model) answerPermAsk(choice string) (tea.Cmd, bool) {
 			}
 			m.persistPermissions()
 		case "t":
-			if refusal := permAlwaysRefusal(agent.AlwaysDecisionTool, req); refusal != "" {
+			if refusal := permAlwaysRefusal(agent.AlwaysDecisionTool, req, m.permissionManager()); refusal != "" {
 				log.Printf("[perm] sub-agent permission ALWAYS ALLOW BLOCKED (tool): tool=%s", toolName)
 				m.messages = append(m.messages, message{role: roleAssistant, text: refusal, transient: true})
 				m.pendingSubAgentResp = respCh
@@ -16513,7 +16593,7 @@ func (m *model) answerPermAsk(choice string) (tea.Cmd, bool) {
 		}
 		return m.executeApprovedTool(toolName, args, pathRoot), true
 	case "a", "always", "always allow":
-		if refusal := permAlwaysRefusal(agent.AlwaysDecisionRule, req); refusal != "" {
+		if refusal := permAlwaysRefusal(agent.AlwaysDecisionRule, req, m.permissionManager()); refusal != "" {
 			log.Printf("[perm] permission ALWAYS ALLOW BLOCKED (rule): tool=%s", toolName)
 			m.messages = append(m.messages, message{role: roleAssistant, text: refusal, transient: true})
 			m.showPermDialog = true
@@ -16553,7 +16633,7 @@ func (m *model) answerPermAsk(choice string) (tea.Cmd, bool) {
 		// where the next sub-command still needs approval).
 		return m.executeApprovedTool(toolName, args, outOfScopePathRoot(req)), true
 	case "t":
-		if refusal := permAlwaysRefusal(agent.AlwaysDecisionTool, req); refusal != "" {
+		if refusal := permAlwaysRefusal(agent.AlwaysDecisionTool, req, m.permissionManager()); refusal != "" {
 			log.Printf("[perm] permission ALWAYS ALLOW BLOCKED (tool): tool=%s", toolName)
 			m.messages = append(m.messages, message{role: roleAssistant, text: refusal, transient: true})
 			m.showPermDialog = true
@@ -16653,7 +16733,7 @@ func (m *model) setPermissionRule(req agent.PermissionRequest, level agent.Permi
 		if m.agent == nil || m.agent.Permissions() == nil {
 			return fmt.Errorf("no permission manager")
 		}
-		return m.agent.Permissions().PersistInterpreterScriptGrant(req.Command, m.persistAutoGrant)
+		return m.agent.Permissions().PersistInterpreterScriptGrantIfUnchanged(req.Command, req.InterpreterScriptSHA256, m.persistAutoGrant)
 	}
 	if req.Scope == agent.PermissionScopeBashPrefix && req.Prefix != "" {
 		if err := agent.ValidateBashPrefixRule(req.Prefix, level); err != nil {
@@ -18510,16 +18590,20 @@ var permConfirmBtnDefs = []permBtnDef{
 // the agent package (agent.ShellControlKeywords) so the TUI and the web/desktop
 // resolve endpoint enforce identical availability rules.
 
-// permAlwaysRuleAvailable reports whether the [A] "always allow rule" choice is
-// offered for req. Delegates to the shared agent helper so the web/desktop
-// permission dialog cannot drift from the TUI's rules.
-func permAlwaysRuleAvailable(req agent.PermissionRequest) bool {
-	// An elevation ask is human-only (no auto path satisfies it), so a
-	// persisted "always" rule must not be offered as a bypass in the UI.
-	if agent.IsElevationRequest(req) {
-		return false
+// permissionManager returns the session's live manager, or nil before the agent
+// is built. The availability gate needs it for interpreter script grants.
+func (m *model) permissionManager() *agent.PermissionManager {
+	if m == nil || m.agent == nil {
+		return nil
 	}
-	return agent.AlwaysRuleChoiceAvailable(req)
+	return m.agent.Permissions()
+}
+
+// permAlwaysRuleAvailable reports whether the [A] "always allow rule" choice is
+// offered for req. Delegates to the shared agent gate so the TUI, web dialog and
+// resolve endpoint enforce identical availability rules.
+func permAlwaysRuleAvailable(req agent.PermissionRequest, pm *agent.PermissionManager) bool {
+	return pm.AlwaysRuleChoiceAvailable(req)
 }
 
 // permAlwaysToolAvailable reports whether the [T] "always allow tool" choice is
@@ -18538,9 +18622,9 @@ func permAlwaysToolAvailable(req agent.PermissionRequest) bool {
 // agent.AlwaysDecisionRule or agent.AlwaysDecisionTool: rule and tool choices
 // are gated separately, in the same order the web resolve endpoint uses
 // (availability, then harm), so both surfaces refuse the same requests.
-func permAlwaysRefusal(decision string, req agent.PermissionRequest) string {
+func permAlwaysRefusal(decision string, req agent.PermissionRequest, pm *agent.PermissionManager) string {
 	subject := permissionRuleLabel(req)
-	available := permAlwaysRuleAvailable(req)
+	available := permAlwaysRuleAvailable(req, pm)
 	if decision == agent.AlwaysDecisionTool {
 		subject = fmt.Sprintf("tool %q", req.ToolName)
 		available = permAlwaysToolAvailable(req)
@@ -18561,7 +18645,7 @@ func (m *model) permDialogBtnDefs() []permBtnDef {
 	req := m.pendingPermission
 	defs := make([]permBtnDef, 0, len(permBtnDefs))
 	for _, b := range permBtnDefs {
-		if b.choice == "a" && !permAlwaysRuleAvailable(req) {
+		if b.choice == "a" && !m.pendingPermAlwaysRule {
 			continue
 		}
 		if b.choice == "t" && !permAlwaysToolAvailable(req) {
@@ -18811,7 +18895,7 @@ func (m *model) permissionBodyText(contentWidth int) string {
 	if m.permConfirm != "" {
 		return renderPermConfirmBody(m.pendingPermission, m.pendingToolName, m.permConfirm)
 	}
-	body := renderPermissionRequestBody(m.pendingPermission)
+	body := renderPermissionRequestBody(m.pendingPermission, m.permissionManager())
 	if m.permDigestActionAvailable() {
 		body += m.renderPermDigest(contentWidth)
 	}

@@ -90,6 +90,10 @@ type GitStatus struct {
 	Ahead       int  `json:"ahead"`
 	Behind      int  `json:"behind"`
 	HasUpstream bool `json:"has_upstream"`
+	// PulledCommits is set only on a pull reply: how many upstream commits the
+	// pull integrated. The ahead/behind delta cannot report it (behind is stale
+	// until a fetch runs), so the pull handler counts it itself.
+	PulledCommits *int `json:"pulled_commits,omitempty"`
 }
 
 // HandleGitStatus returns the working-tree status. By default it reports the

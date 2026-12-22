@@ -143,6 +143,10 @@ interface FileMenuActions {
   paste: (destDir: string) => void;
   /** Save the given project files to this machine, one browser download each. */
   download: (paths: string[]) => void;
+  /** Bundle the given paths into one zip/tgz and save it. */
+  downloadArchive: (paths: string[], format: "zip" | "tgz") => void;
+  /** Write an archive of the paths into the project next to them. */
+  compressArchive: (paths: string[], format: "zip" | "tgz") => void;
   remove: (paths: string[]) => void;
   rename: (path: string) => void;
   /** File row currently renamed inline (null when none). */
@@ -250,6 +254,23 @@ export function treePathForRequest(projectRoot: string | undefined, nodePath: st
   const relative = nodePath.replace(/^[\\/]+/, "");
   if (!relative || relative === ".") return projectRoot;
   return `${root}/${relative}`;
+}
+
+/** Archive filename from the response's Content-Disposition header. The server
+ *  owns the naming rule; only fall back to `archive.<ext>` when an
+ *  intermediary stripped the header. */
+export function archiveNameFromResponse(res: Response, format: "zip" | "tgz"): string {
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      // intentionally not logged: malformed header falls back to the plain filename
+    }
+  }
+  const plain = /filename="([^"]+)"/i.exec(cd);
+  return plain ? plain[1] : `archive.${format}`;
 }
 
 function parentDir(p: string): string {
@@ -893,11 +914,27 @@ function TreeNode({
           <FolderSearch className="w-3.5 h-3.5 mr-2" /> {revealMenuLabel(isDir, menu.fileManager)}
         </ContextMenuItem>
       )}
-      {(!isDir || effectivePaths.length > 1) && (
-        <ContextMenuItem onSelect={() => menu.download(effectivePaths)}>
-          <Download className="w-3.5 h-3.5 mr-2" /> Download
-        </ContextMenuItem>
-      )}
+      <ContextMenuItem
+        onSelect={() =>
+          isDir && effectivePaths.length === 1
+            ? menu.downloadArchive(effectivePaths, "zip")
+            : menu.download(effectivePaths)
+        }
+      >
+        <Download className="w-3.5 h-3.5 mr-2" /> Download
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => menu.downloadArchive(effectivePaths, "zip")}>
+        <Archive className="w-3.5 h-3.5 mr-2" /> Download as ZIP
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => menu.downloadArchive(effectivePaths, "tgz")}>
+        <Archive className="w-3.5 h-3.5 mr-2" /> Download as TGZ
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => menu.compressArchive(effectivePaths, "zip")}>
+        <Archive className="w-3.5 h-3.5 mr-2" /> Compress as ZIP
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => menu.compressArchive(effectivePaths, "tgz")}>
+        <Archive className="w-3.5 h-3.5 mr-2" /> Compress as TGZ
+      </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => menu.remove(effectivePaths)} className="text-red-400 focus:text-red-300">
         <Trash2 className="w-3.5 h-3.5 mr-2" /> Delete
@@ -2328,6 +2365,37 @@ function FileTreeView({
     [requestRoot, projectHost, showNotice],
   );
 
+  const downloadArchive = useCallback(
+    async (paths: string[], format: "zip" | "tgz") => {
+      if (paths.length === 0) return;
+      setUploadProgress("Downloading archive…");
+      try {
+        const response = await api.fsArchiveStream(paths.map(anchorPath), format, requestRoot, projectHost);
+        const name = archiveNameFromResponse(response, format);
+        await saveResponseAsFile(response, name);
+        showNotice(`Downloaded ${name}`);
+      } catch (err) {
+        // Kept as a notice, like the per-file download errors above.
+        console.error("File tree archive download error:", err);
+        showNotice(`Error: ${(err as Error).message}`);
+      } finally {
+        setUploadProgress(null);
+      }
+    },
+    [requestRoot, projectHost, showNotice],
+  );
+
+  const compressArchive = useCallback(
+    async (paths: string[], format: "zip" | "tgz") => {
+      if (paths.length === 0) return;
+      await runFs(
+        () => api.fsCompress(paths.map(anchorPath), format, requestRoot, projectHost),
+        `Compressed as ${format.toUpperCase()}`,
+      );
+    },
+    [requestRoot, projectHost, runFs],
+  );
+
   const confirmDelete = useCallback(async () => {
     const paths = pendingDelete;
     if (!paths || paths.length === 0) return;
@@ -2427,6 +2495,12 @@ function FileTreeView({
     },
     download: (paths) => {
       void downloadFiles(paths);
+    },
+    downloadArchive: (paths, format) => {
+      void downloadArchive(paths, format);
+    },
+    compressArchive: (paths, format) => {
+      void compressArchive(paths, format);
     },
     paste: (destDir) => {
       if (!clipboard) return;
@@ -3295,11 +3369,27 @@ function FileTreeView({
                                               <FolderSearch className="w-3.5 h-3.5 mr-2" /> {revealMenuLabel(isDir, menu.fileManager)}
                                             </ContextMenuItem>
                                           )}
-                                          {(!isDir || effectivePaths.length > 1) && (
-                                            <ContextMenuItem onSelect={() => menu.download(effectivePaths)}>
-                                              <Download className="w-3.5 h-3.5 mr-2" /> Download
-                                            </ContextMenuItem>
-                                          )}
+                                          <ContextMenuItem
+                                            onSelect={() =>
+                                              isDir && effectivePaths.length === 1
+                                                ? menu.downloadArchive(effectivePaths, "zip")
+                                                : menu.download(effectivePaths)
+                                            }
+                                          >
+                                            <Download className="w-3.5 h-3.5 mr-2" /> Download
+                                          </ContextMenuItem>
+                                          <ContextMenuItem onSelect={() => menu.downloadArchive(effectivePaths, "zip")}>
+                                            <Archive className="w-3.5 h-3.5 mr-2" /> Download as ZIP
+                                          </ContextMenuItem>
+                                          <ContextMenuItem onSelect={() => menu.downloadArchive(effectivePaths, "tgz")}>
+                                            <Archive className="w-3.5 h-3.5 mr-2" /> Download as TGZ
+                                          </ContextMenuItem>
+                                          <ContextMenuItem onSelect={() => menu.compressArchive(effectivePaths, "zip")}>
+                                            <Archive className="w-3.5 h-3.5 mr-2" /> Compress as ZIP
+                                          </ContextMenuItem>
+                                          <ContextMenuItem onSelect={() => menu.compressArchive(effectivePaths, "tgz")}>
+                                            <Archive className="w-3.5 h-3.5 mr-2" /> Compress as TGZ
+                                          </ContextMenuItem>
                                           <ContextMenuSeparator />
                                           <ContextMenuItem onSelect={() => menu.copy(effectivePaths)}>
                                             <Copy className="w-3.5 h-3.5 mr-2" /> Copy

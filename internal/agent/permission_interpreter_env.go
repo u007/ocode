@@ -2,6 +2,7 @@ package agent
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -172,4 +173,46 @@ func shellCommandTouchesName(command, name string) bool {
 	}
 	pattern := `(?:^|[\s;&|(])(?:unset|export|declare|local|readonly|typeset|read|for|mapfile|readarray)\s+(?:-\S+\s+)*` + regexp.QuoteMeta(name) + `\b`
 	return regexp.MustCompile(pattern).MatchString(command)
+}
+
+// interpreterResolvedArgs returns the literal command-line words that follow the
+// script entrypoint of a script_file execution, in order: what the script reads
+// as process.argv[2...] (node, bun) or sys.argv[1...] (python). It parses the
+// command the way classifyInterpreterExecution does, so the entrypoint is found
+// where the classifier found it.
+//
+// Only a literal prefix is returned. The list stops at the first word the shell
+// could still expand ($ ` * ? [ { %): an expansion shifts every later position,
+// and quoting is gone after parsing, so no later word can be shown as what the
+// script receives. A secret-looking word keeps its position as redactedShellValue.
+//
+// Additive: nothing here allows or denies on its own.
+func interpreterResolvedArgs(ie *InterpreterExec, command string) []string {
+	if ie == nil || ie.SourceMode != "script_file" || ie.Entrypoint == "" {
+		return nil
+	}
+	header, _ := extractHeredocs(command)
+	cmds, err := parseShellCommandLine(header)
+	if err != nil || len(cmds) == 0 {
+		return nil
+	}
+	words := cmds[0].cmdWords
+	if len(words) < 2 {
+		return nil
+	}
+	i := slices.Index(words[1:], ie.Entrypoint)
+	if i < 0 {
+		return nil
+	}
+	var out []string
+	for _, w := range words[i+2:] {
+		if strings.ContainsAny(w, "$`*?[{%") {
+			break
+		}
+		if judgeValueLooksSecret(w) {
+			w = redactedShellValue
+		}
+		out = append(out, w)
+	}
+	return out
 }

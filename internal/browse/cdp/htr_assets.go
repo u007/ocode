@@ -3,11 +3,7 @@ package cdp
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,9 +30,24 @@ type HTRAssetPaths struct {
 	CliPath      string
 }
 
+// embeddedExtensionKey is the fixed RSA-2048 public key (SPKI DER,
+// base64) pinned into every embedded extension extract. Chrome derives
+// an unpacked extension's ID from this key, so one constant key gives
+// every ocode version the same ID. Only the public half is committed;
+// unpacked extensions are not signature-checked, so no private key is
+// needed or stored anywhere. Pinning overwrites any upstream key in the
+// bundled manifest: the embedded copy is namespaced per ocode anyway
+// (rewriteNativeHostName), so nothing else depends on the upstream ID.
+const embeddedExtensionKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw7JXErQHsR2vBtrP4wJJNh4tqxrMAlpvbZagcGX4AyLRjBh9ETkW0AkJm24NA54I/1+ByWYOhZNMeZ2JYf4cU6xpcYVdpZbuERJjzIjy9SkmYFpsLLrBlkKD8RxbM6TrSPvqW1u8Uh6iAkjnQU1fD8nBdU0Gc4OyC/gVWfrk9uOPIM0Vcmhh77yeN+9XWAdIfhNTXSaN2scm96aN+p3TzbFKmXR1KQWm/6iMsYh59RjmsSc5aXW6Ru9d11dJdwzPlQvubo3thtdCiBDBu+6mpP5PruE+HEL2SLggj6te0pPa1lwtJDYoR2JvpKm0sadGgMy40G4VrGpmPfofT+PgtQIDAQAB"
+
 // pinExtensionKey gives an unpacked embedded extension a stable Chrome ID so
 // its native-messaging allow-list can be precise. Development overrides are
 // never rewritten; they may provide OCODE_HTR_EXTENSION_ORIGIN instead.
+// The pinned key is a constant (embeddedExtensionKey), never random per
+// extract: a random key minted a fresh ID for every ocode version dir, so
+// the manifest written for one version forbade the extension another
+// version launched ("forbidden" relay) whenever versions shared the
+// persistent profile.
 func pinExtensionKey(extensionDir string) error {
 	manifestPath := filepath.Join(extensionDir, "manifest.json")
 	data, err := os.ReadFile(manifestPath)
@@ -47,18 +58,10 @@ func pinExtensionKey(extensionDir string) error {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return fmt.Errorf("parse HTR extension manifest: %w", err)
 	}
-	if key, _ := manifest["key"].(string); key != "" {
+	if key, _ := manifest["key"].(string); key == embeddedExtensionKey {
 		return nil
 	}
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return fmt.Errorf("generate HTR extension key: %w", err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
-	if err != nil {
-		return fmt.Errorf("marshal HTR extension key: %w", err)
-	}
-	manifest["key"] = base64.StdEncoding.EncodeToString(der)
+	manifest["key"] = embeddedExtensionKey
 	updated, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err

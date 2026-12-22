@@ -108,6 +108,7 @@ export function useCdpSocket(
   host: string,
   enabled: boolean,
   acceptFrames = true,
+  projectPath?: string,
 ): CdpSocketApi {
   const [status, setStatus] = useState<CdpSocketStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
@@ -138,8 +139,8 @@ export function useCdpSocket(
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const disposedRef = useRef(false);
   // Latest rendered values for the async connect loop (avoids stale reads).
-  const cfgRef = useRef({ stateKey, browseBase, host, enabled, acceptFrames });
-  cfgRef.current = { stateKey, browseBase, host, enabled, acceptFrames };
+  const cfgRef = useRef({ stateKey, browseBase, host, enabled, acceptFrames, projectPath });
+  cfgRef.current = { stateKey, browseBase, host, enabled, acceptFrames, projectPath };
 
   const rejectPending = useCallback((err: Error, socket?: WebSocket) => {
     for (const [requestId, pending] of pendingRef.current) {
@@ -157,7 +158,7 @@ export function useCdpSocket(
   }, [rejectPending]);
 
   const connect = useCallback(() => {
-    const { stateKey: key, browseBase: base, host, enabled: on } = cfgRef.current;
+    const { stateKey: key, browseBase: base, host, enabled: on, projectPath: proj } = cfgRef.current;
     if (disposedRef.current || !on || !base) return;
     // A connect is an explicit intent to be attached: clear any takeover state
     // so the new socket is not immediately treated as detached.
@@ -165,7 +166,7 @@ export function useCdpSocket(
     setDetached(null);
     const generation = connectionGenerationRef.current;
     setStatus("connecting");
-    const grantPromise = mintBrowseGrant(key, host);
+    const grantPromise = mintBrowseGrant(key, host, proj);
     grantPromise
       .then((grant) => {
         if (disposedRef.current || generation !== connectionGenerationRef.current || !cfgRef.current.enabled) return;

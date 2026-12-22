@@ -247,3 +247,70 @@ func TestGitConfigHandlerRejectsBadInput(t *testing.T) {
 		t.Fatalf("gitPullFlag() = %q after rejected writes, want --rebase", flag)
 	}
 }
+
+// pullReplyPulledCommits decodes the pull reply and returns pulled_commits.
+func pullReplyPulledCommits(t *testing.T, w *httptest.ResponseRecorder) int {
+	t.Helper()
+	var got struct {
+		PulledCommits *int `json:"pulled_commits"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode pull reply: %v (%s)", err, w.Body.String())
+	}
+	if got.PulledCommits == nil {
+		t.Fatalf("pull reply carries no pulled_commits: %s", w.Body.String())
+	}
+	return *got.PulledCommits
+}
+
+// TestGitPullReportsPulledCommits pins the count the client cannot compute
+// itself: `behind` is stale until a fetch runs, so a pull that integrates
+// commits the user never fetched must still report them.
+func TestGitPullReportsPulledCommits(t *testing.T) {
+	cases := []struct {
+		name       string
+		cfg        *config.Config
+		wantPulled int
+	}{
+		{"rebase counts only the upstream commit", &config.Config{}, 1},
+		{"merge counts only the upstream commit", &config.Config{Ocode: config.OcodeConfig{Git: config.GitConfig{PullStrategy: config.GitPullStrategyMerge}}}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := makeDivergentRepo(t)
+			// No fetch happened after the upstream commit, so behind is still
+			// 0 here: the "behind delta" the client used to report is exactly
+			// the count this test must not fall back to.
+			if out := strings.TrimSpace(gitOutput(t, repo, "status", "--porcelain=v2", "--branch")); !strings.Contains(out, "# branch.ab +1 -0") {
+				t.Fatalf("test premise broken: expected ahead 1 / behind 0 before the pull (%s)", out)
+			}
+			h := NewHandler()
+			h.workDir = repo
+			h.cfg = tc.cfg
+
+			w := pullOnce(t, h, "/api/git/pull")
+			if w.Code != http.StatusOK {
+				t.Fatalf("pull failed with %d: %s", w.Code, w.Body.String())
+			}
+			if got := pullReplyPulledCommits(t, w); got != tc.wantPulled {
+				t.Fatalf("pulled_commits = %d, want %d", got, tc.wantPulled)
+			}
+		})
+	}
+}
+
+// TestRemoteGitPullReportsPulledCommits is the remote counterpart: the count
+// runs on the host through the same transport.
+func TestRemoteGitPullReportsPulledCommits(t *testing.T) {
+	installFakeSSH(t)
+	repo := makeDivergentRepo(t)
+	h := newTestHandlerWithRemote(t, "ci.local", repo)
+
+	w := pullOnce(t, h, "/api/git/pull?host=ci.local&project="+repo)
+	if w.Code != http.StatusOK {
+		t.Fatalf("remote pull failed with %d: %s", w.Code, w.Body.String())
+	}
+	if got := pullReplyPulledCommits(t, w); got != 1 {
+		t.Fatalf("remote pulled_commits = %d, want 1", got)
+	}
+}

@@ -33,6 +33,19 @@ func (f *headlessFake) EnsureHeadless(_ context.Context, stateKey string) (*cdp.
 	return &cdp.Target{}, f.ensureNew, nil
 }
 
+func (f *headlessFake) EnsureHeadlessPartition(_ context.Context, partition, stateKey string) (*cdp.Target, bool, error) {
+	f.ensureCalls = append(f.ensureCalls, partition+"|"+stateKey)
+	if f.ensureErr != nil {
+		return nil, false, f.ensureErr
+	}
+	return &cdp.Target{}, f.ensureNew, nil
+}
+
+func (f *headlessFake) OpenHeadlessPartition(_ context.Context, _ string) (*cdp.Target, string, error) {
+	f.openCalls++
+	return &cdp.Target{}, f.openKey, nil
+}
+
 func (f *headlessFake) CloseTarget(_ context.Context, stateKey string) error {
 	f.closeCalls = append(f.closeCalls, stateKey)
 	return nil

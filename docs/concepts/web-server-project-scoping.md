@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Web/Desktop Server Project Scoping
-description: 'Project dirs are per-session not per-process: session project roots, the chat folder (active_cwd, PUT /api/sessions/{id}/cwd) where relative paths and bash start while containment stays on the project root, project-scoped endpoint params, remote project proxying rules and the server-side terminal and browser tab lists.'
+description: 'Project dirs are per-session not per-process: session project roots, the chat folder (active_cwd, PUT /api/sessions/{id}/cwd) where relative paths and bash start while containment stays on the project root, project-scoped endpoint params, remote project proxying rules and the server-side terminal and browser tab lists. Browse login pools per project: grants carry a server-validated project partition ("local:<canonical root>"); the cookie jar and pooled Chrome context follow it, and revoke is split between a single tab and a whole project.'
 resource: CLAUDE.md
 tags:
   - server
@@ -9,7 +9,8 @@ tags:
   - remote
   - terminal
   - cwd
-timestamp: 2026-12-17T15:35:06Z
+  - browse
+timestamp: 2026-12-22T12:00:00Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -153,14 +154,27 @@ used when that endpoint answers 409 (a non-local client or a remote-mode server)
   `/api/browse/config` call already connected (`remoteHostRegistry.connectedWorkspace`);
   an unconnected host is a 409, never an SSH connect. `browseProxyGate` also counts a
   downstream 401/403 (forged `__grant`, stale cookie) against the per-IP lockout.
-- **The tunnel proves the browse forward.** `remote.tunnelArgs` binds the browse
-  `-L` BEFORE the api `-L` under `ExitOnForwardFailure=yes`, and
+- **The tunnel proves the browse forward.** `allocateTunnelLocalPorts` picks a
+  fresh local API port and a distinct local browse port — excluding the remote
+  browse number and the API port — and `remote.tunnelArgs`/`StartTunnel` carry
+  separate local and remote browse ports. `remote.tunnelArgs` binds the browse
+  `-L` BEFORE the api `-L` under `ExitOnForwardFailure=yes`, so browse forward
+  uses a fresh local port mapped to the remote browse port, and two local ocode
+  instances tunneling to the same remote server through `RemoteWorkspace.Connect`
+  (the desktop/web-server path) no longer collide on one local browse port.
   `RemoteWorkspace.Connect` waits on the api port (a fresh `FreeLocalPort`),
-  not the browse port. The browse number is the remote's own, so a local
-  collision is possible, and a dial of a colliding listener would "succeed"
-  against the wrong service. With this order the api listener exists only once
-  the browse bind succeeded. The handler reads `ws.BrowseURL()` (on the
-  `remoteHostWorkspace` interface) and never re-derives the port itself.
+  not the browse port, and a successful dial of the api port still proves the
+  browse bind because the browse forward came first. The workspace stores
+  `localBrowsePort` and `BrowseURL()` returns the local tunnel end
+  (`http://127.0.0.1:<localBrowsePort>`); `reclaimStaleTunnelPort` is still
+  called on the chosen local browse port. The handler reads `ws.BrowseURL()` (on
+  the `remoteHostWorkspace` interface) and never re-derives the port itself.
+- **The CLI `--web` path keeps the remote browse number.** `ConnectWeb` →
+  `startTunnelWithRetry` (`internal/remote/connect.go`) forwards the remote
+  browse port on the same local number (`StartTunnel(..., browsePort,
+  browsePort)`): it opens the remote server's page directly through the API
+  tunnel, whose `/api/browse/config` answer names the remote browse port, so
+  the browser reaches it only on that same local number.
 - **Unknown project ⇒ no load.** `hostForProject(projects, path)`
   (`web/src/lib/browserStore.ts`) returns `null` when the path is not in the
   project list (list not loaded, project removed); `BrowserPanel` then sets the
@@ -191,6 +205,25 @@ used when that endpoint answers 409 (a non-local client or a remote-mode server)
   host)` → `revokeBrowseSession(key, host)`), never by an in-memory record of
   where the grant was minted: after an SPA reload no such record exists, and a
   revoke sent to this machine would leave the host's session live.
+- **Browse login pools per project.** A tab's grant is minted with
+  `project_path` (`POST /api/browse/grant`, `internal/server/server.go:1873`);
+  the server derives the partition `local:<canonical root>` only for an exact
+  `allowedProjectRoots()` match after `ExpandHome`+`Clean`
+  (`browsePartitionForProject`, `internal/server/browse_tab_origin.go:405`,
+  `mintBrowseGrantForProject`, `:426`). A forged or unknown path gets the
+  legacy per-surface grant (`""`). The session cookie name stays per-surface
+  (`tabCookieName`) — browsers match by host, so a per-project name would
+  clobber sibling tabs — but the server-side cookie jar
+  (`partitionForRequest`, `internal/browse/server.go:614`,
+  `ClearJar`, `internal/browse/cookiejar.go:77`) and the pooled Chrome
+  context (`RevokePartition`, `internal/browse/cdp/manager.go:1175`) are
+  keyed by the partition: every tab of one project shares its login.
+  `Server.Revoke` (`:640`, tab close) ends only that surface;
+  `Server.RevokePartition` (`:675`) wipes the pool — sessions, jar, pooled
+  context — on local project removal
+  (`handleRemoveProject`, `internal/server/server.go:3761`, host empty).
+  Remote projects pool on their host; this machine never pools a remote
+  login.
 
 Terminal routes (`/api/remote/{host}/api/terminal/{ws,…}`), the `ocode.bearer.*`
 websocket auth flow, detach TTLs, lifecycle endpoints and the sidebar inventory

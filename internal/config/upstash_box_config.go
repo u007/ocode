@@ -397,13 +397,13 @@ func LoadDefaultUpstashBoxAccount() (acc UpstashBoxAccount, ok bool, err error) 
 
 // upstashBoxSave persists the ocodeconfig file. It is a variable only so a test
 // can force the write to fail (SetUpstashBoxSaveForTest).
-var upstashBoxSave = func(cfg *OcodeConfig) error { return SaveOcodeConfig(cfg) }
+var upstashBoxSave = func(cfg *OcodeConfig) (bool, error) { return saveOcodeConfigChanged(cfg) }
 
 // SetUpstashBoxSaveForTest replaces the config write used by MutateUpstashBox
 // and MutateUpstashBoxGuarded, and returns a function that restores the real
 // write. It exists so a test can inject a config-write failure without relying
 // on file permissions.
-func SetUpstashBoxSaveForTest(fn func(cfg *OcodeConfig) error) (restore func()) {
+func SetUpstashBoxSaveForTest(fn func(cfg *OcodeConfig) (bool, error)) (restore func()) {
 	prev := upstashBoxSave
 	upstashBoxSave = fn
 	return func() { upstashBoxSave = prev }
@@ -442,12 +442,15 @@ func MutateUpstashBoxGuarded(fn func(c *UpstashBoxConfig) (undo func(), err erro
 	if err != nil {
 		return err
 	}
-	if err := upstashBoxSave(cfg); err != nil {
+	changed, err := upstashBoxSave(cfg)
+	if err != nil {
 		if undo != nil {
 			undo()
 		}
 		return err
 	}
-	OnConfigSaved.Fire()
+	if changed {
+		OnConfigSaved.Fire()
+	}
 	return nil
 }

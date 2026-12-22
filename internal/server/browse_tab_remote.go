@@ -49,8 +49,11 @@ func (s *Server) remoteTabTunnel(projectHost string) browse.TunnelFunc {
 // /api/remote/{host}/api/browse/grant call takes: admission, connect and the host's
 // bearer token. The caller gets the grant alone. The host's token never leaves the
 // proxy, and a host's error reply is relayed with its status.
-func (s *Server) mintRemoteGrant(w http.ResponseWriter, r *http.Request, host, stateKey string) (string, bool) {
-	body, err := json.Marshal(map[string]string{"state_key": stateKey})
+func (s *Server) mintRemoteGrant(w http.ResponseWriter, r *http.Request, host, stateKey, projectPath string) (string, bool) {
+	// The host validates projectPath against ITS allowedProjectRoots and
+	// derives the pool there; this machine never pools a remote login.
+	// An older host ignores the field and keeps per-surface behaviour.
+	body, err := json.Marshal(map[string]string{"state_key": stateKey, "project_path": projectPath})
 	if err != nil {
 		log.Printf("tab origin: encode remote grant request for %s: %v", stateKey, err)
 		writeError(w, http.StatusInternalServerError, "tab origin: encode grant request: "+err.Error())

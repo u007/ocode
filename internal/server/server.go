@@ -573,6 +573,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/fs/duplicate", s.authMiddleware(s.handler.HandleFSDuplicate))
 	s.mux.HandleFunc("POST /api/fs/upload", s.authMiddleware(s.handler.HandleFSUpload))
 	s.mux.HandleFunc("GET /api/fs/download", s.authMiddleware(s.handler.HandleFSDownload))
+	s.mux.HandleFunc("GET /api/fs/archive", s.authMiddleware(s.handler.HandleFSArchive))
+	s.mux.HandleFunc("POST /api/fs/compress", s.authMiddleware(s.handler.HandleFSCompress))
 	s.mux.HandleFunc("POST /api/secret/init", s.authMiddleware(s.handleSecretInit))
 	s.mux.HandleFunc("GET /api/secret/scan", s.authMiddleware(s.handleSecretScan))
 	s.mux.HandleFunc("POST /api/secret/encrypt", s.authMiddleware(s.handleSecretEncrypt))
@@ -1855,6 +1857,10 @@ func isLoopbackName(h string) bool {
 func (s *Server) handleBrowseGrant(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		StateKey string `json:"state_key"`
+		// ProjectPath joins the owning project's shared-login pool when
+		// it validates against allowedProjectRoots (server-side). Forged
+		// or unknown values degrade to a per-surface grant.
+		ProjectPath string `json:"project_path"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		log.Printf("browse grant: decode request body: %v", err)
@@ -1866,7 +1872,7 @@ func (s *Server) handleBrowseGrant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	grant := s.mintBrowseGrant(r, req.StateKey)
+	grant := s.mintBrowseGrantForProject(r, req.StateKey, req.ProjectPath)
 	writeJSON(w, http.StatusOK, map[string]string{"grant": grant})
 }
 
@@ -3747,7 +3753,18 @@ func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleAddProject(w, r)
 }
 func (s *Server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
-	s.handler.HandleRemoveProject(w, r)
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	s.handler.HandleRemoveProject(rec, r)
+	// A removed LOCAL project loses its shared browser login pool whole:
+	// sessions, cookie jar and pooled Chrome context. Remote removals are
+	// skipped here — that pool lives on the remote host's own server.
+	if rec.status >= 200 && rec.status < 300 && s.browse != nil && r.URL.Query().Get("host") == "" {
+		if p := r.PathValue("path"); p != "" {
+			if part := s.browsePartitionForProject(p); part != "" {
+				s.browse.RevokePartition(part)
+			}
+		}
+	}
 }
 func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Request) {
 	s.handler.HandleListProjectSessions(w, r)

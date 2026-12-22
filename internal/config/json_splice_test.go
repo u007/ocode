@@ -162,7 +162,7 @@ func TestSaveProjectSkillPrefsDropsEmptyBlockAndLeavesFileAsFound(t *testing.T) 
 		t.Fatal(err)
 	}
 	// Enabling adds x to "enabled" and removes it from "disabled"; clear both.
-	if err := saveProjectSkillPrefs(root, SkillsConfig{}); err != nil {
+	if _, err := saveProjectSkillPrefs(root, SkillsConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)

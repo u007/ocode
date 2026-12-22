@@ -23,6 +23,13 @@ import (
 // Default advisor model when OPENCODE_ADVISOR_MODEL is not set.
 const defaultAdvisorModel = "deepseek/deepseek-v4-pro"
 
+// advisorLocalWarmTimeout bounds waiting for a local advisor model to start.
+const advisorLocalWarmTimeout = 3 * time.Minute
+
+// advisorWarmLocalModel starts a local advisor model. A package var so tests
+// can exercise the bounded wait without spawning a real server.
+var advisorWarmLocalModel = func(a *Agent, id string) error { return EnsureLocalModelRunning(a, id) }
+
 // advisorSystemPrompt instructs the advisor model on its role and available
 // exploration tools. The prompt tells the advisor to trust provided context
 // and only explore when additional information is genuinely needed.
@@ -267,18 +274,63 @@ func (t AdvisorTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (stri
 	modelStr := t.resolveModel()
 	emitDebug("ADVISOR", fmt.Sprintf("calling model: %s", modelStr))
 
+	// A local advisor model may be enabled but stopped (a stop persists
+	// enabled=false, yet a model can also be started from the Models view and
+	// later idle-unloaded). Warm it before building the client, bounded by ctx
+	// so Stop cancels the wait. An explicit local pick never falls back to the
+	// default model below: that would review the work with a different model
+	// than the user chose, silently.
+	explicitLocal := strings.HasPrefix(modelStr, "local/")
+	if explicitLocal && t.mainAgent != nil {
+		// An already-cancelled call (Stop before the warm began) must not
+		// start a server or wait for one.
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("waiting for local advisor model %q: %w", modelStr, err)
+		}
+		// A disabled entry is not ocode's to start: EnsureLocalModelRunning is
+		// a no-op for it, and the client built below would be dead.
+		if lm, ok, err := config.LocalModelConfigFor(modelStr); err != nil {
+			return "", fmt.Errorf("read local advisor model %q: %w", modelStr, err)
+		} else if !ok || !lm.Enabled {
+			return "", fmt.Errorf("local advisor model %q is not enabled (start it in the Models view)", modelStr)
+		}
+		warmCtx, cancelWarm := context.WithTimeout(ctx, advisorLocalWarmTimeout)
+		done := make(chan error, 1)
+		crashguard.Go(func() { done <- advisorWarmLocalModel(t.mainAgent, modelStr) })
+		select {
+		case err := <-done:
+			if err != nil {
+				cancelWarm()
+				return "", fmt.Errorf("local advisor model %q could not start: %w", modelStr, err)
+			}
+		case <-warmCtx.Done():
+			// Deliberately not stopping the warm: the server may already be
+			// starting, and leaving it running lets the next call reuse it.
+			cancelWarm()
+			// A user Stop (ctx cancelled) is not a timeout; say so.
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("waiting for local advisor model %q: %w", modelStr, ctx.Err())
+			}
+			return "", fmt.Errorf("local advisor model %q did not start in %s", modelStr, advisorLocalWarmTimeout)
+		}
+		cancelWarm()
+	}
+
 	// Create an LLM client for the advisor model (may differ from the main agent's model).
 	// If the resolved model can't be created (bad provider/credentials/config) and it
 	// isn't already the built-in default, show a notice and fall back to the preset
 	// default advisor model rather than failing the call outright.
 	var fallbackNotice string
-	client := NewClient(t.cfg, modelStr)
+	client := newClientFn(t.cfg, modelStr)
 	if client == nil {
+		if explicitLocal {
+			return "", fmt.Errorf("could not create client for local advisor model %q: is its server running?", modelStr)
+		}
 		if modelStr != defaultAdvisorModel {
 			fallbackNotice = fmt.Sprintf("⚠ advisor model %q unavailable (check provider credentials and config); falling back to default model %q", modelStr, defaultAdvisorModel)
 			emitDebug("ADVISOR", fallbackNotice)
 			modelStr = defaultAdvisorModel
-			client = NewClient(t.cfg, modelStr)
+			client = newClientFn(t.cfg, modelStr)
 		}
 		if client == nil {
 			return "", fmt.Errorf("could not create client for advisor model %q: check provider credentials and config", modelStr)

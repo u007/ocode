@@ -635,8 +635,8 @@ func TestUpstashUpdateDuplicateNameKeepsStoredKey(t *testing.T) {
 // exercise the rollback path without relying on file permissions.
 func injectUpstashSaveFailure(t *testing.T) {
 	t.Helper()
-	restore := config.SetUpstashBoxSaveForTest(func(*config.OcodeConfig) error {
-		return errors.New("injected config write failure")
+	restore := config.SetUpstashBoxSaveForTest(func(*config.OcodeConfig) (bool, error) {
+		return false, errors.New("injected config write failure")
 	})
 	t.Cleanup(restore)
 }

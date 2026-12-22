@@ -31,6 +31,7 @@ function renderBashAsk(overrides: Partial<Parameters<typeof PermissionDialog>[0]
       prefix="npm run build"
       prefixCandidates={["npm run build", "npm run", "npm"]}
       rule="bash.prefix.npm run build"
+      alwaysRuleAvailable
       requestId="call-1"
       onDecide={onDecide}
       {...overrides}
@@ -74,7 +75,7 @@ describe("PermissionDialog bash prefix choice", () => {
   });
 
   it("does not offer any always-allow rule for a bash ask with no command prefix", async () => {
-    renderBashAsk({ scope: "tool", prefix: undefined, prefixCandidates: undefined });
+    renderBashAsk({ scope: "tool", prefix: undefined, prefixCandidates: undefined, alwaysRuleAvailable: false });
     await screen.findByRole("dialog");
 
     expect(screen.queryByRole("button", { name: "Always allow rule" })).toBeNull();
@@ -83,7 +84,7 @@ describe("PermissionDialog bash prefix choice", () => {
   });
 
   it("offers no always-rule for a bash-prefix ask without candidates", async () => {
-    const { onDecide } = renderBashAsk({ prefixCandidates: undefined });
+    const { onDecide } = renderBashAsk({ prefixCandidates: undefined, alwaysRuleAvailable: false });
     await screen.findByRole("dialog");
 
     expect(screen.queryByRole("button", { name: "Always allow rule" })).toBeNull();

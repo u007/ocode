@@ -261,6 +261,12 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 	if err != nil {
 		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
 	}
+	// A stale profile-local native-host manifest shadows the refreshed
+	// system one (connectNative "forbidden"); sync before Chrome starts so
+	// the extension's relay resolves either location. See profile.go.
+	if profileDir != "" && ext != "" {
+		syncProfileNativeHostManifest(tmpDir, ext, nativeHostName, chromePath, lg)
+	}
 	if remoteDebugging {
 		// A persistent profile keeps the previous Chrome's DevToolsActivePort;
 		// remove it so the wait below can only ever read this launch's port.

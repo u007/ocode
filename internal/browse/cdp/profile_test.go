@@ -72,6 +72,60 @@ func TestPrepareProfileDir_StaleLockRemoved(t *testing.T) {
 	}
 }
 
+func TestSyncProfileNativeHostManifest_CopiesSystemManifest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OCODE_HTR_EXTENSION_ORIGIN", "chrome-extension://abcdefghijklmnop/")
+	// Seed the system manifest the way a fresh EnsureHTRServe would.
+	if err := ensureNativeHostManifest("com.ocode.htrcontrol", "/tmp/htrcli-fresh", "", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"); err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(t.TempDir(), "chrome-profile")
+	dstDir := filepath.Join(profile, "NativeMessagingHosts")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dstDir, "com.ocode.htrcontrol.json")
+	if err := os.WriteFile(dst, []byte(`{"name":"com.ocode.htrcontrol","path":"/stale/old-htrcli"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(extDir, "manifest.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	syncProfileNativeHostManifest(profile, extDir, "com.ocode.htrcontrol", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil)
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "/tmp/htrcli-fresh") || strings.Contains(string(data), "/stale/old-htrcli") {
+		t.Fatalf("profile manifest not synced from system copy: %s", data)
+	}
+	// Idempotent: a second sync with identical bytes is a no-op (mtime kept).
+	before, _ := os.Stat(dst)
+	syncProfileNativeHostManifest(profile, extDir, "com.ocode.htrcontrol", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil)
+	after, _ := os.Stat(dst)
+	if !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("identical manifest must not be rewritten")
+	}
+}
+
+func TestSyncProfileNativeHostManifest_NoOpCases(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	profile := filepath.Join(t.TempDir(), "chrome-profile")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Empty profile dir: nothing written.
+	syncProfileNativeHostManifest("", filepath.Join(home, "noext"), "com.ocode.htrcontrol", "/Applications/Chromium.app/Contents/MacOS/Chromium", nil)
+	// Missing extension dir: nothing written.
+	syncProfileNativeHostManifest(profile, filepath.Join(home, "noext"), "com.ocode.htrcontrol", "/Applications/Chromium.app/Contents/MacOS/Chromium", nil)
+	if _, err := os.Stat(filepath.Join(profile, "NativeMessagingHosts")); !os.IsNotExist(err) {
+		t.Fatal("no-op cases must not create the profile manifest dir")
+	}
+}
+
 func TestPrepareProfileDir_LiveLockFallsBackToTemp(t *testing.T) {
 	want := t.TempDir()
 	lock := filepath.Join(want, "SingletonLock")

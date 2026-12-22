@@ -55,6 +55,26 @@ describe("runProjectGitAction", () => {
     expect(getActionError()).toMatchObject({ message: "app: nothing to push", tone: "success" });
   });
 
+  it("reports the commits a pull brought in even when behind was 0 before it", async () => {
+    // The unfetched case: behind is 0 both before and after, so the old delta
+    // said "nothing to pull" right after a pull that integrated 3 commits.
+    api.getGitStatus.mockResolvedValue(status({ behind: 0 }));
+    api.gitPull.mockResolvedValue(status({ behind: 0, pulled_commits: 3 }));
+
+    await runProjectGitAction("pull", target);
+
+    expect(getActionError()).toMatchObject({ message: "app: pulled 3 commits", tone: "success" });
+  });
+
+  it("reports a pull that brought nothing", async () => {
+    api.getGitStatus.mockResolvedValue(status({ behind: 0 }));
+    api.gitPull.mockResolvedValue(status({ behind: 0, pulled_commits: 0 }));
+
+    await runProjectGitAction("pull", target);
+
+    expect(getActionError()).toMatchObject({ message: "app: nothing to pull", tone: "success" });
+  });
+
   it("surfaces a failed pull as a sticky error and still refreshes", async () => {
     api.getGitStatus.mockResolvedValue(status({}));
     api.gitPull.mockRejectedValue(Object.assign(new Error("CONFLICT"), { status: 500 }));

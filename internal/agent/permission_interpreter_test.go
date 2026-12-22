@@ -1620,3 +1620,63 @@ func TestPersistInterpreterScriptGrant(t *testing.T) {
 		t.Fatalf("heredoc must be refused without saving, err=%v saved=%d", err, len(saved))
 	}
 }
+
+func TestAnnotateAlwaysRuleRecordsGateAndScriptHash(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "job.py")
+	data := []byte("print('hi')\n")
+	if err := os.WriteFile(script, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pm := NewPermissionManager()
+	pm.SetWorkDir(root)
+	req := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "bash.interpreter.python", Command: "python3 job.py"}
+	pm.AnnotateAlwaysRule(&req)
+	if req.AlwaysRuleAvailable == nil || !*req.AlwaysRuleAvailable {
+		t.Fatalf("AlwaysRuleAvailable = %v, want true", req.AlwaysRuleAvailable)
+	}
+	if req.InterpreterScriptSHA256 != hashBytes(data) {
+		t.Fatalf("InterpreterScriptSHA256 = %q, want %q", req.InterpreterScriptSHA256, hashBytes(data))
+	}
+
+	heredoc := PermissionRequest{ToolName: "bash", Scope: PermissionScopeBashPrefix, Prefix: "bash.interpreter.python", Command: "python3 - <<'EOF'\nprint(1)\nEOF"}
+	pm.AnnotateAlwaysRule(&heredoc)
+	if heredoc.AlwaysRuleAvailable == nil || *heredoc.AlwaysRuleAvailable {
+		t.Fatalf("heredoc AlwaysRuleAvailable = %v, want false", heredoc.AlwaysRuleAvailable)
+	}
+	if heredoc.InterpreterScriptSHA256 != "" {
+		t.Fatalf("heredoc hash = %q, want empty", heredoc.InterpreterScriptSHA256)
+	}
+}
+
+func TestPersistInterpreterScriptGrantRejectsChangedScript(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "job.py")
+	data := []byte("print('hi')\n")
+	if err := os.WriteFile(script, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pm := NewPermissionManager()
+	pm.SetWorkDir(root)
+	cmd := "python3 job.py"
+	expected := hashBytes(data)
+	var saved []config.AutoGrant
+	save := func(g config.AutoGrant) error { saved = append(saved, g); return nil }
+	if err := pm.PersistInterpreterScriptGrantIfUnchanged(cmd, expected, save); err != nil {
+		t.Fatalf("unchanged script should save: %v", err)
+	}
+	if len(saved) != 1 {
+		t.Fatalf("saved = %d, want 1", len(saved))
+	}
+	if err := os.WriteFile(script, []byte("print('changed')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := len(saved)
+	err := pm.PersistInterpreterScriptGrantIfUnchanged(cmd, expected, save)
+	if err == nil || len(saved) != before {
+		t.Fatalf("changed script must be refused without saving, err=%v saved=%d", err, len(saved))
+	}
+	if err := pm.PersistInterpreterScriptGrantIfUnchanged(cmd, "", save); err != nil {
+		t.Fatalf("legacy empty expected hash should still save: %v", err)
+	}
+}

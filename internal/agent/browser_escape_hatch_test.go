@@ -116,7 +116,7 @@ func TestBrowserCommandFetchIsAnEgressTarget(t *testing.T) {
 // single "always allow" answer would exempt every future browser action.
 func TestBrowserEscapeHatchCannotBeSavedAsAlwaysAllow(t *testing.T) {
 	req := PermissionRequest{ToolName: "browser", Rule: BrowserEscapeHatchRule}
-	if AlwaysRuleChoiceAvailable(req) {
+	if NewPermissionManager().AlwaysRuleChoiceAvailable(req) {
 		t.Error("AlwaysRuleChoiceAvailable must be false for a browser escape hatch")
 	}
 	if AlwaysToolChoiceAvailable(req) {

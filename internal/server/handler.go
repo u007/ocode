@@ -1380,7 +1380,7 @@ func (h *Handler) wireHeadlessAgentCallbacks(sessionID string, ag *agent.Agent) 
 				h.broadcastEvent(SSEEvent{
 					SessionID: sessionID,
 					Event:     "permission",
-					Data:      newPermissionEvent(m.ToolID, req),
+					Data:      newPermissionEvent(m.ToolID, req, ag.Permissions()),
 				})
 			}
 		}

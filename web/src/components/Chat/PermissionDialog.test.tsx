@@ -131,17 +131,17 @@ describe("PermissionDialog", () => {
   });
 
   it("hides always-tool for bash asks (TUI parity)", () => {
-    renderDialog({ scope: "bash_prefix", prefix: "rm", prefixCandidates: ["rm"] });
+    renderDialog({ scope: "bash_prefix", prefix: "rm", prefixCandidates: ["rm"], alwaysRuleAvailable: true });
     expect(screen.queryByText("Always allow tool")).toBeNull();
     expect(screen.getByText("Always allow rule")).toBeTruthy();
   });
 
-  it("hides always-rule for git prefixes and shell keywords (TUI parity)", () => {
-    const { unmount } = renderDialog({ scope: "bash_prefix", prefix: "git push" });
+  it("hides always-rule when the server flags it unavailable", () => {
+    const { unmount } = renderDialog({ scope: "bash_prefix", prefix: "git push", alwaysRuleAvailable: false });
     expect(screen.queryByText("Always allow rule")).toBeNull();
     unmount();
 
-    renderDialog({ scope: "bash_prefix", prefix: "while" });
+    renderDialog({ scope: "bash_prefix", prefix: "rm", alwaysRuleAvailable: false });
     expect(screen.queryByText("Always allow rule")).toBeNull();
   });
 
@@ -150,6 +150,7 @@ describe("PermissionDialog", () => {
       tool: "delete",
       command: "/tmp/outside/x",
       scope: "tool",
+      alwaysRuleAvailable: true,
     });
 
     expect(screen.getByText("Always allow rule")).toBeTruthy();
@@ -172,6 +173,7 @@ describe("PermissionDialog", () => {
       scope: "bash_prefix",
       prefix: "tail",
       outOfScopePath: "/var/log/system.log",
+      alwaysRuleAvailable: true,
     });
 
     fireEvent.click(screen.getByText("Always allow rule"));
@@ -261,6 +263,7 @@ describe("PermissionDialog", () => {
         scope="bash_prefix"
         prefix="rm"
         prefixCandidates={["rm"]}
+        alwaysRuleAvailable={true}
         requestId="call-1"
         onDecide={onDecide}
       />,
@@ -371,6 +374,7 @@ describe("PermissionDialog", () => {
       scope: "bash_prefix",
       prefix: longPrefix,
       prefixCandidates: [longPrefix],
+      alwaysRuleAvailable: true,
     });
 
     // Always-rule confirmation step echoes the (unbreakable) bash prefix.

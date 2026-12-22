@@ -9,6 +9,7 @@ export default function LimitsForm() {
   const [maxImageDim, setMaxImageDim] = useState(0);
   const [maxConcurrentAgents, setMaxConcurrentAgents] = useState(0);
   const [undoMaxAgeDelta, setUndoMaxAgeDelta] = useState(0);
+  const [loopStuckThresholdMinutes, setLoopStuckThresholdMinutes] = useState(30);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,6 +23,7 @@ export default function LimitsForm() {
       setMaxImageDim(cfg.image_max_dim);
       setMaxConcurrentAgents(cfg.max_concurrent_agents);
       setUndoMaxAgeDelta(cfg.undo_max_age_delta);
+      setLoopStuckThresholdMinutes(cfg.loop_stuck_threshold_minutes);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -34,12 +36,17 @@ export default function LimitsForm() {
   }, [load]);
 
   const save = async () => {
+    if (loopStuckThresholdMinutes < 0) {
+      setError("Stuck-loop threshold must be 0 or more minutes (0 = off).");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       await api.setLimitsConfig({
         max_steps: maxSteps, image_max_dim: maxImageDim,
         max_concurrent_agents: maxConcurrentAgents, undo_max_age_delta: undoMaxAgeDelta,
+        loop_stuck_threshold_minutes: loopStuckThresholdMinutes,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -95,6 +102,23 @@ export default function LimitsForm() {
           onChange={(e) => setUndoMaxAgeDelta(Number(e.target.value))}
           className="h-8 text-xs"
         />
+      </div>
+      <div className="space-y-1.5">
+        <label className="text-xs text-muted-foreground">
+          Stuck-loop check after (minutes of turn time, 0 = off)
+        </label>
+        <Input
+          type="number"
+          min={0}
+          value={loopStuckThresholdMinutes}
+          onChange={(e) => setLoopStuckThresholdMinutes(Number(e.target.value))}
+          className="h-8 text-xs"
+        />
+        <p className="text-[11px] text-muted-foreground">
+          After a turn runs this long, a judge checks every 10 loops whether it
+          is repeating itself and stops it if so. Needs a judge model configured;
+          without one, turns run unchecked.
+        </p>
       </div>
       <Button size="sm" onClick={save} disabled={saving} className="h-8 text-xs">
         {saving && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}

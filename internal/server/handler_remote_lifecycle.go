@@ -180,7 +180,7 @@ func (h *Handler) SyncConnectedRemoteHosts() {
 }
 
 // remoteLazySyncInterval is the minimum gap between lazy remote re-sync kicks.
-const remoteLazySyncInterval = 10 * time.Second
+const remoteLazySyncInterval = time.Minute
 
 // maybeSyncRemoteHostsLazily re-pushes local settings, skills, agents and
 // CLAUDE.md/AGENTS.md to connected remote hosts when they changed. It is driven
