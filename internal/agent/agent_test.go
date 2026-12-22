@@ -1078,6 +1078,65 @@ func TestOpenAIResponsesDedupesStoredItemsByID(t *testing.T) {
 	}
 }
 
+func TestOpenAIResponsesDropsDuplicateAssistantCallRows(t *testing.T) {
+	originalClient := llmHTTPClient
+	defer func() {
+		llmHTTPClient = originalClient
+	}()
+
+	var gotPayload map[string]interface{}
+	llmHTTPClient = &http.Client{
+		Timeout: llmRequestTimeout,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if err := json.NewDecoder(req.Body).Decode(&gotPayload); err != nil {
+				t.Fatalf("decode request body: %v", err)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body: io.NopCloser(strings.NewReader(
+					"event: response.output_text.delta\n" +
+						"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n" +
+						"data: [DONE]\n",
+				)),
+				Header: make(http.Header),
+			}, nil
+		}),
+	}
+
+	messages := []Message{
+		{Role: "user", Content: "continue"},
+		duplicateAssistantCall("call_resp_dup", "Continuing"),
+		duplicateAssistantCall("call_resp_dup", "Continuing"),
+		{Role: "tool", ToolID: "call_resp_dup", Content: "ok"},
+	}
+	client := &GenericClient{Provider: "openai", Model: "gpt-test", BaseURL: "https://example.test/v1"}
+	if _, err := client.chatOpenAIResponses(context.Background(), messages, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	input, ok := gotPayload["input"].([]interface{})
+	if !ok {
+		t.Fatalf("input = %#v", gotPayload["input"])
+	}
+	calls, outputs := 0, 0
+	for _, raw := range input {
+		item, _ := raw.(map[string]interface{})
+		switch item["type"] {
+		case "function_call":
+			if item["call_id"] == "call_resp_dup" {
+				calls++
+			}
+		case "function_call_output":
+			if item["call_id"] == "call_resp_dup" {
+				outputs++
+			}
+		}
+	}
+	if calls != 1 || outputs != 1 {
+		t.Fatalf("want one function_call and one function_call_output, got calls=%d outputs=%d in %#v", calls, outputs, input)
+	}
+}
+
 func TestOpenAIResponsesReturnsErrorOnTruncatedStream(t *testing.T) {
 	originalClient := llmHTTPClient
 	defer func() {

@@ -1835,6 +1835,7 @@ func (c *GenericClient) chatGoogle(ctx context.Context, messages []Message, tool
 //	user → user_input step(s)
 //	tool → function_result step
 func (c *GenericClient) convertToGoogleSteps(messages []Message) ([]map[string]interface{}, error) {
+	messages = dropDuplicateAssistantToolCalls(messages)
 	var steps []map[string]interface{}
 
 	for _, m := range messages {
@@ -2914,6 +2915,8 @@ func repairToolCallSequence(messages []Message) []Message {
 		return nil
 	}
 
+	messages = dropDuplicateAssistantToolCalls(messages)
+
 	consumed := make([]bool, len(messages))
 	out := make([]Message, 0, len(messages))
 
@@ -2984,6 +2987,120 @@ func repairToolCallSequence(messages []Message) []Message {
 		}
 	}
 
+	return out
+}
+
+// dropDuplicateAssistantToolCalls removes assistant tool calls that are an
+// exact repeat of an earlier assistant call with the same ID, function name
+// and arguments and with no tool result since, plus duplicate IDs inside one
+// message. A duplicate persisted assistant row (the same response stored
+// twice) otherwise makes the outgoing payload carry one tool_call ID twice,
+// which providers reject with "duplicate tool call ID". A later real call that
+// reuses an ID is re-keyed to a fresh unique ID (and its tool result follows)
+// so both pairs survive without sending the same ID twice.
+//
+// shortcut: duplicate rows already persisted are only dropped at request time;
+// the session-store root cause is tracked in TODO.md.
+func dropDuplicateAssistantToolCalls(messages []Message) []Message {
+	type seenCall struct {
+		name, args string
+		resultSeen bool
+	}
+	seen := make(map[string]seenCall)
+	remap := make(map[string]string)
+	used := make(map[string]struct{})
+	for _, m := range messages {
+		if m.Role == "tool" && m.ToolID != "" {
+			used[m.ToolID] = struct{}{}
+		}
+		for _, tc := range m.ToolCalls {
+			if tc.ID != "" {
+				used[tc.ID] = struct{}{}
+			}
+		}
+	}
+	next := 0
+	freshID := func() string {
+		for {
+			next++
+			id := fmt.Sprintf("call_reused_%d", next)
+			if _, ok := used[id]; !ok {
+				used[id] = struct{}{}
+				return id
+			}
+		}
+	}
+	out := make([]Message, 0, len(messages))
+	for _, m := range messages {
+		if m.Role == "user" {
+			remap = make(map[string]string)
+		} else if m.Role == "tool" && m.ToolID != "" {
+			orig := m.ToolID
+			if newID, ok := remap[orig]; ok {
+				m.ToolID = newID
+				delete(remap, orig)
+			}
+			if prior, ok := seen[orig]; ok {
+				prior.resultSeen = true
+				seen[orig] = prior
+			}
+			out = append(out, m)
+			continue
+		}
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			out = append(out, m)
+			continue
+		}
+		nextRemap := make(map[string]string)
+		kept := make([]ToolCall, 0, len(m.ToolCalls))
+		local := make(map[string]struct{}, len(m.ToolCalls))
+		dupOfEarlier := 0
+		for _, tc := range m.ToolCalls {
+			if tc.ID != "" {
+				if _, dup := local[tc.ID]; dup {
+					continue
+				}
+				if prior, dup := seen[tc.ID]; dup && !prior.resultSeen &&
+					prior.name == tc.Function.Name &&
+					prior.args == tc.Function.Arguments {
+					dupOfEarlier++
+					continue
+				}
+				if _, exists := seen[tc.ID]; exists {
+					orig := tc.ID
+					newID := freshID()
+					nextRemap[orig] = newID
+					local[orig] = struct{}{}
+					tc.ID = newID
+					kept = append(kept, tc)
+					seen[orig] = seenCall{name: tc.Function.Name, args: tc.Function.Arguments}
+					emitDebug("AGENT", fmt.Sprintf("repair: re-keyed reused tool call ID %s to %s", orig, newID))
+					continue
+				}
+				local[tc.ID] = struct{}{}
+			}
+			kept = append(kept, tc)
+		}
+		if len(kept) == 0 && dupOfEarlier > 0 {
+			emitDebug("AGENT", "repair: dropping duplicate assistant message with already-used tool call ID(s)")
+			continue
+		}
+		remap = nextRemap
+		for _, tc := range kept {
+			if tc.ID == "" {
+				continue
+			}
+			if _, already := seen[tc.ID]; already {
+				continue
+			}
+			seen[tc.ID] = seenCall{name: tc.Function.Name, args: tc.Function.Arguments}
+		}
+		if len(kept) != len(m.ToolCalls) {
+			emitDebug("AGENT", fmt.Sprintf("repair: removed %d duplicate tool call ID(s) from one assistant message", len(m.ToolCalls)-len(kept)))
+		}
+		m.ToolCalls = kept
+		out = append(out, m)
+	}
 	return out
 }
 
@@ -3251,6 +3368,7 @@ func (c *GenericClient) chatOpenAIResponses(ctx context.Context, messages []Mess
 }
 
 func (c *GenericClient) chatOpenAIResponsesAttempt(ctx context.Context, messages []Message, tools []map[string]interface{}, retryInvalidEncrypted bool) (*Message, error) {
+	messages = dropDuplicateAssistantToolCalls(messages)
 	accountID := c.AccountID
 	// AccountID is a cached copy of the chatgpt_account_id JWT claim. When the
 	// credential was imported from an external store (e.g. another CLI) the
