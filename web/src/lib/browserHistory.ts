@@ -66,6 +66,9 @@ export function sanitizeURLHistory(raw: unknown): string[] {
 export function recordURLInHistory(list: string[], url: string): string[] {
   const entry = normalizeEntry(url);
   if (!entry) return list;
+  // Same list back when nothing moves: callers use identity to skip work, and
+  // a visit to the URL already first changes nothing.
+  if (list[0] === entry) return list;
   const next = [entry, ...list.filter((u) => u !== entry)];
   return next.length > URL_HISTORY_CAP ? next.slice(0, URL_HISTORY_CAP) : next;
 }
@@ -132,7 +135,9 @@ export function hydrateURLHistory(key: string, urls: string[]): void {
   // every client.
   const current = byKey.get(key) ?? EMPTY;
   const changes = pending.get(key);
-  const unsentVisits = changes ? [...changes.visits] : [];
+  // The visits Set is oldest-first; the history is newest-first, so it is
+  // replayed reversed or an older unsent visit would land ahead of a newer one.
+  const unsentVisits = changes ? [...changes.visits].reverse() : [];
   const clean = sanitizeURLHistory([...unsentVisits, ...urls]).filter((u) => !changes?.removals.has(u));
   if (clean.length === current.length && clean.every((u, i) => u === current[i])) return;
   if (clean.length === 0) byKey.delete(key);
@@ -144,14 +149,19 @@ export function recordURLVisit(key: string, url: string): void {
   if (!key) return;
   const entry = sanitizeURLHistory([url])[0];
   if (!entry) return;
-  const changes = pendingFor(key);
-  // A visit is the newest thing that happened to this URL: it lifts a pending
-  // removal and is itself unsent until a save confirms it.
-  changes.removals.delete(entry);
-  changes.visits.add(entry);
   const current = byKey.get(key) ?? EMPTY;
   const next = recordURLInHistory(current, url);
   if (next === current) return;
+  // Only a visit that changed the list is pending as unsent: an unchanged one
+  // (the URL was already first) has nothing to save, and marking it pending
+  // would let a later hydrate keep a URL another client removed, and restore
+  // it for everyone on the next save.
+  const changes = pendingFor(key);
+  changes.removals.delete(entry);
+  // Delete before add so the Set's order tracks recency: it is replayed
+  // newest-first by hydrateURLHistory.
+  changes.visits.delete(entry);
+  changes.visits.add(entry);
   byKey.set(key, next);
   emit();
 }

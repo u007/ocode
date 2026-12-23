@@ -101,6 +101,22 @@ describe("per-project store", () => {
     expect(urlHistoryOf("/proj/a")).toEqual(["https://local.example/", "https://server.example/"]);
   });
 
+  it("replays several unsent visits newest first", () => {
+    recordURLVisit("/proj/a", "https://a.example/");
+    recordURLVisit("/proj/a", "https://b.example/");
+    hydrateURLHistory("/proj/a", ["https://server.example/"]);
+    expect(urlHistoryOf("/proj/a")).toEqual(["https://b.example/", "https://a.example/", "https://server.example/"]);
+  });
+
+  it("does not keep a revisit of the first URL pending, so another client's removal wins", () => {
+    hydrateURLHistory("/proj/a", ["https://a.example/"]);
+    // Already first: no list change, so nothing is pending.
+    recordURLVisit("/proj/a", "https://a.example/");
+    // The other client removed it and its save landed.
+    hydrateURLHistory("/proj/a", []);
+    expect(urlHistoryOf("/proj/a")).toEqual([]);
+  });
+
   it("does not resurrect a removed entry on the next server read, until the save lands", () => {
     hydrateURLHistory("/proj/a", ["https://a.example/", "https://b.example/"]);
     removeURLHistoryEntry("/proj/a", "https://a.example/");

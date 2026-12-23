@@ -1,3 +1,7 @@
+## Open: browser URL history and local find docs are pending (2026-12-23)
+
+- **TODO: document per-project URL history and local-mode find in the OKF bundle.** The code is in: `internal/browsertabs` `ProjectBrowsers.URLHistory` (cap 100, deduped, http(s) only; a write that omits `url_history` keeps the stored list, an explicit empty list clears it), synced by `web/src/components/Browser/browserPersistence.ts`, with the address-bar autocomplete and history menu in `AddressBar.tsx`. Local-mode find runs in `internal/browse/capture.js` (message contract `ocode:browse:find` / `find-result` / `find-key`, gated on the SPA origin and the tab's own origin + window) driven by `web/src/components/Browser/useLocalBrowserFind.ts`. Blocked: the `okf:context-writer`/`context` agents are rate-limited (OpenRouter daily limit); a cron job re-dispatches at 2026-12-24 08:05. Do not hand-edit docs/: the context agent is the sole automated writer.
+
 ## Open: old web tabs swallow the new 409 permission refusal (2026-12-22)
 
 - **TODO: reload pending asks when POST /api/permissions/resolve returns 409 for an unavailable always_rule.** `web/src/hooks/useChat.ts` treats 409 like a stale 404 and skips `hydratePendingAsks`. Now that the server refuses always_rule for transient or unsaveable interpreter asks with 409, an already-open tab still showing the old dialog closes it on click and leaves the server ask pending until a page reload. Give the availability refusal its own error code and reload pending asks on it (keeping the dialog/ask answerable), with a test.

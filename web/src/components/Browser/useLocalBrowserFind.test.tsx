@@ -13,7 +13,7 @@ function setup() {
   const view = renderHook(() => {
     const ref = useRef<HTMLIFrameElement | null>(iframe);
     const rootRef = useRef<HTMLElement | null>(null);
-    return useLocalBrowserFind({ iframeRef: ref, frameOrigin: ORIGIN, active: true, rootRef });
+    return useLocalBrowserFind({ iframeRef: ref, frameOrigin: ORIGIN, stateKey: "tab:test", active: true, rootRef });
   });
   const result = (count: number, current: number, origin = ORIGIN) =>
     act(() => {
