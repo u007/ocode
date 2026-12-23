@@ -11,7 +11,7 @@ tags:
   - editor-tabs
   - desktop
   - cloud-connectors
-timestamp: 2026-12-18T15:28:44Z
+timestamp: 2026-12-23T09:15:07Z
 status: active
 ---
 # ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
@@ -208,6 +208,8 @@ failed `GET` shows an error line instead of the rows.
 ### Ocode binary resolution
 
 `OcodeCommand` tries, in order: the running `ocode` binary itself (symlinks resolved) → the packaged desktop app's bundled CLI via `remote.BundledArtifactPath("ocode", GOOS, GOARCH)` → `exec.LookPath("ocode")` → `~/.local/bin/ocode`, `/usr/local/bin/ocode`, `/opt/homebrew/bin/ocode` (`ocode.exe` under `~/.local/bin` on Windows). When none resolves, GET marks every client unavailable with the error detail and connect returns 500.
+
+The running desktop app binary itself now resolves as a valid `ocode` command: its basename is `ocode` (`.../ocode.app/Contents/MacOS/ocode` on macOS), so `isOcodeBinary` matches it and clients write that path into their configs. That is safe because `cmd/ocode-desktop/main.go` runs the local CLI subcommands before any Wails or desktop-log setup — `mcp` calls `config.EnsureUserBinPath()` then hands `args[2:]` to `mcpcli.Run`, so `ocode mcp serve` runs the stdio server instead of opening a window and hitting the single-instance lock; `version`, `--version` and `-version` print `version.Version`; `-h`/`--help` print a short usage and exit 0; any other bare (non-flag) first word is refused with exit 2. No args, or window-launch flags such as `-session`/`--session` and macOS `-psn_*`, still launch the GUI, and the hidden `lsp-daemon` and `sandbox-confine` re-execs still run first.
 
 ### Web surface
 

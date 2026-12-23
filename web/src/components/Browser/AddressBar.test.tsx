@@ -84,6 +84,89 @@ describe("AddressBar vault key button", () => {
   });
 });
 
+describe("AddressBar URL history", () => {
+  const HISTORY = ["https://docs.example/guide", "https://app.example/", "https://docs.example/api"];
+
+  it("autocompletes from the project's history with a match count", () => {
+    render(<AddressBar {...base} urlHistory={HISTORY} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "docs" } });
+    const rows = screen.getAllByRole("option");
+    expect(rows.map((r) => r.textContent)).toEqual(["https://docs.example/guide", "https://docs.example/api"]);
+    expect(screen.getByText("2 matches")).toBeInTheDocument();
+  });
+
+  it("steps matches with ArrowDown/ArrowUp and wraps, showing the position", () => {
+    render(<AddressBar {...base} urlHistory={HISTORY} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "docs" } });
+    expect(screen.getByText("2")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+  });
+
+  it("Enter opens the highlighted match, else the typed URL", () => {
+    const onNavigate = vi.fn();
+    render(<AddressBar {...base} urlHistory={HISTORY} onNavigate={onNavigate} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "docs" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNavigate).toHaveBeenLastCalledWith("https://docs.example/guide");
+    fireEvent.change(input, { target: { value: "https://typed.example/" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNavigate).toHaveBeenLastCalledWith("https://typed.example/");
+  });
+
+  it("Escape closes the suggestions", () => {
+    render(<AddressBar {...base} urlHistory={HISTORY} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "docs" } });
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+  });
+
+  it("lists the history in a menu, where a row opens and the menu closes", () => {
+    const onNavigate = vi.fn();
+    render(<AddressBar {...base} urlHistory={HISTORY} onNavigate={onNavigate} />);
+    fireEvent.click(screen.getByLabelText("History"));
+    expect(screen.getByText("3 visited URLs")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "https://app.example/" }));
+    expect(onNavigate).toHaveBeenCalledWith("https://app.example/");
+    // The popover closes once a row was opened.
+    expect(screen.queryByText("3 visited URLs")).toBeNull();
+  });
+
+  it("removes one entry, or clears the history, from the menu", () => {
+    const onRemoveHistory = vi.fn();
+    const onClearHistory = vi.fn();
+    render(
+      <AddressBar
+        {...base}
+        urlHistory={HISTORY}
+        onRemoveHistory={onRemoveHistory}
+        onClearHistory={onClearHistory}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("History"));
+    fireEvent.click(screen.getByLabelText("Remove https://docs.example/api from history"));
+    expect(onRemoveHistory).toHaveBeenCalledWith("https://docs.example/api");
+    fireEvent.click(screen.getByText("Clear history"));
+    expect(onClearHistory).toHaveBeenCalled();
+  });
+
+  it("hides the history menu when there is nothing to show", () => {
+    render(<AddressBar {...base} urlHistory={[]} />);
+    expect(screen.queryByLabelText("History")).toBeNull();
+  });
+});
+
 describe("AddressBar mobile layout", () => {
   // jsdom reports a zero-width viewport, so useIsMobile's matchMedia decides.
   // Stub it per test: the overflow menu replaces the inline status chrome.
@@ -238,5 +321,39 @@ describe("AddressBar device control", () => {
     const select = screen.getByTestId("cdp-device-select") as HTMLSelectElement;
     expect(select.value).toBe("");
     expect(screen.queryByTestId("cdp-device-size")).toBeNull();
+  });
+});
+
+describe("AddressBar network control", () => {
+  it("is hidden when throttling is not offered (local mode)", () => {
+    render(<AddressBar {...base} mode="local" />);
+    expect(screen.queryByTestId("cdp-network-select")).toBeNull();
+  });
+
+  it("offers No throttling first, then the presets", () => {
+    render(<AddressBar {...base} networkId={null} onNetworkChange={vi.fn()} />);
+    const select = screen.getByTestId("cdp-network-select") as HTMLSelectElement;
+    expect(select.options[0]).toHaveTextContent("No throttling");
+    expect(select.options[0].value).toBe("");
+    expect(select.value).toBe("");
+    expect(select.options.length).toBeGreaterThan(1);
+    expect(screen.getByLabelText("Network speed")).toBe(select);
+  });
+
+  it("selecting a preset passes its id, and No throttling clears it", () => {
+    const onNetworkChange = vi.fn();
+    const { rerender } = render(<AddressBar {...base} networkId={null} onNetworkChange={onNetworkChange} />);
+    fireEvent.change(screen.getByTestId("cdp-network-select"), { target: { value: "slow-3g" } });
+    expect(onNetworkChange).toHaveBeenCalledWith("slow-3g");
+
+    rerender(<AddressBar {...base} networkId="slow-3g" onNetworkChange={onNetworkChange} />);
+    expect((screen.getByTestId("cdp-network-select") as HTMLSelectElement).value).toBe("slow-3g");
+    fireEvent.change(screen.getByTestId("cdp-network-select"), { target: { value: "" } });
+    expect(onNetworkChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("treats a stale persisted preset id as no throttling", () => {
+    render(<AddressBar {...base} networkId="a-removed-preset" onNetworkChange={vi.fn()} />);
+    expect((screen.getByTestId("cdp-network-select") as HTMLSelectElement).value).toBe("");
   });
 });

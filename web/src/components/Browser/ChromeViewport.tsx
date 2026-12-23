@@ -10,6 +10,7 @@ import { ContextMenu, type ContextMenuItem } from "../Layout/ContextMenu";
 import { openExternalURL } from "../../lib/externalLinks";
 import { createTerminalInputGuard } from "../Terminal/terminalInputGuard";
 import { devicePayload, findDevicePreset } from "./devicePresets";
+import { findNetworkPreset, networkPayload } from "./networkPresets";
 
 /** CDP modifier bitmask (Input.dispatchMouseEvent/KeyEvent convention). */
 const MOD_ALT = 1;
@@ -496,6 +497,17 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     send({ t: "device", device: device ? devicePayload(device, landscape) : undefined });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, deviceId, landscape]);
+
+  // Network throttling sync, same shape as the device sync above: sent on
+  // every socket open (the cleared state too), so a reconnect lands on this
+  // viewer's preset rather than another viewer's.
+  const networkId = surface?.networkId ?? null;
+  const network = findNetworkPreset(networkId);
+  useEffect(() => {
+    if (status !== "open") return;
+    send({ t: "network", network: network ? networkPayload(network) : undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, networkId]);
 
   // The page canvas is laid out inside the panel: at the page's CSS size when a
   // device preset is active (scaled down to fit, centred), or filling it in

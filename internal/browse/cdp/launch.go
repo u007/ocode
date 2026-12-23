@@ -49,10 +49,10 @@ var linuxCandidates = []string{
 
 // FindChrome locates the Chrome binary.
 // Order: configured path → OCODE_CHROME_PATH env → platform defaults (non-branded preferred).
-// Non-branded Chromium/Canary/Edge/Brave are prioritized over branded Google Chrome,
-// which from v137 ignores --load-extension and breaks HTR extension preload.
-// Canary is included in the non-branded group because the source (launch.go:100)
-// confirms Canary honors --load-extension, unlike branded Chrome.
+// Non-branded Chromium/Canary/Edge/Brave are prioritized over branded Google Chrome:
+// branded Chrome restricts unpacked-extension loading, so the HTR preload
+// (Extensions.loadUnpacked) is unavailable there; Canary is included in the
+// non-branded group because it still honors unpacked loads.
 // Explicit chrome_path or OCODE_CHROME_PATH always overrides discovery.
 // Returns ErrChromeNotFound or ErrUnsupportedPlatform as appropriate.
 func FindChrome(configured string) (string, error) {
@@ -92,16 +92,18 @@ func chromeArgs(tmpDir string) []string {
 	return chromeArgsFor(tmpDir, "", true, true)
 }
 
-// chromeArgsFor builds the Chrome argument list. When extDir points at an
-// unpacked extension directory (containing manifest.json), --disable-extensions
-// is replaced with --load-extension=<dir> so the extension's content scripts
-// and background service worker run inside ocode's headless Chrome. The
-// profile is persistent when ManagerOptions.ProfileDir is set (so extension
-// storage survives restarts); native-messaging relay additionally needs a stable
-// extension ID (pinned manifest key), which unpacked loads without a key do
-// not provide — see htr.go for the documented limits. Branded Google Chrome
-// 137+ ignores --load-extension; Chromium/Canary/Edge/Brave still honor it
-// (a warning is logged at launch).
+// chromeArgsFor builds the Chrome argument list. extDir is deliberately NOT
+// passed as --load-extension: every ocode tab lives in a CDP-created browser
+// context (off-the-record), where a --load-extension preload installs the
+// service worker but content scripts never run, so tabs never register with
+// the daemon. Instead the caller loads extDir after the pipe handshake via
+// Extensions.loadUnpacked(enableInIncognito=true) — see loadHTRExtension.
+// extDir here only decides --disable-extensions vs neither (--disable-
+// extensions would also block the CDP load). The profile is persistent when
+// ManagerOptions.ProfileDir is set (so extension storage survives restarts);
+// native-messaging relay additionally needs a stable extension ID (pinned
+// manifest key), which unpacked loads without a key do not provide — see
+// htr.go for the documented limits.
 // noSandbox adds --no-sandbox (browser.no_sandbox in ocode config, default
 // true for remote/WSL/container compatibility).
 // remoteDebugging adds --remote-debugging-port=0 next to the pipe
@@ -121,7 +123,11 @@ func chromeArgsFor(tmpDir, extDir string, noSandbox, remoteDebugging bool) []str
 		args = append(args, "--remote-debugging-port=0")
 	}
 	if hasExtensionDir(extDir) {
-		args = append(args, "--load-extension="+extDir)
+		// No --load-extension: loaded post-handshake via
+		// Extensions.loadUnpacked(enableInIncognito=true) so content
+		// scripts run in created (off-the-record) contexts too. The
+		// unsafe-debugging flag that call needs is added below.
+		args = append(args, "--enable-unsafe-extension-debugging")
 	} else {
 		args = append(args, "--disable-extensions")
 	}
@@ -153,7 +159,7 @@ func hasExtensionDir(dir string) bool {
 }
 
 // isBrandedChrome reports whether chromePath looks like branded Google Chrome
-// (as opposed to Chromium/Canary/Edge/Brave), which ignores --load-extension.
+// (as opposed to Chromium/Canary/Edge/Brave), which restricts unpacked loads.
 func isBrandedChrome(chromePath string) bool {
 	base := strings.ToLower(filepath.Base(chromePath))
 	if strings.Contains(base, "chromium") || strings.Contains(base, "canary") ||
@@ -179,12 +185,47 @@ func HTRBrowserCompatibilityNotice(chromePath string) string {
 	return ""
 }
 
+// loadHTRExtension installs the unpacked HTR extension over the debugging
+// pipe with incognito contexts enabled, so its content scripts run in the
+// CDP-created (off-the-record) browser contexts every ocode tab uses. A
+// --load-extension preload installs the service worker everywhere but its
+// content scripts never run in those contexts, so tabs never register with
+// the daemon (proven live 2026-12-23: flag-ON registered in both contexts,
+// flag-OFF only in the default). A loaded ID that differs from the one
+// derived from the pinned manifest key is logged (the native-host manifest
+// would refuse this extension's relay), not treated as fatal here.
+func loadHTRExtension(ctx context.Context, conn *Conn, extDir string, lg *log.Logger) error {
+	abs, err := filepath.Abs(extDir)
+	if err != nil {
+		return fmt.Errorf("resolve extension dir: %w", err)
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	params := map[string]any{
+		"path":              abs,
+		"enableInIncognito": true,
+	}
+	if err := conn.Call(ctx, "", "Extensions.loadUnpacked", params, &res); err != nil {
+		return fmt.Errorf("Extensions.loadUnpacked: %w", err)
+	}
+	if origins, oerr := nativeHostAllowedOrigins(abs); oerr == nil && len(origins) == 1 {
+		want := strings.TrimSuffix(strings.TrimPrefix(origins[0], "chrome-extension://"), "/")
+		if res.ID != "" && res.ID != want {
+			if lg != nil {
+				lg.Printf("browse: HTR extension loaded with unexpected id %q (manifest allows %q) — relay will be refused", res.ID, want)
+			}
+		}
+	}
+	return nil
+}
+
 // launchChrome starts a headless Chrome process via the supervisor and returns
 // a CDP Conn over the pipe. The caller must call cleanup when done.
 // It is the production launcher injected into Manager; tests replace it.
 // extDir is an optional unpacked-extension directory ("" = none); when it
-// points at a directory containing manifest.json, --load-extension is used
-// instead of --disable-extensions (see chromeArgsFor).
+// points at a directory containing manifest.json it is loaded via
+// Extensions.loadUnpacked after the handshake (see loadHTRExtension).
 func launchChrome(ctx context.Context, chromePath string, sup *tool.ProcessSupervisor, lg *log.Logger, extDir ...string) (*Conn, <-chan int, func(), error) {
 	ext := ""
 	if len(extDir) > 0 {
@@ -304,7 +345,7 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 			}
 			ext = ""
 		} else if isBrandedChrome(chromePath) && lg != nil {
-			lg.Printf("browse: branded Google Chrome may ignore --load-extension (removed 2025); prefer Chromium/Canary/Edge for extension preload: %s", ext)
+			lg.Printf("browse: branded Google Chrome restricts unpacked-extension loading; prefer Chromium/Canary/Edge for extension preload: %s", ext)
 		}
 	}
 	cmd := exec.Command(chromePath, chromeArgsFor(tmpDir, ext, noSandbox, remoteDebugging)...)
@@ -399,6 +440,28 @@ func launchChromeWithOptions(ctx context.Context, chromePath string, sup *tool.P
 		cleanup()
 		// Drain exited if needed
 		return nil, nil, nil, 0, fmt.Errorf("launch failed: %w", err)
+	}
+
+	// Load the HTR extension now that the pipe is live. This must precede
+	// every Target.createBrowserContext (Attach), whose off-the-record
+	// contexts exclude a --load-extension preload's content scripts.
+	// Failure degrades to browsing without HTR, like a missing manifest;
+	// only a dead pipe (context done / conn closed) fails the launch.
+	if ext != "" {
+		loadCtx, loadCancel := context.WithTimeout(ctx, 10*time.Second)
+		loadErr := loadHTRExtension(loadCtx, conn, ext, lg)
+		loadCancel()
+		if loadErr != nil {
+			// A dead pipe or a cancelled parent launch fails the launch; the
+			// loader's own 10s timeout (loadCtx only) degrades to no HTR.
+			if errors.Is(loadErr, ErrConnClosed) || ctx.Err() != nil {
+				cleanup()
+				return nil, nil, nil, 0, fmt.Errorf("launch failed: load HTR extension: %w", loadErr)
+			}
+			if lg != nil {
+				lg.Printf("browse: HTR extension load failed (%v) — launching without HTR automation", loadErr)
+			}
+		}
 	}
 
 	debugPort := 0

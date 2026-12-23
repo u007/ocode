@@ -76,6 +76,7 @@ import { ChromeViewport, fitCanvas, type VaultFillSender } from "./ChromeViewpor
 import { browserStore, browserActions } from "../../lib/browserStore";
 import { BROWSER_ANNOTATION_EVENT, type BrowserAnnotationDetail } from "./annotation";
 import { devicePayload, findDevicePreset } from "./devicePresets";
+import { findNetworkPreset, networkPayload } from "./networkPresets";
 
 // Minimal ImageBitmap double (jsdom has neither createImageBitmap nor
 // ImageBitmap; the component only uses .width/.height/.close() + drawImage).
@@ -622,6 +623,21 @@ describe("ChromeViewport", () => {
     expect(mockApi.send).toHaveBeenCalledWith({ t: "device", device: undefined });
   });
 
+  it("sends the network preset on open and clears it when deselected", () => {
+    browserActions.open("tab:abc");
+    browserActions.setNetwork("tab:abc", "slow-3g");
+    render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    expect(mockApi.send).toHaveBeenCalledWith({ t: "network", network: networkPayload(findNetworkPreset("slow-3g")!) });
+    mockApi.send.mockClear();
+    act(() => {
+      browserActions.setNetwork("tab:abc", null);
+    });
+    // An absent network clears the throttling server-side.
+    expect(mockApi.send).toHaveBeenCalledWith({ t: "network", network: undefined });
+  });
+
   it("turns a mouse press into touch while a mobile preset is active", () => {
     browserActions.open("tab:abc");
     browserActions.setDevice("tab:abc", "iphone-12-pro", false);
@@ -1129,7 +1145,7 @@ describe("ChromeViewport find-in-page", () => {
           url: "https://example.com/", status: 200, loading: false, mode: "chrome", userMode: null, error: null,
           history: ["https://example.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: "Example", scrollY: 0, scrollByUrl: {},
-          perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false,
+          perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
           ...surface,
           dom: {
             mode: "chrome", status: "ready", error: null, truncated: false, selectedId: null, hoverId: null, pick: false, gen: 1,

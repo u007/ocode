@@ -228,6 +228,12 @@ export function useEditorTabs(): UseEditorTabsResult {
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
   const [activeEditorTabId, setActiveEditorTabId] = useState<string | null>(null);
   const [pendingClose, setPendingClose] = useState<{ id: string; path: string } | null>(null);
+  // Mirrors `pendingClose` synchronously so close/save handlers that resolve
+  // after an await can tell whether the dialog was dismissed meanwhile.
+  const pendingCloseRef = useRef<{ id: string; path: string } | null>(null);
+  // Tab id → in-flight save promise. A second save joins the running write
+  // instead of racing it, and closing a tab waits for it to settle first.
+  const saveInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const [saveError, setSaveError] = useState<string | null>(null);
   const [activeEditorContext, setActiveEditorContext] = useState<ActiveEditorContext | null>(null);
   const openFileIdsRef = useRef<Set<string>>(new Set());
@@ -861,22 +867,26 @@ export function useEditorTabs(): UseEditorTabsResult {
 
   const closeTabNow = useCallback((id: string) => {
     openFileIdsRef.current.delete(id);
+    const remaining = editorTabsRef.current.filter((t) => t.id !== id);
+    editorTabsRef.current = remaining;
     setEditorTabs((prev) => prev.filter((t) => t.id !== id));
     setActiveEditorTabId((prev) => {
       if (prev !== id) return prev;
-      const remaining = editorTabs.filter((t) => t.id !== id);
       return remaining[0]?.id ?? null;
     });
-  }, [editorTabs]);
+  }, []);
 
   const setTabDirty = useCallback((id: string, dirty: boolean) => {
     // Returns `prev` when nothing changes, so a caller that re-reports the same
-    // flag from an effect does not re-render the whole editor.
-    setEditorTabs((prev) => {
+    // flag from an effect does not re-render the whole editor. Mirrored into the
+    // synchronous ref too, so a save/close read sees the flag before re-render.
+    const apply = (prev: EditorTab[]) => {
       const tab = prev.find((t) => t.id === id);
       if (tab === undefined || tab.isDirty === dirty) return prev;
       return prev.map((t) => (t.id === id ? { ...t, isDirty: dirty } : t));
-    });
+    };
+    editorTabsRef.current = apply(editorTabsRef.current);
+    setEditorTabs(apply);
     // Arm the quit guard while an Excel preview tab holds unsaved grid edits, and
     // disarm it once they're saved or discarded. Monaco tabs arm/disarm via
     // noteDraftPersistPending/Success on keystroke/flush; Excel tabs go through
@@ -896,102 +906,167 @@ export function useEditorTabs(): UseEditorTabsResult {
     excelSaveHandlers.current.delete(tabId);
   }, []);
 
-  const requestCloseTab = useCallback(
+  const setPendingCloseBoth = useCallback((next: { id: string; path: string } | null) => {
+    pendingCloseRef.current = next;
+    setPendingClose(next);
+  }, []);
+
+  // Applies a state change to one tab in BOTH the synchronous ref and React
+  // state. Save-success handlers must mirror into the ref: a close request
+  // waiting on the save promise resumes in the same microtask, before the
+  // effect that would sync the ref after a re-render.
+  const patchTab = useCallback((id: string, patch: (t: EditorTab) => EditorTab) => {
+    editorTabsRef.current = editorTabsRef.current.map((t) => (t.id === id ? patch(t) : t));
+    setEditorTabs((prev) => prev.map((t) => (t.id === id ? patch(t) : t)));
+  }, []);
+
+  // Latest save callback, read by a force-save that joined a normal in-flight
+  // write (declared before it so the recursive call sees the current function).
+  const saveEditorTabRef = useRef<(id: string, opts?: { force?: boolean }) => Promise<void>>(
+    () => Promise.resolve(),
+  );
+
+  const proceedCloseTab = useCallback(
     (id: string) => {
-      const tab = editorTabs.find((t) => t.id === id);
+      const tab = editorTabsRef.current.find((t) => t.id === id);
       if (!tab) return;
       if (tab.isDirty) {
-        setPendingClose({ id, path: tab.path });
+        setPendingCloseBoth({ id, path: tab.path });
       } else {
         closeTabNow(id);
       }
     },
-    [editorTabs, closeTabNow],
+    [closeTabNow, setPendingCloseBoth],
+  );
+
+  const requestCloseTab = useCallback(
+    (id: string) => {
+      const tab = editorTabsRef.current.find((t) => t.id === id);
+      if (!tab) return;
+      // A save for this tab is still running: wait for it to settle before
+      // deciding what closing means. A successful save leaves the tab clean
+      // (close with no prompt); a failed one falls through to the confirm
+      // dialog. Closing or prompting mid-save let a second write race the
+      // first, or a Discard drop a draft the in-flight write still committed.
+      const inFlight = saveInFlightRef.current.get(id);
+      if (inFlight) {
+        void inFlight.then(
+          () => proceedCloseTab(id),
+          () => proceedCloseTab(id),
+        );
+        return;
+      }
+      proceedCloseTab(id);
+    },
+    [proceedCloseTab],
   );
 
   const saveEditorTab = useCallback(
-    async (id: string, opts?: { force?: boolean }) => {
-      const tab = editorTabs.find((t) => t.id === id);
-      if (!tab) return;
+    (id: string, opts?: { force?: boolean }): Promise<void> => {
+      // A second Cmd+S, Save click or close-confirm while the previous write is
+      // still running joins it instead of starting a parallel PUT (which would
+      // race the base hash). Every caller settles with the same result.
+      const inFlight = saveInFlightRef.current.get(id);
+      if (inFlight) {
+        if (!opts?.force) return inFlight;
+        // A force-save must not be swallowed by a running normal save: wait for
+        // it to settle, then start the forced write.
+        const next = () => saveEditorTabRef.current(id, opts);
+        return inFlight.then(next, next);
+      }
+      // The synchronous ref is the freshest tab copy on the typing path; a
+      // state snapshot captured when this callback was built can lag a keystroke
+      // and would save stale bytes / leave the tab dirty.
+      const tab = editorTabsRef.current.find((t) => t.id === id);
+      if (!tab) return Promise.resolve();
       // The Velo history tab is a read-only view: it has no editor buffer and
       // saving it would write an empty string over the real file.
-      if (isVeloHistoryTab(tab)) return;
-      // Cloud-backed tabs save through the cloud write endpoint.
-      if (tab.path.startsWith("cloud://")) {
-        const rest = tab.path.slice("cloud://".length);
-        const slash = rest.indexOf("/");
-        const connectorId = slash === -1 ? rest : rest.slice(0, slash);
-        const cloudPath = slash === -1 ? "" : rest.slice(slash + 1);
-        // A binary cloud file was never loaded as text: saving its empty buffer
-        // would overwrite the file. Refuse, including a tab restored as binary.
-        if (tab.isBinary || isPreviewOnlyPath(tab.path)) {
-          const message = "Binary cloud files cannot be saved from the editor; download them instead";
-          setSaveError(message);
-          throw new Error(message);
-        }
-        try {
-          await api.writeCloudConnector(connectorId, cloudPath, tab.content, tab.projectHost, tab.projectRoot || undefined);
-          setSaveError(null);
-          setEditorTabs((prev) =>
-            prev.map((t) =>
-              t.id === id ? { ...t, originalContent: t.content, isDirty: false, diffVersion: t.diffVersion + 1, externalChange: false, baseHash: hashContent(t.content) } : t,
-            ),
-          );
-        } catch (err) {
-          setSaveError(err instanceof Error ? err.message : "Failed to save cloud file");
-          throw err;
-        }
-        return;
-      }
-      try {
-        // Preview-only tabs (Excel, PDF, DOCX, and the other viewer-only kinds)
-        // save through the handler registered via registerExcelSaveHandler, never
-        // api.saveFileContent: tab.content is "" for them, so sending it would
-        // overwrite the file with zero bytes. A dirty tab with no handler fails
-        // loudly; a clean one has nothing to save, so it is a no-op.
-        if (isPreviewOnlyPath(tab.path)) {
-          const handler = excelSaveHandlers.current.get(id);
-          if (!handler) {
-            if (!tab.isDirty) return;
-            throw new Error(`No save handler is registered for ${tab.path}; refusing to overwrite it with an empty buffer`);
+      if (isVeloHistoryTab(tab)) return Promise.resolve();
+      // The bytes this write commits. Clean state afterwards is judged against
+      // this snapshot, never against whatever is in the buffer when the
+      // response lands: keystrokes typed mid-save were NOT written and must
+      // stay dirty (marking them clean cleared the draft and lost them).
+      const savedContent = tab.content;
+      const savedHash = hashContent(savedContent);
+
+      const run = (async () => {
+        // Cloud-backed tabs save through the cloud write endpoint.
+        if (tab.path.startsWith("cloud://")) {
+          const rest = tab.path.slice("cloud://".length);
+          const slash = rest.indexOf("/");
+          const connectorId = slash === -1 ? rest : rest.slice(0, slash);
+          const cloudPath = slash === -1 ? "" : rest.slice(slash + 1);
+          // A binary cloud file was never loaded as text: saving its empty buffer
+          // would overwrite the file. Refuse, including a tab restored as binary.
+          if (tab.isBinary || isPreviewOnlyPath(tab.path)) {
+            const message = "Binary cloud files cannot be saved from the editor; download them instead";
+            setSaveError(message);
+            throw new Error(message);
           }
-          const success = await handler();
-          if (!success) throw new Error("Save failed or was cancelled");
-          setEditorTabs((prev) =>
-            prev.map((t) =>
-              t.id === id ? { ...t, isDirty: false, diffVersion: t.diffVersion + 1 } : t,
-            ),
-          );
-          clearEditorDraft(id);
-          noteDraftPersistSuccess(id);
-          setSaveError(null);
+          try {
+            await api.writeCloudConnector(connectorId, cloudPath, savedContent, tab.projectHost, tab.projectRoot || undefined);
+            setSaveError(null);
+            patchTab(id, (t) => ({ ...t, originalContent: savedContent, isDirty: t.content !== savedContent, diffVersion: t.diffVersion + 1, externalChange: false, baseHash: savedHash }));
+          } catch (err) {
+            setSaveError(err instanceof Error ? err.message : "Failed to save cloud file");
+            throw err;
+          }
           return;
         }
-        const expectedHash = tab.baseHash;
-        await api.saveFileContent(tab.path, tab.content, tab.projectRoot, expectedHash, opts?.force, tab.projectHost);
-        setSaveError(null);
-        clearEditorDraft(id);
-        noteDraftPersistSuccess(id);
-        setEditorTabs((prev) =>
-          prev.map((t) =>
-            t.id === id
-              ? { ...t, originalContent: t.content, isDirty: false, diffVersion: t.diffVersion + 1, externalChange: false, baseHash: hashContent(t.content) }
-              : t,
-          ),
-        );
-      } catch (err) {
-        const isConflict = err instanceof Error && (err as any).status === 409;
-        if (isConflict) {
-          setEditorTabs((prev) => prev.map((t) => (t.id === id ? { ...t, externalChange: true } : t)));
-          setSaveError("File changed on disk since you opened it — reload from disk or force-save to overwrite.");
-        } else {
-          setSaveError(err instanceof Error ? err.message : "Failed to save file");
+        try {
+          // Preview-only tabs (Excel, PDF, DOCX, and the other viewer-only kinds)
+          // save through the handler registered via registerExcelSaveHandler, never
+          // api.saveFileContent: tab.content is "" for them, so sending it would
+          // overwrite the file with zero bytes. A dirty tab with no handler fails
+          // loudly; a clean one has nothing to save, so it is a no-op.
+          if (isPreviewOnlyPath(tab.path)) {
+            const handler = excelSaveHandlers.current.get(id);
+            if (!handler) {
+              if (!tab.isDirty) return;
+              throw new Error(`No save handler is registered for ${tab.path}; refusing to overwrite it with an empty buffer`);
+            }
+            const success = await handler();
+            if (!success) throw new Error("Save failed or was cancelled");
+            patchTab(id, (t) => ({ ...t, isDirty: false, diffVersion: t.diffVersion + 1 }));
+            clearEditorDraft(id);
+            noteDraftPersistSuccess(id);
+            setSaveError(null);
+            return;
+          }
+          const expectedHash = tab.baseHash;
+          await api.saveFileContent(tab.path, savedContent, tab.projectRoot, expectedHash, opts?.force, tab.projectHost);
+          setSaveError(null);
+          // Only drop the local draft when the buffer still equals what was
+          // written; newer keystrokes keep their draft and their dirty flag.
+          const latest = editorTabsRef.current.find((t) => t.id === id);
+          if (latest === undefined || latest.content === savedContent) {
+            clearEditorDraft(id);
+            noteDraftPersistSuccess(id);
+          }
+          patchTab(id, (t) => ({ ...t, originalContent: savedContent, isDirty: t.content !== savedContent, diffVersion: t.diffVersion + 1, externalChange: false, baseHash: savedHash }));
+        } catch (err) {
+          const isConflict = err instanceof Error && (err as any).status === 409;
+          if (isConflict) {
+            patchTab(id, (t) => ({ ...t, externalChange: true }));
+            setSaveError("File changed on disk since you opened it — reload from disk or force-save to overwrite.");
+          } else {
+            setSaveError(err instanceof Error ? err.message : "Failed to save file");
+          }
+          throw err;
         }
-        throw err;
-      }
+      })();
+      saveInFlightRef.current.set(id, run);
+      const clear = () => {
+        if (saveInFlightRef.current.get(id) === run) saveInFlightRef.current.delete(id);
+      };
+      run.then(clear, clear);
+      return run;
     },
-    [editorTabs],
+    [patchTab],
   );
+  useEffect(() => {
+    saveEditorTabRef.current = saveEditorTab;
+  }, [saveEditorTab]);
 
   const forceSaveEditorTab = useCallback(
     async (id: string) => saveEditorTab(id, { force: true }),
@@ -1000,27 +1075,33 @@ export function useEditorTabs(): UseEditorTabsResult {
 
   const confirmSaveAndClose = useCallback(async () => {
     if (!pendingClose) return;
+    const { id } = pendingClose;
     try {
-      await saveEditorTab(pendingClose.id);
-      closeTabNow(pendingClose.id);
-      setPendingClose(null);
+      await saveEditorTab(id);
+      // The dialog may have been cancelled/dismissed while the save ran; do
+      // not close a tab behind the user's back once it has been dismissed.
+      if (pendingCloseRef.current?.id !== id) return;
+      closeTabNow(id);
+      setPendingCloseBoth(null);
     } catch {
       // saveError is already set by saveEditorTab; keep the dialog open so
       // the user can retry or fall back to Discard/Cancel.
     }
-  }, [pendingClose, saveEditorTab, closeTabNow]);
+  }, [pendingClose, saveEditorTab, closeTabNow, setPendingCloseBoth]);
 
   const confirmDiscardAndClose = useCallback(() => {
     if (!pendingClose) return;
+    // Discard is the user's way out of a stuck save: close immediately. A late
+    // save completion only patches a tab that is already gone.
     closeTabNow(pendingClose.id);
-    setPendingClose(null);
+    setPendingCloseBoth(null);
     setSaveError(null);
-  }, [pendingClose, closeTabNow]);
+  }, [pendingClose, closeTabNow, setPendingCloseBoth]);
 
   const cancelClose = useCallback(() => {
-    setPendingClose(null);
+    setPendingCloseBoth(null);
     setSaveError(null);
-  }, []);
+  }, [setPendingCloseBoth]);
 
   // Discards in-editor state (and any draft) in favour of the current on-disk
   // content — the "Reload from disk" action on the external-change banner.
@@ -1033,18 +1114,21 @@ export function useEditorTabs(): UseEditorTabsResult {
         const disk = await fetchFileContent(tab.path, tab.projectRoot, tab.projectHost);
         clearEditorDraft(id);
         noteDraftPersistSuccess(id);
-        setEditorTabs((prev) =>
-          prev.map((t) =>
-            t.id === id
-              ? { ...t, content: disk.content, originalContent: disk.content, isBinary: disk.isBinary, isDirty: false, diffVersion: t.diffVersion + 1, externalChange: false, baseHash: hashContent(disk.content) }
-              : t,
-          ),
-        );
+        patchTab(id, (t) => ({
+          ...t,
+          content: disk.content,
+          originalContent: disk.content,
+          isBinary: disk.isBinary,
+          isDirty: false,
+          diffVersion: t.diffVersion + 1,
+          externalChange: false,
+          baseHash: hashContent(disk.content),
+        }));
       } catch (err) {
         console.error("Failed to reload file from disk:", err);
       }
     },
-    [fetchFileContent],
+    [fetchFileContent, patchTab],
   );
 
   const dismissExternalChange = useCallback((id: string) => {
@@ -1054,21 +1138,23 @@ export function useEditorTabs(): UseEditorTabsResult {
   const closeTabsForPaths = useCallback((paths: string[], projectRoot?: string, host?: string) => {
     const norm = (p: string) => p.replace(/\/+$/, "");
     const targets = paths.map(norm);
+    const keepIfOpen = (t: EditorTab) => {
+      // History tabs stay open when their file disappears: restoring a
+      // deleted file is exactly when the tab is most useful.
+      if (isVeloHistoryTab(t)) return true;
+      if ((t.projectRoot ?? "") !== (projectRoot ?? "")) return true;
+      // Host-qualified: deleting a file in a local project must not close a
+      // remote project tab that happens to share the same absolute path.
+      if ((t.projectHost ?? "") !== (host ?? "")) return true;
+      const tp = norm(t.path);
+      for (const del of targets) {
+        if (tp === del || tp.startsWith(del + "/")) return false;
+      }
+      return true;
+    };
+    editorTabsRef.current = editorTabsRef.current.filter(keepIfOpen);
     setEditorTabs((prev) => {
-      const keep = prev.filter((t) => {
-        // History tabs stay open when their file disappears: restoring a
-        // deleted file is exactly when the tab is most useful.
-        if (isVeloHistoryTab(t)) return true;
-        if ((t.projectRoot ?? "") !== (projectRoot ?? "")) return true;
-        // Host-qualified: deleting a file in a local project must not close a
-        // remote project tab that happens to share the same absolute path.
-        if ((t.projectHost ?? "") !== (host ?? "")) return true;
-        const tp = norm(t.path);
-        for (const del of targets) {
-          if (tp === del || tp.startsWith(del + "/")) return false;
-        }
-        return true;
-      });
+      const keep = prev.filter(keepIfOpen);
       // Drop orphaned open ids.
       const keepIds = new Set(keep.map((t) => t.id));
       for (const id of Array.from(openFileIdsRef.current)) {
@@ -1086,21 +1172,21 @@ export function useEditorTabs(): UseEditorTabsResult {
   const renameTabPath = useCallback((oldPath: string, newPath: string, projectRoot?: string, host?: string) => {
     const normOld = oldPath.replace(/\/+$/, "");
     const normNew = newPath.replace(/\/+$/, "");
-    setEditorTabs((prev) =>
-      prev.map((t) => {
-        if ((t.projectRoot ?? "") !== (projectRoot ?? "")) return t;
-        if ((t.projectHost ?? "") !== (host ?? "")) return t;
-        if (t.path === normOld) {
-          return { ...t, path: normNew, id: tabIdForKind(t.kind, normNew, projectRoot, host) };
-        }
-        if (t.path.startsWith(normOld + "/")) {
-          const suffix = t.path.slice(normOld.length);
-          const np = normNew + suffix;
-          return { ...t, path: np, id: tabIdForKind(t.kind, np, projectRoot, host) };
-        }
-        return t;
-      }),
-    );
+    const rename = (t: EditorTab) => {
+      if ((t.projectRoot ?? "") !== (projectRoot ?? "")) return t;
+      if ((t.projectHost ?? "") !== (host ?? "")) return t;
+      if (t.path === normOld) {
+        return { ...t, path: normNew, id: tabIdForKind(t.kind, normNew, projectRoot, host) };
+      }
+      if (t.path.startsWith(normOld + "/")) {
+        const suffix = t.path.slice(normOld.length);
+        const np = normNew + suffix;
+        return { ...t, path: np, id: tabIdForKind(t.kind, np, projectRoot, host) };
+      }
+      return t;
+    };
+    editorTabsRef.current = editorTabsRef.current.map(rename);
+    setEditorTabs((prev) => prev.map(rename));
   }, []);
 
   // Watch all open tabs for modifications made outside the app: re-fetch

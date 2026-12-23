@@ -224,6 +224,24 @@ func isSeparatorWord(t string) bool {
 // never user-controlled, so the query string is the whole of the egress.
 const webSearchEndpoint = "html.duckduckgo.com"
 
+// guardrailLoopbackHost is the outbound guardrail's own loopback proof for a
+// target host: the strict isLoopbackHost proof plus RFC 6761 *.localhost names.
+// It stays narrower than the permissive self-escalation guard (no unspecified
+// address or inet_aton shorthands) and does not change the static auto-allow
+// predicates.
+func guardrailLoopbackHost(host string) bool {
+	return isLocalhostDomain(host) || isLocalhostName(host)
+}
+
+// subprocessTargetsGuardrailLoopback is subprocessTargetsLocalhost with the
+// guardrail's loopback proof: every target must stay on this machine, and any
+// remote target or connection-redirecting flag still voids the proof. numericVars
+// is the whole line's integer assignments (wholeLineNumericVars), so a rebuilt
+// fragment's "$PORT" is proven by the line that assigned it.
+func subprocessTargetsGuardrailLoopback(command string, numericVars map[string]bool) bool {
+	return subprocessTargetsHostWithVars(command, numericVars, guardrailLoopbackHost)
+}
+
 // urlEgressTarget is the egress target for one URL a tool will request. webfetch
 // and the base_url of imagegen, videogen and audiogen both build it here, so
 // they share one host and loopback derivation.
@@ -244,7 +262,7 @@ func urlEgressTarget(toolName, raw string) egressTarget {
 		Kind:     egressKindURL,
 		Value:    raw,
 		Host:     host,
-		Loopback: host != "" && (isLocalhostDomain(host) || (isPrivateLANHost(host) && lanTargetIsPlain(raw))),
+		Loopback: host != "" && (guardrailLoopbackHost(host) || (isPrivateLANHost(host) && lanTargetIsPlain(raw))),
 	}
 }
 
@@ -430,6 +448,9 @@ func bashEgressTargets(command string) []egressTarget {
 	} else {
 		fragments = [][]string{fields}
 	}
+	// The numeric-port proof is taken from the whole line once: a rebuilt
+	// fragment ("curl … $PORT …") no longer carries the "PORT=…" it depends on.
+	numericVars := wholeLineNumericVars(command, command)
 	var out []egressTarget
 	var loopVals map[string][]string
 	loopValsReady := false
@@ -443,8 +464,8 @@ func bashEgressTargets(command string) []egressTarget {
 			}
 			line := rebuildCommandLine(words)
 			host := bashEgressHost(words)
-			loopback := host != "" && (subprocessTargetsLocalhost(line) || subprocessTargetsLocalNetwork(line))
-			if !loopback {
+			loopback := host != "" && len(lineEnv) == 0 && (subprocessTargetsGuardrailLoopback(line, numericVars) || subprocessTargetsLocalNetwork(line))
+			if !loopback && len(lineEnv) == 0 {
 				// A $var bound only by literal for-loop values is judged by substituting each value and re-proving every variant.
 				if !loopValsReady {
 					loopVals = literalLoopVarValues(command)
@@ -453,7 +474,7 @@ func bashEgressTargets(command string) []egressTarget {
 				if variants := expandLoopVars(line, loopVals); len(variants) > 0 {
 					allLoopback := true
 					for _, v := range variants {
-						if !subprocessTargetsLocalhost(v) && !subprocessTargetsLocalNetwork(v) {
+						if !subprocessTargetsGuardrailLoopback(v, numericVars) && !subprocessTargetsLocalNetwork(v) {
 							allLoopback = false
 							break
 						}

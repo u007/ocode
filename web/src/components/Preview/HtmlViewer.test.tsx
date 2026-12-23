@@ -1,12 +1,13 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import HtmlViewer from "./HtmlViewer";
 import { api } from "../../api/client";
 
-vi.mock("../../api/client", () => ({ api: { getFileContent: vi.fn() } }));
+vi.mock("../../api/client", () => ({ api: { getFileContent: vi.fn(), fetchFileRaw: vi.fn() } }));
 
 beforeEach(() => {
   vi.mocked(api.getFileContent).mockReset();
+  vi.mocked(api.fetchFileRaw).mockReset();
 });
 
 // jsdom fires the iframe's load event asynchronously, and onLoad bumps the find
@@ -149,5 +150,88 @@ describe("HtmlViewer", () => {
     });
     expect(screen.queryByText("Load failed: boom")).toBeNull();
     expect(screen.getByTitle("HTML preview").getAttribute("srcDoc")).toContain("<p>back</p>");
+  });
+
+  it("inlines a relative local image against the document's directory, in its project", async () => {
+    vi.mocked(api.fetchFileRaw).mockResolvedValue(new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer);
+    render(
+      <HtmlViewer
+        path="site/index.html"
+        projectRoot="/proj"
+        projectHost="box"
+        content={'<!DOCTYPE html><img src="images/x.png">'}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTitle("HTML preview").getAttribute("srcDoc")).toContain('src="data:image/png;base64,'),
+    );
+    expect(api.fetchFileRaw).toHaveBeenCalledWith("site/images/x.png", "/proj", "box");
+    const srcDoc = screen.getByTitle("HTML preview").getAttribute("srcDoc") ?? "";
+    expect(srcDoc).not.toContain('src="images/x.png"');
+    expect(srcDoc.startsWith("<!doctype html>")).toBe(true);
+    await settleFrame();
+  });
+
+  it("keeps the resolved image while a revision refetches, and waits on first load", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+    let resolveFirst: (v: ArrayBuffer) => void = () => {};
+    vi.mocked(api.fetchFileRaw).mockImplementationOnce(() => new Promise((res) => { resolveFirst = res; }));
+    const { rerender } = render(
+      <HtmlViewer path="site/index.html" content={'<img src="images/x.png">'} revision={0} />,
+    );
+    expect(screen.queryByTitle("HTML preview")).toBeNull();
+    expect(screen.getByText("Loading file…")).toBeTruthy();
+
+    await act(async () => {
+      resolveFirst(png);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.getByTitle("HTML preview").getAttribute("srcDoc")).toContain("data:image/png;base64,"),
+    );
+
+    let resolveSecond: (v: ArrayBuffer) => void = () => {};
+    vi.mocked(api.fetchFileRaw).mockImplementationOnce(() => new Promise((res) => { resolveSecond = res; }));
+    rerender(<HtmlViewer path="site/index.html" content={'<img src="images/x.png">'} revision={1} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const whilePending = screen.getByTitle("HTML preview").getAttribute("srcDoc") ?? "";
+    expect(whilePending).toContain("data:image/png;base64,");
+    expect(whilePending).not.toContain('src="images/x.png"');
+    expect(api.fetchFileRaw).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSecond(png);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByTitle("HTML preview").getAttribute("srcDoc")).toContain("data:image/png;base64,");
+    await settleFrame();
+  });
+
+  it("leaves a remote image alone and does not fetch it", async () => {
+    render(<HtmlViewer path="index.html" content={'<img src="https://example.com/a.png">'} />);
+
+    await settleFrame();
+    expect(api.fetchFileRaw).not.toHaveBeenCalled();
+    expect(screen.getByTitle("HTML preview").getAttribute("srcDoc")).toContain('src="https://example.com/a.png"');
+  });
+
+  it("keeps an image as written when its read fails, and logs the failure", async () => {
+    vi.mocked(api.fetchFileRaw).mockRejectedValue(new Error("HTTP 404"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<HtmlViewer path="index.html" content={'<img src="images/missing.png">'} />);
+
+    await waitFor(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining("could not read a local image"),
+        { path: "images/missing.png" },
+        expect.any(Error),
+      ),
+    );
+    expect(screen.getByTitle("HTML preview").getAttribute("srcDoc")).toContain('src="images/missing.png"');
+    await settleFrame();
+    log.mockRestore();
   });
 });

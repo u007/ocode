@@ -580,3 +580,39 @@ func TestModelPickDuringActiveTurnAppliesToFollowingTurn(t *testing.T) {
 		t.Fatalf("following turn did not adopt the picked model: %+v", next)
 	}
 }
+
+// A per-session model pick rebuilds the resident agent. The live permission
+// mode is stored per session (metadata + live agent); the rebuild must restore
+// it, or a chat in yolo drops back to normal after switching to a Claude Code
+// model and the approval bridge resumes asking.
+func TestSessionModelPickKeepsYoloPermissionMode(t *testing.T) {
+	h := NewHandler()
+	if h.cfg == nil {
+		t.Skip("no config loaded")
+	}
+	proj := t.TempDir()
+	h.projects = newTestProjectStore(t, proj)
+	h.SetWorkDir(proj)
+	seedLoopbackCredential(t, "anthropic")
+
+	id := session.NewSessionID()
+	saveSessionToDir(t, proj, id)
+	h.sessions.Register(id, proj)
+	h.cfg.Model = "opencode-go/deepseek-v4.1-flash"
+	as := newTestSession(h, id, instantClient{})
+	as.model = "opencode-go/deepseek-v4.1-flash"
+
+	if err := h.applySessionPermissionMode(id, agent.PermissionModeYOLO); err != nil {
+		t.Fatalf("set yolo: %v", err)
+	}
+	if rec := setSessionModel(t, h, id, "anthropic/claude-sonnet-5-5"); rec.Code != http.StatusOK {
+		t.Fatalf("pick model: %d (%s)", rec.Code, rec.Body.String())
+	}
+	rebuilt := h.lookupAgentSession(id)
+	if rebuilt == nil || rebuilt == as {
+		t.Fatalf("resident agent not rebuilt to the picked model: %+v", rebuilt)
+	}
+	if got := rebuilt.agent.PermissionMode(); got != agent.PermissionModeYOLO {
+		t.Fatalf("rebuilt session permission mode = %q, want yolo", got)
+	}
+}

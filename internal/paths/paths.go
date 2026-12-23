@@ -193,6 +193,29 @@ func GlobalConfigDir() (string, error) {
 	return filepath.Join(home, ".config", AppName), nil
 }
 
+// DesktopPortPath is the file the desktop shell remembers its listen port in.
+// It lives next to the global ocode config: $OPENCODE_CONFIG_DIR when set, else
+// %APPDATA%\opencode on Windows, else ~/.config/opencode. The desktop shell
+// writes it and the permission layer treats it as permission-defining, so both
+// resolve it here.
+func DesktopPortPath() (string, error) {
+	if customDir := os.Getenv("OPENCODE_CONFIG_DIR"); customDir != "" {
+		return filepath.Join(customDir, "desktop-port"), nil
+	}
+	if runtime.GOOS == "windows" {
+		appData := os.Getenv("APPDATA")
+		if appData == "" {
+			return "", fmt.Errorf("desktop: APPDATA is not set")
+		}
+		return filepath.Join(appData, "opencode", "desktop-port"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "opencode", "desktop-port"), nil
+}
+
 // GitIgnoreFiles returns the standard global git-ignore file candidates:
 //   - $XDG_CONFIG_HOME/git/ignore when XDG_CONFIG_HOME is set (absolute),
 //     else ~/.config/git/ignore (git's core.excludesFile default)

@@ -5,6 +5,7 @@ import type { ServerProjectBrowsers } from "../../api/types";
 import { BrowserTabsProvider, useBrowserTabs } from "../../stores/browserTabsStore";
 import { __setRevoker, browserActions, browserStore } from "../../lib/browserStore";
 import { useBrowserPersistence } from "./browserPersistence";
+import { recordURLVisit, resetURLHistory, urlHistoryOf } from "../../lib/browserHistory";
 
 /** In-memory stand-in for GET/PUT /api/browser-tabs, with the server's rules: a
  *  write carries the revision it was read at, a stale one is refused with 409
@@ -138,6 +139,7 @@ beforeEach(() => {
   fake.getGate = null;
   busHandlers.clear();
   browserStore.setState(() => ({ byKey: {} }));
+  resetURLHistory();
   revoke.mockClear();
   __setRevoker(revoke);
   vi.useFakeTimers();
@@ -191,6 +193,19 @@ describe("useBrowserPersistence sync with the server", () => {
     if (!saved) throw new Error("expected the project browser-tab save");
     expect(saved.active_id).toBe(id);
     expect(saved.surfaces[id].url).toBe("https://local.example/");
+  });
+
+  it("hydrates the project's URL history from the server and saves a recorded visit back", async () => {
+    serverWrites({ ...serverTab("b1", "https://a.example/", ["https://a.example/"], 0), url_history: ["https://a.example/"] });
+    renderProject();
+    await settle();
+    expect(urlHistoryOf(PROJ)).toEqual(["https://a.example/"]);
+
+    act(() => recordURLVisit(PROJ, "https://b.example/"));
+    await settle();
+    const lastPut = fake.puts[fake.puts.length - 1];
+    if (!lastPut) throw new Error("expected a browser-tab save");
+    expect(lastPut[PROJ].url_history).toEqual(["https://b.example/", "https://a.example/"]);
   });
 
   it("clears the active pointer when another client closes the synced active tab", async () => {

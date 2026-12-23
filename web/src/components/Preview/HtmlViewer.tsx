@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import { FindBar } from "./FindBar";
 import { isEditableTarget, previewWantsFindShortcut } from "./findDom";
 import { buildHtmlFindSrcDoc } from "./htmlFindAgent";
+import { htmlNeedsLocalImage, inlineHtmlLocalImages } from "./inlineLocalImages";
 import { useIframeFind } from "./useIframeFind";
 import { runFindCommand, useFindStateReport } from "./viewerControlDom";
 import { useViewerController, useViewerReport } from "../../lib/viewerContext";
@@ -28,9 +29,10 @@ import { useViewerController, useViewerReport } from "../../lib/viewerContext";
  *   PreviewTabPage, which pass only the path — here the viewer fetches the file
  *   itself through /api/files/content and refetches when `revision` advances.
  *
- * Known limitation: relative asset paths (`<link>`, `<img>`, `<script src>`)
- * do not resolve because `srcDoc` has no base URL. Absolute URLs and
- * inline styles work correctly.
+ * Relative local `<img>` sources (e.g. `images/x.png`) are rewritten to data:
+ * URLs through the authenticated file API before they enter the srcDoc, since
+ * the srcDoc has no base URL. Other relative assets (`<link>`, `<script src>`,
+ * CSS `url()`) still do not resolve.
  */
 export default function HtmlViewer({
   path,
@@ -107,7 +109,60 @@ export default function HtmlViewer({
   // but this adds a second layer so the iframe reload is further coalesced.
   const source = controlled ? (content ?? "") : (loaded ?? "");
   const ready = controlled || loaded !== null;
-  const srcDoc = useMemo(() => buildHtmlFindSrcDoc(source), [source]);
+  const localImageCache = useRef<{ owner: string; urls: Map<string, Promise<string | null>> }>({
+    owner: "",
+    urls: new Map(),
+  });
+  const docKey = [path, projectRoot ?? "", projectHost ?? ""].join("\u0000");
+  const needsLocalImages = useMemo(() => htmlNeedsLocalImage(source, path), [source, path]);
+  const [resolvedSource, setResolvedSource] = useState<
+    { docKey: string; source: string; html: string } | null
+  >(null);
+
+  // Inline relative local images before they enter the srcDoc: the frame has no
+  // base URL and cannot send the auth header a raw <img> fetch needs.
+  useEffect(() => {
+    if (!ready || isBinary || !needsLocalImages) return;
+    const owner = [path, projectRoot ?? "", projectHost ?? "", String(revision ?? 0)].join("\u0000");
+    if (localImageCache.current.owner !== owner) {
+      localImageCache.current = { owner, urls: new Map() };
+    }
+    let cancelled = false;
+    inlineHtmlLocalImages(source, path, {
+      projectRoot,
+      projectHost,
+      logLabel: "html preview",
+      cache: localImageCache.current.urls,
+    })
+      .then((html) => {
+        if (cancelled) return;
+        setResolvedSource((prev) =>
+          prev?.docKey === docKey && prev.source === source && prev.html === html
+            ? prev
+            : { docKey, source, html },
+        );
+      })
+      .catch((err) => {
+        console.error("html preview: could not rewrite local images", { path }, err);
+        if (cancelled) return;
+        setResolvedSource((prev) =>
+          prev?.docKey === docKey && prev.source === source && prev.html === source
+            ? prev
+            : { docKey, source, html: source },
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, isBinary, needsLocalImages, source, path, projectRoot, projectHost, revision, docKey]);
+
+  // Keep the last resolved document of the SAME file visible while a new
+  // revision/keystroke is being rewritten, so the frame never flashes back to
+  // the unresolved relative image. A different file starts from its raw source.
+  const hasResolvedDoc = resolvedSource !== null && resolvedSource.docKey === docKey;
+  const awaitingLocalImages = needsLocalImages && !hasResolvedDoc;
+  const effectiveSource = needsLocalImages && resolvedSource && resolvedSource.docKey === docKey ? resolvedSource.html : source;
+  const srcDoc = useMemo(() => buildHtmlFindSrcDoc(effectiveSource), [effectiveSource]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const find = useIframeFind({ iframeRef });
@@ -158,7 +213,7 @@ export default function HtmlViewer({
           onClose={find.hide}
         />
       )}
-      {!ready ? (
+      {!ready || awaitingLocalImages ? (
         <div className={error ? "p-4 text-xs text-red-400" : "p-4 text-xs text-muted-foreground"}>
           {error ? `Load failed: ${error}` : "Loading file…"}
         </div>

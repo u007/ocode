@@ -251,6 +251,44 @@ func TestCaptureBundleInspectorBlock(t *testing.T) {
 	}
 }
 
+// TestCaptureBundleFindBlock pins the local-mode find contract the SPA's find
+// bar depends on: the request and reply message names, the origin + stateKey
+// gate on every request, the private overlay id, and that results are reported
+// back with a count and a current index.
+func TestCaptureBundleFindBlock(t *testing.T) {
+	js := string(captureJS)
+
+	for _, want := range []string{
+		"ocode:browse:find",
+		"ocode:browse:find-result",
+		"findSearch",
+		"findStep",
+		"findClose",
+		"__ocode_find_layer",
+		"count: findMatchesArr.length, current: findCurrent",
+		// The find shortcuts pressed while the PAGE has focus are forwarded to
+		// the SPA: the frame is cross-origin, so the SPA's own listener never
+		// hears them.
+		"ocode:browse:find-key",
+		"e.preventDefault();",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("capture.js lost find element %q", want)
+		}
+	}
+
+	// The request listener must gate on the SPA origin and this tab's stateKey,
+	// or another frame could drive find in this page.
+	if !strings.Contains(js, `d.type !== "ocode:browse:find"`) || !strings.Contains(js, "e.origin !== spaOrigin") {
+		t.Error("capture.js find listener must gate on the SPA origin and the find message type")
+	}
+	// The overlay is skipped by the match walker, or a repaint would index its
+	// own highlight boxes as page text.
+	if !strings.Contains(js, `if (node.id === "__ocode_find_layer") return;`) {
+		t.Error("capture.js find index must skip its own overlay")
+	}
+}
+
 // TestServeCaptureLibBundle pins the second embedded asset: the vendored
 // html-to-image UMD bundle, served as JavaScript with its provenance header
 // intact (the header names the upstream project and the global it installs).

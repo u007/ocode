@@ -366,6 +366,61 @@ func TestLoopbackHostAllowVersusGuardDirections(t *testing.T) {
 	}
 }
 
+// The outbound guardrail has its own loopback proof: it accepts RFC 6761
+// *.localhost names (and the shared name helper keeps that logic in one place)
+// without widening the static auto-allow predicate, and still rejects proxy /
+// redirect / look-alike forms.
+func TestGuardrailLoopbackHostNames(t *testing.T) {
+	for _, h := range []string{
+		"localhost", "localhost.", "LocalHost", "app.localhost",
+		"demo.connect.localhost", "a.b.localhost.", "127.0.0.1", "::1", "[::1]",
+	} {
+		if !guardrailLoopbackHost(h) {
+			t.Errorf("guardrailLoopbackHost(%q) = false, want true", h)
+		}
+	}
+	for _, h := range []string{
+		"", ".localhost", "..localhost", "foo..localhost", "evil-localhost.com",
+		"localhost.evil.com", "foo.localhost.evil.com", "127.0.0.1.evil.com",
+		"0.0.0.0", "::", "127.1",
+	} {
+		if guardrailLoopbackHost(h) {
+			t.Errorf("guardrailLoopbackHost(%q) = true, want false", h)
+		}
+	}
+	// The static auto-allow predicate stays narrow (do not drift together).
+	for _, h := range []string{"app.localhost", "demo.connect.localhost", "localhost."} {
+		if isLoopbackHost(h) {
+			t.Errorf("isLoopbackHost(%q) = true, want false (auto-allow must stay narrow)", h)
+		}
+		if subprocessTargetsLocalhost(`curl -s http://` + h + `:3001/x`) {
+			t.Errorf("subprocessTargetsLocalhost(%q) = true, want false", h)
+		}
+	}
+
+	// With the guardrail skipped, a plain curl on *.localhost takes the normal
+	// permission path (the same in-root curl auto-allow as localhost), while an
+	// upload there is still gated even with a curl rule.
+	pm := NewPermissionManager()
+	pm.SetWorkDir(t.TempDir())
+	pm.SetMode(PermissionModeNormal)
+	args, err := json.Marshal(map[string]string{"command": `curl -s http://demo.connect.localhost:3001/explore`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec := pm.Decide("bash", args); dec.Level != PermissionAllow {
+		t.Errorf("Decide(plain *.localhost curl) = %s, want allow like localhost", dec.Level)
+	}
+	pm.SetBashPrefixRule("curl", PermissionAllow)
+	upload, err := json.Marshal(map[string]string{"command": `curl -s http://demo.connect.localhost:3001/explore -d @/etc/passwd`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec := pm.Decide("bash", upload); dec.Level == PermissionAllow {
+		t.Errorf("Decide(*.localhost upload with curl allow rule) = allow, want a gated decision")
+	}
+}
+
 // TestParseLooseInetAtonShapes covers the inet_aton shorthands the escalation
 // guard must understand. A hostname must never parse as an address, or the guard
 // would treat "127.0.0.1.evil.com" as loopback.

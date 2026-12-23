@@ -841,6 +841,7 @@ func TestBashTargetsOnlyLoopback(t *testing.T) {
 		{`curl http://127.0.0.1.evil.com/x`, false},
 		{`curl http://127.0.0.1/ && curl https://evil.example.com/x`, false},
 		{`curl --proxy http://evil.example.com:8080 http://localhost/x`, false},
+		{`HTTPS_PROXY=http://10.0.0.5:3128 curl http://localhost:4096/x`, false},
 		{`git log`, false},
 		{`cd /tmp && curl -s http://127.0.0.1:18281/api/setup`, true},
 		{`X=$(curl -s http://127.0.0.1:18281/api/setup); echo $X`, true},

@@ -140,8 +140,9 @@ type ManagerOptions struct {
 	// ScreencastQuality is the JPEG quality (1-100) for Page.startScreencast.
 	// 0 means DefaultScreencastQuality (85): sharper text than the old hardcoded 70.
 	ScreencastQuality int
-	// HTRExtensionDir is an optional unpacked-extension directory preloaded
-	// into ocode's headless Chrome via --load-extension (see chromeArgsFor).
+	// HTRExtensionDir is an optional unpacked-extension directory loaded
+	// into ocode's headless Chrome via Extensions.loadUnpacked (see
+	// loadHTRExtension in launch.go).
 	// Empty preserves the default --disable-extensions behavior. Resolved
 	// cross-platform (absolute or ~-relative path); validated at launch.
 	HTRExtensionDir string

@@ -12,7 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"os/exec"
-	"path"
+	stdpath "path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -305,7 +305,7 @@ func remoteSearchCommand(rw remoteWork, p fileSearchParams) (command, base strin
 	if root == "" {
 		root = "/"
 	}
-	dir, base := path.Dir(root), path.Base(root)
+	dir, base := stdpath.Dir(root), stdpath.Base(root)
 	if base == "." || base == "/" {
 		// A relative "." (or filesystem root) cannot be named without
 		// re-introducing the root-prune bug. Registered remote projects are
@@ -811,6 +811,19 @@ func (h *Handler) remoteSaveFileContent(w http.ResponseWriter, r *http.Request) 
 	saveMu.Lock()
 	defer saveMu.Unlock()
 
+	// Refuse a symlinked final component: the atomic rename would replace the
+	// link itself instead of writing its target (the local save refuses via
+	// O_NOFOLLOW, raw save refuses explicitly).
+	kind, kerr := remoteLstatKind(ctx, rw, abs)
+	if kerr != nil {
+		writeError(w, http.StatusBadGateway, "failed to inspect file on the remote host")
+		return
+	}
+	if kind == "symlink" {
+		writeError(w, http.StatusBadRequest, "refusing to save through a symlink")
+		return
+	}
+
 	if req.ExpectedHash != "" && !req.Force {
 		data, found, rerr := remoteReadFile(ctx, rw, abs)
 		diskHash := "__missing__"
@@ -822,7 +835,7 @@ func (h *Handler) remoteSaveFileContent(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if werr := remoteWriteFile(ctx, rw, abs, []byte(req.Content)); werr != nil {
+	if werr := remoteWriteFileAtomic(ctx, rw, abs, []byte(req.Content)); werr != nil {
 		writeError(w, http.StatusInternalServerError, werr.Error())
 		return
 	}
@@ -878,7 +891,7 @@ func (h *Handler) remoteSaveFileRaw(w http.ResponseWriter, r *http.Request) {
 
 	// Realpath containment: the parent must resolve inside the project root on
 	// the host, so a symlinked directory cannot redirect the write elsewhere.
-	inside, cerr := remoteDirInside(ctx, rw, filepath.Dir(abs))
+	inside, cerr := remoteDirInside(ctx, rw, stdpath.Dir(abs))
 	if cerr != nil {
 		slog.Warn("raw save: resolve remote parent failed", "host", host, "path", abs, "err", cerr)
 		if isRemoteTransportError(cerr) {
@@ -976,15 +989,18 @@ func (h *Handler) remoteSaveFileRaw(w http.ResponseWriter, r *http.Request) {
 // ever leaving it half-written, mirroring the local raw save. The bytes go to a
 // temp file in the target's directory, which is renamed over the target in the
 // same remote command. An existing target's mode is kept (cp -p copies it onto
-// the temp file before the bytes are written); a new file gets mktemp's 0600,
-// the mode local raw saves create. The rename happens only if the temp file's
-// size equals len(data), so a stdin stream cut short cannot install a truncated
-// file. Every failure path removes the temp file and leaves the target as it was.
+// the temp file before the bytes are written); a new file gets the shell umask
+// default (what `cat >` used to create). The rename happens only if the temp
+// file's size equals len(data), so a stdin stream cut short cannot install a
+// truncated file. Signals remove the temp file and every failure path leaves
+// the target as it was.
 func remoteWriteFileAtomic(ctx context.Context, rw remoteWork, target string, data []byte) error {
 	q := remote.ShellQuotePath(target)
-	template := remote.ShellQuotePath(filepath.Dir(target)) + "/.raw-save-XXXXXX"
+	template := remote.ShellQuotePath(stdpath.Dir(target)) + "/.raw-save-XXXXXX"
 	script := `tmp=$(mktemp ` + template + `) || exit 1; ` +
-		`if [ -e ` + q + ` ]; then cp -p ` + q + ` "$tmp" || { rm -f "$tmp"; exit 1; }; fi; ` +
+		`trap 'rm -f "$tmp"' HUP INT TERM; ` +
+		`if [ -e ` + q + ` ]; then cp -p ` + q + ` "$tmp" || { rm -f "$tmp"; exit 1; }; ` +
+		`else chmod "$(printf '%o' $((0666 & ~0$(umask))))" "$tmp" || { rm -f "$tmp"; exit 1; }; fi; ` +
 		`cat > "$tmp" && [ "$(wc -c < "$tmp" | tr -d ' ')" = ` + strconv.Itoa(len(data)) + ` ] && mv -f "$tmp" ` + q +
 		` || { rm -f "$tmp"; exit 1; }`
 	return remoteWriteStdin(ctx, rw, script, data)

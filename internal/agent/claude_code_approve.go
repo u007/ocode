@@ -211,6 +211,13 @@ func (a *Agent) askClaudeCodeUnmapped(ctx context.Context, toolName string, inpu
 		case PermissionDeny:
 			return false, fmt.Sprintf("denied: %s is denied by an ocode permission rule", toolName)
 		}
+		// A run started in normal mode keeps its approval bridge for the rest
+		// of that turn; once the chat switches to yolo the bridge stops asking
+		// for mapped tools (through Decide above) and for unmapped ones here.
+		if a.permissions.Mode() == PermissionModeYOLO {
+			a.emitDebug("CLAUDE-CODE", "unmapped tool allowed by yolo mode: "+label)
+			return true, ""
+		}
 	}
 	if a.bridgePermAsker == nil {
 		return false, claudeCodeNoSurfaceMessage

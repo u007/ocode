@@ -1016,6 +1016,12 @@ func remoteGitCommandEnv(dir string, env []string, args ...string) string {
 // the remote host. Returns the plain command (no identity) when the project is
 // not bound to a profile or the profile sets no identity fields.
 func remoteGitCommandWithProfile(h *Handler, rw remoteWork, args ...string) string {
+	return remoteGitCommandEnv(rw.Path, remoteGitProfileEnv(h, rw), args...)
+}
+
+// remoteGitProfileEnv returns the shell-quoted git identity env assignments for
+// the remote project's bound profile, or nil when there is none.
+func remoteGitProfileEnv(h *Handler, rw remoteWork) []string {
 	var env []string
 	if h.projects != nil {
 		target := rw.Target.String()
@@ -1034,7 +1040,7 @@ func remoteGitCommandWithProfile(h *Handler, rw remoteWork, args ...string) stri
 			}
 		}
 	}
-	return remoteGitCommandEnv(rw.Path, env, args...)
+	return env
 }
 
 // shellQuoteRemote quotes a value for safe inclusion in a remote shell VAR=value

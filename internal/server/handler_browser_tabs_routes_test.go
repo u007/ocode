@@ -25,7 +25,7 @@ func TestBrowserTabsRoutesAreRegistered(t *testing.T) {
 	srv.handler.browserTabsStore = store
 	h := srv.serveHandler()
 
-	body := `{"projects":{"/proj":{"tabs":[{"id":"b1","title":"One"}],"active_id":"b1","surfaces":{}}}}`
+	body := `{"projects":{"/proj":{"tabs":[{"id":"b1","title":"One"}],"active_id":"b1","surfaces":{},"url_history":["https://b.example/","https://a.example/"]}}}`
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/browser-tabs", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
@@ -33,6 +33,9 @@ func TestBrowserTabsRoutesAreRegistered(t *testing.T) {
 	}
 	if got := store.All()["/proj"]; len(got.Tabs) != 1 || got.Tabs[0].ID != "b1" {
 		t.Fatalf("store after router PUT = %+v", got)
+	}
+	if got := store.All()["/proj"].URLHistory; len(got) != 2 || got[0] != "https://b.example/" {
+		t.Fatalf("url history after router PUT = %+v", got)
 	}
 
 	rec = httptest.NewRecorder()
@@ -48,5 +51,8 @@ func TestBrowserTabsRoutesAreRegistered(t *testing.T) {
 	}
 	if len(got.Projects["/proj"].Tabs) != 1 {
 		t.Fatalf("router GET returned %+v", got)
+	}
+	if history := got.Projects["/proj"].URLHistory; len(history) != 2 || history[1] != "https://a.example/" {
+		t.Fatalf("router GET url history = %+v", history)
 	}
 }

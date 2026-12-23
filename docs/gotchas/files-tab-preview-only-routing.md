@@ -4,7 +4,7 @@ title: Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing
 description: 'Gotcha: Files-tab auto-preview routing for binary/Office/media/HTML formats plus markdown/MDX/HTML Edit/Preview/Split mode switch. Open-classification model: specialized renderers + binary denylist + default text. An extension missing from kindByExt degrades the sidebar to raw text even when split preview handles it. UTF-16/UTF-32 BOM text is transcoded, not flagged binary. Per-kind find availability.'
 resource: ""
 tags: [gotcha, web, files-tab, editor, preview, monaco, binary, pdf, docx, pptx, excel, image, audio, video, media, routing, useEditorTabs, streaming, http-range, servecontent, capability-token, media-token, auth, markdown, mdx, split-mode, useResizableSplit, json, jsonviewer, find, html, htm, htmlviewer, split-preview, svg, csv]
-timestamp: 2026-12-03T09:00:00Z
+timestamp: 2026-12-23T03:26:47Z
 ---
 # Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing + Local Media Streaming)
 
@@ -205,9 +205,18 @@ live editor text, so it runs UNCONTROLLED: it fetches `/api/files/content` and
 refetches silently when `revision` advances. Only the Files tab's Split view
 passes `content` (controlled), the same split as `MarkdownViewer`.
 `PreviewSurface` forwards `path`, `projectRoot`, `projectHost`, `content` and
-`revision` to it from the `kind === "html"` branch. Rendering is unchanged:
+`revision` to it from the `kind === "html"` branch. Rendering stays
 `<iframe sandbox="allow-scripts" srcDoc=...>` — an opaque origin with no
-`allow-same-origin`, so relative asset paths do not resolve.
+`allow-same-origin`. Relative local `<img>` sources (e.g. `images/x.png`) are
+rewritten to `data:` URLs before they enter `srcDoc` by the shared
+`inlineHtmlLocalImages` (`inlineLocalImages.ts:98`) called from `HtmlViewer`
+(`HtmlViewer.tsx:131`), in both controlled and uncontrolled modes. The first
+load with local images shows a loading placeholder until the rewrite resolves;
+later edits/revisions keep the same file's last resolved document visible while
+rewriting, so the frame does not flash back to a broken relative image. The
+cache resets on path/project/revision change. `data:`/`http(s)`/`blob:` and
+protocol-relative sources are left alone. Other relative assets (CSS `url()`,
+`style=""` backgrounds, `<link>`, `<script src>`) still do not resolve.
 
 **Failure mode:** an extension missing from `kindByExt` degrades every
 non-Files-tab host to `text` and shows the source as code, even when

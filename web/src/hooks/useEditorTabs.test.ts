@@ -958,3 +958,276 @@ describe("preview-only tab saves", () => {
     expect(result.current.saveError).toBe("No save handler is registered for docs/report.pdf; refusing to overwrite it with an empty buffer");
   });
 });
+
+describe("save/close ordering", () => {
+  beforeEach(() => {
+    __resetDraftGuardForTests();
+    vi.mocked(api.saveFileContent).mockReset();
+  });
+
+  afterEach(() => {
+    __resetDraftGuardForTests();
+    vi.mocked(api.saveFileContent).mockReset();
+  });
+
+  const openAndEdit = async () => {
+    const hook = renderHook(() => useEditorTabs());
+    await act(async () => {
+      await hook.result.current.handleOpenFile("/a/b.txt");
+    });
+    act(() => {
+      hook.result.current.handleEditorChange("editor-/a/b.txt", "edited");
+    });
+    return hook;
+  };
+
+  it("closing right after Cmd+S closes once the save finishes, with no prompt", async () => {
+    let resolveSave!: () => void;
+    vi.mocked(api.saveFileContent).mockImplementation(
+      () => new Promise<void>((res) => { resolveSave = res; }) as never,
+    );
+    const { result } = await openAndEdit();
+
+    act(() => {
+      void result.current.saveEditorTab("editor-/a/b.txt");
+    });
+    // Close requested while the PUT is still in flight: no prompt, tab stays
+    // until the write settles.
+    act(() => {
+      result.current.requestCloseTab("editor-/a/b.txt");
+    });
+    expect(result.current.pendingClose).toBeNull();
+    expect(result.current.editorTabs).toHaveLength(1);
+
+    await act(async () => {
+      resolveSave();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.editorTabs).toHaveLength(0));
+    expect(result.current.pendingClose).toBeNull();
+    expect(api.saveFileContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing after Cmd+S has finished closes without a prompt", async () => {
+    vi.mocked(api.saveFileContent).mockResolvedValue({} as never);
+    const { result } = await openAndEdit();
+
+    await act(async () => {
+      await result.current.saveEditorTab("editor-/a/b.txt");
+    });
+    expect(result.current.editorTabs[0].isDirty).toBe(false);
+
+    act(() => {
+      result.current.requestCloseTab("editor-/a/b.txt");
+    });
+    expect(result.current.pendingClose).toBeNull();
+    expect(result.current.editorTabs).toHaveLength(0);
+  });
+
+  it("a failed in-flight save leaves the tab open and prompts after it settles", async () => {
+    let rejectSave!: (err: Error) => void;
+    vi.mocked(api.saveFileContent).mockImplementation(
+      () => new Promise<void>((_, rej) => { rejectSave = rej; }) as never,
+    );
+    const { result } = await openAndEdit();
+
+    await act(async () => {
+      void result.current.saveEditorTab("editor-/a/b.txt").catch(() => {});
+    });
+    act(() => {
+      result.current.requestCloseTab("editor-/a/b.txt");
+    });
+    expect(result.current.pendingClose).toBeNull();
+
+    await act(async () => {
+      rejectSave(new Error("disk full"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.pendingClose).not.toBeNull());
+    expect(result.current.editorTabs).toHaveLength(1);
+    expect(result.current.pendingClose?.id).toBe("editor-/a/b.txt");
+  });
+
+  it("keeps edits typed while a save is in flight dirty and keeps the draft", async () => {
+    let resolveSave!: () => void;
+    vi.mocked(api.saveFileContent).mockImplementation(
+      () => new Promise<void>((res) => { resolveSave = res; }) as never,
+    );
+    const { result } = await openAndEdit();
+    // Flush the draft for "edited" before the save starts.
+    act(() => {
+      window.dispatchEvent(new Event("beforeunload"));
+    });
+
+    act(() => {
+      void result.current.saveEditorTab("editor-/a/b.txt");
+    });
+    act(() => {
+      result.current.handleEditorChange("editor-/a/b.txt", "typed during save");
+    });
+
+    await act(async () => {
+      resolveSave();
+      await Promise.resolve();
+    });
+
+    const tab = result.current.editorTabs[0];
+    expect(tab.content).toBe("typed during save");
+    // The PUT wrote "edited"; the newer text was never saved.
+    expect(tab.originalContent).toBe("edited");
+    expect(tab.isDirty).toBe(true);
+    expect(draftPersistenceBlocked()).toBe(true);
+    expect(window.localStorage.getItem("ocode.editor.draft.editor-/a/b.txt")).not.toBeNull();
+
+    // Closing now must prompt — the newer edits are unsaved.
+    act(() => {
+      result.current.requestCloseTab("editor-/a/b.txt");
+    });
+    expect(result.current.pendingClose).not.toBeNull();
+  });
+
+  it("a second save while one is in flight joins it instead of starting a parallel PUT", async () => {
+    let resolveSave!: () => void;
+    vi.mocked(api.saveFileContent).mockImplementation(
+      () => new Promise<void>((res) => { resolveSave = res; }) as never,
+    );
+    const { result } = await openAndEdit();
+
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = result.current.saveEditorTab("editor-/a/b.txt");
+      second = result.current.saveEditorTab("editor-/a/b.txt");
+    });
+    expect(api.saveFileContent).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave();
+      await Promise.all([first, second]);
+    });
+    expect(api.saveFileContent).toHaveBeenCalledTimes(1);
+    expect(result.current.editorTabs[0].isDirty).toBe(false);
+  });
+});
+
+describe("close-confirm dialog guards", () => {
+  beforeEach(() => {
+    __resetDraftGuardForTests();
+    vi.mocked(api.saveFileContent).mockReset();
+  });
+
+  afterEach(() => {
+    __resetDraftGuardForTests();
+    vi.mocked(api.saveFileContent).mockReset();
+  });
+
+  it("cancelling the dialog while its save is in flight leaves the tab open", async () => {
+    let resolveSave!: () => void;
+    vi.mocked(api.saveFileContent).mockImplementation(
+      () => new Promise<void>((res) => { resolveSave = res; }) as never,
+    );
+    const { result } = renderHook(() => useEditorTabs());
+    await act(async () => {
+      await result.current.handleOpenFile("/a/b.txt");
+    });
+    act(() => {
+      result.current.handleEditorChange("editor-/a/b.txt", "edited");
+    });
+    act(() => {
+      result.current.requestCloseTab("editor-/a/b.txt");
+    });
+    expect(result.current.pendingClose).not.toBeNull();
+
+    let saving!: Promise<void>;
+    act(() => {
+      saving = result.current.confirmSaveAndClose();
+    });
+    act(() => {
+      result.current.cancelClose();
+    });
+
+    await act(async () => {
+      resolveSave();
+      await saving;
+    });
+    expect(result.current.editorTabs).toHaveLength(1);
+    expect(result.current.pendingClose).toBeNull();
+    expect(result.current.editorTabs[0].isDirty).toBe(false);
+  });
+
+  it("discard closes immediately even while a save is hanging", async () => {
+    let resolveSave!: () => void;
+    vi.mocked(api.saveFileContent).mockImplementation(
+      () => new Promise<void>((res) => { resolveSave = res; }) as never,
+    );
+    const { result } = renderHook(() => useEditorTabs());
+    await act(async () => {
+      await result.current.handleOpenFile("/a/b.txt");
+    });
+    act(() => {
+      result.current.handleEditorChange("editor-/a/b.txt", "edited");
+    });
+    act(() => {
+      result.current.requestCloseTab("editor-/a/b.txt");
+    });
+
+    let saving!: Promise<void>;
+    act(() => {
+      saving = result.current.confirmSaveAndClose();
+    });
+    act(() => {
+      result.current.confirmDiscardAndClose();
+    });
+    // Discard is the escape hatch from a stuck save: the tab closes at once.
+    expect(result.current.editorTabs).toHaveLength(0);
+    expect(result.current.pendingClose).toBeNull();
+
+    await act(async () => {
+      resolveSave();
+      await saving;
+    });
+    expect(result.current.editorTabs).toHaveLength(0);
+    expect(result.current.pendingClose).toBeNull();
+  });
+});
+
+describe("force save during an in-flight save", () => {
+  beforeEach(() => {
+    __resetDraftGuardForTests();
+    vi.mocked(api.saveFileContent).mockReset();
+  });
+
+  afterEach(() => {
+    __resetDraftGuardForTests();
+    vi.mocked(api.saveFileContent).mockReset();
+  });
+
+  it("waits for the normal save, then starts a forced write", async () => {
+    let resolveFirst!: () => void;
+    vi.mocked(api.saveFileContent)
+      .mockImplementationOnce(() => new Promise<void>((res) => { resolveFirst = res; }) as never)
+      .mockResolvedValueOnce({} as never);
+    const { result } = renderHook(() => useEditorTabs());
+    await act(async () => {
+      await result.current.handleOpenFile("/a/b.txt");
+    });
+    act(() => {
+      result.current.handleEditorChange("editor-/a/b.txt", "edited");
+    });
+
+    let normal!: Promise<void>;
+    let forced!: Promise<void>;
+    act(() => {
+      normal = result.current.saveEditorTab("editor-/a/b.txt");
+      forced = result.current.forceSaveEditorTab("editor-/a/b.txt");
+    });
+    expect(api.saveFileContent).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst();
+      await Promise.all([normal, forced]);
+    });
+    expect(api.saveFileContent).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.saveFileContent).mock.calls[1][4]).toBe(true);
+  });
+});

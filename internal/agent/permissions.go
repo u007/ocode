@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"net/url"
 	"os"
@@ -1383,6 +1384,26 @@ func isLocalNetworkHost(host string) bool {
 	return isPrivateLANHost(h)
 }
 
+// isLocalhostName reports whether host is the exact name localhost or a
+// *.localhost name (RFC 6761 reserves the whole TLD), case-insensitive with
+// one optional trailing dot. It does not trim brackets, userinfo or a port.
+func isLocalhostName(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" {
+		return true
+	}
+	name, ok := strings.CutSuffix(h, ".localhost")
+	if !ok || name == "" {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // isLoopbackHostForPermissionGuard is the deliberately PERMISSIVE loopback test
 // used only by the self-escalation guard (isLocalhostURL -> permissionApiLoopback).
 // That guard must over-ask and never under-ask: the inet_aton-style shorthands
@@ -1392,7 +1413,7 @@ func isLoopbackHostForPermissionGuard(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
 	// localhost and every *.localhost name resolve to loopback, and the
 	// unspecified address (0.0.0.0, ::) reaches the local server on most stacks.
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+	if isLocalhostName(h) {
 		return true
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
@@ -2369,12 +2390,7 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 				// line: parseShellCommandLine discards the `for p in 8080 4096`
 				// header that proves a loop variable numeric, so the fragments
 				// alone cannot see it.
-				var lineTokens []string
-				for _, c := range parsed {
-					lineTokens = append(lineTokens, c.cmdWords...)
-					lineTokens = append(lineTokens, c.envVars...)
-				}
-				sandboxLineVars := numericAssignedVarsFrom(lineTokens, splitShellFields(command))
+				sandboxLineVars := wholeLineNumericVars(sandboxGateParseTarget(command), command)
 				for _, c := range parsed {
 					sub := rebuildCommandLine(c.cmdWords)
 					if sub == "" {
@@ -2514,12 +2530,7 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		// fragment's envVars and drops a `for p in 8080 4096` header entirely,
 		// so a loopback URL in a later fragment cannot see the assignment (or
 		// the numeric list) its "$p" depends on without this.
-		var lineTokens []string
-		for _, c := range parsedCmds {
-			lineTokens = append(lineTokens, c.cmdWords...)
-			lineTokens = append(lineTokens, c.envVars...)
-		}
-		lineNumericVars := numericAssignedVarsFrom(lineTokens, splitShellFields(command))
+		lineNumericVars := wholeLineNumericVars(parseTarget, command)
 
 		// Evaluate each constituent command, environment variable, and redirection
 		var finalDecision *PermissionDecision
@@ -2565,6 +2576,17 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (claude memory write): tool=%s path=%s", toolName, target))
 		return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
 			ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: "tool." + toolName + ".claude_memory",
+		}}
+	}
+
+	// Desktop port-file guard (mode-independent, same pattern as the Claude-memory
+	// guard): the port file is trusted as the port the shell listens on, so a
+	// silent rewrite would move the loopback proof. The bash route is covered by
+	// isPermissionConfigTarget via escalationWriteTarget.
+	if target := pm.writeToolTargetMatching(toolName, args, isDesktopPortTarget); target != "" {
+		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (desktop port write): tool=%s path=%s", toolName, target))
+		return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
+			ToolName: toolName, Args: args, Scope: PermissionScopeTool, Rule: "tool." + toolName + ".desktop_port",
 		}}
 	}
 
@@ -4719,7 +4741,9 @@ func (pm *PermissionManager) escalationWriteTarget(command, workDir string) bool
 			}
 		}
 	}
-	return false
+	// Directory-aware write targets (cd, copy into a folder, -t, relative paths
+	// after cd): only ever adds asks. See writesPermissionFile.
+	return writesPermissionFile(parsed, workDir)
 }
 
 // isPermissionConfigTarget reports whether a resolved path is a permission-
@@ -4765,7 +4789,32 @@ func isPermissionConfigTarget(resolved string) bool {
 	if isClaudeCodeMemoryTarget(resolved) {
 		return true
 	}
+	// The desktop shell's port file is the port the loopback proof trusts, so a
+	// write asks in every mode, as the write-tool guard does.
+	if isDesktopPortTarget(resolved) {
+		return true
+	}
 	return false
+}
+
+// isDesktopPortTarget reports whether resolved is the desktop shell's port file
+// (paths.DesktopPortPath). The shell listens on the port it names and the numeric
+// proof trusts that read, so a silent rewrite would redirect a proven loopback
+// request. Both sides are symlink-resolved, and compared case-insensitively where
+// the platform folds case, so a symlink to the file or a case variant is caught.
+func isDesktopPortTarget(resolved string) bool {
+	portPath, err := paths.DesktopPortPath()
+	if err != nil {
+		log.Printf("permission: resolve desktop port path: %v", err)
+		return false
+	}
+	if canonical, ok := resolveForScopeCheck(portPath); ok {
+		portPath = canonical
+	}
+	if canonical, ok := resolveForScopeCheck(resolved); ok {
+		resolved = canonical
+	}
+	return cloudNameEqual(resolved, portPath, loginStateCaseFold())
 }
 
 // isClaudeCodeMemoryTarget reports whether resolved is inside Claude Code's
@@ -8978,7 +9027,7 @@ func dangerousRmReason(pm *PermissionManager, fields []string) string {
 
 // dangerousRmReasonIn is dangerousRmReason for the idx-th fragment of a parsed
 // line: a target that is a variable the SAME line earlier bound to a fresh
-// `mktemp -d` is scope-checkable (see mktempVarsBefore).
+// `mktemp -d` is scope-checkable (see shellBindingsBefore).
 func dangerousRmReasonIn(pm *PermissionManager, parsed []parsedShellCommand, idx int) string {
 	words := parsed[idx].cmdWords
 	// zsh reads `/tmp/x*(...)` or `/tmp/(a|..)` as part of the path (and can run
@@ -8986,66 +9035,214 @@ func dangerousRmReasonIn(pm *PermissionManager, parsed []parsedShellCommand, idx
 	if parsed[idx].parenFollows && len(words) > 1 && filepath.Base(words[0]) == "rm" {
 		return "rm arguments are followed by \"(\" and cannot be scope-checked"
 	}
-	return dangerousRmReasonWith(pm, words, mktempVarsBefore(parsed, idx), rmLineAllowsDeepGlob(parsed))
+	mktemp := shellBindingsBefore(parsed, idx)
+	return dangerousRmReasonWith(pm, words, mktemp, rmLineAllowsDeepGlob(parsed))
 }
 
 // mktempVarsBefore returns the shell variables that fragments [0,idx) bind to a
 // fresh scratch directory, i.e. a lone `NAME=$(mktemp -d)` (or backticks). Such
 // a variable names a directory that did not exist before the command ran, so
 // removing it (or a path below it) can never reach project files, whatever
-// TMPDIR points at. A name assigned more than once, or touched by any other
-// fragment (`export NAME=…`, a second assignment), is excluded: its value at
-// the rm is then unknown.
+// TMPDIR points at. The binding rules are shellBindingsBefore's.
 func mktempVarsBefore(parsed []parsedShellCommand, idx int) map[string]bool {
+	return shellBindingsBefore(parsed, idx)
+}
+
+// shellSpecialNames are names a shell sets or reads implicitly. Each may hold a
+// value before the command runs, so none is ever trusted as a fresh binding.
+var shellSpecialNames = map[string]bool{
+	"path": true, "cdpath": true, "fpath": true, "manpath": true, "mailpath": true,
+	"module_path": true, "fignore": true, "psvar": true, "watch": true,
+	"histchars": true, "argv": true, "status": true, "prompt": true, "_": true,
+	"PWD": true, "OLDPWD": true, "IFS": true,
+}
+
+// mayBeInherited reports whether name may already hold a value the shell
+// inherited. A skipped assignment (`false && HOME=…`) leaves that value in
+// place, so such a name is not trusted, except as the line's opening mktemp
+// binding (shellBindingsBefore).
+// shortcut: a login-shell profile may export names absent from os.Environ, revisit if login shells need stricter proof
+func mayBeInherited(name string) bool {
+	if shellSpecialNames[name] {
+		return true
+	}
+	_, ok := judgeLookupEnv(name)
+	return ok
+}
+
+// shellBindingsBefore is the single scan behind mktempVarsBefore. For the lone
+// assignment fragments in [0,idx) it returns the names bound to a fresh
+// `mktemp -d` (or backticks).
+//
+// A name is trusted only when the whole line writes it exactly once. Every
+// other write counts twice: `NAME+=`, `NAME[sub]=` and a bare argument of a
+// rebinding builtin (`read f`, `unset f`). So `t=$(mktemp -d); t+=/../..` and
+// `t=$(mktemp -d); t[0]=/` exclude the name. A line that may rebind names this
+// scan cannot see trusts none: a `source`, `.`, `eval`, `trap`, `alias` or
+// `function` (also behind `command`, `builtin` or `{`), any IFS assignment, a
+// rebinding builtin whose arguments are not a plain shape (see
+// rebindingArgsUntrusted), or a `${NAME:=…}`/`${NAME=…}` expansion. A name the
+// shell may have inherited is never trusted, except the name the line's opening
+// assignment binds (see openingMktempRE): that assignment always runs. A
+// fragment ended by `(` binds nothing, because the parser cut its value short.
+func shellBindingsBefore(parsed []parsedShellCommand, idx int) map[string]bool {
 	assigns := map[string]int{}
+	rebinds := false
 	for _, c := range parsed {
 		for _, e := range c.envVars {
-			if name, _, ok := strings.Cut(e, "="); ok {
-				assigns[name]++
-			}
+			countAssignWrite(assigns, e)
 		}
 		for _, w := range c.cmdWords {
-			if name, _, ok := strings.Cut(w, "="); ok && isShellVarName(name) {
-				assigns[name]++
-			}
+			countAssignWrite(assigns, w)
 		}
+		if c.expansionAssigns {
+			rebinds = true
+		}
+		// A for/select header variable is written by the loop, so it counts twice.
 		for _, v := range c.loopVars {
 			assigns[v] += 2
 		}
-		if len(c.cmdWords) > 0 && shellRebindingBuiltins[filepath.Base(c.cmdWords[0])] {
-			// `read t`, `printf -v t`, `for t in`, `unset t` … rebind a name
-			// without a NAME= word. Any bare identifier argument may be the
-			// target, so count each one twice to exclude it.
-			for _, w := range c.cmdWords[1:] {
-				if isShellVarName(w) {
-					assigns[w] += 2
+		if bin, args := commandWordBase(c); bin != "" {
+			if bin == "source" || bin == "." || bin == "eval" || bin == "trap" || bin == "alias" || bin == "function" {
+				rebinds = true
+			}
+			if shellRebindingBuiltins[bin] {
+				if rebindingArgsUntrusted(bin, args) {
+					rebinds = true
+				} else {
+					for _, a := range args {
+						countRebindTarget(assigns, a)
+					}
 				}
 			}
 		}
 	}
 	vars := map[string]bool{}
+	if rebinds || assigns["IFS"] > 0 {
+		return vars
+	}
 	for _, c := range parsed[:idx] {
-		if len(c.cmdWords) != 0 || len(c.envVars) != 1 {
+		if c.parenFollows || len(c.cmdWords) != 0 || len(c.envVars) != 1 {
 			continue
 		}
 		name, val, ok := strings.Cut(c.envVars[0], "=")
 		if !ok || assigns[name] != 1 || !isShellVarName(name) {
 			continue
 		}
-		if val == "$(mktemp -d)" || val == "`mktemp -d`" {
-			vars[name] = true
+		if val != "$(mktemp -d)" && val != "`mktemp -d`" {
+			continue
 		}
+		// Only the line's opening assignment may replace an inherited value: it
+		// always runs, so the name is certainly this scratch dir by the time rm runs.
+		if mayBeInherited(name) && !(name == c.openingMktemp && !shellSpecialNames[name]) {
+			continue
+		}
+		vars[name] = true
 	}
 	return vars
+}
+
+// countAssignWrite counts the variable an assignment word writes. A plain
+// NAME= is one write. NAME+=, NAME[sub]= and NAME[sub]+= are two, counted
+// against the leading identifier: they read or change only part of the value,
+// so `f[0]=/etc` is a write to f.
+func countAssignWrite(assigns map[string]int, word string) {
+	name, _, ok := strings.Cut(word, "=")
+	if !ok {
+		return
+	}
+	if i := strings.IndexAny(name, "[+"); i >= 0 {
+		assigns[name[:i]] += 2
+		return
+	}
+	assigns[name]++
+}
+
+// countRebindTarget counts a bare-identifier argument of a rebinding builtin as
+// a write to that name, twice, so the name is excluded. A NAME=value argument
+// is already counted by countAssignWrite.
+func countRebindTarget(assigns map[string]int, arg string) {
+	if isShellVarName(arg) {
+		assigns[arg] += 2
+	}
+}
+
+// rebindNameArgRE matches a NAME=value argument of a rebinding builtin.
+var rebindNameArgRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// rebindingArgsUntrusted reports whether the arguments of a rebinding builtin
+// may write a variable this scan cannot name, so the line trusts no binding.
+// Unless the builtin is set, printf, print or wait (below), every argument must
+// be a bare identifier, a NAME=value word, or exactly -r. Anything else is
+// untrusted: `read -af`, `read $y`, `read 'f[0]'`, `unset -v t`, `declare -n r`.
+//   - set also accepts +/- flag groups without an A (`set -euo pipefail`);
+//   - printf and print are untrusted only when their first argument starts with
+//     "-" or "$" (`printf -v "$y"`, `print -rvt`), or is a brace word holding a
+//     "-" (`{-v,t}` expands to -v);
+//   - wait is untrusted only when some argument starts with "-".
+func rebindingArgsUntrusted(bin string, args []string) bool {
+	switch bin {
+	case "printf", "print":
+		if len(args) == 0 {
+			return false
+		}
+		first := args[0]
+		return strings.HasPrefix(first, "-") || strings.HasPrefix(first, "$") ||
+			(strings.HasPrefix(first, "{") && strings.Contains(first, "-"))
+	case "wait":
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, a := range args {
+		if isShellVarName(a) || rebindNameArgRE.MatchString(a) || a == "-r" {
+			continue
+		}
+		if bin == "set" && (strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+")) && !strings.Contains(a, "A") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// commandPrefixWords run the command that follows them rather than being the
+// command: the reserved `{`, the `command`, `builtin`, `time`, `noglob` and
+// `nocorrect` modifiers, and a bare `-`.
+var commandPrefixWords = map[string]bool{
+	"{": true, "command": true, "builtin": true, "time": true,
+	"noglob": true, "nocorrect": true, "-": true,
+}
+
+// commandWordBase returns the basename of the command a fragment runs and the
+// words after it. It skips the prefix words above and any option (`-x`) that
+// follows one, so `builtin read f` names `read` and `{ . x.sh; }` names `.`.
+func commandWordBase(c parsedShellCommand) (string, []string) {
+	i := 0
+	for i < len(c.cmdWords) {
+		w := c.cmdWords[i]
+		if commandPrefixWords[w] || (i > 0 && strings.HasPrefix(w, "-")) {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(c.cmdWords) {
+		return "", nil
+	}
+	return filepath.Base(c.cmdWords[i]), c.cmdWords[i+1:]
 }
 
 // shellRebindingBuiltins are builtins/keywords that change a variable's value
 // (or remove it) through a bare name argument rather than a NAME=value word.
 var shellRebindingBuiltins = map[string]bool{
-	"read": true, "printf": true, "mapfile": true, "readarray": true,
+	"read": true, "printf": true, "print": true, "mapfile": true, "readarray": true,
 	"getopts": true, "unset": true, "for": true, "select": true,
 	"declare": true, "typeset": true, "local": true, "export": true,
-	"readonly": true, "let": true, "eval": true,
+	"readonly": true, "let": true, "eval": true, "wait": true, "set": true,
 }
 
 func isShellVarName(s string) bool {
@@ -9066,15 +9263,25 @@ func isShellVarName(s string) bool {
 // NAME is empty and `rm -rf "$NAME/etc"` would become `rm -rf /etc`, whereas a
 // bare empty `$NAME` is just `rm -rf ""`, which removes nothing.
 func mktempVarTarget(t string, vars map[string]bool) bool {
-	if len(vars) == 0 || !strings.HasPrefix(t, "$") {
+	if len(vars) == 0 {
 		return false
+	}
+	name, ok := exactVarRefName(t)
+	return ok && vars[name]
+}
+
+// exactVarRefName returns NAME when t is exactly `$NAME` or `${NAME}`, and false
+// for anything else (a subpath, a suffix, a non-variable).
+func exactVarRefName(t string) (string, bool) {
+	if !strings.HasPrefix(t, "$") {
+		return "", false
 	}
 	rest := t[1:]
 	var name string
 	if strings.HasPrefix(rest, "{") {
 		end := strings.IndexByte(rest, '}')
 		if end < 0 {
-			return false
+			return "", false
 		}
 		name, rest = rest[1:end], rest[end+1:]
 	} else {
@@ -9084,12 +9291,12 @@ func mktempVarTarget(t string, vars map[string]bool) bool {
 		}
 		name, rest = rest[:end], rest[end:]
 	}
-	if !vars[name] {
-		return false
-	}
-	return rest == ""
+	return name, rest == ""
 }
 
+// dangerousRmReasonWith checks the rm targets in fields. tempVars comes from
+// shellBindingsBefore: an exact `$NAME` in tempVars is a scratch dir and is
+// skipped. Every other `$`, glob or substitution is refused.
 func dangerousRmReasonWith(pm *PermissionManager, fields []string, tempVars map[string]bool, lineOK bool) string {
 	if len(fields) == 0 || filepath.Base(fields[0]) != "rm" {
 		return ""
@@ -9723,7 +9930,19 @@ type parsedShellCommand struct {
 	stdinRedirections []string // target paths feeding stdin (e.g. "< file", "0< file")
 	loopVars          []string // for/select loop variables bound by a header dropped just before this fragment
 	parenFollows      bool     // the fragment was ended by "("
+	expansionAssigns  bool     // the line has a ${NAME:=…} or ${NAME=…} expansion, which can assign NAME even when this fragment is skipped
+	openingMktemp     string   // NAME the line's first statement binds to a fresh `mktemp -d` (openingMktempRE), "" if none; set on every fragment of the parse
 }
+
+// expansionAssignRE matches a ${…=…} parameter expansion in a raw command line:
+// the shape that can assign its variable (`${f:=/etc}`, `${f=/etc}`, `${f::=/etc}`).
+var expansionAssignRE = regexp.MustCompile(`\$\{[^}]*=`)
+
+// openingMktempRE matches a command line that starts with `NAME=$(mktemp -d)`
+// (or backticks) and ends that statement with `&&`, `;` or a newline, so the
+// assignment is the first thing that runs. The name is the capture. Anything
+// before it (`false && NAME=…`), or a `|` or `)` after it, does not match.
+var openingMktempRE = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)="?(?:\$\(mktemp -d\)|` + "`mktemp -d`" + `)"?[ \t]*(?:&&|;|\n)`)
 
 func parseShellCommandLine(commandLine string) ([]parsedShellCommand, error) {
 	tokens, err := tokenizeShell(commandLine)
@@ -9907,6 +10126,20 @@ func parseShellCommandLine(commandLine string) ([]parsedShellCommand, error) {
 		return nil, fmt.Errorf("unterminated shell control-flow construct")
 	}
 
+	if expansionAssignRE.MatchString(commandLine) {
+		for i := range commands {
+			commands[i].expansionAssigns = true
+		}
+	}
+	// Assigned on every fragment, nested ones included, so a value a nested parse
+	// set never survives into this line's list.
+	opening := ""
+	if m := openingMktempRE.FindStringSubmatch(commandLine); m != nil {
+		opening = m[1]
+	}
+	for i := range commands {
+		commands[i].openingMktemp = opening
+	}
 	return commands, nil
 }
 

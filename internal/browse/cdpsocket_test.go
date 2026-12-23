@@ -44,6 +44,7 @@ type fakeTarget struct {
 	zooms         []float64
 	touches       []cdp.TouchEvent
 	devices       []*cdp.DeviceViewport
+	networks      []*cdp.NetworkConditions
 	// inputScale simulates an applied page zoom (1 = 100%).
 	inputScale float64
 	// DOM inspector requests (DOM.getDocument / DOM.getBoxModel).
@@ -170,6 +171,12 @@ func (f *fakeTarget) SetDevice(_ context.Context, dev *cdp.DeviceViewport) error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.devices = append(f.devices, dev)
+	return nil
+}
+func (f *fakeTarget) SetNetworkConditions(_ context.Context, nc *cdp.NetworkConditions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.networks = append(f.networks, nc)
 	return nil
 }
 
@@ -1126,6 +1133,44 @@ func TestCDP_DevicePresetForwardedAndCleared(t *testing.T) {
 	defer target.mu.Unlock()
 	if len(target.devices) != 2 || target.devices[1] != nil {
 		t.Fatalf("devices after clear = %+v", target.devices)
+	}
+}
+
+// TestCDP_NetworkPresetForwardedAndCleared pins the network wire message: a
+// preset reaches the target with every field, and an absent network clears it
+// back to unthrottled (nil, not a zero-value preset).
+func TestCDP_NetworkPresetForwardedAndCleared(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant := s.MintGrant("tab:x", "http://example.com")
+	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	target := fake.targetFor("tab:x")
+	if target == nil {
+		t.Fatal("no target")
+	}
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"network","network":{"latency":400,"downloadThroughput":50000,"uploadThroughput":25000}}`))
+	time.Sleep(50 * time.Millisecond)
+	target.mu.Lock()
+	if len(target.networks) != 1 || target.networks[0] == nil {
+		target.mu.Unlock()
+		t.Fatalf("networks = %+v", target.networks)
+	}
+	got := *target.networks[0]
+	target.mu.Unlock()
+	if got.Latency != 400 || got.DownloadThroughput != 50000 || got.UploadThroughput != 25000 {
+		t.Fatalf("network = %+v", got)
+	}
+	// No network field clears it.
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"network"}`))
+	time.Sleep(50 * time.Millisecond)
+	target.mu.Lock()
+	defer target.mu.Unlock()
+	if len(target.networks) != 2 || target.networks[1] != nil {
+		t.Fatalf("networks after clear = %+v", target.networks)
 	}
 }
 

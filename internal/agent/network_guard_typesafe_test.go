@@ -308,6 +308,53 @@ func TestBashEgressLoopbackWithURLInJSONBody(t *testing.T) {
 	}
 }
 
+// TestGuardrailLoopbackNamesMatchTheWholeLine pins the guardrail's own loopback
+// proof: *.localhost names skip the judge, but a second remote URL, a proxy or
+// redirect flag, an env proxy, or a look-alike domain still reaches it.
+func TestGuardrailLoopbackNamesMatchTheWholeLine(t *testing.T) {
+	bash := []struct {
+		command  string
+		loopback bool
+	}{
+		{`curl -s http://demo.connect.localhost:3001/explore`, true},
+		{`curl -s http://x.localhost.:3001/x`, true},
+		{`curl -s http://localhost:3001/x`, true},
+		{`curl http://localhost:3001/x http://evil.com/y`, false},
+		{`curl http://localhost:3001/x http://evil.example.com/y`, false},
+		{`curl --resolve localhost:3001:10.0.0.5 http://localhost:3001/x`, false},
+		{`curl --connect-to localhost:3001:10.0.0.5:3001 http://localhost:3001/x`, false},
+		{`curl -x proxy.internal:3128 http://localhost:3001/x`, false},
+		{`HTTPS_PROXY=http://10.0.0.5:3128 curl http://localhost:3001/x`, false},
+		{`HTTPS_PROXY=http://10.0.0.5:3128 curl http://demo.connect.localhost:3001/explore`, false},
+		{`curl -s http://localhost.evil.com/x`, false},
+		{`curl -s http://evil-localhost.com/x`, false},
+		{`curl -s http://.localhost:3001/x`, false},
+	}
+	for _, tc := range bash {
+		got := hasNonLoopbackEgressTarget(bashEgressTargets(tc.command))
+		if got == tc.loopback {
+			t.Errorf("bash %q: hasNonLoopbackEgressTarget = %v, want %v", tc.command, got, !tc.loopback)
+		}
+	}
+	urls := []struct {
+		raw      string
+		loopback bool
+	}{
+		{"http://demo.connect.localhost:3001/explore", true},
+		{"http://x.localhost.:3001/x", true},
+		{"http://localhost:3000/", true},
+		{"http://localhost.evil.com/", false},
+		{"http://evil-localhost.com/", false},
+		{"http://.localhost:3001/", false},
+	}
+	for _, tc := range urls {
+		got := hasNonLoopbackEgressTarget(extractEgressTargets("webfetch", json.RawMessage(`{"url":"`+tc.raw+`"}`)))
+		if got == tc.loopback {
+			t.Errorf("webfetch %q: hasNonLoopbackEgressTarget = %v, want %v", tc.raw, got, !tc.loopback)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // The Jev harness.
 // ---------------------------------------------------------------------------
@@ -418,7 +465,9 @@ func TestNetworkGuardSkipsWhenNotApplicable(t *testing.T) {
 		{"no egress tool", "read", `{"path":"/tmp/x"}`},
 		{"loopback webfetch", "webfetch", `{"url":"http://127.0.0.1:4096/api/docs/init"}`},
 		{"loopback localhost", "webfetch", `{"url":"http://localhost:3000/"}`},
+		{"loopback *.localhost webfetch", "webfetch", `{"url":"http://demo.connect.localhost:3001/explore"}`},
 		{"loopback curl", "bash", `{"command":"curl http://localhost:8080/health"}`},
+		{"loopback *.localhost curl", "bash", `{"command":"curl -s -m 8 -D - \"http://demo.connect.localhost:3001/explore\" -o /tmp/local_direct.html | head -20"}`},
 		{"loopback only in a batch", "bash", `{"command":"curl http://127.0.0.1:1/ && wget http://[::1]:2/"}`},
 	}
 	for _, tc := range cases {

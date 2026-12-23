@@ -3,7 +3,7 @@ type: Concept
 title: Sandbox Permission Mode
 description: 'Updated sandbox permission mode concept doc with read-vs-write sensitive-path split, new predicate names, and code references'
 tags: []
-timestamp: 2026-12-21T04:35:13Z
+timestamp: 2026-12-23T10:46:05Z
 ---
 ## Decision
 
@@ -210,7 +210,7 @@ write map and full carve-out list are in "Sensitive-path carve-outs" above.
   Consequence: an interpreter heredoc body is not inspected in sandbox mode
   (previously a body line that happened to read `git reset …` asked).
 - writes to permission-defining files (`.ocode/settings.json`,
-  `.claude/settings.json`, ocode config gating files) and loopback requests to
+  `.claude/settings.json`, ocode config gating files, and the desktop port file `desktop-port` beside the global config, which the loopback proof trusts; a direct write asks, and so do the indirect writes `writesPermissionFile` recognises (`cp`, `mv`, `tee`, a relative write after `cd`, and similar); script writes such as `python3 -c`, `dd`, and a `bash -c` redirect are a known gap, tracked in `TODO.md`) and loopback requests to
   `/api/permissions*`, `/api/config/*`, `/api/upstash*` or `/api/mcp*` → Ask (self-escalation guard, all modes). A `curl -c` or `--cookie-jar` jar, next word or attached (`-cPATH`, `--cookie-jar=PATH`), that names one of those files is a write and asks the same way (`curlCookieJarAttached`, `internal/agent/permission_interpreter.go`, through `escalationWriteTarget`, `internal/agent/permissions.go`).
   The path is taken from the raw request token, cleaned and lowercased before matching, and
   the guard does not percent-decode it: any `%` in a loopback path asks outright. Every command

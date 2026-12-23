@@ -908,6 +908,7 @@ func (m *model) rebuildAgentClient() {
 		return
 	}
 	prev := m.agent
+	permCfg, hasPerm := snapshotPermissions(prev)
 	var mcpNames []string
 	var tools []tool.Tool
 	var lspMgr *lsp.Manager
@@ -926,6 +927,7 @@ func (m *model) rebuildAgentClient() {
 		return
 	}
 	m.agent = agent.NewAgent(client, tools, m.config, lspMgr)
+	applyPermissionSnapshot(m.agent, permCfg, hasPerm)
 	m.applyChatFolder(m.agent) // the chat's folder survives a client rebuild
 	if m.sessionID != "" {
 		m.agent.SetOpenCodeSessionID(m.sessionID)

@@ -38,6 +38,15 @@ type DeviceViewport struct {
 	Platform string
 }
 
+// NetworkConditions is one network throttling preset: added round-trip
+// latency in ms and max throughputs in bytes/s. A nil on the Target means no
+// throttling. The SPA sends it from its preset list.
+type NetworkConditions struct {
+	Latency            float64
+	DownloadThroughput float64
+	UploadThroughput   float64
+}
+
 // Target represents one browser context + page target for a stateKey.
 // NodeLocation is the result of DOM.getNodeForLocation.
 type NodeLocation struct {
@@ -217,6 +226,10 @@ type Target struct {
 	// uaOverride is the mobile user agent currently installed by a device
 	// preset ("" = none). Clearing the preset restores the browser default.
 	uaOverride string
+	// netThrottle is the throttling preset in force (nil = unthrottled). Chrome
+	// keeps it for the session across navigations, so it is only sent when the
+	// preset changes.
+	netThrottle *NetworkConditions
 
 	// main frame tracking
 	mainFrameID string
@@ -1622,6 +1635,41 @@ func (t *Target) applyViewportAt(ctx context.Context, zoom float64) error {
 	t.zoomApplied = true
 	t.mu.Unlock()
 	return t.restartScreencastWith(ctx, maxW, maxH)
+}
+
+// SetNetworkConditions applies a network throttling preset (nil clears it) and
+// keeps it for the target's lifetime: Chrome holds the conditions across
+// navigations, so only a changed preset is sent. A failed call keeps the old
+// preset, and the next call with the same preset retries it.
+// shortcut: throttles the page session only, auto-attached child sessions
+// (iframes, workers) keep full speed; apply per child if their traffic must
+// be throttled too.
+func (t *Target) SetNetworkConditions(ctx context.Context, nc *NetworkConditions) error {
+	t.mu.Lock()
+	if (t.netThrottle == nil) == (nc == nil) && (nc == nil || *t.netThrottle == *nc) {
+		t.mu.Unlock()
+		return nil
+	}
+	t.mu.Unlock()
+	var params map[string]any
+	if nc == nil {
+		params = map[string]any{"offline": false, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1}
+	} else {
+		params = map[string]any{
+			"offline":            false,
+			"latency":            nc.Latency,
+			"downloadThroughput": nc.DownloadThroughput,
+			"uploadThroughput":   nc.UploadThroughput,
+		}
+	}
+	if err := t.conn.Call(ctx, t.sessionID, "Network.emulateNetworkConditions", params, nil); err != nil {
+		return err
+	}
+	// Commit only once Chrome accepted it, so a retry is not skipped by the guard.
+	t.mu.Lock()
+	t.netThrottle = nc
+	t.mu.Unlock()
+	return nil
 }
 
 // screenOrientation is the CDP ScreenOrientation for an orientation name.

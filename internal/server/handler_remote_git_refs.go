@@ -88,26 +88,7 @@ func (h *Handler) remoteGitRefAction(w http.ResponseWriter, r *http.Request, hos
 	// running chat turn in the project. Here the answer comes from the host's
 	// own server. Unverifiable state refuses the action — never assume idle.
 	if spec.writesWorktree {
-		active, gerr := h.remoteProjectTurnActive(r.Context(), host, project)
-		if gerr != nil {
-			slog.Error("remote git ref action: cannot verify turn state",
-				"host", host, "project", project, "err", gerr)
-			var se *pulseRemoteStatusError
-			switch {
-			case errors.As(gerr, &se) && se.Status == http.StatusNotFound:
-				writeError(w, http.StatusConflict,
-					"the remote server on "+host+" cannot report turn state; restart that host's server to upgrade it")
-			case errors.Is(gerr, errRemoteNotConnected):
-				writeError(w, http.StatusConflict,
-					"cannot verify whether an agent turn is running on "+host+"; connect the host and retry")
-			default:
-				writeError(w, http.StatusConflict,
-					"cannot verify whether an agent turn is running on "+host+": "+gerr.Error())
-			}
-			return
-		}
-		if active {
-			writeError(w, http.StatusConflict, req.Action+" refused: a chat turn is running in this project; try again when it finishes")
+		if !h.remoteWorktreeActionIdle(w, r.Context(), host, project, req.Action) {
 			return
 		}
 	}
@@ -175,6 +156,35 @@ func remoteGitToplevelFor(ctx context.Context, rw remoteWork) (remoteWork, error
 // the check must not park the request on a slow tunnel, and no answer refuses
 // the action.
 const remoteTurnCheckTimeout = 3 * time.Second
+
+// remoteWorktreeActionIdle enforces the worktree-writing guard for a remote
+// git mutation: it asks the host's own server whether a chat turn runs in the
+// project and writes the refusal when it is active or cannot be verified.
+func (h *Handler) remoteWorktreeActionIdle(w http.ResponseWriter, ctx context.Context, host, project, action string) bool {
+	active, gerr := h.remoteProjectTurnActive(ctx, host, project)
+	if gerr != nil {
+		slog.Error("remote git action: cannot verify turn state",
+			"host", host, "project", project, "err", gerr)
+		var se *pulseRemoteStatusError
+		switch {
+		case errors.As(gerr, &se) && se.Status == http.StatusNotFound:
+			writeError(w, http.StatusConflict,
+				"the remote server on "+host+" cannot report turn state; restart that host's server to upgrade it")
+		case errors.Is(gerr, errRemoteNotConnected):
+			writeError(w, http.StatusConflict,
+				"cannot verify whether an agent turn is running on "+host+"; connect the host and retry")
+		default:
+			writeError(w, http.StatusConflict,
+				"cannot verify whether an agent turn is running on "+host+": "+gerr.Error())
+		}
+		return false
+	}
+	if active {
+		writeError(w, http.StatusConflict, action+" refused: a chat turn is running in this project; try again when it finishes")
+		return false
+	}
+	return true
+}
 
 // remoteProjectTurnActive asks the host's own server whether a chat turn is
 // running in project. It never dials: a host with no live workspace connection
@@ -310,18 +320,52 @@ func validateGitRefActionRemote(ctx context.Context, rw remoteWork, action strin
 // cannot open an editor or prompt for credentials over a TTY-less ssh session.
 // Callers must quote the argv themselves (args are already quoted here).
 func remoteGitRefCommand(rw remoteWork, args []string) string {
-	return remoteGitCommandEnv(rw.Path, []string{
+	return remoteGitRefCommandEnv(rw, nil, args)
+}
+
+// remoteGitRefCommandEnv is remoteGitRefCommand with extra shell-quoted
+// KEY=value assignments; a key already in the base environment is replaced so
+// exactly one value reaches git.
+func remoteGitRefCommandEnv(rw remoteWork, extra []string, args []string) string {
+	env := []string{
 		"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_MERGE_AUTOEDIT=no",
 		"GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1",
-	}, args...)
+	}
+	if len(extra) > 0 {
+		overridden := make(map[string]bool, len(extra))
+		for _, kv := range extra {
+			if i := strings.IndexByte(kv, '='); i > 0 {
+				overridden[kv[:i]] = true
+			}
+		}
+		base := make([]string, 0, len(env)+len(extra))
+		for _, kv := range env {
+			if i := strings.IndexByte(kv, '='); i > 0 && overridden[kv[:i]] {
+				continue
+			}
+			base = append(base, kv)
+		}
+		env = append(base, extra...)
+	}
+	return remoteGitCommandEnv(rw.Path, env, args...)
 }
 
 // remoteGitRefRun executes a ref mutation with the local git-operation bound
 // (gitOperationTimeout) and the local lock-retry policy, mirroring
 // runGitOperation.
 func remoteGitRefRun(ctx context.Context, rw remoteWork, command string) (string, error) {
+	return remoteGitRefRunWithRetry(ctx, rw, command, true)
+}
+
+// remoteGitRefRunOnce is remoteGitRefRun without the lock retry, for a squash
+// rebase that can hit the lock after it has already started rewriting history.
+func remoteGitRefRunOnce(ctx context.Context, rw remoteWork, command string) (string, error) {
+	return remoteGitRefRunWithRetry(ctx, rw, command, false)
+}
+
+func remoteGitRefRunWithRetry(ctx context.Context, rw remoteWork, command string, retry bool) (string, error) {
 	var out string
-	err := gitexec.WithLockRetry(func() error {
+	run := func() error {
 		o, rerr := remoteRunGitOperation(ctx, rw, command)
 		out = o
 		// Fold git's words into the error exactly as runGitOperation does.
@@ -330,7 +374,13 @@ func remoteGitRefRun(ctx context.Context, rw remoteWork, command string) (string
 		// index.lock. WithOutput keeps the transport error type (errors.As),
 		// so isRemoteTransportError still classifies it.
 		return gitexec.WithOutput(rerr, o, "")
-	})
+	}
+	var err error
+	if retry {
+		err = gitexec.WithLockRetry(run)
+	} else {
+		err = run()
+	}
 	return out, err
 }
 

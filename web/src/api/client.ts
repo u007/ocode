@@ -21,6 +21,7 @@ import type {
   GitHunkRequest,
   GitRefActionRequest,
   GitRefActionResult,
+  GitSquashRequest,
   GitBranches,
   GitPushRequest,
   GitStash,
@@ -2794,6 +2795,14 @@ export const api = {
     fetchJSON<GitRefActionResult>(`/api/git/ref-action${projQuery(project, host)}`, {
       method: "POST",
       body: JSON.stringify(req.action === "reset-hard" ? { ...req, confirm: true } : req),
+    }),
+
+  /** Fold selected commits on the current branch into the commit before each
+   *  one. A git refusal comes back as a 409 whose message is git's own text. */
+  gitSquash: (req: GitSquashRequest, project?: string, host?: string) =>
+    fetchJSON<GitRefActionResult>(`/api/git/squash${projQuery(project, host)}`, {
+      method: "POST",
+      body: JSON.stringify(req),
     }),
 
   // ── Git file actions (driven by the web file-tree context menu) ──

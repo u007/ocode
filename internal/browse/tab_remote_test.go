@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fwdRootPage is an app page with root-relative links, a root-relative script,
@@ -461,5 +462,235 @@ func TestForwardTabServesCaptureLib(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "window.htmlToImage") {
 		t.Fatalf("capture lib reply is not the embedded bundle: %.120q", body)
+	}
+}
+
+// TestRootModeRewritesTabOrigin: a root-mounted page's Origin (the tab origin)
+// reaches the upstream as the upstream origin it stands in for, for a
+// same-origin fetch and for a WebSocket handshake (no Sec-Fetch-Site there).
+// Third-party and opaque Origins, and an Origin naming another tab port, stay
+// untouched. A foreign target gets the binding's origin, the page's own origin.
+func TestRootModeRewritesTabOrigin(t *testing.T) {
+	var gotOrigin string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer up.Close()
+	upHost := strings.TrimPrefix(up.URL, "http://")
+
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		_, _ = io.WriteString(w, "foreign")
+	}))
+	defer foreign.Close()
+	foreignHost := strings.TrimPrefix(foreign.URL, "http://")
+
+	rb, _ := fwdRemote(t)
+	const sk = "tab:origin"
+	grant := rb.MintGrant(sk, "http://localhost:3510")
+	redeem := httptest.NewRequest(http.MethodGet, "/b/"+sk+"/http/"+upHost+"/app?__grant="+grant, nil)
+	redeem.Header.Set(RootModeHeader, "http://"+upHost)
+	w := httptest.NewRecorder()
+	rb.Handler().ServeHTTP(w, redeem)
+	cookie := fwdCookie(t, w.Result(), tabCookieName(sk))
+
+	const tabOrigin = "http://127.0.0.1:60011"
+	tests := []struct {
+		name      string
+		path      string
+		host      string
+		origin    string
+		fetchSite string
+		want      string
+	}{
+		{"same-origin fetch", "/b/" + sk + "/http/" + upHost + "/api/x", "", tabOrigin, "same-origin", "http://" + upHost},
+		{"websocket handshake", "/b/" + sk + "/http/" + upHost + "/_next/hmr", "127.0.0.1:60011", tabOrigin, "", "http://" + upHost},
+		{"cross-site origin", "/b/" + sk + "/http/" + upHost + "/api/x", "", "https://evil.example", "cross-site", "https://evil.example"},
+		{"cross-site site header wins", "/b/" + sk + "/http/" + upHost + "/api/x", "127.0.0.1:60011", tabOrigin, "cross-site", tabOrigin},
+		{"opaque origin", "/b/" + sk + "/http/" + upHost + "/api/x", "", "null", "same-origin", "null"},
+		{"different tab port", "/b/" + sk + "/http/" + upHost + "/api/x", "127.0.0.1:60011", "http://127.0.0.1:60012", "", "http://127.0.0.1:60012"},
+		{"foreign target", "/b/" + sk + "/http/" + foreignHost + "/api/x", "127.0.0.1:60011", tabOrigin, "same-origin", "http://" + upHost},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotOrigin = "<unset>"
+			r := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader("x"))
+			r.Header.Set(RootModeHeader, "http://"+upHost)
+			r.Header.Set("Sec-Fetch-Dest", "empty")
+			r.Header.Set("Origin", tc.origin)
+			if tc.fetchSite != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			if tc.host != "" {
+				r.Host = tc.host
+			}
+			r.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			rb.Handler().ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d body %q", rec.Code, rec.Body.String())
+			}
+			if gotOrigin != tc.want {
+				t.Fatalf("upstream Origin = %q, want %q", gotOrigin, tc.want)
+			}
+		})
+	}
+}
+
+// TestRewriteTabOriginDropsDefaultPort: browsers omit :80/:443 from Origin.
+func TestRewriteTabOriginDropsDefaultPort(t *testing.T) {
+	for _, tc := range []struct{ scheme, binding, want string }{
+		{"https", "app.example:443", "https://app.example"},
+		{"http", "app.example:80", "http://app.example"},
+		{"https", "app.example:8443", "https://app.example:8443"},
+	} {
+		h := http.Header{"Origin": {"http://127.0.0.1:60011"}}
+		rewriteTabOrigin(h, "127.0.0.1:60011", tc.scheme, tc.binding)
+		if got := h.Get("Origin"); got != tc.want {
+			t.Errorf("binding %s (%s): Origin = %q, want %q", tc.binding, tc.scheme, got, tc.want)
+		}
+	}
+}
+
+// TestForwardTabRewritesOrigin: the local forwarder rewrites the tab origin
+// before the request crosses the tunnel, because the host sees only the
+// tunnel's Host and cannot recognise the browser's tab origin.
+func TestForwardTabRewritesOrigin(t *testing.T) {
+	var gotOrigin string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		w.Header().Set(RootModeHeader, RootModeMarker)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer fake.Close()
+
+	s := New("local-token", nil)
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	tunnel := func(w http.ResponseWriter, r *http.Request) (string, bool) { return fake.URL, true }
+	_, base, err := s.ListenForwardTab("proj.example", "tab:fwdo", "http", "demo.connect.localhost:3001", "127.0.0.1:0", nil, tunnel)
+	if err != nil {
+		t.Fatalf("listen forward tab: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/api/ping", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same headers a browser sends: Origin is the tab origin, no Sec-Fetch-Site
+	// on a WebSocket handshake. base is the tab origin here.
+	req.Header.Set("Origin", base)
+	resp, err := fwdNoRedirect().Do(req)
+	if err != nil {
+		t.Fatalf("forwarded request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if gotOrigin != "http://demo.connect.localhost:3001" {
+		t.Fatalf("host received Origin %q, want binding origin", gotOrigin)
+	}
+
+	// A foreign route through the forwarder still gets the binding origin (the
+	// page's own origin), as a direct cross-origin request would send.
+	gotOrigin = "<unset>"
+	foreignReq, err := http.NewRequest(http.MethodPost, base+"/__ocode/b/http/foreign.example:3001/api/x", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignReq.Header.Set("Origin", base)
+	foreignResp, err := fwdNoRedirect().Do(foreignReq)
+	if err != nil {
+		t.Fatalf("forwarded foreign request: %v", err)
+	}
+	defer foreignResp.Body.Close()
+	if foreignResp.StatusCode != http.StatusOK {
+		t.Fatalf("foreign request status = %d", foreignResp.StatusCode)
+	}
+	if gotOrigin != "http://demo.connect.localhost:3001" {
+		t.Fatalf("foreign target received Origin %q, want binding origin", gotOrigin)
+	}
+}
+
+// TestForwardTabWebSocketUpgradeRewritesOrigin: a real WebSocket handshake
+// through the forwarded tab origin reaches an upstream that rejects any Origin
+// but its own. The upstream answers 101 only when the local forwarder mapped
+// the browser's tab Origin to the binding's origin, as Next 16 dev's
+// blockCrossSiteDEV does for /_next/hmr.
+func TestForwardTabWebSocketUpgradeRewritesOrigin(t *testing.T) {
+	var upHost string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "http://"+upHost {
+			http.Error(w, "Unauthorized", http.StatusForbidden)
+			return
+		}
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(w, "expected upgrade", http.StatusBadRequest)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("upstream ResponseWriter is not a Hijacker")
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_ = buf.Flush()
+		line, _ := buf.ReadString('\n')
+		_, _ = buf.WriteString("ws-ok:" + line)
+		_ = buf.Flush()
+	}))
+	defer upstream.Close()
+	upHost = strings.TrimPrefix(upstream.URL, "http://")
+
+	rb, remoteURL := fwdRemote(t)
+	s := New("local-token", nil)
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	tunnel := func(w http.ResponseWriter, r *http.Request) (string, bool) { return remoteURL, true }
+	const sk = "tab:fwdws"
+	_, base, err := s.ListenForwardTab("proj.example", sk, "http", upHost, "127.0.0.1:0", nil, tunnel)
+	if err != nil {
+		t.Fatalf("listen forward tab: %v", err)
+	}
+	cookie := fwdRedeem(t, base, "/ws", rb.MintGrant(sk, base), sk)
+	tabHost := strings.TrimPrefix(base, "http://")
+
+	conn, err := net.Dial("tcp", tabHost)
+	if err != nil {
+		t.Fatalf("dial tab origin: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: %s\r\nCookie: %s=%s\r\n\r\n",
+		tabHost, base, cookie.Name, cookie.Value)
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	if !strings.Contains(status, "101") {
+		t.Fatalf("upgrade status = %q, want 101 (upstream rejected the Origin)", strings.TrimSpace(status))
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read headers: %v", err)
+		}
+		if strings.TrimSpace(line) == "" {
+			break
+		}
+	}
+	_, _ = conn.Write([]byte("ping\n"))
+	echo, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read echo: %v", err)
+	}
+	if echo != "ws-ok:ping\n" {
+		t.Fatalf("echo = %q, want %q", echo, "ws-ok:ping\n")
 	}
 }

@@ -5,13 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/paths"
 )
 
 // Interpreter-execution auto-permission (2026-06-02 follow-up). The LLM returns
@@ -1209,6 +1212,163 @@ func isPossibleRemoteTargetToken(token string) bool {
 	return true
 }
 
+// trustedPortStmtRe matches the one statement foldTrustedPortRead folds: a
+// NAME=$(...) assignment, optionally wrapped in double quotes, as the first
+// statement of the line. Group 2 and group 4 are the two wrapping quotes (which
+// must match), group 3 is the substitution body, and group 5 is the terminator
+// (";", "&&", a newline or the end), kept so the rest of the line is preserved.
+var trustedPortStmtRe = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)=("?)\$\(([^()\x60\n]*)\)("?)(\s*(?:;|&&|\n)|\s*$)`)
+
+// trustedPortCatRe matches the substitution body: cat PATH, an optional
+// 2>/dev/null, and an optional "|| echo DIGITS" fallback. Group 1 is a
+// double-quoted PATH, group 2 an unquoted one, group 3 the echo digits.
+var trustedPortCatRe = regexp.MustCompile(`^cat\s+(?:"([^"\x60\\]*)"|([^\s"'();&|<>\x60\\]+))(?:\s+2>/dev/null)?(?:\s*\|\|\s*echo\s+(\d+))?\s*$`)
+
+// foldTrustedPortRead replaces a read of the desktop port file with the port it
+// names, as a plain NAME=<digits> assignment, so the numeric-port proof can see
+// the variable is an integer. It is used ONLY to build that proof: the folded
+// string must never reach another check or the dialog, which keep the original.
+//
+// Trust is narrow. The read must be the FIRST statement (so nothing earlier can
+// redefine cat, change HOME or PATH, or rewrite the file), must read exactly
+// paths.DesktopPortPath(), and must be followed by ";", "&&", a newline or the
+// end, never "&" or "|". At decision time the file must be a regular file of at
+// most 16 bytes whose content, less one trailing newline, is a port in 1..65535.
+// A missing file is accepted only with a numeric echo fallback. Any other case,
+// including a symlink, returns the command unchanged.
+func foldTrustedPortRead(command string) string {
+	m := trustedPortStmtRe.FindStringSubmatchIndex(command)
+	if m == nil {
+		return command
+	}
+	if command[m[4]:m[5]] != command[m[8]:m[9]] {
+		return command
+	}
+	port, ok := trustedPortValue(command[m[6]:m[7]], command[m[4]:m[5]] == `"`)
+	if !ok {
+		return command
+	}
+	return command[m[2]:m[3]] + "=" + strconv.Itoa(port) + command[m[10]:]
+}
+
+// trustedPortValue returns the port a substitution body reads from the desktop
+// port file, or false when the body is not the trusted shape or the file cannot
+// be trusted. outerQuoted is true when the whole $( ) is wrapped in quotes.
+func trustedPortValue(body string, outerQuoted bool) (int, bool) {
+	idx := trustedPortCatRe.FindStringSubmatchIndex(body)
+	if idx == nil {
+		return 0, false
+	}
+	// A quoted PATH takes $HOME and ${HOME} only (no tilde); an unquoted PATH
+	// also takes a leading ~/. Anything else fails the equality check below.
+	dqPath := idx[2] >= 0
+	var rawPath string
+	if dqPath {
+		rawPath = body[idx[2]:idx[3]]
+	} else {
+		rawPath = body[idx[4]:idx[5]]
+	}
+	hasEcho := idx[6] >= 0
+	var echoPort int
+	if hasEcho {
+		p, ok := parseDesktopPortDigits(body[idx[6]:idx[7]])
+		if !ok {
+			return 0, false
+		}
+		echoPort = p
+	}
+	wantPath, err := paths.DesktopPortPath()
+	if err != nil {
+		log.Printf("permission: resolve desktop port path: %v", err)
+		return 0, false
+	}
+	path, ok := expandDesktopPortPath(rawPath, !dqPath)
+	if !ok || path != wantPath {
+		return 0, false
+	}
+	info, err := os.Lstat(path)
+	switch {
+	case os.IsNotExist(err):
+		if !hasEcho {
+			return 0, false
+		}
+		return echoPort, true
+	case err != nil:
+		log.Printf("permission: stat desktop port file %s: %v", path, err)
+		return 0, false
+	}
+	if !info.Mode().IsRegular() || info.Size() > 16 {
+		return 0, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("permission: read desktop port file %s: %v", path, err)
+		return 0, false
+	}
+	return parseDesktopPortDigits(strings.TrimSuffix(string(data), "\n"))
+}
+
+// expandDesktopPortPath expands a leading $HOME/, ${HOME}/ or (when unquoted)
+// ~/ to the user's home directory, with no other rewriting. It returns false when
+// the home directory cannot be determined, or when an unquoted expansion would
+// not name the same file: the shell word-splits and globs an unquoted result, so
+// a home holding whitespace or glob characters is refused.
+func expandDesktopPortPath(raw string, unquoted bool) (string, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("permission: resolve home for desktop port path: %v", err)
+		return "", false
+	}
+	var expanded string
+	switch {
+	case unquoted && strings.HasPrefix(raw, "~/"):
+		expanded = home + raw[1:]
+	case strings.HasPrefix(raw, "$HOME/"):
+		expanded = home + raw[len("$HOME"):]
+	case strings.HasPrefix(raw, "${HOME}/"):
+		expanded = home + raw[len("${HOME}"):]
+	default:
+		return raw, true
+	}
+	if unquoted && strings.ContainsAny(home, " \t\n*?[") {
+		return "", false
+	}
+	return expanded, true
+}
+
+// parseDesktopPortDigits accepts a plain decimal port in 1..65535.
+func parseDesktopPortDigits(s string) (int, bool) {
+	if !isAllDigits(s) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, false
+	}
+	return n, true
+}
+
+// wholeLineNumericVars is the numeric-port proof for a whole bash line: every integer
+// write the parser put in a fragment (cmdWords and envVars) plus a scan of the
+// raw line. parseShellCommandLine keeps "PORT=$(cat …)" as one envVars token while
+// splitShellFields splits it, so both the parse and the raw scan are folded
+// through foldTrustedPortRead; an unfolded "PORT=$(cat" would poison PORT. parseTarget
+// is the string to parse (a heredoc-stripped header, or the sandbox gate's view),
+// and command is the full line the raw scan reads. A parse failure contributes no
+// fragment tokens; the raw scan still reads every write, so the result stays conservative.
+func wholeLineNumericVars(parseTarget, command string) map[string]bool {
+	var lineTokens []string
+	parsed, err := parseShellCommandLine(foldTrustedPortRead(parseTarget))
+	if err != nil {
+		log.Printf("permission: numeric-port proof could not parse line, using raw scan: %v", err)
+	}
+	for _, c := range parsed {
+		lineTokens = append(lineTokens, c.cmdWords...)
+		lineTokens = append(lineTokens, c.envVars...)
+	}
+	return numericAssignedVarsFrom(lineTokens, splitShellFields(foldTrustedPortRead(command)))
+}
+
 // numericAssignedVars returns the set of variable names this command line
 // assigns a plain decimal integer to ("p=8080", "PORT=8080"). Only those may be
 // treated as a numeric PORT by isLocalSubprocessToken.
@@ -1218,9 +1378,10 @@ func isPossibleRemoteTargetToken(token string) bool {
 // that reasoning only survives if the expansion is a number. "$p" is arbitrary
 // text: p='1@evil.com' turns "http://127.0.0.1:$p/x" into a request to
 // evil.com, injecting a new authority boundary. So the port spelling alone is
-// never trusted; only a same-line numeric assignment is.
+// never trusted; only a same-line numeric assignment is. The desktop port-file
+// read is folded to its number first (foldTrustedPortRead).
 func numericAssignedVars(command string) map[string]bool {
-	return numericAssignedVarsFrom(splitShellFields(command), nil)
+	return numericAssignedVarsFrom(splitShellFields(foldTrustedPortRead(command)), nil)
 }
 
 // numericAssignedVarsFrom collects variables assigned a plain integer, from the

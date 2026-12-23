@@ -366,6 +366,16 @@ describe("BrowserPanel", () => {
     expect(actions.pushConsole).toHaveBeenCalledTimes(1); // right origin, wrong window: dropped
   });
 
+  it("offers Render in Chrome from the local iframe and sets userMode chrome", async () => {
+    state.url = "https://localhost:3510/admin";
+    (state as unknown as Record<string, unknown>).mode = "local";
+    (state as unknown as Record<string, unknown>).userMode = null;
+    const { getByTestId } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
+    await waitFor(() => expect(getByTestId("local-mode-banner")).toBeTruthy());
+    fireEvent.click(getByTestId("local-mode-banner").querySelector("button")!);
+    expect(actions.setUserMode).toHaveBeenCalledWith("tab:abc", "chrome");
+  });
+
   it("shows the chrome-mode banner with an exit when userMode is chrome", async () => {
     (state as unknown as Record<string, unknown>).userMode = "chrome";
     const { getByTestId } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);

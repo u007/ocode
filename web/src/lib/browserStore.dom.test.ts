@@ -27,6 +27,7 @@ function tab(overrides: Partial<BrowserTabState> = {}): BrowserTabState {
     perfRecording: true,
     zoom: 1,
     deviceId: null,
+    networkId: null,
     landscape: false,
     dom: null,
     ...overrides,

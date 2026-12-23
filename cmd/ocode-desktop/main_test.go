@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	providerplugin "github.com/u007/ocode/internal/plugin/provider"
+	"github.com/u007/ocode/internal/version"
 )
 
 func TestDesktopCodexPluginRegistered(t *testing.T) {
@@ -36,6 +41,64 @@ func TestSessionIDFromArgs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := sessionIDFromArgs(tc.args); got != tc.want {
 				t.Fatalf("sessionIDFromArgs(%q) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunDesktopLocalSubcommand(t *testing.T) {
+	// The mcp case prepends user bin dirs to PATH; restore it afterwards.
+	t.Setenv("PATH", os.Getenv("PATH"))
+	cases := []struct {
+		name        string
+		args        []string
+		mcpErr      error
+		wantHandled bool
+		wantCode    int
+		wantMCPArgs []string
+		wantOut     string
+		wantErr     string
+	}{
+		{name: "no args launches GUI", args: []string{"ocode"}},
+		{name: "session flag launches GUI", args: []string{"ocode", "-session", "abc"}},
+		{name: "long session flag launches GUI", args: []string{"ocode", "--session", "abc"}},
+		{name: "macOS process serial flag launches GUI", args: []string{"ocode", "-psn_0_12345"}},
+		{name: "mcp serve runs stdio server", args: []string{"ocode", "mcp", "serve"}, wantHandled: true, wantMCPArgs: []string{"serve"}},
+		{name: "mcp error exits 1", args: []string{"ocode", "mcp", "serve"}, mcpErr: errors.New("mcp failed"), wantHandled: true, wantCode: 1, wantMCPArgs: []string{"serve"}, wantErr: "mcp failed"},
+		{name: "version prints version", args: []string{"ocode", "version"}, wantHandled: true, wantOut: version.Version + "\n"},
+		{name: "--version prints version", args: []string{"ocode", "--version"}, wantHandled: true, wantOut: version.Version + "\n"},
+		{name: "-version prints version", args: []string{"ocode", "-version"}, wantHandled: true, wantOut: version.Version + "\n"},
+		{name: "short help prints usage", args: []string{"ocode", "-h"}, wantHandled: true, wantOut: desktopUsage},
+		{name: "long help prints usage", args: []string{"ocode", "--help"}, wantHandled: true, wantOut: desktopUsage},
+		{name: "unknown word is refused", args: []string{"ocode", "session", "ls"}, wantHandled: true, wantCode: 2, wantErr: `unknown subcommand "session"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := mcpRun
+			var gotMCPArgs []string
+			mcpRun = func(args []string) error {
+				gotMCPArgs = append([]string(nil), args...)
+				return tc.mcpErr
+			}
+			t.Cleanup(func() { mcpRun = orig })
+
+			var out, errOut bytes.Buffer
+			handled, code := runDesktopLocalSubcommand(tc.args, &out, &errOut)
+			if handled != tc.wantHandled || code != tc.wantCode {
+				t.Fatalf("handled=%v code=%d, want handled=%v code=%d", handled, code, tc.wantHandled, tc.wantCode)
+			}
+			if !slices.Equal(gotMCPArgs, tc.wantMCPArgs) {
+				t.Fatalf("mcpRun args = %q, want %q", gotMCPArgs, tc.wantMCPArgs)
+			}
+			if out.String() != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", out.String(), tc.wantOut)
+			}
+			if tc.wantErr == "" {
+				if errOut.Len() != 0 {
+					t.Fatalf("stderr = %q, want empty", errOut.String())
+				}
+			} else if !strings.Contains(errOut.String(), tc.wantErr) {
+				t.Fatalf("stderr = %q, want it to contain %q", errOut.String(), tc.wantErr)
 			}
 		})
 	}

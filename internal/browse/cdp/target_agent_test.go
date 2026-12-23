@@ -405,6 +405,43 @@ func TestTargetSetZoomCommitsFactorBeforeScreencastRestart(t *testing.T) {
 	}
 }
 
+// TestTargetSetNetworkConditions pins the throttling preset: it reaches Chrome
+// with every field, an unchanged preset is a no-op (the SPA re-sends on every
+// socket open), nil clears it back to the unthrottled network, and a failed
+// call keeps the old preset so the next send retries.
+func TestTargetSetNetworkConditions(t *testing.T) {
+	tgt, stub := newAgentTestTarget(t)
+	ctx := context.Background()
+	nc := &NetworkConditions{Latency: 400, DownloadThroughput: 50000, UploadThroughput: 25000}
+	if err := tgt.SetNetworkConditions(ctx, nc); err != nil {
+		t.Fatalf("SetNetworkConditions: %v", err)
+	}
+	p := lastParams(stub.Calls(), "Network.emulateNetworkConditions")
+	if p["latency"] != float64(400) || p["downloadThroughput"] != float64(50000) || p["uploadThroughput"] != float64(25000) || p["offline"] != false {
+		t.Fatalf("network params %v", p)
+	}
+	calls := len(stub.CallsFor("Network.emulateNetworkConditions"))
+	if err := tgt.SetNetworkConditions(ctx, &NetworkConditions{Latency: 400, DownloadThroughput: 50000, UploadThroughput: 25000}); err != nil {
+		t.Fatalf("repeated SetNetworkConditions: %v", err)
+	}
+	if got := len(stub.CallsFor("Network.emulateNetworkConditions")); got != calls {
+		t.Fatalf("repeated preset sent %d calls, want %d", got, calls)
+	}
+	stub.SetFailure("Network.emulateNetworkConditions", "Target closed")
+	if err := tgt.SetNetworkConditions(ctx, nil); err == nil {
+		t.Fatal("SetNetworkConditions swallowed the failure")
+	}
+	stub.ClearFailure("Network.emulateNetworkConditions")
+	// The failed clear was not committed, so the retry sends it.
+	if err := tgt.SetNetworkConditions(ctx, nil); err != nil {
+		t.Fatalf("retried clear: %v", err)
+	}
+	p = lastParams(stub.Calls(), "Network.emulateNetworkConditions")
+	if p["latency"] != float64(0) || p["downloadThroughput"] != float64(-1) || p["uploadThroughput"] != float64(-1) {
+		t.Fatalf("cleared network params %v", p)
+	}
+}
+
 // TestTargetDevicePresetSurvivesResizeAndZoom pins that a device preset owns
 // the layout: the panel size is remembered but not applied, and a resize or a
 // zoom re-emits the preset's metrics, not the panel's.

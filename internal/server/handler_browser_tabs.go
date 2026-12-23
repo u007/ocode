@@ -32,10 +32,11 @@ type browserTabsConflictResponse struct {
 }
 
 // HandleSetBrowserTabs stores shared browser state. The body is
-// `{projects: {"<host::path>": {tabs, active_id, surfaces, revision}}}`, a MERGE
-// of the projects the caller knows about: each provided key replaces that
-// project's state, a key with an empty `tabs` list deletes it, and keys absent
-// from the body are preserved.
+// `{projects: {"<host::path>": {tabs, active_id, surfaces, url_history, revision}}}`,
+// a MERGE of the projects the caller knows about: each provided key replaces
+// that project's state, a key with an empty `tabs` list AND an explicit empty
+// `url_history` deletes it (an omitted `url_history` is preserved), and keys
+// absent from the body are preserved.
 //
 // Each entry must echo the `revision` the caller read (0 for a project not yet
 // stored). If any entry is stale the whole request is refused with 409 and

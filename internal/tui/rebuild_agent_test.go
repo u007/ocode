@@ -138,3 +138,79 @@ func TestInstallAgentBindsChangesSession(t *testing.T) {
 		t.Fatalf("installed agent changes session = %q, want ses_install", got)
 	}
 }
+
+// A live permission toggle (yolo, a rule, auto-permission) lives only on the
+// current agent's PermissionManager — the TUI's m.config snapshot predates it.
+// Replacing the agent from m.config without carrying the live state over reset
+// the mode to normal, so picking the Claude Code model after enabling yolo ran
+// the CLI in manual mode and the approval bridge kept asking.
+func TestModelSwitchCarriesPermissionState(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+
+	cfg := &config.Config{Model: "deepseek/deepseek-chat"}
+	prev := newTestAgent(nil, nil, cfg, nil)
+	t.Cleanup(prev.Shutdown)
+	prev.Permissions().SetMode(agent.PermissionModeYOLO)
+	prev.Permissions().SetAutoPermissionEnabled(true)
+	prev.Permissions().SetRule("bash", agent.PermissionDeny)
+
+	m := model{config: cfg, agent: prev}
+	cmd := m.finishModelSwitchWithGen("deepseek/deepseek-reasoner", 1)
+	if cmd == nil {
+		t.Fatal("model switch returned no command")
+	}
+	raw := cmd()
+	msg, ok := raw.(modelSwitchDoneMsg)
+	if !ok {
+		t.Fatalf("switch command returned %T, want modelSwitchDoneMsg", raw)
+	}
+	if msg.err != nil || msg.next == nil {
+		t.Fatalf("switch failed: err=%v next=%v", msg.err, msg.next)
+	}
+	t.Cleanup(func() { msg.next.Shutdown() })
+
+	pm := msg.next.Permissions()
+	if got := pm.Mode(); got != agent.PermissionModeYOLO {
+		t.Fatalf("permission mode after model switch = %q, want yolo", got)
+	}
+	if !pm.AutoPermissionEnabled() {
+		t.Fatal("model switch dropped auto-permission state")
+	}
+	if got := pm.Check("bash"); got != agent.PermissionDeny {
+		t.Fatalf("model switch dropped rule bash=deny, got %s", got)
+	}
+}
+
+func TestRebuildAgentClientCarriesPermissionState(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+
+	cfg := &config.Config{Model: "deepseek/deepseek-chat"}
+	prev := newTestAgent(fakeCompactSummaryClient{}, nil, cfg, nil)
+	prev.Permissions().SetMode(agent.PermissionModeYOLO)
+	prev.Permissions().SetAutoPermissionEnabled(true)
+	prev.Permissions().SetRule("bash", agent.PermissionDeny)
+
+	m := model{
+		config:         cfg,
+		agent:          prev,
+		compactCh:      make(chan agent.CompactResult, 4),
+		compactStartCh: make(chan struct{}, 4),
+		recapCh:        make(chan recapFinishedMsg, 1),
+		usageCh:        make(chan usageEvent, 16),
+	}
+
+	m.rebuildAgentClient()
+
+	pm := m.agent.Permissions()
+	if got := pm.Mode(); got != agent.PermissionModeYOLO {
+		t.Fatalf("permission mode after rebuild = %q, want yolo", got)
+	}
+	if !pm.AutoPermissionEnabled() {
+		t.Fatal("rebuild dropped auto-permission state")
+	}
+	if got := pm.Check("bash"); got != agent.PermissionDeny {
+		t.Fatalf("rebuild dropped rule bash=deny, got %s", got)
+	}
+}

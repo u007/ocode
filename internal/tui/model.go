@@ -1426,6 +1426,26 @@ func (m *model) installAgent(next *agent.Agent) tea.Cmd {
 	return tea.Batch(listenJobs(m.agent), loadCmd)
 }
 
+// snapshotPermissions captures the live permission state of ag. A replacement
+// agent built from m.config would otherwise revert runtime toggles (mode,
+// rules, auto-permission) to the config snapshot loaded at startup.
+func snapshotPermissions(ag *agent.Agent) (config.PermissionConfig, bool) {
+	if ag == nil || ag.Permissions() == nil {
+		return config.PermissionConfig{}, false
+	}
+	return ag.Permissions().ExportConfig(), true
+}
+
+// applyPermissionSnapshot installs a snapshotPermissions capture onto a
+// replacement agent. ok=false (no previous agent) keeps the new agent's
+// config-derived defaults.
+func applyPermissionSnapshot(next *agent.Agent, cfg config.PermissionConfig, ok bool) {
+	if !ok || next == nil || next.Permissions() == nil {
+		return
+	}
+	next.Permissions().LoadFromOcode(cfg)
+}
+
 // drainReplacementQueueIfReady is called only after the new agent is
 // installed and MCP enumeration has completed. It deliberately does not use
 // the old agent's injection queue: all queued work is dispatched through the
@@ -10070,12 +10090,11 @@ func (m *model) rebuildAgentWithExternalTools() tea.Cmd {
 		return nil
 	}
 	tools, lspMgr := m.getInitialTools()
+	permCfg, hasPerm := snapshotPermissions(m.agent)
 	next := agent.NewAgent(client, tools, m.config, lspMgr)
+	applyPermissionSnapshot(next, permCfg, hasPerm)
 	if m.agent != nil {
 		next.SetSpec(m.agent.Spec())
-		if m.agent.Permissions() != nil {
-			next.Permissions().LoadFromOcode(m.agent.Permissions().ExportConfig())
-		}
 	}
 	next.LoadExternalTools(m.config)
 	if m.hookPipeline != nil {
@@ -10568,6 +10587,7 @@ func (m *model) finishModelSwitchWithGen(modelID string, gen uint64) tea.Cmd {
 	m.enqueueAsyncSessionSave(saveID, saveTitle, saveMsgs, saveMeta)
 
 	prev := m.agent
+	permCfg, hasPerm := snapshotPermissions(prev)
 	supervisor := m.supervisor
 	cfg := m.config
 	var tools []tool.Tool
@@ -10599,6 +10619,7 @@ func (m *model) finishModelSwitchWithGen(modelID string, gen uint64) tea.Cmd {
 			next = agent.NewAgent(nil, tools, cfg, lspMgr)
 			next.RestoreMCPToolNames(mcpNames)
 		}
+		applyPermissionSnapshot(next, permCfg, hasPerm)
 		tracker.setResources(run, next, nil)
 		if err := replacementCtx.Err(); err != nil {
 			return modelSwitchDoneMsg{gen: gen, modelID: modelID, err: err, run: run}
@@ -12783,6 +12804,7 @@ func (m *model) handleNewCmd(args []string) tea.Cmd {
 	var mode agent.Mode
 	var spec *agent.AgentSpec
 	var permCfg config.PermissionConfig
+	var hasPerm bool
 	var lspMgrForNew *lsp.Manager
 	if prev == nil {
 		// No previous agent — build a fresh tool set synchronously (fast, no
@@ -12817,9 +12839,7 @@ func (m *model) handleNewCmd(args []string) tea.Cmd {
 		mcpNames = prev.MCPToolNames()
 		mode = prev.Mode()
 		spec = prev.Spec()
-		if prev.Permissions() != nil {
-			permCfg = prev.Permissions().ExportConfig()
-		}
+		permCfg, hasPerm = snapshotPermissions(prev)
 	}
 	modelName := m.currentModelName()
 	if modelName == "" && cfg != nil {
@@ -12852,10 +12872,8 @@ func (m *model) handleNewCmd(args []string) tea.Cmd {
 			next = agent.NewAgent(client, tools, cfg, lspMgrForNew)
 			next.SetMode(mode)
 			next.SetSpec(spec)
+			applyPermissionSnapshot(next, permCfg, hasPerm)
 			if next.Permissions() != nil {
-				next.Permissions().LoadFromOcode(permCfg)
-				next.Permissions().SetWorkDir(workDir)
-			} else if next.Permissions() != nil {
 				next.Permissions().SetWorkDir(workDir)
 			}
 			if len(mcpNames) > 0 {
@@ -12972,7 +12990,7 @@ func (m *model) resetSessionAgent() tea.Cmd {
 		mcpNames := prev.MCPToolNames()
 		mode := prev.Mode()
 		spec := prev.Spec()
-		permCfg := prev.Permissions().ExportConfig()
+		permCfg, hasPerm := snapshotPermissions(prev)
 
 		modelName := m.currentModelName()
 		if modelName == "" && m.config != nil {
@@ -12986,8 +13004,8 @@ func (m *model) resetSessionAgent() tea.Cmd {
 		next = agent.NewAgent(client, tools, m.config, lspMgr)
 		next.SetMode(mode)
 		next.SetSpec(spec)
+		applyPermissionSnapshot(next, permCfg, hasPerm)
 		if next.Permissions() != nil {
-			next.Permissions().LoadFromOcode(permCfg)
 			next.Permissions().SetWorkDir(m.workDir)
 		}
 		if len(mcpNames) > 0 {

@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Shared HTR daemon (htrcli serve)
-description: 'Why one shared htrcli daemon serves both ocode and the user''s extension: coordinates from ~/.htrcli/config.json, browser.htr_shared/htr_token config keys (incl. htr_token precedence over htrcli''s config), AdoptOnly, the StartedByPID stop rule, Settings endpoints addressing the resolved port, lifecycle limits, and reaping a stale ssh -R relay whose root-owned listener the holder probe cannot see, plus a pinned extension key giving every ocode version one Chrome ID and a profile native-host manifest sync at launch.'
+description: 'Why one shared htrcli daemon serves both ocode and the user''s extension: coordinates from ~/.htrcli/config.json, browser.htr_shared/htr_token (precedence over htrcli''s config), AdoptOnly, the StartedByPID stop rule, Settings endpoints at the resolved port, lifecycle limits, stale ssh -R relay reaping, plus a pinned extension key (one Chrome ID per ocode version), a profile native-host manifest sync at launch, and post-handshake Extensions.loadUnpacked(enableInIncognito=true) registration so tabs register in CDP-created contexts.'
 tags:
   - browser
   - htr
@@ -11,7 +11,7 @@ tags:
   - native-host
   - settings
   - lifecycle
-timestamp: 2026-12-22T16:45:08Z
+timestamp: 2026-12-23T04:33:05Z
 ---
 ## Why this exists
 
@@ -96,17 +96,17 @@ The remote listener for `ssh -R <port>:127.0.0.1:<port>` is owned by sshd's priv
 
 ### Detection (`internal/remote/staleforward.go`)
 
-The listening socket still carries its logind cgroup, so `ss -ltnpe` attributes it to `session-N.scope` without root. `FindStaleReverseForward` (`internal/remote/staleforward.go:51`) refuses with `ErrNoStaleForward` unless every step is proven:
+The listening socket still carries its logind cgroup, so `ss -ltnpe` attributes it to `session-N.scope` without root. `FindStaleReverseForward` (`internal/remote/staleforward.go:54`) refuses with `ErrNoStaleForward` unless every step is proven:
 
-1. the listener is attributable to a session, and both address families agree (`parseListenerSession`, `internal/remote/staleforward.go:139`);
-2. that session runs **nothing but sshd** — a shell there means it is in use (`sessionSSHPIDs`, `internal/remote/staleforward.go:200`);
-3. the session's `RemoteHost` peer has an established `:22` connection with `Send-Q > 0` on a retransmit timer (`timer:(on,…)`) **and** no healthy connection from that peer (`checkPeerDead`, `internal/remote/staleforward.go:254`). A reconnect makes the peer alive and the reap refuses; a healthy `ssh -N` forward is a legitimate mapping, not a stale one.
+1. the listener is attributable to a session, and both address families agree (`parseListenerSession`, `internal/remote/staleforward.go:144`);
+2. that session runs **nothing but sshd** — a shell there means it is in use (`sessionSSHPIDs`, `internal/remote/staleforward.go:208`);
+3. the session's `RemoteHost` peer has an established `:22` connection with `Send-Q > 0` on a retransmit timer (`timer:(on,…)`) **and** no healthy connection from that peer (`checkPeerDead`, `internal/remote/staleforward.go:274`). A reconnect makes the peer alive and the reap refuses; a healthy `ssh -N` forward is a legitimate mapping, not a stale one.
 
-`ReapStaleReverseForward` (`internal/remote/staleforward.go:96`) sends `kill -TERM` to the session's **non-root** sshd process only (the `[priv]` monitor and uid 0 are never signalled), then polls `ss -ltn` until the port frees. SIGTERM only, never `-9`. The guard and the signal are a single remote command — `for p in …; do case "$(cat /proc/$p/cgroup)" in *session-N.scope*) kill -TERM "$p";; esac; done` — so a pid recycled since enumeration belongs to another session and is skipped, a missing or unreadable cgroup matches nothing and fails closed, and with no `-9` path there is no term-then-kill grace window to reopen the recycle race.
+`ReapStaleReverseForward` (`internal/remote/staleforward.go:101`) sends `kill -TERM` to the session's **non-root** sshd process only (the `[priv]` monitor and uid 0 are never signalled), then polls `ss -ltn` until the port frees. SIGTERM only, never `-9`. The guard and the signal are a single remote command — `for p in …; do case "$(cat /proc/$p/cgroup)" in *session-N.scope*) kill -TERM "$p";; esac; done` — so a pid recycled since enumeration belongs to another session and is skipped, a missing or unreadable cgroup matches nothing and fails closed, and with no `-9` path there is no term-then-kill grace window to reopen the recycle race.
 
 ### Wiring (`internal/server/htr_reverse.go`)
 
-In `openHTRReverse` (`internal/server/htr_reverse.go:262`), when the open fails with `remote.PortBusyError` and `recordHTRHolder` found no holder, the handler reaps once (`reapStaleHTRForward`, `internal/server/htr_reverse.go:312`, under `htrStaleReapTimeout` = 60 s, `internal/server/htr_reverse.go:246`; the reap makes ~4 sequential ssh checks plus up to 10 port polls, so 10 s timed out on a high-latency link). Every refusal is logged as `htr: no stale forward reaped` with its reason, since the refusal is the only evidence of why the port stays held and retries the open **exactly once** (`internal/server/htr_reverse.go:277-290`); a second busy answer is reported unchanged. The visible-holder path is unchanged. On the list path this runs inside `remote.RunAsync` (`internal/server/handler_portmaps.go:318-320`), so the ports list is never blocked; `POST /api/portmaps/htr/start` (the panel's Start button) runs it inline.
+In `openHTRReverse` (`internal/server/htr_reverse.go:264`), when the open fails with `remote.PortBusyError` and `recordHTRHolder` found no holder, the handler reaps once (`reapStaleHTRForward`, `internal/server/htr_reverse.go:314`, under `htrStaleReapTimeout` = 60 s, `internal/server/htr_reverse.go:248`; the reap makes ~4 sequential ssh checks plus up to 10 port polls, so 10 s timed out on a high-latency link). Every refusal is logged as `htr: no stale forward reaped` with its reason, since the refusal is the only evidence of why the port stays held and retries the open **exactly once** (`internal/server/htr_reverse.go:284-290`); a second busy answer is reported unchanged. The visible-holder path is unchanged. On the list path this runs inside `remote.RunAsync` (`internal/server/handler_portmaps.go:318-320`), so the ports list is never blocked; `POST /api/portmaps/htr/start` (the panel's Start button) runs it inline.
 
 ### Prevent it on the host (documented setup step)
 
@@ -149,10 +149,27 @@ The fix pins one constant key:
 The one-time ID change on upgrade is healed on the same launch:
 
 - `ensureNativeHostManifest` (`internal/browse/cdp/native_host.go:125`) recomputes `allowed_origins` from the pinned manifest.
-- `syncProfileNativeHostManifest` (`internal/browse/cdp/profile.go:70`, called from `internal/browse/cdp/launch.go:268`) copies the system manifest's exact bytes into the persistent profile's NativeMessagingHosts folder at launch, so a stale profile-local copy can never shadow the refreshed system manifest.
-- `refreshNativeHostManifest` (`internal/browse/cdp/htr.go:1533`) re-runs `ensureNativeHostManifest` on both adopt paths — own-alive (`internal/browse/cdp/htr.go:1559`) and foreign-alive (`internal/browse/cdp/htr.go:1568`) — so an adopted daemon's manifest can't go stale either.
+- `syncProfileNativeHostManifest` (`internal/browse/cdp/profile.go:70`, called from `internal/browse/cdp/launch.go:309`) copies the system manifest's exact bytes into the persistent profile's NativeMessagingHosts folder at launch, so a stale profile-local copy can never shadow the refreshed system manifest.
+- `refreshNativeHostManifest` (`internal/browse/cdp/htr.go:1534`) re-runs `ensureNativeHostManifest` on both adopt paths — own-alive (`internal/browse/cdp/htr.go:1560`) and foreign-alive (`internal/browse/cdp/htr.go:1569`) — so an adopted daemon's manifest can't go stale either.
 
-**Limitation (do not overclaim):** managed tab registration into the daemon's tab list (the extension register path) was not observed live in this session; badge matching itself is unit-tested.
+### Extension registration: loaded post-handshake, not preloaded
+
+A pinned key gives every ocode version one Chrome ID, but it matters only if the extension actually **registers** with the shared htrcli daemon — and that is where the old mechanism broke. Every ocode tab lives in a CDP-created off-the-record browser context (`AttachPartition` / `browserContextForPartition`, `internal/browse/cdp/attach.go`). An extension preloaded with `--load-extension` installs its service worker, but its content scripts never run in those created contexts, so ocode's tabs never registered with the daemon (proven live 2026-12-23: flag-ON registered in both the default and created contexts, flag-OFF only in the default).
+
+`chromeArgsFor` (`internal/browse/cdp/launch.go:114`) therefore no longer passes `--load-extension` — and no longer adds `--disable-extensions` when an extension dir is present — adding `--enable-unsafe-extension-debugging` instead, which is what the loader needs. `launchChromeWithOptions` calls `loadHTRExtension` (`internal/browse/cdp/launch.go:197`) right after the pipe/version handshake, before any `Target.createBrowserContext`: `Extensions.loadUnpacked` with the **absolute** extension path and `enableInIncognito: true`, so the content scripts run in every created context and the tabs register with the daemon.
+
+- **Load failure degrades, except on a dead pipe.** `loadHTRExtension` runs under a 10s timeout. Any other error is logged ("launching without HTR automation") and the launch continues without HTR, like a missing manifest; only `ErrConnClosed` or a cancelled parent context fails the launch (`internal/browse/cdp/launch.go:457`).
+- **ID mismatch is logged, not fatal.** A loaded ID differing from the one derived from the pinned manifest key is logged ("relay will be refused" — the native-host manifest would reject this extension's relay). It is not treated as fatal here.
+
+**Security note:** `--enable-unsafe-extension-debugging` widens the loopback surface: a bare DevTools-port client can also call `Extensions.loadUnpacked` (a bad path gets a path-error reply). That is the trade-off for registration in created contexts.
+
+**Limits (record honestly, do not overclaim):**
+- The registration pill is not yet visible in the real UI — it needs a restarted server and browser.
+- Attach mode (`NewAttachManager`, no launch) is not covered: an attached browser never runs `loadHTRExtension`.
+- The extension-traffic proxy path versus per-context egress proxy is unverified.
+- Cross-project tab visibility — one daemon sees and controls every context — is an open accept-or-scope decision tracked in `TODO.md`.
+
+**Limitation (do not overclaim):** badge matching itself is unit-tested; managed tab registration into the daemon's tab list is covered live by `TestLaunchLoadsHTRExtensionIntoCreatedContexts` (`internal/browse/cdp/launch_loadunpacked_gated_test.go`, gated on `OCODE_CHROME_PATH` + `OCODE_HTR_TEST_EXTDIR`): a created-context tab navigates and appears in the daemon tab list with origin "ocode", twice against one persistent profile — both launches passed (2026-12-23).
 
 ## The tab-strip and panel connection indicator
 
@@ -173,6 +190,8 @@ The web SPA surfaces the shared htrcli daemon connection in the browser UI:
 - `internal/browse/cdp/htr_shared_stop_test.go` — the stop rule, including `TestStopHTRServeLeavesAdoptedDaemonRunning`, `TestStopRuleUsesStartedByPIDNotOwnerPID`, `TestFinalLeaseReleaseDoesNotKillAnAdoptedDaemon`, `TestFinalLeaseReleaseReapsDaemonWhoseSpawnerExited`, `TestInheritedStopRightsRefusals`.
 - `internal/browse/cdp/htr_shared_lifecycle_test.go` — adoption without spawn/marker, AdoptOnly-never-spawns, shared env.
 - `internal/browse/cdp/htr_shared_readiness_test.go` — readiness halves, no auto-restart, no private fallback on death.
+- `internal/browse/cdp/launch_ext_test.go` — `chromeArgsFor` args: `--enable-unsafe-extension-debugging` present, `--load-extension`/`--disable-extensions` absent; `TestLoadHTRExtension_SendsAbsolutePathWithIncognito` and `TestLoadHTRExtension_ErrorPropagates` over the fake peer.
+- `internal/browse/cdp/launch_loadunpacked_gated_test.go` — gated real-Chrome test (`OCODE_CHROME_PATH` + `OCODE_HTR_TEST_EXTDIR`): two launches against one persistent profile with `remoteDebugging=true`, a created-context tab navigates, daemon registration with origin "ocode" asserted; both launches PASS (2026-12-23).
 - `internal/config/ocodeconfig_htr_test.go` — defaults (`HTRShared` true, `HTRToken` empty), `TestBrowserConfigHTRSharedExplicitFalseBeatsDefault`, native-host rejection.
 - `internal/server/htr_shared_daemon_test.go`, `internal/server/handler_htr_shared_test.go` — server-side ensure and the Settings status body (`daemon_pid`, `adopt_only`, `notice`, `started_by_ocode`).
 - `internal/server/handler_config_htr_port_test.go` — the Settings lifecycle endpoints address the RESOLVED descriptor: `TestHTRSettingsEndpointsTargetResolvedPortInSharedMode`, `TestHTRSettingsEndpointsKeepConfiguredPortInPrivateMode` (private mode echoes `browser.htr_port` verbatim), `TestHTRSettingsEndpointsFollowHtrcliConfiguredPort`, `TestHTRStatusReportsResolvedPort`.
@@ -185,6 +204,7 @@ The web SPA surfaces the shared htrcli daemon connection in the browser UI:
 
 - Resolver: `cdp.ResolveSharedDaemon`, `SharedDaemon`, `HTRSharedInput`, `loadHTRcliConfig`, `loopbackEndpoint`, `sharedSocketPath` (`internal/browse/cdp/htr_shared.go`)
 - Lifecycle: `EnsureHTRServe`, `adoptHTRServe`, `shouldStopSharedDaemon`, `StopHTRServe`, `htrWriteOwner`, `watchHTRExit`, `watchHTRExitNotify`, `noteHTRVerifyOutcome`, `resetHTRVerifyOutcome`, `verifySharedDaemonAsync`, `confirmSharedSpawnAlive`, `sharedServeEnv` (`internal/browse/cdp/htr.go`)
+- Launch/registration: `chromeArgsFor` (`internal/browse/cdp/launch.go:114`), `loadHTRExtension` (`internal/browse/cdp/launch.go:197`); post-handshake load call, `ErrConnClosed`/cancelled-parent failure (`internal/browse/cdp/launch.go:457`)
 - Server wiring: `resolveManagedHTROptions`, `EnsureSharedHTRDaemon`, `ensureSharedSocketDir` (`internal/server/htr.go`); `resolveHTRShared`, `htrStatusFor`, `stopManagedHTR`, `HandleListHTRTabs`, `htrStatusResponse` (`internal/server/handler_config.go`)
 - Stale remote relay: `FindStaleReverseForward`, `ReapStaleReverseForward`, `ErrNoStaleForward`, `parseListenerSession`, `sessionSSHPIDs`, `checkPeerDead` (`internal/remote/staleforward.go`); `openHTRReverse`, `reapStaleHTRForward`, `recordHTRHolder`, `htrStaleReapTimeout` (`internal/server/htr_reverse.go`)
 - Config: `BrowserConfig`, `BrowserConfigOverride` (`htr_shared` `*bool`), `SaveOcodeHTRConfig` (`internal/config/ocodeconfig.go`)

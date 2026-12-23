@@ -2,11 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -305,5 +307,157 @@ func TestSaveFileContentRemoteRoutedByQueryHost(t *testing.T) {
 	}
 	if string(data) != "remote hello world" {
 		t.Fatalf("remote file not written, got %q", string(data))
+	}
+}
+
+// Remote text saves write through remoteWriteFileAtomic: a cancelled request
+// (the old `cat > target` was truncated as soon as the shell started) must
+// leave the original file untouched, and a successful save must leave no temp
+// file behind.
+func TestSaveFileContentRemoteWriteIsAtomic(t *testing.T) {
+	installFakeSSH(t)
+	remoteDir := t.TempDir()
+	remoteFile := filepath.Join(remoteDir, "note.txt")
+	if err := os.WriteFile(remoteFile, []byte("original bytes"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHandlerWithRemote(t, "ci.local", remoteDir)
+
+	// Cancelled request context, force-save so the hash guard is skipped and
+	// the write itself is the step that fails.
+	body, _ := json.Marshal(map[string]interface{}{
+		"path":         "note.txt",
+		"content":      "should not land",
+		"project_root": remoteDir,
+		"force":        true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", "/api/files/content?host=ci.local", bytes.NewReader(body)).WithContext(ctx)
+	r.Header.Set("Content-Type", "application/json")
+	h.HandleSaveFileContent(w, r)
+	if w.Code == http.StatusOK {
+		t.Fatalf("expected the cancelled write to fail, got %d: %s", w.Code, w.Body.String())
+	}
+	data, err := os.ReadFile(remoteFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "original bytes" {
+		t.Fatalf("cancelled save changed the file, got %q", string(data))
+	}
+
+	// A successful save replaces the bytes, keeps the mode, and leaves no
+	// temp files in the directory.
+	body, _ = json.Marshal(map[string]interface{}{
+		"path":         "note.txt",
+		"content":      "remote hello world",
+		"project_root": remoteDir,
+	})
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("PUT", "/api/files/content?host=ci.local", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	h.HandleSaveFileContent(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	data, err = os.ReadFile(remoteFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "remote hello world" {
+		t.Fatalf("remote file not written, got %q", string(data))
+	}
+	info, err := os.Stat(remoteFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("save changed mode to %o, want 640", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".raw-save-") {
+			t.Fatalf("atomic save left temp file %s", e.Name())
+		}
+	}
+}
+
+// A symlinked target is refused before writing: the atomic rename would
+// replace the link instead of updating its target.
+func TestSaveFileContentRemoteRefusesSymlink(t *testing.T) {
+	installFakeSSH(t)
+	remoteDir := t.TempDir()
+	target := filepath.Join(remoteDir, "real.txt")
+	link := filepath.Join(remoteDir, "link.txt")
+	if err := os.WriteFile(target, []byte("target bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHandlerWithRemote(t, "ci.local", remoteDir)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"path":         "link.txt",
+		"content":      "new bytes",
+		"project_root": remoteDir,
+	})
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", "/api/files/content?host=ci.local", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	h.HandleSaveFileContent(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for symlink save, got %d: %s", w.Code, w.Body.String())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "target bytes" {
+		t.Fatalf("symlink save changed the target, got %q", string(data))
+	}
+	if info, lerr := os.Lstat(link); lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced or removed: %v %v", info, lerr)
+	}
+}
+
+// A brand-new remote file gets the normal umask default, not mktemp's 0600.
+func TestSaveFileContentRemoteNewFileMode(t *testing.T) {
+	installFakeSSH(t)
+	remoteDir := t.TempDir()
+	h := newTestHandlerWithRemote(t, "ci.local", remoteDir)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"path":         "fresh.txt",
+		"content":      "hello",
+		"project_root": remoteDir,
+	})
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", "/api/files/content?host=ci.local", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	h.HandleSaveFileContent(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	// Baseline: what a plain create with 0666 under the current umask gives.
+	ref := filepath.Join(t.TempDir(), "ref.txt")
+	if err := os.WriteFile(ref, []byte("x"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	refInfo, err := os.Stat(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(remoteDir, "fresh.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != refInfo.Mode().Perm() {
+		t.Fatalf("new remote file mode %o, want umask default %o", info.Mode().Perm(), refInfo.Mode().Perm())
 	}
 }

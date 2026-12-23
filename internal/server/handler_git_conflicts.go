@@ -810,6 +810,30 @@ func gitOperationEnv(dir string) []string {
 	)
 }
 
+// gitOperationEnvWith is gitOperationEnv with caller-supplied overrides. The
+// override key wins: duplicate entries would leave the effective value to
+// OS-specific resolution, so the base entry is dropped first.
+func gitOperationEnvWith(dir string, extra []string) []string {
+	if len(extra) == 0 {
+		return gitOperationEnv(dir)
+	}
+	overridden := make(map[string]bool, len(extra))
+	for _, kv := range extra {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			overridden[kv[:i]] = true
+		}
+	}
+	base := gitOperationEnv(dir)
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if i := strings.IndexByte(kv, '='); i > 0 && overridden[kv[:i]] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, extra...)
+}
+
 // gitOperationTimeout bounds one operation command. `--continue` and `--skip`
 // run commit hooks and can invoke credential helpers, so a child that never
 // exits would otherwise hang the HTTP request forever. The bound matches the
@@ -822,20 +846,48 @@ const gitOperationTimeout = 60 * time.Second
 // The lock retry matters here more than elsewhere: a halted repository is
 // exactly when a user's terminal or editor is also touching the same index.
 func runGitOperation(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitOperationEnv(ctx, dir, nil, args...)
+}
+
+// runGitOperationEnv is runGitOperation with environment overrides (e.g. a
+// sequence editor for squash). The timeout is reported in the output so a
+// caller can surface a clear message instead of a bare "signal: killed".
+func runGitOperationEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+	return runGitOperationCommand(ctx, dir, extraEnv, true, args...)
+}
+
+// runGitOperationEnvNoRetry is runGitOperationEnv without the index-lock
+// retry. A squash rebase can hit the lock after it has started rewriting
+// history, so retrying it would report a misleading "already in progress"
+// failure instead of the real one.
+func runGitOperationEnvNoRetry(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+	return runGitOperationCommand(ctx, dir, extraEnv, false, args...)
+}
+
+func runGitOperationCommand(ctx context.Context, dir string, extraEnv []string, retry bool, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitOperationTimeout)
 	defer cancel()
 
 	var out string
-	err := gitexec.WithLockRetry(func() error {
+	run := func() error {
 		cmd := exec.CommandContext(ctx, gitBinary, args...)
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = gitOperationEnv(dir)
+		cmd.Env = gitOperationEnvWith(dir, extraEnv)
 		b, cmdErr := cmd.CombinedOutput()
 		out = strings.TrimSpace(string(b))
+		if cmdErr != nil && ctx.Err() == context.DeadlineExceeded {
+			out = strings.TrimSpace(out + "\ngit operation timed out")
+		}
 		return gitexec.WithOutput(cmdErr, out, "")
-	})
+	}
+	var err error
+	if retry {
+		err = gitexec.WithLockRetry(run)
+	} else {
+		err = run()
+	}
 	return out, err
 }
 

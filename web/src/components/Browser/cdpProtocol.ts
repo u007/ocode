@@ -18,6 +18,14 @@ export interface DeviceViewport {
   platform?: string;
 }
 
+/** Network throttling conditions, as sent on the wire. Mirrors
+ *  cdp.NetworkConditions in internal/browse/cdp/target.go. */
+export interface NetworkConditions {
+  latency: number;
+  downloadThroughput: number;
+  uploadThroughput: number;
+}
+
 /** Client→server command union. Exactly one message per JSON object. */
 export type CdpClientMessage =
   | CdpRequest
@@ -35,6 +43,9 @@ export type CdpClientMessage =
   /** Mobile device preset. Omitted device metadata (no `device` field) clears
    *  it back to responsive mode, where the panel size is the viewport. */
   | { t: "device"; device?: DeviceViewport }
+  /** Network throttling conditions. Omitted conditions clear it back to the
+   *  unthrottled network. */
+  | { t: "network"; network?: NetworkConditions }
   /** User dismissed the file picker opened for a {t:"fileChooser"}. */
   | { t: "fileChooserCancel" }
   | { t: "getResponseBody"; requestId: string }

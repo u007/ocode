@@ -1242,7 +1242,7 @@ function HomeApp() {
     onFilePicker: () => openFilePicker(),
     onSave: () => {
       if (visibleActiveEditorTabId) {
-        saveEditorTab(visibleActiveEditorTabId);
+        void saveEditorTab(visibleActiveEditorTabId).catch((err) => reportActionError(err, "Save file"));
       }
     },
     onCloseSession: () => {

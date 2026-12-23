@@ -951,6 +951,210 @@
     watchTitle();
   }
 
+  // --- find in page (local mode) ---
+  // The SPA's find bar posts {type:"ocode:browse:find", action:"search"|"step"|"close",
+  // query, caseSensitive, wholeWord} and reads back {type:"ocode:browse:find-result",
+  // count, current}. Matching walks text nodes, so nothing is wrapped; highlights are
+  // one absolutely positioned overlay of our own, pointer-events:none, repainted on
+  // scroll/resize and removed on close. Results are display-only: a hostile page could
+  // forge them, which buys it nothing beyond a wrong match counter.
+  var findLayer = null;
+  var findIndex = null;
+  var findMatchesArr = [];
+  var findCurrent = 0;
+  var findCase = false;
+  var findWhole = false;
+  var findRaf = 0;
+  // Set by any search, cleared on close: Esc must be able to close the bar even
+  // when the query has no matches.
+  var findOpen = false;
+  var FIND_MAX_RECTS = 3000;
+  var FIND_SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 };
+  var FIND_BLOCK = {};
+  "ADDRESS,ARTICLE,ASIDE,BLOCKQUOTE,BR,CAPTION,DD,DIV,DL,DT,FIGCAPTION,FIGURE,FOOTER,FORM,H1,H2,H3,H4,H5,H6,HEADER,HR,LI,MAIN,NAV,OL,P,PRE,SECTION,TABLE,TBODY,TD,TFOOT,TH,THEAD,TR,UL"
+    .split(",").forEach(function (tag) { FIND_BLOCK[tag] = 1; });
+
+  function findEscape(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+  function findBuildIndex(root) {
+    var segs = [];
+    var text = "";
+    (function walk(node) {
+      if (node.nodeType === 3) {
+        var data = node.data;
+        if (!data) return;
+        segs.push({ node: node, start: text.length, len: data.length });
+        text += data;
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      var tag = String(node.tagName || "").toUpperCase();
+      if (FIND_SKIP[tag]) return;
+      if (node.id === "__ocode_find_layer") return;
+      var block = FIND_BLOCK[tag] ? 1 : 0;
+      if (block) text += "\n";
+      for (var i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
+      if (block) text += "\n";
+    })(root);
+    return { text: text, segs: segs };
+  }
+
+  function findMatches(index, query) {
+    if (!query) return [];
+    var re;
+    try {
+      re = new RegExp(findWhole ? "\\b(?:" + findEscape(query) + ")\\b" : findEscape(query), findCase ? "g" : "gi");
+    } catch (e) { return []; }
+    var out = [];
+    var m;
+    while ((m = re.exec(index.text)) !== null) {
+      out.push({ start: m.index, end: m.index + m[0].length });
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    return out;
+  }
+
+  function findLocate(index, pos) {
+    for (var i = 0; i < index.segs.length; i++) {
+      var seg = index.segs[i];
+      if (pos >= seg.start && pos <= seg.start + seg.len) return { node: seg.node, offset: pos - seg.start };
+    }
+    return null;
+  }
+
+  function findRange(index, m) {
+    var start = findLocate(index, m.start);
+    var end = findLocate(index, m.end);
+    if (!start || !end) return null;
+    var range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    return range;
+  }
+
+  function findRemoveLayer() {
+    if (findLayer && findLayer.parentNode) findLayer.parentNode.removeChild(findLayer);
+    findLayer = null;
+  }
+
+  function findPaint() {
+    findRemoveLayer();
+    if (!findMatchesArr.length || !findIndex) return;
+    var doc = document.documentElement;
+    if (!doc) return;
+    var sx = window.scrollX || doc.scrollLeft || 0;
+    var sy = window.scrollY || doc.scrollTop || 0;
+    var layer = document.createElement("div");
+    layer.id = "__ocode_find_layer";
+    layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483647;";
+    var painted = 0;
+    for (var i = 0; i < findMatchesArr.length && painted < FIND_MAX_RECTS; i++) {
+      var range = findRange(findIndex, findMatchesArr[i]);
+      if (!range) continue;
+      var rects = range.getClientRects();
+      for (var j = 0; j < rects.length && painted < FIND_MAX_RECTS; j++) {
+        var cr = rects[j];
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        var box = document.createElement("div");
+        box.style.cssText =
+          "position:absolute;border-radius:2px;pointer-events:none;background:" +
+          (i === findCurrent ? "rgba(249,115,22,0.60)" : "rgba(250,204,21,0.45)") +
+          ";left:" + (cr.left + sx) + "px;top:" + (cr.top + sy) + "px;width:" + cr.width + "px;height:" + cr.height + "px;";
+        layer.appendChild(box);
+        painted++;
+      }
+    }
+    doc.appendChild(layer);
+    findLayer = layer;
+  }
+
+  function findReveal() {
+    if (!findIndex || !findMatchesArr.length) return;
+    var range = findRange(findIndex, findMatchesArr[findCurrent]);
+    var node = range ? range.startContainer : null;
+    var el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+    if (!el || typeof el.scrollIntoView !== "function") return;
+    try { el.scrollIntoView({ block: "center", inline: "nearest" }); }
+    catch (e) { el.scrollIntoView(); }
+  }
+
+  function findSchedule() {
+    if (findRaf) return;
+    findRaf = requestAnimationFrame(function () { findRaf = 0; findPaint(); });
+  }
+
+  var findListening = false;
+  function findAttach() {
+    if (findListening) return;
+    findListening = true;
+    window.addEventListener("scroll", findSchedule, true);
+    window.addEventListener("resize", findSchedule);
+  }
+  function findDetach() {
+    if (!findListening) return;
+    findListening = false;
+    window.removeEventListener("scroll", findSchedule, true);
+    window.removeEventListener("resize", findSchedule);
+  }
+
+  function findReport() {
+    post({ type: "ocode:browse:find-result", count: findMatchesArr.length, current: findCurrent, ts: Date.now() });
+  }
+
+  function findSearch(query, caseSensitive, wholeWord) {
+    findCase = !!caseSensitive;
+    findWhole = !!wholeWord;
+    findIndex = findBuildIndex(document.body || document.documentElement);
+    findMatchesArr = findMatches(findIndex, query);
+    findOpen = true;
+    findCurrent = 0;
+    if (findMatchesArr.length) findAttach(); else findDetach();
+    findPaint();
+    if (findMatchesArr.length) findReveal();
+    findReport();
+  }
+
+  function findStep(dir) {
+    if (!findMatchesArr.length) return;
+    findCurrent = ((findCurrent + dir) % findMatchesArr.length + findMatchesArr.length) % findMatchesArr.length;
+    findPaint();
+    findReveal();
+    findReport();
+  }
+
+  function findClose() {
+    findDetach();
+    findRemoveLayer();
+    findIndex = null;
+    findMatchesArr = [];
+    findOpen = false;
+    findCurrent = 0;
+  }
+
+  window.addEventListener("message", function (e) {
+    if (e.origin !== spaOrigin) return;
+    var d = e.data;
+    if (!d || typeof d !== "object" || d.stateKey !== stateKey || d.type !== "ocode:browse:find") return;
+    if (d.action === "search") findSearch(String(d.query || ""), d.caseSensitive, d.wholeWord);
+    else if (d.action === "step") findStep(Number(d.dir) < 0 ? -1 : 1);
+    else if (d.action === "close") findClose();
+  });
+
+  // The find shortcuts are pressed while the PAGE has focus, and this frame is
+  // cross-origin to the SPA, so the SPA's window listener never sees them. Catch
+  // them here and forward them as a message; the SPA owns the bar.
+  document.addEventListener("keydown", function (e) {
+    var mod = e.ctrlKey || e.metaKey;
+    var key = String(e.key || "").toLowerCase();
+    var action = "";
+    if (mod && !e.altKey && key === "f") action = "open";
+    else if (e.key === "F3" || (mod && key === "g")) action = e.shiftKey ? "prev" : "next";
+    else if (e.key === "Escape" && findOpen) action = "close";
+    if (!action) return;
+    e.preventDefault();
+    post({ type: "ocode:browse:find-key", action: action, ts: Date.now() });
+  }, true);
+
   // --- scroll position (reported only; the SPA owns persistence) ---
   // The page REPORTS scrollY; the SPA persists it. A proxied page must never
   // write application storage directly, so restore arrives via window message

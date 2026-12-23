@@ -7,6 +7,13 @@ import { HTML_FIND_MESSAGE, HTML_FIND_READY, HTML_FIND_RESULT } from "./htmlFind
  *  (a CSP that blocks the injected agent, or a page that replaced itself). */
 const IFRAME_FIND_REPLY_TIMEOUT_MS = 1200;
 
+/** The embedded browser's page-script protocol (internal/browse/capture.js,
+ *  "find in page (local mode)"). The HTML preview's agent uses its own keys
+ *  (HTML_FIND_MESSAGE/RESULT in htmlFindAgent.ts); one sent message carries
+ *  both shapes. */
+export const BROWSE_FIND_MESSAGE = "ocode:browse:find";
+export const BROWSE_FIND_RESULT = "ocode:browse:find-result";
+
 /**
  * Find for the HTML preview.
  *
@@ -15,8 +22,21 @@ const IFRAME_FIND_REPLY_TIMEOUT_MS = 1200;
  * sides speak the small postMessage protocol documented there. The parent owns
  * the bar state and the query; the frame owns matching, painting and scrolling.
  */
-export function useIframeFind(params: { iframeRef: RefObject<HTMLIFrameElement | null> }) {
-  const { iframeRef } = params;
+export function useIframeFind(params: {
+  iframeRef: RefObject<HTMLIFrameElement | null>;
+  /** Origin the frame is expected to be on, when it is NOT the SPA's own
+   *  (the embedded browser loads each tab on its own loopback origin). When
+   *  set, replies must come from exactly this origin as well as this frame's
+   *  window; when omitted (the HTML preview, whose srcDoc frame is opaque),
+   *  only the window is checked, as before. Sends always go to this origin
+   *  when given, never "*". */
+  frameOrigin?: string | null;
+  /** The browse surface's state key. When set, each request also carries the
+   *  embedded-browser fields (`type` and `stateKey`) that capture.js requires;
+   *  the HTML preview's agent ignores keys it does not know. */
+  stateKey?: string;
+}) {
+  const { iframeRef, frameOrigin, stateKey } = params;
   const [active, setActive] = useState(false);
   const [query, setQuery] = useState("");
   const [opts, setOpts] = useState<FindOptions>({ caseSensitive: false, wholeWord: false });
@@ -48,9 +68,20 @@ export function useIframeFind(params: { iframeRef: RefObject<HTMLIFrameElement |
     (payload: Record<string, unknown>) => {
       const win = iframeRef.current?.contentWindow;
       if (!win) return;
-      win.postMessage({ [HTML_FIND_MESSAGE]: true, ...payload }, "*");
+      // The browser surface passes a frameOrigin prop that is null until the
+      // first load: send NOTHING then, rather than broadcast the query (and the
+      // page's replies) to whatever document is in the frame.
+      if (frameOrigin === null) return;
+      // One message carries both shapes: the HTML preview's agent reads
+      // `__ocodeFind`, and capture.js (the embedded browser's page script)
+      // reads `type` + `stateKey` and ignores the rest. Keys each side does not
+      // know are ignored on both sides, so a single sender serves both.
+      win.postMessage(
+        { [HTML_FIND_MESSAGE]: true, ...(stateKey ? { type: BROWSE_FIND_MESSAGE, stateKey } : {}), ...payload },
+        frameOrigin || "*",
+      );
     },
-    [iframeRef],
+    [iframeRef, frameOrigin, stateKey],
   );
 
   const onFrameLoad = useCallback(() => {
@@ -76,6 +107,7 @@ export function useIframeFind(params: { iframeRef: RefObject<HTMLIFrameElement |
     const onMessage = (event: MessageEvent) => {
       const frame = iframeRef.current;
       if (!frame || event.source !== frame.contentWindow) return;
+      if (frameOrigin && event.origin !== frameOrigin) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data) return;
       if (data[HTML_FIND_READY] === true) {
@@ -83,7 +115,13 @@ export function useIframeFind(params: { iframeRef: RefObject<HTMLIFrameElement |
         setFrameGeneration((g) => g + 1);
         return;
       }
-      if (data[HTML_FIND_RESULT] !== true) return;
+      // Two reply shapes, same fields: the preview agent's `__ocodeFindResult`
+      // and capture.js's `ocode:browse:find-result`. A state key, when this
+      // caller has one, must match: another tab's page is a different frame.
+      const isPreviewReply = data[HTML_FIND_RESULT] === true;
+      const isBrowseReply = data.type === BROWSE_FIND_RESULT;
+      if (!isPreviewReply && !isBrowseReply) return;
+      if (isBrowseReply && stateKey && data.stateKey !== stateKey) return;
       clearReplyTimer();
       setSearching(false);
       setCount(typeof data.count === "number" ? data.count : 0);
@@ -91,7 +129,7 @@ export function useIframeFind(params: { iframeRef: RefObject<HTMLIFrameElement |
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [iframeRef]);
+  }, [iframeRef, frameOrigin, stateKey]);
 
   useEffect(() => clearReplyTimer, []);
 

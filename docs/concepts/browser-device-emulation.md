@@ -1,10 +1,10 @@
 ---
 type: Concept
 title: Chrome-mode device emulation
-description: Chrome-mode browser emulates mobile device presets DevTools-style from address-bar controls; one TypeScript preset list, per-viewer state, and a letterbox fit mapping panel to page pixels.
+description: Chrome-mode browser emulates mobile device presets and throttles network from address-bar controls; per-viewer state, letterbox fit, and a local-iframe Render in Chrome entry point.
 resource: web/src/components/Browser/ChromeViewport.tsx
-tags: [browser, chrome-mode, cdp, device-emulation]
-timestamp: 2026-12-20T11:54:42Z
+tags: [browser, chrome-mode, cdp, device-emulation, network-throttling]
+timestamp: 2026-12-23T02:06:41Z
 status: active
 ---
 
@@ -81,8 +81,48 @@ With a mobile preset, a left-button mouse press also acts as touch (`actsAsTouch
 
 * Go unit tests: `TestCDP_DevicePresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`); in `internal/browse/cdp/target_agent_test.go`, `TestTargetDevicePresetSurvivesResizeAndZoom`, `TestTargetClearDeviceRestoresDesktop`, `TestTargetDeviceFailureKeepsPreviousPreset`, the re-send guards `TestTargetSetDeviceSamePresetIsNoOp`, `TestTargetSetDeviceNilOnFreshTargetIsNoOp` and `TestTargetSetDeviceNilKeepsTouchEmulation`, and the failed-user-agent retry tests `TestTargetClearDeviceUserAgentFailureRetries` and `TestTargetSetDeviceRetriesFailedUserAgentOnSamePreset`.
 * Real-Chrome gated integration test (`internal/browse/cdp/device_integration_test.go`, `OCODE_CHROME_PATH`): viewport `393x852 @3x`, 5 touch points, iPhone UA, platform, `userAgentData.mobile` true, portrait orientation, resize keeping the preset, landscape swap, full restore on clear.
-* Web: `AddressBar` device-control tests (desktop inline controls, mobile overflow menu, hidden in local mode), `ChromeViewport` right-click and left-click preset tests, and the existing `ChromeViewport` tests (fitCanvas, letterbox click mapping, clear/resume resize, stale id). The web total is 462 tests across the Browser directory and the `browserStore` tests; `bun check .` is clean.
+* Web: `AddressBar` device-control tests (desktop inline controls, mobile overflow menu, hidden in local mode), `ChromeViewport` right-click and left-click preset tests, and the existing `ChromeViewport` tests (fitCanvas, letterbox click mapping, clear/resume resize, stale id). The Browser directory suite and the `browserStore` tests pass, and `bun check .` is clean.
 * Known gap: a mobile preset with an empty `UserAgent` whose touch-disable call fails on clear is not retried by a later nil clear, because a nil clear does not check touch emulation.
+* Network throttling: Go `TestTargetSetNetworkConditions` (`internal/browse/cdp/target_agent_test.go`) and `TestCDP_NetworkPresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`) cover set, clear, no-op re-send and retry of `Network.emulateNetworkConditions`; web AddressBar network-control suite (desktop inline, mobile overflow popover, hidden in local mode) and a `ChromeViewport` send/clear test on `[status, networkId]`.
+* Render in Chrome: `BrowserPanel` test offers "Render in Chrome" from the local iframe and sets `userMode` to `chrome`.
+
+## Network throttling
+
+Chrome mode can also throttle the page's network, mirroring the device preset: one TypeScript preset list, per-viewer state stored beside `deviceId`, and a CDP `Network.emulateNetworkConditions` apply path.
+
+### Preset list
+
+`web/src/components/Browser/networkPresets.ts` (new): `NetworkPreset {id, name, latency, downloadThroughput, uploadThroughput}`, `NETWORK_PRESETS` (Slow 3G: 400 ms, 50 KB/s download, 50 KB/s upload; Fast 3G: 150 ms, 200 KB/s download, ~94 KB/s upload (750,000/8 B/s); 4G: 20 ms, 500 KB/s download, 375 KB/s upload (3,000,000/8 B/s)), `findNetworkPreset(id)` and `networkPayload(p)`. These are ocode's own approximations of a slow connection, not a copy of any current DevTools preset (DevTools uses Fast 4G / Slow 4G / 3G with different numbers), so no DevTools parity is claimed.
+
+### Store
+
+Per-viewer client state in `web/src/lib/browserStore.ts`: `BrowserTabState.networkId: string | null` plus `browserActions.setNetwork(key, id)`, beside `deviceId`/`setDevice`. Same rule as the device preset: kept for the tab's lifetime in the SPA (not written to disk by `browserPersistence.ts`), re-sent on every socket open, stale id = no throttling.
+
+### Address bar
+
+`NetworkSelect` in `web/src/components/Browser/AddressBar.tsx` (testid `cdp-network-select`, aria-label "Network speed", first option `""` = "No throttling"), shown only when `onNetworkChange` is passed (chrome mode only), inline on desktop and inside the overflow popover under 768px.
+
+### Wire protocol
+
+`{t: "network", network?: {latency, downloadThroughput, uploadThroughput}}` added to `CdpClientMessage`/`NetworkConditions` in `web/src/components/Browser/cdpProtocol.ts`. An absent `network` clears throttling. `ChromeViewport.tsx` sends it in a `useEffect` on `[status, networkId]` on every socket open.
+
+### Target state and apply path
+
+`internal/browse/cdpsocket.go`: `clientMsg.Network` plus `case "network":`, dispatched like `device` (optional interface). `internal/browse/cdp/target.go`: `NetworkConditions` type, `Target.netThrottle` field (named to avoid the existing `network networkLog`), `Target.SetNetworkConditions(ctx, nc)` calls CDP `Network.emulateNetworkConditions` with `offline:false`; clearing sends latency 0 and throughput -1; an unchanged preset is a no-op; the preset is committed only after Chrome accepts the call, so a failed call retries.
+
+### Known limit
+
+Throttling covers the page CDP session only; auto-attached child sessions (cross-site iframes, workers) are not throttled. (Also tracked in TODO.md.)
+
+## Entering Chrome mode: "Render in Chrome"
+
+`web/src/components/Browser/BrowserPanel.tsx`: in local iframe mode (private-host URL, no explicit override) a banner (testid `local-mode-banner`) offers a "Render in Chrome" button that calls `actions.setUserMode(stateKey, "chrome")`. Before this there was no UI to enter chrome mode — only the existing "Exit Chrome mode" banner (`chrome-mode-banner`, `setUserMode(stateKey, null)`). Device emulation and network throttling exist only in chrome mode, which is why the entry point needed to exist.
+
+The choice is sticky per tab (persisted with `user_mode` in the shared browser surface) until exited. Not shown in remote-workspace mode: there is no Chrome there.
+
+### Security note
+
+Chrome mode for a private host is still guarded by Chrome's egress proxy (`setTopLevelHost` / `dialTopLevel` in `internal/browse/cdp/target.go` and `internal/browse/cdp/egress.go`), which resolves, checks and pins addresses; the SPA only picks the renderer.
 
 ## Related
 

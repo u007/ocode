@@ -108,6 +108,7 @@ func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request, t target, b
 	}
 
 	upstream := &url.URL{Scheme: t.Scheme, Host: t.Host}
+	browserHost := r.Host
 
 	proxy := &httputil.ReverseProxy{
 		Transport: s.chooseLocalTransport(t),
@@ -117,6 +118,10 @@ func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request, t target, b
 			req.URL.Path = t.Path
 			req.URL.RawQuery = t.RawQuery
 			req.Host = upstream.Host
+			if t.RootMounted {
+				bScheme, bHost := t.binding()
+				rewriteTabOrigin(req.Header, browserHost, bScheme, bHost)
+			}
 			if t.Foreign {
 				trimForeignReferer(req.Header, t)
 			}
@@ -257,6 +262,44 @@ func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request, t target, b
 	defer release()
 
 	proxy.ServeHTTP(w, r)
+}
+
+// rewriteTabOrigin maps the Origin a root-mounted tab page sends from its tab
+// origin to the upstream origin that origin stands in for, as a direct browser
+// would send it. A dev server that checks Origin against its own host or
+// allowlisted dev origins (Next 16's cross-site guard rejects /_next/* and the
+// HMR socket unless Origin is localhost/allowedDevOrigins) otherwise refuses
+// the tab origin, which is 127.0.0.1:<tab port> on the desktop.
+//
+// Only a same-origin request is rewritten: Sec-Fetch-Site "same-origin" when
+// present, else an Origin host equal to browserHost (the Host the browser
+// addressed; a WebSocket handshake carries no Sec-Fetch-* headers). Opaque and
+// third-party Origins stay untouched. A foreign target gets the binding's
+// origin — the page's own upstream — as a real cross-origin fetch would send.
+func rewriteTabOrigin(h http.Header, browserHost, bindingScheme, bindingHost string) {
+	origin := h.Get("Origin")
+	if origin == "" || origin == "null" {
+		return
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return
+	}
+	if site := h.Get("Sec-Fetch-Site"); site != "" {
+		if !strings.EqualFold(site, "same-origin") {
+			return
+		}
+	} else if !strings.EqualFold(u.Host, browserHost) {
+		return
+	}
+	out := url.URL{Scheme: bindingScheme, Host: bindingHost}
+	if p := out.Port(); (bindingScheme == "http" && p == "80") || (bindingScheme == "https" && p == "443") {
+		out.Host = out.Hostname()
+		if strings.Contains(out.Host, ":") {
+			out.Host = "[" + out.Host + "]"
+		}
+	}
+	h.Set("Origin", out.String())
 }
 
 // trimForeignReferer sets the Referer a foreign upstream receives to the

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getBrowseBase, getBrowseHTRNotice, getBrowseRemoteMode, getBrowseStreamViaMain, mintBrowseGrant, browseSrc, normalizeBrowseURL, bypassBrowseTLS, openBrowseTabOrigin } from "../../api/client";
 import { useBrowserStore, useBrowserActions, isPrivateHost, type StateKey, browserStore } from "../../lib/browserStore";
+import { recordURLVisit, clearURLHistory, removeURLHistoryEntry, useURLHistory } from "../../lib/browserHistory";
+import { useLocalBrowserFind } from "./useLocalBrowserFind";
+import { projectTerminalsKey } from "../Terminal/terminalPersistence";
 import { AddressBar } from "./AddressBar";
 import { DevConsole } from "./DevConsole";
 import { useBrowserMessages } from "./useBrowserMessages";
@@ -55,8 +58,15 @@ function isLoopbackHost(hostname: string): boolean {
 export function BrowserPanel({ stateKey, mode, active = true, host, projectPath, onNewTab }: { stateKey: StateKey; mode: "side" | "full"; active?: boolean; host: string | null; projectPath?: string; onNewTab?: (id: string, project?: string) => void }) {
   const s = useBrowserStore(stateKey);
   const actions = useBrowserActions();
+  // The owning project's shared URL history key. Empty (no project) disables
+  // the address bar's history and the visit recording below.
+  const projectKey = projectPath ? projectTerminalsKey(projectPath, host ?? "") : "";
+  const urlHistory = useURLHistory(projectKey);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  // The last URL applied from a page-reported same-document hint, skipped by
+  // the URL-history recorder below.
+  const pageHintURL = useRef<string | null>(null);
   const [base, setBase] = useState<string | null>(null);
   const [bypassing, setBypassing] = useState(false);
   const [dismissedLoopbackWarning, setDismissedLoopbackWarning] = useState(false);
@@ -209,6 +219,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
   useEffect(() => {
     // Drop the previous origin first: a base from another host must never load.
     setBase(null);
+    setPageOrigin(null);
     pageOriginRef.current = null;
     if (host === null) {
       actions.setError(stateKey, "This tab's project is not in the project list, so its host is unknown; the page was not loaded.");
@@ -383,7 +394,15 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
     onScroll: (key, y, url) => actions.setScrollY(key, y, url || undefined),
     onNav: (key, url, kind) => {
       const applied = actions.syncPageURL(key, url, kind);
-      if (!applied) return;
+      if (!applied) {
+        // Nothing applied: no marked URL may linger and swallow a later
+        // real visit of the same URL.
+        pageHintURL.current = null;
+        return;
+      }
+      // The URL history records navigation, not the page's own history
+      // rewrites: mark this URL so the recording effect skips it.
+      pageHintURL.current = applied.url;
       // A load still awaiting its grant would assign the iframe the URL it was started
       // for, which the store no longer holds. Supersede it before it can commit.
       supersedeLoad();
@@ -466,6 +485,11 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
     return s.mode ?? "chrome";
   })();
 
+  // Origin of the document the local iframe was last pointed at, as state: the
+  // find bar needs it for its postMessage target and reply gate.
+  const [pageOrigin, setPageOrigin] = useState<string | null>(null);
+  const localFind = useLocalBrowserFind({ iframeRef, frameOrigin: pageOrigin, stateKey, active: active && effectiveMode === "local", rootRef });
+
   // Every top-level iframe load goes through the tab's own root-mounted origin
   // (openBrowseTabOrigin), so the page sees its upstream path as location.pathname.
   // The server's answer carries a grant in the URL. A client that cannot use a
@@ -500,6 +524,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
       connecting.current = null;
       if (tab.kind === "tab") {
         pageOriginRef.current = tab.origin;
+        setPageOrigin(tab.origin);
         iframe.src = tab.url;
         return;
       }
@@ -518,6 +543,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
       const grant = await mintBrowseGrant(stateKey, host, projectPath);
       if (generation !== loadGeneration.current) return;
       pageOriginRef.current = browseOriginOf(origin);
+      setPageOrigin(pageOriginRef.current);
       iframe.src = browseSrc(origin, grant, stateKey, url);
     } catch (e) {
       if (generation !== loadGeneration.current) return;
@@ -601,6 +627,22 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
   useEffect(() => {
     setDismissedLoopbackWarning(false);
   }, [s?.url]);
+
+  // A URL the surface lands on is recorded in its project's URL history (the
+  // address bar's autocomplete and history menu): typed navigation,
+  // back/forward, links, redirects and full loads all end here. The ONE
+  // exclusion is a same-document hint the page reported (syncPageURL from
+  // onNav): a site's own pushState/replaceState appends to the store history
+  // too, so without this a single page could push a hundred entries and evict
+  // the user's real history. pageHintURL carries the last applied hint.
+  useEffect(() => {
+    if (!projectKey || !s?.url) return;
+    if (pageHintURL.current === s.url) {
+      pageHintURL.current = null;
+      return;
+    }
+    recordURLVisit(projectKey, s.url);
+  }, [projectKey, s?.url]);
 
   // A mode flip replaces the DOM source (Chrome nodeIds vs capture.js paths),
   // so the tree and any armed picker from the other mode are invalid.
@@ -714,6 +756,8 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
         deviceId={effectiveMode === "chrome" ? s.deviceId : undefined}
         landscape={effectiveMode === "chrome" ? s.landscape : undefined}
         onDeviceChange={effectiveMode === "chrome" ? (id, land) => actions.setDevice(stateKey, id, land) : undefined}
+        networkId={effectiveMode === "chrome" ? s.networkId : undefined}
+        onNetworkChange={effectiveMode === "chrome" ? (id) => actions.setNetwork(stateKey, id) : undefined}
         onNavigate={(url) => {
           setPendingLogin(null);
           try {
@@ -736,6 +780,10 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
         }}
         onVaultClick={host !== null && (effectiveMode === "local" || vaultOnThisMachine) && vaultPageOf(currentURL) !== null ? () => openPicker(effectiveMode) : undefined}
         onOpenExternal={() => openExternalURL(s.url)}
+        urlHistory={urlHistory}
+        onRemoveHistory={(u) => removeURLHistoryEntry(projectKey, u)}
+        onClearHistory={() => clearURLHistory(projectKey)}
+        find={effectiveMode === "local" ? localFind : undefined}
       />
       {isTLSBypassable && (
         <div className="px-3 py-2 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-800 text-sm flex items-center gap-3" role="alert" data-testid="tls-bypass-banner">
@@ -781,6 +829,21 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
           {htrTab.browser && <span className="text-neutral-600 dark:text-neutral-400">({htrTab.browser})</span>}
         </div>
       )}
+      {s.userMode !== "chrome" && effectiveMode === "local" && host !== null && !getBrowseRemoteMode(host) && (
+        // The server routes a private-host URL to the local iframe proxy by
+        // default. This lets the user opt into the Chrome CDP viewport instead,
+        // which is the only mode that offers device emulation and network
+        // throttling. Outside remote-workspace mode, where there is no Chrome.
+        <div className="px-3 py-1.5 bg-neutral-50/70 dark:bg-neutral-900/50 border-b border-neutral-200/50 dark:border-neutral-800/50 text-xs flex items-center gap-2" role="status" data-testid="local-mode-banner">
+          <span className="text-neutral-600 dark:text-neutral-400">Rendering in the local iframe.</span>
+          <button
+            onClick={() => actions.setUserMode(stateKey, "chrome")}
+            className="ml-auto rounded bg-neutral-600 hover:bg-neutral-700 text-white px-2 py-0.5 text-xs font-medium"
+          >
+            Render in Chrome
+          </button>
+        </div>
+      )}
       {s.userMode === "chrome" && (
         <div className="px-3 py-1.5 bg-sky-50/70 dark:bg-sky-950/50 border-b border-sky-200/50 dark:border-sky-800/50 text-xs flex items-center gap-2" role="status" data-testid="chrome-mode-banner">
           <span className="text-sky-700 dark:text-sky-300 font-medium">Rendering in real Chrome (CDP)</span>
@@ -809,7 +872,10 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
             className="w-full h-full border-0 bg-white"
             sandbox="allow-scripts allow-forms allow-same-origin"
             allow=""
-            onLoad={openVaultPort}
+            onLoad={() => {
+              openVaultPort();
+              localFind.onFrameLoad();
+            }}
             onError={() => {
               let shown = s.url;
               try {

@@ -17,8 +17,8 @@ package cdp
 //	one `htrcli serve` (ProcessKindHTR, ID "htr-serve"), coordinates read from
 //	~/.htrcli/config.json: HTTP API on 127.0.0.1:<port> (default 3845,
 //	/api/health), relay on ~/.htrcli/daemon.sock
-//	  ├─ ocode's preloaded extension (embedded headless Chrome,
-//	│  --load-extension=<ExtensionDir>) — reaches the relay by htrcli's own
+//	  ├─ ocode's preloaded extension (embedded headless Chrome, loaded via
+//	│  Extensions.loadUnpacked(enableInIncognito=true)) — reaches the relay by htrcli's own
 //	│  DEFAULT socket: ocode deliberately injects no HTR_SOCKET_PATH here
 //	│  (filterSharedLaunchEnv in launch.go), because an extension cannot read
 //	│  a process environment and the user's browser always uses the default.
@@ -63,8 +63,9 @@ package cdp
 //   - Unpacked loads without a pinned manifest `key` get a random extension
 //     ID per profile. Release builds should provide
 //     OCODE_HTR_EXTENSION_ORIGIN; direct `htrcli --cdp` remains available.
-//   - Branded Google Chrome 137+ ignores --load-extension; Chromium, Canary,
-//     Edge and Brave still honor it. A warning is logged at launch.
+//   - Branded Google Chrome restricts unpacked-extension loading;
+//     Chromium, Canary, Edge and Brave honor Extensions.loadUnpacked.
+//     A warning is logged at launch.
 //   - Windows has the HTR daemon and asset path; Chrome mode remains gated by
 //     its existing browser support policy.
 

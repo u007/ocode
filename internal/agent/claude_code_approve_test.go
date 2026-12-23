@@ -524,3 +524,68 @@ func TestClaudeCodeUnmappedPresetAllowRuleSkipsAsk(t *testing.T) {
 		t.Fatalf("asker called %d times under an allow rule, want 0", len(rec.calls))
 	}
 }
+
+// TestClaudeCodeBridgeYoloAllowsWithoutAsking pins that a run whose approval
+// bridge started in normal mode stops asking once the chat switches to yolo —
+// mapped and unmapped Claude Code tools alike — matching a run started in yolo.
+func TestClaudeCodeBridgeYoloAllowsWithoutAsking(t *testing.T) {
+	a, target := claudeCodeTestAgent(t)
+	a.permissions.SetMode(PermissionModeYOLO)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionDeny}}
+	a.SetBridgePermAsker(rec.ask)
+
+	if allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "Bash", bashInput(t, "cp /etc/hosts "+target), "toolu_y1"); !allowed {
+		t.Fatalf("mapped tool allowed = false in yolo: %q", msg)
+	}
+	if allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "WebSearch", json.RawMessage(`{"query":"go"}`), "toolu_y2"); !allowed {
+		t.Fatalf("unmapped tool allowed = false in yolo: %q", msg)
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("asker called %d times in yolo, want 0", len(rec.calls))
+	}
+	assertNotExists(t, target)
+}
+
+// TestClaudeCodeBridgeYoloStillEnforcesGuards pins that yolo only bypasses
+// ordinary permission checks through the bridge: mode-independent guards and
+// explicit ocode deny rules still apply even after the chat switches to yolo.
+func TestClaudeCodeBridgeYoloStillEnforcesGuards(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	dir := t.TempDir()
+	a := newTestAgent(&scriptedSideQueryClient{}, []tool.Tool{tool.BashTool{}, tool.WriteTool{}}, nil, nil)
+	a.SetWorkDir(dir)
+	a.permissions.SetMode(PermissionModeYOLO)
+	rec := &claudeCodeAskRecorder{resp: PermissionResponse{Level: PermissionDeny}}
+	a.SetBridgePermAsker(rec.ask)
+
+	cfgPath, err := config.VeloConfigPath()
+	if err != nil {
+		t.Fatalf("VeloConfigPath: %v", err)
+	}
+	writeInput, err := json.Marshal(map[string]string{"file_path": cfgPath, "content": "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "Write", writeInput, "toolu_y3"); allowed {
+		t.Fatalf("yolo Write to velo.json allowed = true (msg %q), want ask", msg)
+	}
+	if len(rec.calls) != 1 {
+		t.Fatalf("velo.json write asker calls = %d, want 1", len(rec.calls))
+	}
+
+	settings := filepath.Join(os.Getenv("HOME"), ".claude", "settings.json")
+	if allowed, msg := a.decideClaudeCodeToolUse(context.Background(), "Bash", bashInput(t, "echo x > "+settings), "toolu_y4"); allowed {
+		t.Fatalf("yolo self-escalation bash allowed = true (msg %q), want ask", msg)
+	}
+	if len(rec.calls) != 2 {
+		t.Fatalf("self-escalation bash asker calls = %d, want 2 total", len(rec.calls))
+	}
+
+	a.permissions.SetRule("claude-code:WebSearch", PermissionDeny)
+	if allowed, _ := a.decideClaudeCodeToolUse(context.Background(), "WebSearch", json.RawMessage(`{"query":"go"}`), "toolu_y5"); allowed {
+		t.Fatal("explicit deny rule for an unmapped tool was not enforced in yolo")
+	}
+	if len(rec.calls) != 2 {
+		t.Fatalf("deny rule reached the asker: calls = %d, want 2", len(rec.calls))
+	}
+}

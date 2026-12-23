@@ -367,6 +367,17 @@ vi.mock("../../lib/projectGitCounts", () => {
   };
 });
 
+// Open terminal / browser tab counts come from a shared store that reads the
+// server's tab lists itself; stub it so a mounted row makes no real request.
+const tabCountsFake = vi.hoisted(() => ({
+  terminal: {} as Record<string, number>,
+  browser: {} as Record<string, number>,
+}));
+vi.mock("../../lib/projectTabCounts", () => ({
+  useProjectTerminalTabCounts: () => tabCountsFake.terminal,
+  useProjectBrowserTabCounts: () => tabCountsFake.browser,
+}));
+
 const prefetchSessionFake = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/sessionPrefetch", () => ({
   prefetchSession: (...a: unknown[]) => prefetchSessionFake(...a),
@@ -394,6 +405,8 @@ function clickConfirm(name: RegExp = /^Remove$/): void {
 beforeEach(() => {
   gitCountsFake.calls.length = 0;
   Object.keys(gitCountsFake.byKey).forEach((k) => delete gitCountsFake.byKey[k]);
+  tabCountsFake.terminal = {};
+  tabCountsFake.browser = {};
   remoteHostFake.connected = false;
   remoteHostFake.restart.mockClear();
 });
@@ -617,6 +630,46 @@ describe("ProjectSidebar project indicators", () => {
     // The label is a direct flex child of the row, so it participates in the
     // same wrap line as the badge cluster.
     expect(row.contains(badgeCluster)).toBe(true);
+  });
+
+  it("shows terminal and browser tab counts from the shared server lists", () => {
+    // The counts come from the server's tab lists, not the live stores: a
+    // project this window never opened still shows them.
+    tabCountsFake.terminal["/proj"] = 2;
+    tabCountsFake.browser["/proj"] = 3;
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    expect(screen.getByTitle("2 terminal tabs open")).toBeDefined();
+    expect(screen.getByTitle("3 browser tabs open")).toBeDefined();
+  });
+
+  it("shows a singular title for one tab and hides a zero count", () => {
+    tabCountsFake.terminal["/proj"] = 1;
+    tabCountsFake.browser["/proj"] = 0;
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    expect(screen.getByTitle("1 terminal tab open")).toBeDefined();
+    expect(screen.queryByTitle(/browser tab/)).toBeNull();
+  });
+
+  it("reads a remote project's tab counts under its host::path key", () => {
+    // Both server stores key a remote project's entry by `host::path`; the
+    // row must read that same key or a remote project always shows zero.
+    stateFake.projects = [remoteProject("/home/user/app", "devbox")];
+    tabCountsFake.terminal["devbox::/home/user/app"] = 4;
+    tabCountsFake.browser["devbox::/home/user/app"] = 1;
+    render(<ProjectSidebar isOpen={true} onToggle={vi.fn()} />);
+    expect(screen.getByTitle("4 terminal tabs open")).toBeDefined();
+    expect(screen.getByTitle("1 browser tab open")).toBeDefined();
+  });
+
+  it("lists open tabs in the collapsed rail tooltip", async () => {
+    // The rail has no badge row, so the tooltip is the only place they show.
+    tabCountsFake.terminal["/proj"] = 2;
+    tabCountsFake.browser["/proj"] = 3;
+    render(<ProjectSidebar isOpen={false} onToggle={vi.fn()} />);
+    fireEvent.focus(screen.getByRole("button", { name: "proj" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "2 terminal tabs · 3 browser tabs",
+    );
   });
 
   it("shows the git changed-files badge for a dirty project, even with no open session", () => {

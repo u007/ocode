@@ -38,6 +38,7 @@ import (
 	"github.com/u007/ocode/internal/desktop"
 	"github.com/u007/ocode/internal/logfile"
 	"github.com/u007/ocode/internal/lsp"
+	"github.com/u007/ocode/internal/mcpcli"
 	"github.com/u007/ocode/internal/paths"
 	"github.com/u007/ocode/internal/remote"
 	"github.com/u007/ocode/internal/server"
@@ -127,6 +128,47 @@ func configureLoginShell() {
 	log.Printf("ocode-desktop: no zsh/bash/sh found; agent bash tool keeps default bash -c")
 }
 
+// mcpRun is the stdio MCP server entrypoint; a var so tests can stub it.
+var mcpRun = mcpcli.Run
+
+// desktopUsage is the short help `-h`/`--help` prints; the desktop binary has
+// no run/serve/TUI subcommands.
+const desktopUsage = "Usage: ocode [--session <id>]\n       ocode mcp <command> [args]\n       ocode version\n"
+
+// runDesktopLocalSubcommand handles the non-GUI commands that reach this
+// binary. The desktop app's own executable is what ocode installs as the
+// `ocode` MCP command for external clients (mcpconnect.OcodeCommand), so
+// `mcp serve` must run the stdio server here instead of falling through to
+// the Wails bootstrap: that path hits the single-instance lock and raises the
+// running window on every client spawn. A bare unknown word is refused for
+// the same reason — it is a CLI subcommand, never a window launch. Only no
+// args or window-launch flags (such as -session) continue into the GUI.
+func runDesktopLocalSubcommand(args []string, stdout, stderr io.Writer) (handled bool, code int) {
+	if len(args) < 2 {
+		return false, 0
+	}
+	switch args[1] {
+	case "mcp":
+		config.EnsureUserBinPath()
+		if err := mcpRun(args[2:]); err != nil {
+			fmt.Fprintln(stderr, err)
+			return true, 1
+		}
+		return true, 0
+	case "version", "--version", "-version":
+		fmt.Fprintln(stdout, version.Version)
+		return true, 0
+	case "-h", "--help":
+		fmt.Fprint(stdout, desktopUsage)
+		return true, 0
+	}
+	if strings.HasPrefix(args[1], "-") {
+		return false, 0
+	}
+	fmt.Fprintf(stderr, "ocode-desktop: unknown subcommand %q; use the ocode CLI\n", args[1])
+	return true, 2
+}
+
 func main() {
 	// Hidden subcommand: internal/lsp/manager.go's spawnDaemonProcess re-execs
 	// os.Executable() with "lsp-daemon" to start a detached broker. In this
@@ -151,6 +193,15 @@ func main() {
 	// fail. Mirrors the "sandbox-confine" case in the root cmd/ocode main().
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-confine" {
 		os.Exit(sandbox.ConfineEntrypoint(os.Args))
+	}
+
+	// External MCP clients spawn this binary as their ocode MCP server; run
+	// those CLI commands before any Wails or desktop-log setup.
+	if handled, code := runDesktopLocalSubcommand(os.Args, os.Stdout, os.Stderr); handled {
+		if code != 0 {
+			os.Exit(code)
+		}
+		return
 	}
 
 	installDesktopLog()

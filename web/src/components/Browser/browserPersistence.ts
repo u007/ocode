@@ -34,6 +34,7 @@ import {
   type BrowserTabState,
   type StateKey,
 } from "../../lib/browserStore";
+import { MAX_URL_BYTES, acknowledgeURLHistorySave, hydrateURLHistory, sanitizeURLHistory, useURLHistory } from "../../lib/browserHistory";
 import { useBrowserTabs, type BrowserTab } from "../../stores/browserTabsStore";
 import { projectTerminalsKey } from "../Terminal/terminalPersistence";
 
@@ -56,6 +57,9 @@ export interface PersistedProjectBrowsers {
   tabs: PersistedBrowserTab[];
   activeId: string | null;
   surfaces: Record<string, PersistedBrowserSurface>;
+  /** Visited URLs, most recent first. Always sent: an empty list is the
+   *  user's explicit clear, which the server applies. */
+  urlHistory: string[];
 }
 
 /** One server entry in the client's shape, with the revision the server gave it. */
@@ -72,7 +76,7 @@ const MAX_HISTORY = 20;
 const MAX_SCROLL_ENTRIES = 50;
 const MAX_SCROLL_TABS = 200;
 const MAX_TITLE_LEN = 200;
-const MAX_URL_LEN = 2048;
+
 
 const SCROLL_KEY = "ocode.ui.browser.scroll.v1";
 // The pre-server, localStorage-only entry. Read once per project to migrate it
@@ -84,7 +88,7 @@ const SAVE_DEBOUNCE_MS = 750;
 const SAVE_RETRY_MS = 5000;
 
 /** The shared state of a project with no tabs. */
-const EMPTY_STATE: PersistedProjectBrowsers = { tabs: [], activeId: null, surfaces: {} };
+const EMPTY_STATE: PersistedProjectBrowsers = { tabs: [], activeId: null, surfaces: {}, urlHistory: [] };
 const EMPTY_JSON = JSON.stringify(EMPTY_STATE);
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
@@ -105,7 +109,7 @@ function cleanUrl(raw: unknown): string | null {
   // The server caps UTF-8 bytes. JavaScript string length counts UTF-16 units,
   // so a URL of non-ASCII characters can pass a length check and still be
   // rejected whole by the server. Measure the bytes that will be sent.
-  if (new TextEncoder().encode(url).length > MAX_URL_LEN) return null;
+  if (new TextEncoder().encode(url).length > MAX_URL_BYTES) return null;
   return url;
 }
 
@@ -169,6 +173,7 @@ export function sharedStateFromLocal(
   tabs: BrowserTab[],
   activeId: string | null,
   byKey: Record<string, BrowserTabState>,
+  urlHistory: string[],
 ): PersistedProjectBrowsers {
   const strip = tabs.slice(0, MAX_TABS);
   const surfaces: Record<string, PersistedBrowserSurface> = {};
@@ -183,6 +188,7 @@ export function sharedStateFromLocal(
     tabs: strip.map((t) => ({ id: t.id, title: cleanTitle(t.title), manualTitle: cleanOptionalTitle(t.manualTitle) })),
     activeId: activeId !== null && ids.has(activeId) ? activeId : null,
     surfaces,
+    urlHistory: sanitizeURLHistory(urlHistory),
   };
 }
 
@@ -204,6 +210,9 @@ export function toWireProject(p: PersistedProjectBrowsers, revision: number): Se
     tabs: p.tabs.map((t) => ({ id: t.id, title: t.title, ...(t.manualTitle ? { manual_title: t.manualTitle } : {}) })),
     ...(p.activeId ? { active_id: p.activeId } : {}),
     surfaces,
+    // Always sent, empty included: an explicit empty list is the clear. The
+    // server keeps the stored list only when the field is absent.
+    url_history: p.urlHistory,
     revision,
   };
 }
@@ -232,7 +241,7 @@ export function fromWireProject(wire: ServerProjectBrowsers | undefined): Server
   }
   const ids = new Set(tabs.map((t) => t.id));
   const activeId = wire.active_id !== undefined && ids.has(wire.active_id) ? wire.active_id : null;
-  return { state: { tabs, activeId, surfaces }, revision: wire.revision };
+  return { state: { tabs, activeId, surfaces, urlHistory: sanitizeURLHistory(wire.url_history) }, revision: wire.revision };
 }
 
 /** The revision this client last saw for a project. A project the client has
@@ -390,7 +399,7 @@ function parseLegacyEntry(entry: unknown): LegacyBrowserState | null {
     if (surface) surfaces[t.id] = surface;
     scrollByTab[t.id] = cleanScroll(s.scrollByUrl);
   }
-  return { shared: { tabs, activeId, surfaces }, scrollByTab };
+  return { shared: { tabs, activeId, surfaces, urlHistory: [] }, scrollByTab };
 }
 
 /** Removes this project's legacy entry and returns its state, or null when
@@ -445,7 +454,12 @@ export function useBrowserPersistence(projectPath: string, host?: string): void 
   const surfacesSnap = useSelector(browserStore, (s) => s.byKey);
   const projectKey = projectPath ? projectTerminalsKey(projectPath, host) : "";
 
-  const shared = useMemo(() => sharedStateFromLocal(tabs, activeId, surfacesSnap), [tabs, activeId, surfacesSnap]);
+  // One project's URL history, shared with every client through the server.
+  const urlHistory = useURLHistory(projectKey);
+  const shared = useMemo(
+    () => sharedStateFromLocal(tabs, activeId, surfacesSnap, urlHistory),
+    [tabs, activeId, surfacesSnap, urlHistory],
+  );
   // Primitive dependency: effects below rerun on content change, not on the
   // telemetry churn that rebuilds surfacesSnap.
   const sharedJson = useMemo(() => JSON.stringify(shared), [shared]);
@@ -531,6 +545,7 @@ export function useBrowserPersistence(projectPath: string, host?: string): void 
       // here. Tabs never synced stay local-only and are saved.
       const incoming = snapshot ? snapshot.state : EMPTY_STATE;
       known.current = { key, json: JSON.stringify(incoming) };
+      hydrateURLHistory(key, incoming.urlHistory);
       applyIncoming(incoming, key);
       replaceSynced(
         syncedTabIds.current,
@@ -594,6 +609,9 @@ export function useBrowserPersistence(projectPath: string, host?: string): void 
         key,
         want.payload.tabs.map((t) => t.id),
       );
+      // Confirm only the history this payload carried: a change made while it
+      // was in flight stays pending.
+      acknowledgeURLHistorySave(key, want.payload.urlHistory);
       if (known.current && known.current.key === key) known.current = { key, json: want.json };
       // A successful PUT returns no revision, so the server's new revision comes
       // from a read right after it. A concurrent change from another client is
@@ -658,6 +676,7 @@ export function useBrowserPersistence(projectPath: string, host?: string): void 
         for (const [tabId, scroll] of Object.entries(legacy.scrollByTab)) saveScrollByUrl(tabId, scroll);
       }
       known.current = { key: projectKey, json: knownJson };
+      hydrateURLHistory(projectKey, incoming.urlHistory);
       applyIncoming(incoming, projectKey);
       setRestoredKey(projectKey);
     },

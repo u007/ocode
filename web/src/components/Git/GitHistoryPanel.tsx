@@ -21,6 +21,7 @@ import type {
 import { CommitDiff, timeAgo } from "./GitPanel";
 import { GRAPH_PALETTE_SIZE, layoutCommitGraph, type GraphEdge, type GraphRow } from "./commitGraph";
 import { useResizableSplit } from "../../hooks/useResizableSplit";
+import SquashDialog from "./SquashDialog";
 
 const PAGE_SIZE = 200;
 const ROW_HEIGHT = 28;
@@ -160,6 +161,7 @@ export default function GitHistoryPanel({
   const [menu, setMenu] = useState<{ hash: string; position: { x: number; y: number } } | null>(null);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
+  const [squashHash, setSquashHash] = useState<string | null>(null);
   const [nameValue, setNameValue] = useState("");
   const [nameCheckout, setNameCheckout] = useState(true);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -398,6 +400,15 @@ export default function GitHistoryPanel({
         onClick: () => setConfirm({ kind: "revert", hash: c.hash }),
       }),
     ];
+    const squash: ContextMenuItem[] =
+      currentBranch && c.parents.length === 1
+        ? [
+            mutate({
+              label: "Squash commits…",
+              onClick: () => setSquashHash(c.hash),
+            }),
+          ]
+        : [];
     const reset: ContextMenuItem[] = [
       mutate({
         label: `Reset ${cur} to here (soft)`,
@@ -444,7 +455,7 @@ export default function GitHistoryPanel({
       { label: "Copy message", onClick: () => copyText(c.message, "message") },
     ];
 
-    const groups = [note, checkout, merge, replay, reset, create, del, copy].filter(
+    const groups = [note, checkout, merge, replay, squash, reset, create, del, copy].filter(
       (g) => g.length > 0,
     );
     const separator: ContextMenuItem = { label: "", onClick: () => {}, separator: true };
@@ -492,6 +503,17 @@ export default function GitHistoryPanel({
 
   const selected = selectedHash ? commits.find((c) => c.hash === selectedHash) ?? null : null;
   const menuCommit = menu ? commits.find((c) => c.hash === menu.hash) ?? null : null;
+
+  const handleSquashed = (ws: GitWorkspace) => {
+    onWorkspaceChanged(ws);
+    setSquashHash(null);
+    setSelectedHash(null);
+    setDetail(null);
+    setDetailError(null);
+    setActionError(null);
+    showNotice("Squashed commits");
+    void refreshHead(true);
+  };
 
   return (
     <div data-testid="git-history" className="flex flex-1 min-h-0 flex-col">
@@ -800,6 +822,19 @@ export default function GitHistoryPanel({
           confirmVariant={confirm.kind === "revert" ? "default" : "destructive"}
           onConfirm={() => runConfirm(confirm)}
           onCancel={() => setConfirm(null)}
+        />
+      )}
+
+      {squashHash && currentBranch && (
+        <SquashDialog
+          projectPath={projectPath}
+          projectHost={projectHost}
+          branch={currentBranch}
+          initialHash={squashHash}
+          workspace={workspace}
+          onWorkspaceChanged={onWorkspaceChanged}
+          onClose={() => setSquashHash(null)}
+          onSquashed={handleSquashed}
         />
       )}
 

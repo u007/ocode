@@ -47,6 +47,8 @@ import {
   MessageSquare,
   Server,
   Globe,
+  SquareTerminal,
+  AppWindow,
   RotateCw,
   GitBranch,
   Copy,
@@ -66,6 +68,7 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { RemoteProjectStatus } from "./RemoteProjectStatus";
 import { useRemoteHostStatus } from "../../hooks/useRemoteHostStatus";
 import { useProjectGitCounts } from "../../lib/projectGitCounts";
+import { useProjectBrowserTabCounts, useProjectTerminalTabCounts } from "../../lib/projectTabCounts";
 import { projectTerminalsKey } from "../Terminal/terminalPersistence";
 import { computeProjectDrag, projectDragKey } from "../../lib/projectDrag";
 import { cn } from "@/lib/utils";
@@ -96,6 +99,11 @@ type ProjectIndicators = {
   stalledCount: number;
   pendingCount: number;
   terminalAlertCount: number;
+  /** Open terminal tabs, from the server's shared tab list (every project, not
+   *  just the ones this window has activated). */
+  terminalTabCount: number;
+  /** Open browser tabs, from the server's shared browser strip. */
+  browserTabCount: number;
   /** Git working tree: staged, unstaged (incl. untracked), and their total —
    *  the number the Git tab badge shows for the same project. Zero when the
    *  project has no changes, is not a repo, or its remote host is not
@@ -293,6 +301,16 @@ function useProjectIndicators(projectPath: string, host?: string): ProjectIndica
     return c;
   }, [terminalState, projectPath, host]);
 
+  // Open terminal / browser tabs come from the SHARED server lists, not the
+  // live stores: terminalStore.byProject only holds projects this window
+  // opened, and the browser strip is only synced for the project on screen.
+  // Both are keyed by projectTerminalsKey(path, host).
+  const tabCountKey = projectTerminalsKey(projectPath, host);
+  const terminalTabCounts = useProjectTerminalTabCounts();
+  const browserTabCounts = useProjectBrowserTabCounts();
+  const terminalTabCount = terminalTabCounts[tabCountKey] ?? 0;
+  const browserTabCount = browserTabCounts[tabCountKey] ?? 0;
+
   const anyStreaming = chatAgg.streamingCount > 0;
   const anyStalled = chatAgg.stalledCount > 0;
 
@@ -308,6 +326,8 @@ function useProjectIndicators(projectPath: string, host?: string): ProjectIndica
     stalledCount: chatAgg.stalledCount,
     pendingCount: chatAgg.pendingCount,
     terminalAlertCount,
+    terminalTabCount,
+    browserTabCount,
     gitStaged: gitCounts.staged,
     gitUnstaged: gitCounts.unstaged,
     gitChanged: gitCounts.total,
@@ -338,6 +358,8 @@ function ProjectBadges({ indicators }: { indicators: ProjectIndicators }) {
     stalledCount,
     pendingCount,
     terminalAlertCount,
+    terminalTabCount,
+    browserTabCount,
     gitStaged,
     gitUnstaged,
     gitChanged,
@@ -348,6 +370,8 @@ function ProjectBadges({ indicators }: { indicators: ProjectIndicators }) {
     stalledCount > 0 ||
     pendingCount > 0 ||
     terminalAlertCount > 0 ||
+    terminalTabCount > 0 ||
+    browserTabCount > 0 ||
     gitChanged > 0;
   if (!hasAny) return null;
   // Unified attention signal: chat stopped (stalled), waiting for input
@@ -435,6 +459,26 @@ function ProjectBadges({ indicators }: { indicators: ProjectIndicators }) {
         >
           <GitBranch className="w-2.5 h-2.5" />
           {gitChanged}
+        </span>
+      )}
+      {/* Open terminal / browser tabs. Informational like the git chip: an
+          open tab is not an attention signal, so neither joins the Bell. */}
+      {terminalTabCount > 0 && (
+        <span
+          className="inline-flex h-[18px] items-center gap-1 rounded-md bg-foreground/[0.06] px-1.5 text-[10px] font-medium leading-none text-muted-foreground"
+          title={`${terminalTabCount} terminal tab${terminalTabCount === 1 ? "" : "s"} open`}
+        >
+          <SquareTerminal className="w-2.5 h-2.5" />
+          {terminalTabCount}
+        </span>
+      )}
+      {browserTabCount > 0 && (
+        <span
+          className="inline-flex h-[18px] items-center gap-1 rounded-md bg-foreground/[0.06] px-1.5 text-[10px] font-medium leading-none text-muted-foreground"
+          title={`${browserTabCount} browser tab${browserTabCount === 1 ? "" : "s"} open`}
+        >
+          <AppWindow className="w-2.5 h-2.5" />
+          {browserTabCount}
         </span>
       )}
     </span>
@@ -1372,7 +1416,21 @@ function CollapsedProjectButton({
     gitChanged > 0
       ? `${gitChanged} changed file${gitChanged === 1 ? "" : "s"} (${indicators.gitStaged} staged · ${indicators.gitUnstaged} unstaged)`
       : null;
-  const tooltipLine = [showCount ? tooltipDetails : null, gitDetail].filter(Boolean).join(" · ");
+  // Open terminal / browser tabs ride along too: the rail has no badge row,
+  // so the tooltip is the only place they can show.
+  const tabDetail = [
+    indicators.terminalTabCount > 0
+      ? `${indicators.terminalTabCount} terminal tab${indicators.terminalTabCount === 1 ? "" : "s"}`
+      : null,
+    indicators.browserTabCount > 0
+      ? `${indicators.browserTabCount} browser tab${indicators.browserTabCount === 1 ? "" : "s"}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const tooltipLine = [showCount ? tooltipDetails : null, gitDetail, tabDetail || null]
+    .filter(Boolean)
+    .join(" · ");
   // Collapsed rail has no inline editor, so rename can't complete here;
   // expanding lets the rename finish in the expanded row (the expanded
   // row's Rename is the inline-edit entry point for remote SSH/WSL).

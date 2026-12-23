@@ -96,6 +96,8 @@ func (s *Server) forwardRemoteTab(w http.ResponseWriter, r *http.Request, key ta
 		return
 	}
 	cookieName := tabCookieName(key.stateKey)
+	browserHost := r.Host
+	bScheme, bHost := t.binding()
 	proxy := &httputil.ReverseProxy{
 		FlushInterval: -1,
 		Director: func(req *http.Request) {
@@ -106,6 +108,9 @@ func (s *Server) forwardRemoteTab(w http.ResponseWriter, r *http.Request, key ta
 			req.URL.RawPath = ""
 			req.URL.RawQuery = t.RawQuery
 			req.Header.Set(RootModeHeader, key.scheme+"://"+key.host)
+			// Rewrite here, on the machine holding the browser's tab origin: the
+			// host sees only the tunnel's Host and cannot recognise it.
+			rewriteTabOrigin(req.Header, browserHost, bScheme, bHost)
 			// The host's own prefix must never be requested by a browser: the
 			// root-mode answer ignores it, and forwarding it would be a way to ask
 			// for a prefix-shaped reply.

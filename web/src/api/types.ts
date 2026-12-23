@@ -975,6 +975,14 @@ export interface GitRefActionRequest {
   name?: string;
 }
 
+/** Body of POST /api/git/squash. Each commit folds into the commit before it. */
+export interface GitSquashRequest {
+  /** Full hashes on the current branch, newest or oldest order. */
+  commits: string[];
+  /** HEAD hash the dialog listed against; the server refuses if it moved. */
+  head: string;
+}
+
 /** One row of GET /api/git/branches. */
 export interface GitBranch {
   name: string;
@@ -1530,6 +1538,10 @@ export interface ServerProjectBrowsers {
   tabs: ServerBrowserTab[];
   active_id?: string;
   surfaces: Record<string, ServerBrowserSurface>;
+  /** Visited URLs for the address bar's autocomplete and history menu, most
+   *  recent first. Omitted by a writer that does not know it (the strip is then
+   *  kept as stored). */
+  url_history?: string[];
   /** Server-assigned optimistic-concurrency revision. Echo back the value read;
    *  0 for a project not yet stored. */
   revision: number;

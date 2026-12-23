@@ -4,7 +4,7 @@ title: Web Git history graph
 description: 'The Git tab History sub-view, its commit graph and ref-action context menu, the /api/git/log and /api/git/ref-action contract, and the invariants for changing them'
 resource: internal/server/handler_git_refs.go
 tags: [web, git, history, graph, context-menu]
-timestamp: 2026-12-17T13:57:15Z
+timestamp: 2026-12-23T06:49:02Z
 status: active
 ---
 # Web Git history graph
@@ -94,6 +94,38 @@ Status codes:
 - Remote projects otherwise match the local list: a validation failure is 400, a non-zero remote git exit is 409 with `{error, workspace}`, and a transport failure (dead or timed-out ssh) is 502 through `writeRemoteGitError`.
 - A failed workspace re-read after a successful git run goes through `writeLocalGitError` locally and `writeRemoteGitError` remotely.
 
+### POST /api/git/squash (`HandleGitSquash`)
+
+`internal/server/handler_git_squash.go`, registered in `internal/server/server.go` beside `/api/git/ref-action`. Folds selected commits on the current branch into the commit before each one. A remote project dispatches on `?host=` to `remoteGitSquash`.
+
+Body: `GitSquashRequest{commits, head}` — full commit hashes; `head` is the HEAD hash the dialog listed. Success reuses `GitRefActionResult{workspace, output}`. A git refusal returns 409 `GitRefActionConflict{error, workspace}`.
+
+Validation, all before git runs:
+
+1. Undecodable body gives 400 `invalid request body`. `commits` must be a non-empty list of full hashes and `head` a full hash (`select at least one commit to squash`, `head must be the HEAD commit hash`, `invalid commit hash %q`).
+2. Attached branch required: a detached HEAD is refused with 400 `cannot squash on a detached HEAD; check out a branch first`.
+3. No halted operation: if a rebase/merge/cherry-pick/revert is in progress, 409 `squash refused: a <op> is in progress; finish or abort it first`.
+4. Clean worktree: uncommitted or untracked changes are refused, never autostashed — `squash refused: commit or stash your changes first` (409). An autostash could silently resurrect changes after a rewrite.
+5. HEAD must still match `head`: if HEAD moved since the list was loaded, 409 `HEAD moved since the commit list was loaded; refresh the history and try again`.
+6. Selected commits must be on the current branch's first-parent chain (`commit %s is not on the current branch`), and none may be the root commit (`cannot squash the first commit: it has no previous commit`).
+7. Count cap: the range from the oldest selected commit's parent through HEAD may cover at most `maxSquashRange` (500) commits; beyond it, 400 `squash range is too large (%d commits); select commits within 500 of HEAD`.
+8. Byte cap: in addition, `maxSquashTodoBytes` (24*1024) rejects a todo whose UTF-8 length exceeds 24 KB, 400 `squash range is too large (%d bytes); select fewer commits`, so SHA-256 lines stay under Windows' ~32 KB command-line/env limit.
+9. The range from the oldest selected commit's parent through HEAD must be linear: any merge commit in it is refused (`cannot squash across merge commit %s; only linear history can be squashed`).
+
+Plan: the oldest selected commit's parent is included in the todo as `pick`; every selected commit (oldest first) is a `squash` line folding into the commit before it, and unselected commits in the range are `pick`. The rebase base is the parent of that parent, or `--root` when that parent is the root commit.
+
+Execution: `git -c rebase.autoSquash=false -c rebase.autoStash=false -c rebase.updateRefs=false -c rebase.rebaseMerges=false -c commit.cleanup=strip rebase --interactive <base|--root>` with `GIT_EDITOR=true`, a fixed `GIT_SEQUENCE_EDITOR` (`sh -c 'printf "%s" "$OCODE_SQUASH_TODO" > "$1"' sh`) and the todo in `OCODE_SQUASH_TODO` (never interpolated into the shell string). `commit.cleanup=strip` is pinned so a user's `commit.cleanup=verbatim` cannot keep git's "# This is a combination" comments in the squash commit message.
+
+A per-repository squash lock serialises the operation: `squashRepoLocks`/`lockSquashRepo` takes `local:<dir>` locally and `remote:<host>:<path>` on a host, before the status/turn check and held through the rebase and any abort, so two concurrent squash requests on the same repository cannot cancel each other. The lock covers squash operations only — other git mutations do not take it. The modal dialog blocks the same tab from starting a second squash, and the HEAD-moved guard rejects a stale request from another tab before the rebase starts.
+
+On a remote project the squash inherits the remote project's bound profile git identity through `remoteGitProfileEnv` — shell-quoted `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL`, the same path as remote commit/stash/pull — so the rewritten commits carry the project's configured identity.
+
+The squash run itself skips the index-lock retry (`runGitOperationEnvNoRetry` locally, `remoteGitRefRunOnce` remotely), because a rebase can collide with the index lock after rewriting has started and must fail once rather than retry; abort still uses the normal helper (`runGitOperation`/`remoteGitRefRun`, 15 s bound). On failure the handler runs `git rebase --abort` (15 s background context) only when `localSquashNeedsAbort` / `remoteSquashNeedsAbort` find a `rebase-merge` or `rebase-apply` directory — repository state, not git's error text. If the directory is absent (git refused before starting, for example a held index lock, a dirty tree or a "cannot rebase:" refusal) no abort runs, so an existing rebase is never cancelled and the `squashRebaseStarted` string-marker classifier is gone. A failure after the rebase started is still aborted; abort failure is logged and the original error and workspace returned.
+
+Guard: local `projectTurnActive(dir)`; a remote project's host is asked `GET /api/git/turn-active` through the shared `remoteWorktreeActionIdle` (same as worktree-writing ref actions), which fails closed — it runs only on a definitive idle answer.
+
+Tests: `handler_git_squash_test.go` covers a pre-existing rebase being left intact, an overlong count range, the byte-cap refusal, an empty-result squash leaving no halted rebase, local abort-state detection and remote abort on signer failure; `SquashDialog.test.tsx` covers the 409 workspace refresh and the truncated-row versus root reason.
+
 ### GET /api/git/turn-active (`HandleGitTurnActive`)
 
 Read-only: `project=<abs path>` in, `{"turn_active": bool}` out, computed from `h.sessions.Snapshot()` through the existing `projectTurnActive`. Registered in `registerRoutes` under `authMiddleware`, and the project must pass `mutationProjectDir`, the same admission a git mutation uses, so it cannot be used to probe arbitrary paths. It exists solely for the remote turn guard and has no side effects.
@@ -106,9 +138,10 @@ Files:
 - `web/src/components/Git/BranchesPanel.tsx`: the Branches sub-view; see [Web Git Branches sub-view](web-git-branches.md).
 - `web/src/components/Git/GitPanel.tsx`: owns the view state (`changeView`) and `refreshToken`. Exports `CommitDiff`, the commit detail renderer that history reuses, and `timeAgo`.
 - `web/src/components/Git/GitHistoryPanel.tsx`: scope select, paged list, row selection, context menu, confirm and name dialogs. `PAGE_SIZE` is 200.
+- `web/src/components/Git/SquashDialog.tsx`: the squash dialog. It lists the current branch's first-parent commits newest first with checkboxes ("Squash <short> into previous commit"), defaults the right-clicked commit checked, disables root/merge/above-merge rows with reasons, and disables confirm while the worktree is dirty or an operation is halted. It warns (non-blocking) when a selected commit is already upstream or when the right-clicked commit fell out of the loaded page ("This commit is not in the 200 loaded commits for <branch>; it may be older or on another branch"). On a 409 it reads the error body's `workspace` and calls the panel's `onWorkspaceChanged`, so a halted operation or dirty state refreshes while the dialog stays open showing git's error. It distinguishes a truncated oldest loaded row (`The previous commit is not in the loaded history`) from a real root (`The first commit has no previous commit`). On success it calls the panel's workspace/notice/refresh handling.
 - `web/src/components/Git/commitGraph.ts`: `layoutCommitGraph`, a pure function with no DOM.
-- `web/src/api/client.ts` (`api.gitLog`, `api.gitShow`, `api.gitRefAction`, plus `api.gitBranches`/`api.gitPushBranch` for the Branches view) and `web/src/api/types.ts`. `api.gitRefAction` adds `confirm: true` to a `reset-hard` body, so the server's confirm guard is met only after the UI's confirm dialog. (`GitCommit`, `GitRef`, `GitRefAction`, `GitRefActionRequest`, `GitBranch`, `GitBranches`, `GitPushRequest`).
-- Tests: `web/src/components/Git/commitGraph.test.ts`, `GitHistoryPanel.test.tsx`, `GitPanel.history.test.tsx`; server `internal/server/handler_git_log_test.go`, `handler_remote_git_log_test.go`, `handler_git_refs_test.go`.
+- `web/src/api/client.ts` (`api.gitLog`, `api.gitShow`, `api.gitRefAction`, `api.gitSquash`, plus `api.gitBranches`/`api.gitPushBranch` for the Branches view) and `web/src/api/types.ts` (`GitSquashRequest`). `api.gitRefAction` adds `confirm: true` to a `reset-hard` body, so the server's confirm guard is met only after the UI's confirm dialog. (`GitCommit`, `GitRef`, `GitRefAction`, `GitRefActionRequest`, `GitBranch`, `GitBranches`, `GitPushRequest`).
+- Tests: `web/src/components/Git/commitGraph.test.ts`, `GitHistoryPanel.test.tsx`, `GitPanel.history.test.tsx`, `SquashDialog.test.tsx`; server `internal/server/handler_git_log_test.go`, `handler_remote_git_log_test.go`, `handler_git_refs_test.go`, `handler_git_squash_test.go`.
 
 Lane layout (`layoutCommitGraph`):
 
@@ -130,7 +163,7 @@ Menu (`buildMenuItems`, rendered through `Layout/ContextMenu` in controlled mode
 - Checkout `<remote>` (track) for each remote ref with no same-named local head among the loaded commits. Sends `branch-checkout` with `name` set to the local name and `target` set to the remote ref.
 - Checkout commit `<short>` (detached). Sends `checkout` with the hash.
 - Merge `<ref>` into `<current>`, only when on a branch. Offers each non-current local head and each remote ref.
-- Cherry-pick commit; Revert commit (confirm first).
+- Cherry-pick commit; Revert commit (confirm first); Squash commits… (only on an attached branch, single-parent commit; hidden for root and merge rows).
 - Reset `<current>` to here: soft, mixed, and hard (hard asks for confirmation as a destructive action).
 - New branch here (dialog with a "Check out" checkbox: on sends `branch-checkout`, off sends `branch`); New tag here (dialog).
 - Delete branch `<b>` (confirm, destructive) for each non-current local head.
@@ -148,6 +181,9 @@ Policy: mutating items wrap with one `mutate` helper and are disabled only while
 - The local and remote turn guards are snapshots. A new turn that races the check is accepted; do not "fix" that by holding a session lock across the git command.
 - The 409 from a git refusal keeps `workspace` in its body (`GitRefActionConflict`), so the UI can show a mid-conflict state without a second request.
 - `reset-hard` needs JSON `confirm: true` on the server, and the web client sends it only after the confirm dialog. Do not relax either side alone.
+- Squash never autostashes: a dirty worktree or a halted operation is refused (409) rather than stashed, so a rewrite cannot silently resurrect changes.
+- Squash runs `rebase --interactive` with `rebase.autoSquash=false`, `rebase.autoStash=false`, `rebase.updateRefs=false` and `rebase.rebaseMerges=false`; the todo is written through a fixed `GIT_SEQUENCE_EDITOR` into `OCODE_SQUASH_TODO`, never interpolated into the command string, and user rebase config is ignored.
+- On failure the handler runs `git rebase --abort` (15 s bound) so no half-done rebase stays; abort failure is logged and the original error returned.
 - Keep `--date-order` and `--decorate=full` on both transports (`gitLogArgs`). The lane layout relies on the child-before-parent order that `--date-order` gives, and `parseGitDecorations` relies on the full ref prefixes.
 - Chips and menus hide remote `*/HEAD` pointers. The menu never offers a bare `HEAD` as a branch.
 - Destructive items (hard reset, branch delete, revert) confirm before they run.

@@ -10,7 +10,7 @@ tags:
   - spa
   - routing
   - tailscale
-timestamp: 2026-12-21T12:00:00Z
+timestamp: 2026-12-23T08:04:52Z
 status: active
 ---
 
@@ -334,8 +334,7 @@ and re-checked against the code. Items the code has since overtaken are left out
   iframes is not decided.
 - **Top-level POST to a foreign host loses its body.** The 204 handoff carries no body,
   so the SPA loads the foreign URL as a GET.
-- **`Origin` header not trimmed.** Only Referer is trimmed. A foreign CORS or POST request
-  carries the tab origin (`http://127.0.0.1:<tab port>`) in `Origin`.
+- **Prefix-mode tabs still send the browse origin in `Origin`.** For a root-mounted tab, `rewriteTabOrigin` (`internal/browse/local.go`, also called by `forwardRemoteTab` in `internal/browse/tab_remote.go` before the tunnel) maps a same-origin request's `Origin` to the binding's upstream origin (default ports stripped); a foreign target that sent an `Origin` gets the binding origin; `null`, third-party and other-port origins are untouched. This keeps upstream Origin guards such as Next 16 dev's `blockCrossSiteDEV` from rejecting `/_next/hmr`. Prefix-mode targets (`RootMounted` false) are not rewritten yet.
 - **JS navigation to an absolute foreign URL is not rerouted.** `capture.js` wraps fetch,
   XHR, WebSocket and script or link URLs, but not `location.href = …` or `window.open`.
   On a remote tab, such a page was observed not to render. Prefix mode has the same gap.
@@ -482,8 +481,12 @@ Not done:
 - Windows and Linux. Not run.
 - The 302 handoff to a second upstream was reported as verified in headless Chrome in
   `TODO.md`. It was not re-run for this page.
-- HMR over a WebSocket on a tab origin. No test covers a binding-upstream WebSocket, so the
-  HMR gap is unverified and not claimed as fixed.
+- HMR over a WebSocket on a tab origin. The binding-upstream WebSocket upgrade is covered by
+  `TestForwardTabWebSocketUpgradeRewritesOrigin` (the forwarder rewrites `Origin` before the
+  tunnel; the upstream answers 101 only for the binding origin). The root-mode local target
+  was verified live in headless Chrome through a patched standalone `ocode serve` (122 React
+  fibers, `/_next/hmr` 101, the Notifications drawer opened). Not run: a live remote
+  forwarded-tab end to end, and the rebuilt `ocode.app` WebKit iframe.
 
 ## Related
 

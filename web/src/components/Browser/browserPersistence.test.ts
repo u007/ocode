@@ -38,6 +38,7 @@ function surface(overrides: Partial<BrowserTabState>): BrowserTabState {
     zoom: 1,
     deviceId: null,
     landscape: false,
+    networkId: null,
     ...overrides,
   };
 }
@@ -49,7 +50,7 @@ const TABS: BrowserTab[] = [
 
 describe("sharedStateFromLocal", () => {
   it("keeps strip order, manual renames and the active tab", () => {
-    const shared = sharedStateFromLocal(TABS, "b2", { "tab:b1": surface({}) });
+    const shared = sharedStateFromLocal(TABS, "b2", { "tab:b1": surface({}) }, []);
     expect(shared.tabs.map((t) => t.id)).toEqual(["b1", "b2"]);
     expect(shared.tabs[1].manualTitle).toBe("Mine");
     expect(shared.activeId).toBe("b2");
@@ -57,7 +58,7 @@ describe("sharedStateFromLocal", () => {
   });
 
   it("never shares scroll offsets", () => {
-    const shared = sharedStateFromLocal(TABS, "b1", { "tab:b1": surface({}) });
+    const shared = sharedStateFromLocal(TABS, "b1", { "tab:b1": surface({}) }, []);
     expect(JSON.stringify(shared)).not.toContain("scroll");
     expect(JSON.stringify(shared)).not.toContain("120");
   });
@@ -66,16 +67,29 @@ describe("sharedStateFromLocal", () => {
     const shared = sharedStateFromLocal(TABS, "gone", {
       "tab:b1": surface({ url: "javascript:alert(1)", history: ["javascript:alert(1)"] }),
       "tab:b2": surface({ url: "" }),
-    });
+    }, []);
     expect(shared.surfaces).toEqual({});
     expect(shared.activeId).toBeNull();
+  });
+
+  it("carries the project's URL history, sanitized, and sends an explicit clear", () => {
+    const shared = sharedStateFromLocal(TABS, "b1", {}, [
+      "https://b.example/",
+      "javascript:alert(1)",
+      "https://b.example/",
+      "https://a.example/",
+    ]);
+    expect(shared.urlHistory).toEqual(["https://b.example/", "https://a.example/"]);
+    expect(toWireProject(shared, 3).url_history).toEqual(["https://b.example/", "https://a.example/"]);
+    // An empty list is the user's clear: it must be sent, not omitted.
+    expect(toWireProject(sharedStateFromLocal(TABS, "b1", {}, []), 3).url_history).toEqual([]);
   });
 
   it("caps history and clamps the history index", () => {
     const history = Array.from({ length: 30 }, (_, i) => `https://a.example/${i}`);
     const shared = sharedStateFromLocal([TABS[0]], "b1", {
       "tab:b1": surface({ url: "https://a.example/29", history, historyIndex: 99 }),
-    });
+    }, []);
     expect(shared.surfaces.b1.history).toHaveLength(20);
     expect(shared.surfaces.b1.historyIndex).toBe(19);
   });
@@ -84,7 +98,7 @@ describe("sharedStateFromLocal", () => {
     // 1100 characters of two bytes each: under a 2048 length check, over the
     // 2048-byte cap the server enforces.
     const long = `https://a.example/${"é".repeat(1100)}`;
-    const shared = sharedStateFromLocal([TABS[0]], "b1", { "tab:b1": surface({ url: long, history: [long] }) });
+    const shared = sharedStateFromLocal([TABS[0]], "b1", { "tab:b1": surface({ url: long, history: [long] }) }, []);
     expect(shared.surfaces).toEqual({});
   });
 
@@ -92,19 +106,19 @@ describe("sharedStateFromLocal", () => {
     const long = `https://a.example/${"é".repeat(1100)}`;
     const shared = sharedStateFromLocal([TABS[0]], "b1", {
       "tab:b1": surface({ url: "https://a.example/", history: [long, "https://a.example/"] }),
-    });
+    }, []);
     expect(shared.surfaces.b1.history).toEqual(["https://a.example/"]);
   });
 
   it("maps a blank page title to null", () => {
-    const shared = sharedStateFromLocal([TABS[0]], "b1", { "tab:b1": surface({ pageTitle: "   " }) });
+    const shared = sharedStateFromLocal([TABS[0]], "b1", { "tab:b1": surface({ pageTitle: "   " }) }, []);
     expect(shared.surfaces.b1.pageTitle).toBeNull();
   });
 });
 
 describe("wire mapping", () => {
   it("round-trips the shared state and omits absent optional fields", () => {
-    const local = sharedStateFromLocal(TABS, null, { "tab:b1": surface({ userMode: "chrome" }) });
+    const local = sharedStateFromLocal(TABS, null, { "tab:b1": surface({ userMode: "chrome" }) }, []);
     const wire = toWireProject(local, 4);
     expect(wire.revision).toBe(4);
     expect(wire.active_id).toBeUndefined();

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   gitLog: vi.fn(),
   gitShow: vi.fn(),
   gitRefAction: vi.fn(),
+  gitSquash: vi.fn(),
   copyTextToClipboard: vi.fn(),
 }));
 
@@ -104,6 +105,7 @@ beforeEach(() => {
   mocks.gitLog.mockResolvedValue(fixture);
   mocks.gitShow.mockResolvedValue([]);
   mocks.gitRefAction.mockResolvedValue({ workspace: cleanWorkspace, output: "" });
+  mocks.gitSquash.mockResolvedValue({ workspace: cleanWorkspace, output: "" });
   mocks.copyTextToClipboard.mockResolvedValue(true);
   window.localStorage.clear();
 });
@@ -212,6 +214,44 @@ describe("GitHistoryPanel", () => {
         undefined,
       ),
     );
+  });
+
+  it("opens the squash dialog from the menu and submits the selected commits", async () => {
+    renderPanel();
+    await screen.findByText("subject h1aaaaaaaa");
+    openMenu("h1aaaaaaaa");
+
+    fireEvent.click(screen.getByRole("button", { name: "Squash commits…" }));
+    const dialog = await screen.findByTestId("squash-dialog");
+    await waitFor(() =>
+      expect(mocks.gitLog).toHaveBeenCalledWith("/proj", { limit: 200, all: false }, undefined),
+    );
+    const checkbox = (await within(dialog).findByRole("checkbox", {
+      name: "Squash h1aaaaa into previous commit",
+    })) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    const rootCheckbox = within(dialog).getByRole("checkbox", {
+      name: "Squash p1aaaaa into previous commit",
+    }) as HTMLInputElement;
+    expect(rootCheckbox.disabled).toBe(true);
+
+    fireEvent.click(within(dialog).getByTestId("squash-confirm"));
+    await waitFor(() =>
+      expect(mocks.gitSquash).toHaveBeenCalledWith(
+        { commits: ["h1aaaaaaaa"], head: "h1aaaaaaaa" },
+        "/proj",
+        undefined,
+      ),
+    );
+    await waitFor(() => expect(screen.queryByTestId("squash-dialog")).toBeNull());
+    expect(screen.getByTestId("git-history-notice").textContent).toContain("Squashed commits");
+  });
+
+  it("does not offer squash for a root commit", async () => {
+    renderPanel();
+    await screen.findByText("subject p1aaaaaaaa");
+    openMenu("p1aaaaaaaa");
+    expect(screen.queryByRole("button", { name: "Squash commits…" })).toBeNull();
   });
 
   it("asks for confirmation before a hard reset", async () => {

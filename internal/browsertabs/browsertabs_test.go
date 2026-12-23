@@ -2,6 +2,7 @@ package browsertabs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,6 +90,86 @@ func TestApplyBulkEmptyStripDeletesProject(t *testing.T) {
 	}
 	if _, ok := s.All()["/proj-a"]; ok {
 		t.Fatal("empty strip did not delete the project")
+	}
+}
+
+// A project holding only URL history survives a strip-less write: closing the
+// last tab must not erase the history the address bar autocompletes from.
+func TestApplyBulkKeepsProjectWithOnlyURLHistory(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{"/proj-a": {URLHistory: []string{"https://a.example/"}}}); err != nil {
+		t.Fatalf("ApplyBulk: %v", err)
+	}
+	got := s.All()["/proj-a"]
+	if len(got.URLHistory) != 1 || got.URLHistory[0] != "https://a.example/" {
+		t.Fatalf("url history not stored: %+v", got.URLHistory)
+	}
+	if len(got.Tabs) != 0 {
+		t.Fatalf("tabs = %d, want none", len(got.Tabs))
+	}
+}
+
+// The agent's tab-close sends an empty strip and a nil URLHistory. The stored
+// history must survive that write (closing the last tab is not clearing the
+// history), while an explicit empty history still deletes the project.
+func TestApplyBulkEmptyStripWithNilHistoryKeepsHistory(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{
+		"/proj-a": {Tabs: sampleProject("b1").Tabs, Surfaces: sampleProject("b1").Surfaces, URLHistory: []string{"https://a.example/"}},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	rev := s.All()["/proj-a"].Revision
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{
+		"/proj-a": atRevision(ProjectBrowsers{Tabs: []Tab{}}, rev),
+	}); err != nil {
+		t.Fatalf("tab-close write: %v", err)
+	}
+	got := s.All()["/proj-a"]
+	if len(got.URLHistory) != 1 || got.URLHistory[0] != "https://a.example/" {
+		t.Fatalf("closing the last tab erased the url history: %+v", got.URLHistory)
+	}
+	if len(got.Tabs) != 0 {
+		t.Fatalf("tabs = %d, want none", len(got.Tabs))
+	}
+	// An explicit empty history is the clear, and with no tabs it deletes.
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{
+		"/proj-a": atRevision(ProjectBrowsers{Tabs: []Tab{}, URLHistory: []string{}}, got.Revision),
+	}); err != nil {
+		t.Fatalf("clear write: %v", err)
+	}
+	if _, ok := s.All()["/proj-a"]; ok {
+		t.Fatalf("empty strip plus explicit empty history did not delete the project: %+v", s.All()["/proj-a"])
+	}
+}
+
+// A patch that omits URLHistory (nil) keeps the stored one: a strip-only writer
+// must not erase another writer's history. An explicit empty slice clears it.
+func TestApplyBulkURLHistoryPreservedWhenOmittedAndClearedWhenEmpty(t *testing.T) {
+	s, _ := newTestStore(t)
+	history := []string{"https://b.example/", "https://a.example/"}
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{
+		"/proj-a": {Tabs: sampleProject("b1").Tabs, Surfaces: sampleProject("b1").Surfaces, URLHistory: history},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	pb := s.All()["/proj-a"]
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{
+		"/proj-a": atRevision(ProjectBrowsers{Tabs: pb.Tabs, Surfaces: pb.Surfaces}, pb.Revision),
+	}); err != nil {
+		t.Fatalf("strip-only write: %v", err)
+	}
+	got := s.All()["/proj-a"]
+	if len(got.URLHistory) != 2 || got.URLHistory[0] != "https://b.example/" {
+		t.Fatalf("url history lost by a strip-only write: %+v", got.URLHistory)
+	}
+	if err := s.ApplyBulk(map[string]ProjectBrowsers{
+		"/proj-a": atRevision(ProjectBrowsers{Tabs: got.Tabs, Surfaces: got.Surfaces, URLHistory: []string{}}, got.Revision),
+	}); err != nil {
+		t.Fatalf("clear write: %v", err)
+	}
+	if cleared := s.All()["/proj-a"].URLHistory; len(cleared) != 0 {
+		t.Fatalf("explicit empty url history did not clear: %+v", cleared)
 	}
 }
 
@@ -352,6 +433,9 @@ func TestValidateAcceptsWellFormedProject(t *testing.T) {
 	if err := (ProjectBrowsers{Tabs: []Tab{{ID: "b1", Title: "New tab"}}}).Validate(); err != nil {
 		t.Fatalf("a background-opened strip with no active tab must be valid: %v", err)
 	}
+	if err := (ProjectBrowsers{URLHistory: []string{"https://a.example/", "https://b.example/x"}}).Validate(); err != nil {
+		t.Fatalf("a project holding only url history must be valid: %v", err)
+	}
 }
 
 func TestValidateRejectsMalformedProjects(t *testing.T) {
@@ -386,6 +470,18 @@ func TestValidateRejectsMalformedProjects(t *testing.T) {
 			s := p.Surfaces["b1"]
 			s.URL = "https://a.example/" + strings.Repeat("x", MaxURLBytes)
 			p.Surfaces["b1"] = s
+		},
+		"url history non-http entry": func(p *ProjectBrowsers) {
+			p.URLHistory = []string{"javascript:alert(1)"}
+		},
+		"url history duplicate": func(p *ProjectBrowsers) {
+			p.URLHistory = []string{"https://a.example/", "https://a.example/"}
+		},
+		"url history over cap": func(p *ProjectBrowsers) {
+			p.URLHistory = make([]string, MaxURLHistory+1)
+			for i := range p.URLHistory {
+				p.URLHistory[i] = fmt.Sprintf("https://a.example/%d", i)
+			}
 		},
 	}
 	for name, mutate := range cases {

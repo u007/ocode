@@ -60,6 +60,13 @@ type clientMsg struct {
 		UserAgent   string  `json:"userAgent,omitempty"`
 		Platform    string  `json:"platform,omitempty"`
 	} `json:"device,omitempty"`
+	// Network is a throttling preset (t:"network"); absent clears it back to
+	// the unthrottled network.
+	Network *struct {
+		Latency            float64 `json:"latency"`
+		DownloadThroughput float64 `json:"downloadThroughput"`
+		UploadThroughput   float64 `json:"uploadThroughput"`
+	} `json:"network,omitempty"`
 	// CDP request fields (DOM.getNodeForLocation / DOM.describeNode).
 	Method string                 `json:"method,omitempty"`
 	Params map[string]interface{} `json:"params,omitempty"`
@@ -518,6 +525,24 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 				}
 				if err := dt.SetDevice(context.Background(), dev); err != nil {
 					s.log.Printf("browse cdp: device for %s: %v", stateKey, err)
+				}
+			}
+		case "network":
+			// Optional method, like device/zoom/touch: the chromeTarget interface
+			// stays narrow so test fakes need not implement it.
+			if nt, ok := target.(interface {
+				SetNetworkConditions(context.Context, *cdp.NetworkConditions) error
+			}); ok {
+				var nc *cdp.NetworkConditions
+				if cm.Network != nil {
+					nc = &cdp.NetworkConditions{
+						Latency:            cm.Network.Latency,
+						DownloadThroughput: cm.Network.DownloadThroughput,
+						UploadThroughput:   cm.Network.UploadThroughput,
+					}
+				}
+				if err := nt.SetNetworkConditions(context.Background(), nc); err != nil {
+					s.log.Printf("browse cdp: network for %s: %v", stateKey, err)
 				}
 			}
 		case "mouse":

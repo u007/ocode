@@ -2,9 +2,9 @@
 type: Concept
 title: Preview Print / Save as PDF
 description: "Print for markdown, html, text, json, mermaid, image, excel, docx and pptx previews: the toolbar button prints a document built from the file (binary kinds through the same api their viewer uses, each rendered by its viewer's own parser or renderer), natively on the desktop (the native print panel from a print window over the Wails bridge, macOS via `ocode_printWindow`, elsewhere via Wails `Print()`) or in the browser (a hidden sandboxed iframe that calls window.print()), plus the bridge rules that guard the desktop path. Markdown ```mermaid fences render in place in the viewer and as inline SVG (pre-rendered in the browser) in print."
-resource: web/src/components/Preview/printPreview.tsx; web/src/components/Preview/printDocument.ts; web/src/components/Preview/PrintPreviewButton.tsx; web/src/components/Preview/MarkdownViewer.tsx; web/src/components/Preview/localImagePath.ts; web/src/components/Preview/pptxDeck.ts; web/src/components/Preview/univerData.ts; web/src/components/Preview/mermaidQueue.ts; web/src/lib/wails.ts; web/src/lib/previewKind.ts; cmd/ocode-desktop/print.go; cmd/ocode-desktop/main.go
+resource: web/src/components/Preview/printPreview.tsx; web/src/components/Preview/inlineLocalImages.ts; web/src/components/Preview/HtmlViewer.tsx; web/src/components/Preview/printDocument.ts; web/src/components/Preview/PrintPreviewButton.tsx; web/src/components/Preview/MarkdownViewer.tsx; web/src/components/Preview/localImagePath.ts; web/src/components/Preview/pptxDeck.ts; web/src/components/Preview/univerData.ts; web/src/components/Preview/mermaidQueue.ts; web/src/lib/wails.ts; web/src/lib/previewKind.ts; cmd/ocode-desktop/print.go; cmd/ocode-desktop/main.go
 tags: [web, preview, print, pdf, desktop, wails, security]
-timestamp: 2026-12-14T12:12:58Z
+timestamp: 2026-12-23T03:26:47Z
 status: active
 ---
 # Preview Print / Save as PDF
@@ -51,13 +51,14 @@ the `source` prop of `PrintPreviewButton`:
 Per kind:
 
 - **markdown:** `renderToStaticMarkup` of `ReactMarkdown` with `remarkGfm`
-  (`web/src/components/Preview/printPreview.tsx:509`), wrapped in
+  (`web/src/components/Preview/printPreview.tsx:458`), wrapped in
   `<article class="prose max-w-none editor-appearance-light">`
-  (`web/src/components/Preview/printPreview.tsx:522`). The article class gives the
+  (`web/src/components/Preview/printPreview.tsx:475`). The article class gives the
   inlined prose rules their light palette, since the inlined app CSS leaves `:root`
   dark. It gets no `components`
   override, so the viewer's image component does not run. Local images are
-  inlined by the print builder instead: `inlineLocalImages` runs on the markup
+  inlined by the print builder instead: `inlineLocalImages`
+  (`web/src/components/Preview/inlineLocalImages.ts`) runs on the markup
   before the mermaid pass (see [Local images](#local-images)). There is no
   `rehype-raw`/`rehype-sanitize` either, so raw HTML in a printed markdown
   document comes out as escaped text, and an `<img>` written as raw HTML is
@@ -76,7 +77,7 @@ Per kind:
   `javascript:` URLs are removed. Then `inlineLocalImages` inlines the local
   `<img>` files (see [Local images](#local-images)), and the document is
   serialized from `doc.documentElement.outerHTML`
-  (`web/src/components/Preview/printPreview.tsx:537`). Only the bootstrap script
+  (`web/src/components/Preview/printPreview.tsx:494`). Only the bootstrap script
   is appended.
 - **mermaid:** the source is rendered again with mermaid on the light theme
   (`theme: "default"`, `mermaid.render`), and the SVG is placed in the document.
@@ -120,7 +121,7 @@ Per kind:
   writes font names from the file into `<style>` text, unescaped, so a
   `</style><script>` in a font name would break out when the string is
   embedded. The styles call uses `FORCE_BODY` so a leading `<style>` survives.
-- **pptx:** `pptxBody` (`web/src/components/Preview/printPreview.tsx:460`) loads
+- **pptx:** `pptxBody` (`web/src/components/Preview/printPreview.tsx:409`) loads
   the deck with `loadDeck` (`web/src/components/Preview/pptxDeck.ts`) and draws
   each slide with `renderSlide` from `createDeckRenderer` (the library's standalone
   slide renderer, not its viewer), passing `ignoreLink` so a print render never
@@ -161,32 +162,48 @@ imports, so they stay out of the entry chunk.
 
 ## Local images
 
-The print window has no origin, so a relative or disk path in an `<img>` cannot
-load there. The html and markdown kinds therefore carry each local image as a
-`data:` URL:
+The print window and the sandboxed `srcDoc` HTML iframe have no origin, so a
+relative or disk path in an `<img>` cannot load there. The html and markdown
+print kinds and the on-screen `HtmlViewer` therefore carry each local image as
+a `data:` URL. The shared helpers live in
+`web/src/components/Preview/inlineLocalImages.ts`:
 
 - `localImagePath` (`web/src/components/Preview/localImagePath.ts`) decides
   which sources are local, with the same rule the viewer uses. It is shared so
   that print and the viewer fetch the same bytes for the same source.
-- `inlineLocalImages` (`web/src/components/Preview/printPreview.tsx:157`) walks
-  every `img[src]` of the parsed document. A local source is read through
-  `api.fetchFileRaw` with the source's project root and host, and replaced by a
-  `data:` URL whose MIME type comes from `imageMimeForPath`
-  (`localImageDataUrl`, `web/src/components/Preview/printPreview.tsx:139`). A
-  file without an image extension is never read, so a local `.html` or script
-  file is not inlined.
+- `inlineLocalImages` (`web/src/components/Preview/inlineLocalImages.ts:46`)
+  walks every `img[src]` of the parsed document. Local sources are all started
+  in parallel (deduped by path), each read through `api.fetchFileRaw` with the
+  source's project root and host, and replaced by a `data:` URL whose MIME type
+  comes from `imageMimeForPath` (`localImageDataUrl`,
+  `web/src/components/Preview/inlineLocalImages.ts:28`). A file without an image
+  extension is never read, so a local `.html` or script file is not inlined.
+  An optional per-document cache reuses the fetch across re-renders.
 - A failed read is logged with `console.error` and the `src` is kept as written,
   the same pattern as mermaid and stylesheets, so one missing file does not
-  block the print.
+  block the print or preview.
 - `img[srcset]` and `source[srcset]` are dropped when any candidate names a
   local file, because the browser prefers a srcset candidate over the inlined
   `src`. A srcset of remote candidates only is kept.
+- `inlineHtmlLocalImages` (`web/src/components/Preview/inlineLocalImages.ts:98`)
+  parses the HTML with DOMParser, returns the input untouched when no local
+  image is referenced, and otherwise preserves the author's doctype before
+  serializing. `HtmlViewer` (`web/src/components/Preview/HtmlViewer.tsx:117`)
+  runs it before `buildHtmlFindSrcDoc` in both controlled Split view and the
+  uncontrolled sidebar/Preview-tab modes. A first load with local images shows
+  the loading placeholder until the rewrite resolves (no local image renders
+  immediately); later edits/revisions keep the same file's last resolved
+  document visible while rewriting, so the frame never flashes back to a
+  broken relative image, and reset the image cache on path/project/revision
+  change.
 
-Inlining runs after DOMPurify in the html kind, so the `data:` URL is added to a
-sanitized document and does not carry any script. It is covered by the four
+Inlining runs after DOMPurify in the html print kind, so the `data:` URL is added
+to a sanitized document and does not carry any script. It is covered by the four
 `printPreview.test.tsx` cases whose names start with "inlines a relative" and
-"keeps" (html, markdown, srcset, failed read); the on-screen `HtmlViewer` is
-unchanged, see [Known gaps](#known-gaps).
+"keeps" (html, markdown, srcset, failed read), and by `HtmlViewer.test.tsx`
+(relative path + project host, doctype kept, remote image left alone, failed
+read logged). CSS `url()`, `style=""` backgrounds, relative `<link>` and
+`<script src>` still do not resolve, see [Known gaps](#known-gaps).
 
 ## Markdown mermaid fences
 
@@ -210,21 +227,21 @@ renders no viewer. `components` is passed to `ReactMarkdown`
 **Print.** `buildPrintDocument`'s markdown branch renders the prose with
 `renderToStaticMarkup`, inlines the local images (see [Local images](#local-images)),
 then calls `inlineMermaid(doc.body.innerHTML, mermaidSources(markdown))`
-(`web/src/components/Preview/printPreview.tsx:512`):
+(`web/src/components/Preview/printPreview.tsx:465`):
 
-- `mermaidSources` (`web/src/components/Preview/printPreview.tsx:224`) extracts
+- `mermaidSources` (`web/src/components/Preview/printPreview.tsx:173`) extracts
   every fence in document order with `MERMAID_FENCE`
-  (`web/src/components/Preview/printPreview.tsx:195`).
-- `inlineMermaid` (`web/src/components/Preview/printPreview.tsx:236`) matches
+  (`web/src/components/Preview/printPreview.tsx:144`).
+- `inlineMermaid` (`web/src/components/Preview/printPreview.tsx:185`) matches
   the `<pre><code class="language-mermaid">…` blocks react-markdown emits
-  (`MERMAID_CODE_HTML`, `web/src/components/Preview/printPreview.tsx:198`) and
+  (`MERMAID_CODE_HTML`, `web/src/components/Preview/printPreview.tsx:147`) and
   replaces only those with `<div class="print-mermaid">SVG</div>`. Other code
   blocks are left untouched.
 - Each diagram is rendered by the existing `mermaidSvg`
-  (`web/src/components/Preview/printPreview.tsx:205`) on the light theme,
+  (`web/src/components/Preview/printPreview.tsx:154`) on the light theme,
   through `runMermaid`, and sanitized with DOMPurify under
   `MERMAID_SVG_CONFIG`. `MARKDOWN_PRINT_CSS`
-  (`web/src/components/Preview/printPreview.tsx:191`) gives `.print-mermaid`
+  (`web/src/components/Preview/printPreview.tsx:140`) gives `.print-mermaid`
   `margin: 1em 0; break-inside: avoid` and its `svg` `max-width: 100%;
   height: auto`, so a diagram is not split across pages and is scaled to the
   column.
@@ -232,7 +249,7 @@ then calls `inlineMermaid(doc.body.innerHTML, mermaidSources(markdown))`
   `"print preview: could not render a mermaid diagram, printing its source"`.
   One broken fence does not abort the whole document. The `.mmd` preview kind
   still propagates the render error
-  (`web/src/components/Preview/printPreview.tsx:540`), because there the diagram
+  (`web/src/components/Preview/printPreview.tsx:497`), because there the diagram
   IS the document.
 
 **No server-side PDF engine.** Mermaid is pre-rendered in the browser (the
@@ -435,9 +452,9 @@ The desktop print window's bridge rules apply to the toolbar path:
   raw HTML inside markdown (that prints as escaped text, not an image). Each
   still names a path the print window cannot resolve, because it has no origin,
   so it does not load. The on-screen `HtmlViewer`
-  (`web/src/components/Preview/HtmlViewer.tsx`) has the same gap for every
-  relative asset: its `srcDoc` has no base URL (`HtmlViewer.tsx:108`). That
-  viewer is unchanged by this print work.
+  (`web/src/components/Preview/HtmlViewer.tsx:117`) shares the local `<img>`
+  inliner, so relative local images load there too; the CSS/link/script gaps
+  above apply to both surfaces.
 - **Markdown `data:` image sources do not print.** react-markdown's
   `defaultUrlTransform` blanks any scheme outside `http(s)`/`irc(s)`/`mailto`/`xmpp`,
   and print passes no `urlTransform` override, so the `src` is emptied.

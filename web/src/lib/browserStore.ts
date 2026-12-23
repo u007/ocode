@@ -183,6 +183,10 @@ export interface BrowserTabState {
   deviceId: string | null;
   /** Device orientation: true = landscape (width/height swapped). */
   landscape: boolean;
+  /** Chrome-mode network throttling preset id (networkPresets.ts) or null for
+   *  no throttling. Kept in the surface state (not written to disk), so a
+   *  viewport remount reapplies the same conditions. */
+  networkId: string | null;
   /** DOM inspector state (Chrome/CDP or local iframe). Never persisted. */
   dom?: DomInspectState | null;
 }
@@ -235,6 +239,7 @@ function defaultTab(persistedUrl = ""): BrowserTabState {
     zoom: 1,
     deviceId: null,
     landscape: false,
+    networkId: null,
     dom: null,
   };
 }
@@ -631,6 +636,13 @@ export const browserActions = {
    *  target on mount and whenever it changes elsewhere. */
   setDevice(key: StateKey, deviceId: string | null, landscape = false) {
     mutate(key, (t) => (t.deviceId === deviceId && t.landscape === landscape ? t : { ...t, deviceId, landscape }));
+  },
+
+  /** Set the Chrome-mode network throttling preset (null = no throttling) for
+   *  a surface. ChromeViewport applies it to the live CDP target on mount and
+   *  whenever it changes elsewhere. */
+  setNetwork(key: StateKey, networkId: string | null) {
+    mutate(key, (t) => (t.networkId === networkId ? t : { ...t, networkId }));
   },
 
   clearPerformance(key: StateKey) {

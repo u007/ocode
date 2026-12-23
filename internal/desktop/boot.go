@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -269,21 +268,7 @@ func autoShareEnabledAtBoot() bool {
 // It lives next to the global ocode config (~/.config/opencode on unix,
 // %APPDATA%\opencode on Windows).
 func portFilePath() (string, error) {
-	if customDir := os.Getenv("OPENCODE_CONFIG_DIR"); customDir != "" {
-		return filepath.Join(customDir, "desktop-port"), nil
-	}
-	if runtime.GOOS == "windows" {
-		appData := os.Getenv("APPDATA")
-		if appData == "" {
-			return "", fmt.Errorf("desktop: APPDATA is not set")
-		}
-		return filepath.Join(appData, "opencode", "desktop-port"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "opencode", "desktop-port"), nil
+	return paths.DesktopPortPath()
 }
 
 // loadSavedPort returns the port used by a previous desktop launch, or 0 when

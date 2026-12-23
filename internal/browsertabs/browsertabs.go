@@ -12,7 +12,10 @@
 //     drift out of sync);
 //   - the active tab id;
 //   - each tab's surface: current URL, history, history index, the user mode
-//     override and the page title.
+//     override and the page title;
+//   - the project's URL history: visited http(s) URLs, most recent first, one
+//     list per project. It feeds the address bar's autocomplete and its
+//     history menu, and is per project so a project's history is its own.
 //
 // What is deliberately NOT shared, and stays per-viewer in the web client's
 // localStorage: scroll offsets per URL. Scroll is a view convenience, and one
@@ -51,6 +54,7 @@ import (
 const (
 	MaxTabs       = 25
 	MaxHistory    = 20
+	MaxURLHistory = 100
 	MaxURLBytes   = 2048
 	MaxTitleBytes = 1024
 )
@@ -77,16 +81,21 @@ type Surface struct {
 // empty when no tab is active, which happens for a strip whose only tab was
 // opened in the background.
 //
+// URLHistory is the project's visited-URL list, most recent first, deduped and
+// capped at MaxURLHistory. It is display-only (autocomplete and the history
+// menu); nothing feeds it to a model.
+//
 // Revision is server-assigned optimistic concurrency. Every accepted write of
 // a project stamps it with the next store-wide counter value, so it is always
 // above any revision handed out before. A client echoes back the revision it
 // read, and ApplyBulk refuses the write when the stored revision has moved on.
 // A project that is not stored is revision 0.
 type ProjectBrowsers struct {
-	Tabs     []Tab              `json:"tabs"`
-	ActiveID string             `json:"active_id,omitempty"`
-	Surfaces map[string]Surface `json:"surfaces"`
-	Revision int64              `json:"revision"`
+	Tabs       []Tab              `json:"tabs"`
+	ActiveID   string             `json:"active_id,omitempty"`
+	Surfaces   map[string]Surface `json:"surfaces"`
+	URLHistory []string           `json:"url_history,omitempty"`
+	Revision   int64              `json:"revision"`
 }
 
 // RevisionConflictError reports that a patch was built against a stale copy of
@@ -140,6 +149,19 @@ func (pb ProjectBrowsers) Validate() error {
 		if err := validateSurface(s); err != nil {
 			return fmt.Errorf("surface %q: %w", id, err)
 		}
+	}
+	if len(pb.URLHistory) > MaxURLHistory {
+		return fmt.Errorf("url history has %d entries, want at most %d", len(pb.URLHistory), MaxURLHistory)
+	}
+	seen := make(map[string]bool, len(pb.URLHistory))
+	for i, u := range pb.URLHistory {
+		if err := validateHTTPURL(u); err != nil {
+			return fmt.Errorf("url history entry %d: %w", i, err)
+		}
+		if seen[u] {
+			return fmt.Errorf("url history entry %q appears twice", u)
+		}
+		seen[u] = true
 	}
 	return nil
 }
@@ -362,7 +384,7 @@ func (s *Store) saveLocked() error {
 		tmp.Close()
 		return fmt.Errorf("write temp browser tabs file: %w", err)
 	}
-	if err := tmp.Chmod(0644); err != nil {
+	if err := tmp.Chmod(0600); err != nil {
 		tmp.Close()
 		return fmt.Errorf("chmod temp browser tabs file: %w", err)
 	}
@@ -399,14 +421,17 @@ func (s *Store) All() map[string]ProjectBrowsers {
 }
 
 // ApplyBulk merges per-project browser state into the persisted state. Every
-// key in patch replaces that project's entry. A project whose strip is empty
-// is deleted. Projects absent from patch are preserved.
+// key in patch replaces that project's entry. A project that ends up with
+// neither tabs nor URL history is deleted. Projects absent from patch are
+// preserved.
 //
 // The merge is load-bearing for multi-window safety: a client only sends the
 // projects it knows about, so a client that has never seen another client's
 // project must not drop it. Deleting a project is expressed by sending an empty
-// strip for it, so the client must send that explicit empty entry when the user
-// closes a project's last tab.
+// strip AND an explicit empty history for it, so the client must send that
+// explicit empty entry when the user closes a project's last tab and clears
+// its history. A nil URLHistory is preserved, so a strip-only writer cannot
+// delete a project that still has history.
 //
 // The whole read-modify-write cycle runs under the cross-process file lock
 // against freshly reloaded state, so concurrent writers merge. Callers must
@@ -423,6 +448,11 @@ func (s *Store) All() map[string]ProjectBrowsers {
 // revision is never reused. That holds even when the project is deleted and
 // re-created: the re-created project gets a higher revision than any a stale
 // client could still hold. The revision a patch carries is not kept.
+//
+// URLHistory is preserved when a patch omits it (nil): a writer that only
+// knows the strip, such as the browser agent tool, must not erase the history
+// another writer recorded. A non-nil slice, empty included, replaces it, so the
+// web client's explicit clear is expressible.
 func (s *Store) ApplyBulk(patch map[string]ProjectBrowsers) error {
 	return s.withLock(func() error {
 		s.mu.Lock()
@@ -441,7 +471,15 @@ func (s *Store) ApplyBulk(patch map[string]ProjectBrowsers) error {
 		}
 		for _, key := range keys {
 			pb := patch[key]
-			if len(pb.Tabs) == 0 {
+			// A nil URLHistory means the writer does not know it (a strip-only
+			// writer, such as the agent tool closing a tab), so the stored list
+			// is kept. This runs BEFORE the delete check: closing the last tab
+			// must not erase the project's history. An explicit empty slice
+			// still deletes.
+			if pb.URLHistory == nil {
+				pb.URLHistory = s.cache[key].URLHistory
+			}
+			if len(pb.Tabs) == 0 && len(pb.URLHistory) == 0 {
 				delete(s.cache, key)
 				continue
 			}
