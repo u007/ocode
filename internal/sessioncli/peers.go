@@ -282,7 +282,7 @@ func formatSessionLine(s peerctl.SessionInfo) string {
 	state := "idle"
 	switch {
 	case s.PendingAsk != "":
-		state = "waiting on user (" + s.PendingAsk + ")"
+		state = "waiting on user (" + printable(s.PendingAsk) + ")"
 	case s.TurnActive:
 		state = "running"
 	}
