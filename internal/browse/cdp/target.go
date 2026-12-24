@@ -293,6 +293,17 @@ type Target struct {
 	// user-chosen loopback/LAN dev server is dialable in Chrome mode, and so
 	// that page's subrequests to its own loopback/LAN host are. Empty when none.
 	navHost string
+	// registeredHost is the host:port this target registered with the egress
+	// proxy under its scope ("" when none). It is the only host this target
+	// releases, so a refused commit can never drop another tab's reference.
+	// Guarded by regMu.
+	registeredHost string
+	// regMu serializes registration and release for this target. regClosed is
+	// set by releaseTopLevelHost, and a registration after it is a no-op.
+	// Lock order: manager.mu is read and released before regMu is taken, and
+	// t.mu is never held with either.
+	regMu     sync.Mutex
+	regClosed bool
 
 	// chooser is the intercepted <input type=file> waiting for files (see
 	// startFileChooser / SetFiles). nil when none is pending.
@@ -471,12 +482,29 @@ func redactHeaders(h map[string]string) map[string]string {
 	return out
 }
 
-// setTopLevelHost records rawURL's host as the target's top-level page:
-// swaps the egress AllowHost registration (under the tab's scope) and toggles
-// Chrome's certificate check — ignored only while the page is on a loopback
-// host (self-signed dev certs, parity with local mode's auto-allow), enforced
-// everywhere else.
+// setTopLevelHost records rawURL's host as the target's top-level page for an
+// explicit navigation (Navigate: a user or agent action). The host is always
+// registered under the tab's scope. Page-started commits go through
+// commitTopLevelHost instead. Cert policy follows the host either way.
 func (t *Target) setTopLevelHost(ctx context.Context, rawURL string) {
+	t.applyTopLevelHost(ctx, rawURL, false)
+}
+
+// commitTopLevelHost is setTopLevelHost for a commit the page started itself
+// (frameNavigated: a redirect, a link, a history move). Chrome commits a URL
+// even when the proxy refused its request, so a commit registers the host only
+// when the scope already admits it (EgressProxy.commitAdmitted). A refused
+// commit registers nothing, but still updates navHost and the cert policy.
+func (t *Target) commitTopLevelHost(ctx context.Context, rawURL string) {
+	t.applyTopLevelHost(ctx, rawURL, true)
+}
+
+// applyTopLevelHost is the shared body of setTopLevelHost and commitTopLevelHost.
+// It updates the page host and the proxy registration, then applies Chrome's
+// certificate check, ignored only while the page is on a loopback host
+// (self-signed dev certs, parity with local mode's auto-allow) and enforced
+// everywhere else. The cert policy runs only when the page host changed.
+func (t *Target) applyTopLevelHost(ctx context.Context, rawURL string, pageStarted bool) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" {
 		return
@@ -494,21 +522,47 @@ func (t *Target) setTopLevelHost(ctx context.Context, rawURL string) {
 	prev := t.navHost
 	t.navHost = hostport
 	t.mu.Unlock()
-	if prev == hostport {
-		return
-	}
+
+	// The proxy pointer is read under manager.mu and released before regMu.
 	t.manager.mu.Lock()
 	proxy := t.manager.proxy
 	t.manager.mu.Unlock()
 	if proxy != nil {
-		if prev != "" {
-			proxy.ReleaseHost(t.scope, prev)
-		}
-		proxy.AllowHost(t.scope, hostport)
+		t.registerTopLevel(proxy, hostport, pageStarted)
+	}
+
+	if prev == hostport {
+		return
 	}
 	if err := t.applyCertPolicy(ctx); err != nil && t.manager.opts.Log != nil {
 		t.manager.opts.Log.Printf("browse cdp: Security.setIgnoreCertificateErrors for %s: %v", hostport, err)
 	}
+}
+
+// registerTopLevel makes this target's registration follow hostport. An
+// explicit navigation is always admitted. A page-started commit is admitted
+// only when the scope already admits it. The admission check runs BEFORE the
+// previous registration is released, so a move inside one private literal
+// (10.0.0.5:3000 to 10.0.0.5:8080) is admitted by the rule it replaces. A
+// commit that is not admitted still releases the previous host, because the
+// tab has left that page. That release is what starts the loopback return
+// window for a login round trip. Only a host this target registered is released.
+func (t *Target) registerTopLevel(proxy *EgressProxy, hostport string, pageStarted bool) {
+	t.regMu.Lock()
+	defer t.regMu.Unlock()
+	if t.regClosed || t.registeredHost == hostport {
+		return
+	}
+	admit := !pageStarted || proxy.commitAdmitted(t.scope, hostport)
+	if t.registeredHost != "" {
+		proxy.ReleaseHost(t.scope, t.registeredHost)
+		t.registeredHost = ""
+	}
+	if !admit {
+		return
+	}
+	proxy.AllowHost(t.scope, hostport)
+	t.registeredHost = hostport
 }
 
 // applyCertPolicy tells Chrome whether to enforce certificates for the
@@ -528,19 +582,24 @@ func (t *Target) applyCertPolicy(ctx context.Context) error {
 }
 
 // releaseTopLevelHost drops the egress registration when the target goes away.
+// It releases only the host this target registered, and sets regClosed so that
+// a later registration (an event racing the teardown) is a no-op.
 func (t *Target) releaseTopLevelHost() {
 	t.mu.Lock()
-	prev := t.navHost
 	t.navHost = ""
 	t.mu.Unlock()
-	if prev == "" {
-		return
-	}
+
 	t.manager.mu.Lock()
 	proxy := t.manager.proxy
 	t.manager.mu.Unlock()
-	if proxy != nil {
-		proxy.ReleaseHost(t.scope, prev)
+
+	t.regMu.Lock()
+	defer t.regMu.Unlock()
+	t.regClosed = true
+	host := t.registeredHost
+	t.registeredHost = ""
+	if host != "" && proxy != nil {
+		proxy.ReleaseHost(t.scope, host)
 	}
 }
 
@@ -721,7 +780,7 @@ func (t *Target) handleFrameNavigated(ch <-chan json.RawMessage) {
 			if isHTTPSScheme(ev.Frame.URL) {
 				// Redirect / link click / history: Chrome moved the top-level
 				// page itself; keep the egress + cert policy in step.
-				t.setTopLevelHost(context.Background(), ev.Frame.URL)
+				t.commitTopLevelHost(context.Background(), ev.Frame.URL)
 			}
 			if ev.Frame.URL != "" && !isHTTPSScheme(ev.Frame.URL) && !strings.HasPrefix(ev.Frame.URL, "about:") && !strings.HasPrefix(ev.Frame.URL, "chrome-error://") {
 				// Navigate to about:blank and emit error

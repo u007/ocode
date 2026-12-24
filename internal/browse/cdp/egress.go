@@ -312,6 +312,23 @@ func (p *EgressProxy) loopbackReleasedWithin(scope string) bool {
 	return ok && now.Sub(at) < navigationReleaseWindow
 }
 
+// commitAdmitted reports whether a page-started commit of hostport may register
+// under scope. It may when the scope already admits the host (allowFor: an exact
+// registration, the private literal rule, or a loopback name under a loopback
+// registration), or when hostport is a loopback name inside the return window
+// after a loopback release. A public or LAN host the scope never admitted
+// registers nothing. The decision reads host text only, never a resolved address.
+func (p *EgressProxy) commitAdmitted(scope, hostport string) bool {
+	if scope == "" {
+		return false
+	}
+	if p.allowFor(scope, hostport, 80) != allowNone {
+		return true
+	}
+	host, _, err := net.SplitHostPort(canonHostPort(hostport, 80))
+	return err == nil && loopbackName(host) && p.loopbackReleasedWithin(scope)
+}
+
 // allowMode is what a scope's registrations admit for one request.
 type allowMode int
 

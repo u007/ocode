@@ -331,6 +331,7 @@ func blockedAddr(a netip.Addr) bool {
 // registered.
 func (m *Manager) abandonTarget(t *Target, targetID string) {
 	t.stopHandlers()
+	t.releaseTopLevelHost()
 	_ = t.conn.Call(context.Background(), "", "Target.closeTarget", map[string]string{"targetId": targetID}, nil)
 	m.mu.Lock()
 	delete(m.pending, targetID)
