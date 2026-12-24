@@ -11,7 +11,7 @@ tags:
   - egress
   - remote
   - decision
-timestamp: 2026-12-24T12:49:00Z
+timestamp: 2026-12-24T15:49:34Z
 status: active
 ---
 
@@ -56,8 +56,10 @@ Removed from the tab: the iframe path in `BrowserPanel`, and the modules
 `browseOrigin` (all deleted). The "Render in Chrome" and "Exit Chrome mode"
 banners, `userMode`/`setUserMode`, and the `user_mode` field of the server tab
 store are also gone (`internal/browsertabs/browsertabs.go` accepts an old
-`user_mode` key and drops it on the next save). The server reverse proxy and
-`internal/browse/capture.js` remain in the tree, but no tab uses them.
+`user_mode` key and drops it on the next save). The server reverse proxy is gone
+too: `internal/browse` no longer has `capture.js`, the local-mode proxy, the
+per-tab origin or the connection cap, and `POST /api/browse/tab-origin` and the
+`/api/remote/{host}/browse/...` routes are removed.
 
 The reason the iframe was dropped for local tabs: the htrcli extension cannot run
 inside it, and on macOS the Wails webview is WKWebView (Safari's engine), where
@@ -67,10 +69,10 @@ the iframe would run.
 
 - The htrcli extension runs only in a real Chromium-type browser. Branded Google
   Chrome restricts unpacked-extension loading, so the HTR preload
-  (`Extensions.loadUnpacked`) cannot run there. Launch discovery prefers
-  Chromium, Chrome Canary, Edge and Brave over branded Chrome
-  (`internal/browse/cdp/launch.go` lines 51-55), and `HTRBrowserCompatibilityNotice`
-  (launch.go line 181) reports the case where only branded Chrome is configured.
+  (`Extensions.loadUnpacked`) cannot run there. Launch discovery in
+  `internal/browse/cdp/launch.go` prefers Chromium, Chrome Canary, Edge and Brave
+  over branded Chrome, and `HTRBrowserCompatibilityNotice` reports the case where
+  only branded Chrome is configured.
   Set `chrome_path` or `OCODE_CHROME_PATH` to a non-branded binary.
 
 ## Remote-project limits (accepted, 2026-12-24)
@@ -78,6 +80,9 @@ the iframe would run.
 - The htrcli extension does **not** load on remote hosts: htr is disabled in
   remote mode. Remote tabs have no htr integration.
 - Remote tabs have no password vault.
+- The remote browse config's `base_url` no longer carries an `/api/remote/{host}/browse`
+  suffix. An older app connected to an updated remote server loses its browser tab
+  until the app is updated.
 - Chrome-mode file uploads on remote tabs go through the host. A file chooser
   answer calls `uploadBrowseFiles(stateKey, host, files)` (`web/src/api/client.ts`),
   which posts to `POST /api/remote/{host}/api/browse/upload`. Unit-tested in
@@ -90,18 +95,17 @@ the iframe would run.
 The egress proxy (`internal/browse/cdp/egress.go`) runs with the process that
 launches Chrome: this machine for a local tab, the remote host for a remote tab.
 It scopes its top-level allow rules per browser context. The scope is the project
-partition when there is one, else the state key (`tabScope`,
-`internal/browse/cdp/egress.go` line 188). A context proves its scope with a scoped
-proxy username (`ScopedUser`, line 203; `authScope`, line 214). Within one scope,
-`allowFor` (line 336) decides from the literal host text, never a resolved address:
+partition when there is one, else the state key (`tabScope`, in
+`internal/browse/cdp/egress.go`). A context proves its scope with a scoped
+proxy username (`ScopedUser`, `authScope`). Within one scope,
+`allowFor` decides from the literal host text, never a resolved address:
 
 - a loopback top-level admits any port on any loopback name (`allowLoopback`,
   dialed by `dialLoopback`, which keeps only loopback addresses);
 - a literal private-IP top-level admits any port on that same IP (`allowPrivate`);
 - any other top-level admits only its own host:port (`allowExact`).
 
-Link-local and metadata destinations stay denied even when admitted (`upstreamDenied`,
-line 110).
+Link-local and metadata destinations stay denied even when admitted (`upstreamDenied`).
 
 **Accepted trade-off:** while a localhost tab is open, a public page in the **same**
 scope can reach local services through the loopback name. Different projects do not
@@ -112,17 +116,38 @@ share a scope.
 A plain-http top-level navigation to any loopback port is admitted when its scope
 released a loopback top-level page less than 10 minutes earlier. The request must
 carry `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document` and no `Sec-Purpose`
-(`navigationToLoopback`, `internal/browse/cdp/egress.go` line 638, called from
-`handlePlain` at line 609). The window is `navigationReleaseWindow` (line 279),
-stamped by `ReleaseHost` (line 250) when a loopback host leaves a tab. The rule
+(`navigationToLoopback`, called from `handlePlain`). The window is
+`navigationReleaseWindow`, stamped by `ReleaseHost` when a loopback host leaves a
+tab. The rule
 registers nothing: each request is admitted on its own, so a cancelled navigation
 opens nothing. It serves an OAuth or sign-in page that sends the tab back to the
 localhost app. Any port qualifies, since a callback often lives on a different port
 from the app page.
 
+### Page-started commits
+
+Chrome commits a URL even when the proxy refused its request, so the registration
+of a commit depends on who started it:
+
+- **Explicit navigation** (`setTopLevelHost`, from a user or agent Navigate) always
+  registers its host under the tab's scope.
+- **Page-started commit** (`commitTopLevelHost`, from `frameNavigated`: a redirect,
+  a link, a history move) registers only when `commitAdmitted` says the scope
+  already admits the host (an exact, private-literal or loopback registration that
+  covers it), or when the host is a loopback name inside the return window above.
+  A refused commit registers nothing, but still updates the tab's page host and
+  cert policy. A public or LAN host the scope never admitted gets no registration.
+- A commit the proxy does not admit still releases the tab's **previous**
+  registration (`registerTopLevel`). That release is what starts the loopback
+  return window for a login round trip.
+- An abandoned, closed, crashed or destroyed tab releases its registration
+  (`releaseTopLevelHost`, called from `abandonTarget`, `closeTarget`,
+  `handleTargetCrashed` and `handleTargetDestroyed`), so it admits no later
+  registration.
+
 Not covered:
 
-- `https://localhost` callbacks. They go through CONNECT (`handleConnect`, line 757),
+- `https://localhost` callbacks. They go through CONNECT (`handleConnect`),
   which never reaches this rule.
 - A scope that never showed a localhost page, such as a sign-in link pasted into a
   public tab.
@@ -137,18 +162,18 @@ from reading the rule, which has no referrer or initiator check.
 
 A tab a page opens itself (`window.open`, `target="_blank"`, middle-click) is a new
 target in its opener's browser context. `maybeRegisterNewTab`
-(`internal/browse/cdp/manager.go` line 709) first waits on `attachMu` (line 717), so
+(`internal/browse/cdp/manager.go`) first waits on `attachMu`, so
 an attach still in flight is not adopted twice. The popup then takes its egress scope
-and proxy credentials from that context through `popupAuthFor` (line 675, called at
-line 763), before its first navigation can register a host. A popup whose context has
+and proxy credentials from that context through `popupAuthFor`, before its first
+navigation can register a host. A popup whose context has
 no owner gets no scope and a log line. Scope adoption is not in release 0.9.66.
 
 ### Cross-site form posts
 
-`isCrossSiteFormPost` (`internal/server/server.go` line 3128) refuses a cross-site
+`isCrossSiteFormPost` (`internal/server/server.go`) refuses a cross-site
 form submission to `/api/`. It matches a state-changing method (not GET, HEAD or
 OPTIONS) with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Site: cross-site`, and
-`corsMiddleware` calls it at line 3091. It does not stop cross-site script POSTs:
+`corsMiddleware` calls it. It does not stop cross-site script POSTs:
 a `fetch()` sends `Sec-Fetch-Mode: cors`, so this check does not match it.
 
 ## Verification status
@@ -159,6 +184,10 @@ a `fetch()` sends `Sec-Fetch-Mode: cors`, so this check does not match it.
 - Verified by web tests: the Browser vitest suite and the web typecheck, including
   the file-chooser upload tests in `ChromeViewport.test.tsx` (a remote tab's files go
   through its host).
+- Page-started commit rule: `egress_commit_admission_test.go`
+  (`TestPageCommitRegistersNoLANOrPrivateHost`, `TestExplicitNavigateRegistersRefusedHost`,
+  `TestPrivateLiteralMoveStaysAdmitted`, `TestReleaseOfRefusedLoopbackCommitStartsNoWindow`,
+  `TestAbandonAndCrashReleaseRegistration`) and `TestPopupRefusedCommitRegistersNoLoopback`.
 - Verified by the gated real-Chrome test `TestEgressScopeChromeLoopbackFetch`, and
   by the gated real-Chromium tests `TestEgressRedirectChrome`
   (`internal/browse/cdp/egress_redirect_chrome_test.go`) and

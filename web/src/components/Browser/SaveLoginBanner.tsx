@@ -20,7 +20,7 @@ export interface PendingLogin {
 type Phase = "checking" | "no-vault" | "locked" | "ready";
 
 /**
- * "Save login?" strip shown above a local-mode page after a login submit. It
+ * "Save login?" strip shown above the page after a login submit. It
  * creates a new saved login, or updates the existing one for the same host and
  * username. The password is shown masked and is never rendered.
  */

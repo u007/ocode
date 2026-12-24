@@ -45,7 +45,7 @@ func TestRemoteBrowseConfigUsesHostBrowseOrigin(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if want := "http://localhost:9999/api/remote/user@realhost/browse"; body.BaseURL != want {
+	if want := "http://localhost:9999"; body.BaseURL != want {
 		t.Errorf("base_url = %q, want %q", body.BaseURL, want)
 	}
 	if !body.RemoteMode {
@@ -136,7 +136,7 @@ func TestRemoteBrowseConfig_HTS_WhenTLS(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if want := "https://localhost:9999/api/remote/user@realhost/browse"; body.BaseURL != want {
+	if want := "https://localhost:9999"; body.BaseURL != want {
 		t.Errorf("base_url = %q, want %q", body.BaseURL, want)
 	}
 	if !body.RemoteMode {
@@ -201,14 +201,14 @@ func TestRemoteBrowseConfig_HTTP_WithoutTLS(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if want := "http://localhost:9999/api/remote/user@realhost/browse"; body.BaseURL != want {
+	if want := "http://localhost:9999"; body.BaseURL != want {
 		t.Errorf("base_url = %q, want %q", body.BaseURL, want)
 	}
 }
 
 // TestRemoteBrowseConfigPrefersSharedBrowseURL: a tailnet client (non-loopback
 // peer) must be handed the SHARED browse URL for a remote project too — the
-// bare proxy port is not reachable from a phone, so its iframe loaded nothing.
+// bare proxy port is not reachable from a phone.
 func TestRemoteBrowseConfigPrefersSharedBrowseURL(t *testing.T) {
 	ws := &fakeTestWorkspace{state: remote.ServeState{BrowsePort: 40263}}
 	h := newTestProxyHandler(t, "user@realhost", "/home/user/project", ws)
@@ -229,7 +229,7 @@ func TestRemoteBrowseConfigPrefersSharedBrowseURL(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if want := "https://desk.tailnet.ts.net:8444/api/remote/user@realhost/browse"; body.BaseURL != want {
+	if want := "https://desk.tailnet.ts.net:8444"; body.BaseURL != want {
 		t.Errorf("base_url = %q, want %q", body.BaseURL, want)
 	}
 }

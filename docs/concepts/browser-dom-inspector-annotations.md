@@ -11,14 +11,14 @@ tags:
   - inspector
   - annotation
   - cdp
-timestamp: 2026-12-24T11:10:55Z
+timestamp: 2026-12-24T15:49:34Z
 ---
 # Embedded browser DOM inspector and annotations (Chrome)
 
 > **Scope (2026-12-24):** every tab renders in Chrome, local and remote projects alike
 > ([browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)).
-> The reverse-proxy iframe and its `capture.js` inspector are no longer used by any
-> tab. They remain in the tree, so the iframe-only inspector path is not described here.
+> The reverse-proxy iframe and its `capture.js` inspector were removed on 2026-12-24.
+> Only the Chrome screencast inspector described here remains.
 
 Right-click in the embedded browser offers **Inspect element** and **Add
 annotation…**. The data arrives from the page's headless Chrome over the CDP

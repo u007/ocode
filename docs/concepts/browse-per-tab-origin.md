@@ -10,8 +10,9 @@ tags:
   - spa
   - routing
   - tailscale
-timestamp: 2026-12-24T11:10:55Z
-status: active
+timestamp: 2026-12-24T15:49:34Z
+status: deprecated
+deprecated_reason: The root-mounted per-tab origin (tab_origin.go, POST /api/browse/tab-origin) and the iframe reverse proxy were removed 2026-12-24. Every tab renders in headless Chrome over CDP, so no tab has a root-mounted origin. Kept as history only.
 ---
 
 # Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs

@@ -10,7 +10,7 @@ tags:
   - terminal
   - cwd
   - browse
-timestamp: 2026-12-24T11:10:55Z
+timestamp: 2026-12-24T15:49:34Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -135,18 +135,19 @@ on the main origin, proxied to the host's `ServeCDP`. While the host connects th
 answers 503 with `Retry-After`. A local tab's socket goes to this machine's browse listener
 (`/b/{key}/__cdp`). Grants for a remote tab still go through `/api/remote/{host}/api/browse/*`,
 so the host's own browse server mints and records them, and a `localhost` page in a remote
-project is therefore a `localhost` on the host. The reverse-proxied page content (`/b/` and
-`/api/remote/{host}/browse/...`) and the per-tab origins (`POST /api/browse/tab-origin`, see
-[browse-per-tab-origin.md](browse-per-tab-origin.md)) are still in the tree, but no tab loads
-them since 2026-12-24 (see [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)).
+project is therefore a `localhost` on the host. The reverse-proxied page routes (`/b/` page content, `/api/remote/{host}/browse/...`)
+and the per-tab origins (`POST /api/browse/tab-origin`) were removed on 2026-12-24; see
+[browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
 Rules that keep this honest:
 
-- **The unauthenticated browse proxy never dials.** `handleRemoteBrowseProxy` sits
-  outside `authMiddleware`, so it only reuses a workspace the authenticated
-  `/api/browse/config` call already connected (`remoteHostRegistry.connectedWorkspace`);
-  an unconnected host is a 409, never an SSH connect. `browseProxyGate` also counts a
-  downstream 401/403 (forged `__grant`, stale cookie) against the per-IP lockout.
+- **The browse listener has one route, the CDP socket under `/b/`.** It sits outside
+  `authMiddleware`, and `browseProxyGate` admits a request only with a `__grant`. A
+  downstream 401/403 (forged `__grant`) counts against the per-IP lockout. Remote
+  hosts are reached only through the authenticated `/api/remote/{host}/api/...` proxy,
+  which reuses a workspace the authenticated `/api/browse/config` call already
+  connected (`remoteHostRegistry.connectedWorkspace`); an unconnected host is a 409,
+  never an SSH connect.
 - **The tunnel proves the browse forward.** `allocateTunnelLocalPorts` picks a
   fresh local API port and a distinct local browse port — excluding the remote
   browse number and the API port — and `remote.tunnelArgs`/`StartTunnel` carry
@@ -173,17 +174,16 @@ Rules that keep this honest:
   project list (list not loaded, project removed); `BrowserPanel` then sets the
   tab error and fetches nothing. `PreviewHost` receives the ACTIVE project's own
   host, never a lookup, so an absent host there is a local project.
-- **Browse content is served on a second listener (origin isolation).** The
-  proxy routes skip the main server's auth middleware (iframes and WebSockets
-  cannot send an `Authorization` header), but the listener is a **separate
-  port** from the SPA, so browsed pages are cross-origin: a proxied page
-  cannot read the SPA's `localStorage`/`sessionStorage` or read `/api/*`
-  responses (no CORS headers). The security boundary is the browse origin's
-  own grant/cookie auth — grants minted only by the authenticated
-  `POST /api/browse/grant`, and `handleBrowse`/`handleCDP` reject a request
-  without a valid grant or cookie (401). `browseProxyGate` adds a cheap
-  pre-filter (reject a request carrying neither a `__grant` nor the
-  `ocode_browse` cookie before the upstream hop) and shares the API's per-IP
+- **The browse CDP socket is served on a second listener (origin isolation).** The
+  socket route skips the main server's auth middleware (WebSockets cannot send an
+  `Authorization` header), but the listener is a **separate port** from the SPA, so
+  the browse origin is cross-origin with `/api/*`: it cannot read the SPA's
+  `localStorage`/`sessionStorage` or read `/api/*` responses (no CORS headers). The
+  security boundary is the browse origin's own grant auth: grants minted only by the
+  authenticated `POST /api/browse/grant`, and the browse server's `handleCDP` rejects a
+  request without a valid one-time grant (401). `browseProxyGate` adds a cheap
+  pre-filter (reject a request without a `__grant` query parameter before the upstream
+  hop; there is no cookie path any more) and shares the API's per-IP
   rate limiter (5 failures to 1 min lockout). Over Tailscale the phone reaches
   the second listener via `tailscale serve --https=<proxy_port>`; on the LAN it
   is reached directly on the same host as the main server.
@@ -198,22 +198,21 @@ Rules that keep this honest:
   where the grant was minted: after an SPA reload no such record exists, and a
   revoke sent to this machine would leave the host's session live.
 - **Browse login pools per project.** A tab's grant is minted with
-  `project_path` (`POST /api/browse/grant`, `internal/server/server.go:1260`);
+  `project_path` (`POST /api/browse/grant`);
   the server derives the partition `local:<canonical root>` only for an exact
   `allowedProjectRoots()` match after `ExpandHome`+`Clean`
-  (`browsePartitionForProject`, `internal/server/browse_tab_origin.go:405`,
-  `mintBrowseGrantForProject`, `:426`). A forged or unknown path gets the
+  (`browsePartitionForProject`, `mintBrowseGrantForProject`, both in
+  `internal/server/browse_tab_origin.go`). A forged or unknown path gets the
   legacy per-surface grant (`""`). The session cookie name stays per-surface
   (`tabCookieName`) — browsers match by host, so a per-project name would
-  clobber sibling tabs — but the server-side cookie jar
-  (`partitionForRequest`, `internal/browse/server.go:614`,
-  `ClearJar`, `internal/browse/cookiejar.go:77`) and the pooled Chrome
-  context (`RevokePartition`, `internal/browse/cdp/manager.go:1233`) are
-  keyed by the partition: every tab of one project shares its login.
-  `Server.Revoke` (`:640`, tab close) ends only that surface;
-  `Server.RevokePartition` (`:675`) wipes the pool — sessions, jar, pooled
+  clobber sibling tabs. The shared part is the pooled Chrome context
+  (`RevokePartition` in `internal/browse/cdp/manager.go`), keyed by the partition:
+  every tab of one project shares its login. The server-side cookie jar was
+  removed on 2026-12-24, so the pool is the sessions plus that context.
+  `Server.Revoke` (tab close) ends only that surface;
+  `Server.RevokePartition` wipes the pool — sessions and pooled
   context — on local project removal
-  (`handleRemoveProject`, `internal/server/server.go:3775`, host empty).
+  (`handleRemoveProject`, host empty).
   Remote projects pool on their host; this machine never pools a remote
   login.
 
@@ -226,7 +225,7 @@ Rules:
 - **Only saved project hosts may be proxied, and a project path must be saved on
   that host.** `{host}` must be the `Host` of at least one saved project. When
   the request carries a project path, the `(host, path)` pair must match a saved
-  project exactly (`remoteProjectEntry`, `handler_remote_proxy.go:76-79`). A
+  project exactly (`remoteProjectEntry`, in `handler_remote_proxy.go`). A
   non-matching request is refused before any connect, and the route never
   consults the local `allowedProjectRoots` path allowlist.
 - **Remote file tree admits any path inside a saved project root.** Expanding a

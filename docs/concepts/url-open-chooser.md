@@ -4,7 +4,7 @@ title: Clickable HTTP(S) URL chooser (web/desktop)
 description: All ordinary clickable HTTP(S) links in the web/desktop SPA enter one cancelable app-level chooser that opens either in the originating project's embedded Browser-panel tab or in the external OS browser; covers first-wins refusal, owner metadata, remote routing, deliberate direct-launch exceptions and verification status.
 resource: web/src/lib/externalLinks.ts; web/src/lib/urlOpenContext.tsx; web/src/components/common/URLOpenChooserHost.tsx; web/src/components/Layout/AppBridge.tsx; web/src/components/Chat/OwnerChatPanel.tsx; web/src/components/Preview/OwnerMarkdownViewer.tsx; web/src/components/common/URLOpenDialog.tsx
 tags: [web, desktop, links, browser, mcp, security, ux]
-timestamp: 2026-12-21T08:44:21Z
+timestamp: 2026-12-24T15:49:34Z
 status: active
 ---
 # Clickable HTTP(S) URL chooser (web/desktop)
@@ -139,8 +139,8 @@ external choice never depends on project resolution.
 MCP details are in [MCP Apps widgets and plugin MCP servers](mcp-apps-widgets.md).
 Chat file links keep their separate Files-tab routing; see
 [Chat file links with relative or ~ hrefs silently did nothing](../gotchas/chat-file-links-silent-noop.md).
-The embedded tab's origin and host rules are unchanged; see
-[Per-tab browse origins](browse-per-tab-origin.md) and
+The embedded tab renders in Chrome (the per-tab origin route it used to load was removed on 2026-12-24); see
+[Embedded browser tabs render in Chrome](browser-local-projects-render-in-chrome.md) and
 [Browser agent tool](browser-agent-tools.md).
 
 ## Deliberate direct exceptions

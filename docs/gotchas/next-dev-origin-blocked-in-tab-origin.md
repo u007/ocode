@@ -4,8 +4,9 @@ title: Next 16 dev fails to hydrate through a root-mounted browse tab (Origin re
 description: Root-mounted tab origins sent 127.0.0.1:<port> as Origin; Next 16 dev rejected /_next/hmr and the page never hydrated. The proxy now rewrites Origin to the binding origin.
 resource: internal/browse/local.go
 tags: [browse, browser, origin, hydration, nextjs, remote]
-timestamp: 2026-12-23T08:19:04Z
-status: active
+timestamp: 2026-12-24T15:49:34Z
+status: deprecated
+deprecated_reason: The root-mounted tab origin and rewriteTabOrigin were removed 2026-12-24; tabs now render in headless Chrome over CDP and no browse tab origin exists to send a bad Origin. Kept as history only.
 ---
 
 # Next 16 dev fails to hydrate through a root-mounted browse tab (Origin rejected on HMR)

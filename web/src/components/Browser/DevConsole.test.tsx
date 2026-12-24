@@ -23,7 +23,6 @@ describe("DevConsole", () => {
     responseBodies: {},
     perfMetrics: {},
     perfRecording: true,
-    perfAvailable: true,
     onClearConsole: vi.fn(),
     onClearNetwork: vi.fn(),
     onClearPerformance: vi.fn(),
@@ -122,7 +121,7 @@ describe("DevConsole", () => {
     expect(screen.getByLabelText("Collapse console")).toBeInTheDocument();
   });
 
-  it("expands a local network row without requesting a CDP body", () => {
+  it("expands a network row whose body is already stored without requesting it", () => {
     const onRequestBody = vi.fn();
     const localEvents = [
       { requestId: "local-1-1", method: "POST", url: "https://api.dev/collect", status: 204, durationMs: 5, ts: 1, requestHeaders: { "content-type": "application/json" }, responseHeaders: { "x-req": "1" } },
@@ -144,7 +143,7 @@ describe("DevConsole", () => {
     expect(screen.getByText("{\"ok\":true}")).toBeInTheDocument();
   });
 
-  it("keeps an expanded local row open when its body arrives later", () => {
+  it("keeps an expanded row open when its body arrives later", () => {
     // A fetch body is a SEPARATE message posted after the row. It must update
     // the row's detail in place, never re-mount the list and collapse the row
     // the user just opened.
@@ -153,7 +152,7 @@ describe("DevConsole", () => {
     fireEvent.click(screen.getByRole("tab", { name: /network/i }));
     fireEvent.click(screen.getByText("https://api.dev/late"));
     fireEvent.click(screen.getByRole("button", { name: /body/i }));
-    expect(screen.getByText("Body not captured in local mode")).toBeInTheDocument();
+    expect(screen.getByText("Loading body…")).toBeInTheDocument();
 
     rerender(
       <DevConsole
@@ -201,7 +200,7 @@ describe("DevConsole", () => {
     fireEvent.click(screen.getByText("https://a.dev/legacy"));
     expect(screen.getByText("No headers available")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /body/i }));
-    expect(screen.getByText("Body not captured in local mode")).toBeInTheDocument();
+    expect(screen.getByText("Body not captured")).toBeInTheDocument();
     expect(onRequestBody).not.toHaveBeenCalled();
   });
 
@@ -235,13 +234,6 @@ describe("DevConsole", () => {
     fireEvent.click(screen.getByLabelText("Clear performance metrics"));
     expect(onClearPerformance).toHaveBeenCalledTimes(1);
     expect(onTogglePerfRecording).not.toHaveBeenCalled();
-  });
-
-  it("performance toggle is disabled off Chrome mode", () => {
-    render(<DevConsole {...base} perfAvailable={false} />);
-    fireEvent.click(screen.getByLabelText("Expand console"));
-    fireEvent.click(screen.getByRole("tab", { name: /performance/i }));
-    expect(screen.getByLabelText("Stop performance recording")).toBeDisabled();
   });
 
   describe("copy output", () => {

@@ -37,11 +37,8 @@ func TestBrowseConfigEndpoint(t *testing.T) {
 	}
 }
 
-// The browse cookie is SameSite=Lax, so the iframe origin must be same-site
-// with the SPA. Chrome treats localhost and 127.0.0.1 as different sites:
-// the advertised base must reuse the loopback hostname the SPA was loaded
-// from, otherwise the cookie is dropped on the iframe redirect and every
-// local-mode navigation dies with 401.
+// The advertised base reuses the loopback hostname the SPA was loaded from.
+// Non-loopback hosts are left as-is.
 func TestBrowseConfigEndpointReusesRequestLoopbackHost(t *testing.T) {
 	cases := []struct{ reqHost, want string }{
 		{"localhost:4096", "http://localhost:54321"},
@@ -96,15 +93,20 @@ func TestBrowseConfigEndpointRemoteModeFlag(t *testing.T) {
 }
 
 // TestBrowseGrantEndpointRoundTrip proves the main server mints grants on the
-// browse server it was wired with: the returned grant must redeem (302 +
-// session cookie) on that browse server's handler.
+// browse server it was wired with. A grant is redeemed only by the websocket
+// GET /b/{stateKey}/__cdp?__grant=..., which requires the Origin header to equal
+// the SPA origin recorded at mint (requestOrigin of the grant POST, i.e. its
+// Origin header). Grants are one-time: a second dial with the same grant is
+// refused with 401.
 func TestBrowseGrantEndpointRoundTrip(t *testing.T) {
+	const spaOrigin = "http://localhost:4096"
 	bs := browse.New("apitoken", nil)
 	s := New("127.0.0.1:0", "", "", nil)
 	s.EnableBrowse("http://127.0.0.1:9999", bs)
 
 	r := httptest.NewRequest("POST", "/api/browse/grant",
 		strings.NewReader(`{"state_key":"tab:abc"}`))
+	r.Header.Set("Origin", spaOrigin)
 	w := httptest.NewRecorder()
 	s.mux.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
@@ -120,11 +122,27 @@ func TestBrowseGrantEndpointRoundTrip(t *testing.T) {
 		t.Fatal("empty grant")
 	}
 
-	nav := httptest.NewRequest("GET", "/b/tab:abc/https/example.com/?__grant="+resp.Grant, nil)
-	nw := httptest.NewRecorder()
-	bs.Handler().ServeHTTP(nw, nav)
-	if nw.Code != http.StatusFound {
-		t.Fatalf("grant redeem on browse origin: got %d want 302", nw.Code)
+	ts := httptest.NewServer(bs.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") +
+		"/b/tab:abc/__cdp?__grant=" + url.QueryEscape(resp.Grant)
+	hdr := http.Header{"Origin": []string{spaOrigin}}
+
+	conn, nav, err := (&websocket.Dialer{}).Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("grant redeem over websocket: dial: %v", err)
+	}
+	if nav == nil || nav.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("grant redeem over websocket: status %v want 101", nav)
+	}
+	conn.Close()
+
+	_, again, err := (&websocket.Dialer{}).Dial(wsURL, hdr)
+	if err == nil {
+		t.Fatal("second dial with a used grant succeeded, want refused")
+	}
+	if again == nil || again.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("second dial with a used grant: resp %v want 401", again)
 	}
 }
 

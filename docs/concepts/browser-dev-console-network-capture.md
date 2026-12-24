@@ -9,21 +9,20 @@ tags:
   - browser
   - devtools
   - network
-timestamp: 2026-12-24T11:10:55Z
+timestamp: 2026-12-24T15:49:34Z
 ---
 # Browser DevConsole network capture (Chrome)
 
 > **Scope (2026-12-24):** every tab renders in Chrome, local and remote projects alike
 > ([browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)).
-> The reverse-proxy iframe feeder (`internal/browse/capture.js`, which wrapped `fetch`
-> and XHR inside the page) is no longer used by any tab. It remains in the tree, so
-> the iframe-only rules are not described here.
+> The reverse-proxy iframe feeder (`capture.js`, which wrapped `fetch` and XHR inside
+> the page) was removed on 2026-12-24, so there are no iframe-only rules left.
 
 The Network panel is fed by the browser's own network stack. The CDP network domain
-reports `cdp.NetworkEvent` values (`internal/browse/cdp/manager.go:74`) with
+reports `cdp.NetworkEvent` values (`internal/browse/cdp/manager.go`) with
 request/response headers, post data, size and content type. Response **bodies are
-fetched lazily** via `Network.getResponseBody` (`Target.GetResponseBody`,
-`internal/browse/cdp/target.go:1042`) only when a row is expanded. Everything the
+fetched lazily** via `Network.getResponseBody` (`Target.GetResponseBody`, in
+`internal/browse/cdp/target.go`) only when a row is expanded. Everything the
 panel shows is display state pushed to `browserStore`; nothing is persisted.
 
 ## Rules that are easy to get wrong
@@ -34,8 +33,7 @@ panel shows is display state pushed to `browserStore`; nothing is persisted.
 - **Every row must expand.** Expansion is unconditional. A row with nothing recorded
   renders explicit `No headers available` and body sections rather than refusing the
   click. Do not reintroduce a `hasDetails` gate.
-- **Bounds and redaction** (`internal/browse/cdp/target.go`, `redactHeaders` at
-  line 444): at most `maxHeaderCount` (20) headers per side, values capped at
+- **Bounds and redaction** (`internal/browse/cdp/target.go`, `redactHeaders`): at most `maxHeaderCount` (20) headers per side, values capped at
   `maxHeaderValueLen` (200) characters, and `authorization`, `proxy-authorization`,
   `cookie`, `set-cookie`, `x-api-key`, `x-auth-token` and `x-csrf-token` become
   `[redacted]`. `GetResponseBody` returns a `truncated` flag when a body is cut.
@@ -48,9 +46,8 @@ panel shows is display state pushed to `browserStore`; nothing is persisted.
 - **Request bodies are not secret-scanned** (header values are). See TODO.md.
 - **Readability is not negotiable.** An opaque response with no readable body is
   shown with its status and timing and NO body. Nothing is invented.
-- **Body retention in `browserStore`** (`retainBodies`, `web/src/lib/browserStore.ts:268`,
-  run by `pushNetwork` at `:525`): a fetched body is kept while its row is still in
-  the `NETWORK_CAP` (1000) ring buffer (`browserStore.ts:198`). `setResponseBody`
+- **Body retention in `browserStore`** (`retainBodies`, run by `pushNetwork`): a
+  fetched body is kept while its row is still in the `NETWORK_CAP` (1000) ring buffer. `setResponseBody`
   does not prune, and `clearNetwork` drops rows and bodies together.
 - **Tab clicks re-open, never collapse.** Clicking Console/Network/Performance
   calls `selectTab`, which sets the tab and forces the panel open

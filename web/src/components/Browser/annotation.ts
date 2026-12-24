@@ -1,7 +1,7 @@
 /**
- * Annotation text + screenshot helpers shared by the Chrome canvas surface and
- * the local iframe surface. The annotation is injected into the chat COMPOSER
- * (never sent): the user can edit it before sending.
+ * Annotation text + screenshot helpers for the Chrome canvas surface. The
+ * annotation is injected into the chat COMPOSER (never sent): the user can edit
+ * it before sending.
  */
 
 export interface AnnotationTextParts {
@@ -121,22 +121,6 @@ export function cropScreencast(canvas: HTMLCanvasElement, rect: BoxRect, padCss 
       reject(err instanceof Error ? err : new Error(String(err)));
     }
   });
-}
-
-/** Decode a `data:` URL (capture.js's local-mode screenshot) into a Blob. */
-export function dataUrlToBlob(dataUrl: string): Blob {
-  const comma = dataUrl.indexOf(",");
-  if (comma < 0) throw new Error("invalid image data");
-  const meta = dataUrl.slice(0, comma);
-  const payload = dataUrl.slice(comma + 1);
-  const mime = /data:([^;]+)/.exec(meta)?.[1] ?? "image/png";
-  if (/;base64$/.test(meta)) {
-    const binary = atob(payload);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new Blob([bytes], { type: mime });
-  }
-  return new Blob([decodeURIComponent(payload)], { type: mime });
 }
 
 /** Gateway event used to hand an annotation to the owning chat. App resolves

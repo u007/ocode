@@ -140,12 +140,8 @@ export default function PreviewHost({
   nonce,
   onConsumeActivation,
   sessionId,
-  onNewTab,
 }: {
   stateKey: StateKey;
-  /** Middle-click inside the browser pane: open a background tab under
-   *  this panel's project. App supplies its OPEN_BACKGROUND dispatch. */
-  onNewTab?: (id: string, project?: string) => void;
   projectRoot?: string;
   /** Active session id, used to route tool events on the SSE bus so the
    *  previewed file refreshes live while the AI edits it. */
@@ -629,7 +625,6 @@ export default function PreviewHost({
             mode="side"
             host={projectHost ?? ""}
             projectPath={projectRoot}
-            onNewTab={onNewTab}
           />
         </div>
       ) : pendingGrant ? (

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Crosshair, RotateCw, X } from "lucide-react";
 import {
-  isLocalRequestId,
   type ConsoleEvent,
   type DomInspectState,
   type NetworkEvent,
@@ -18,8 +17,6 @@ export interface DevConsoleProps {
   perfMetrics: Record<string, number>;
   /** Live-collection state (server-authoritative via `perfState`). */
   perfRecording: boolean;
-  /** False on non-CDP surfaces (local proxy): the toggle is disabled. */
-  perfAvailable: boolean;
   onClearConsole: () => void;
   onClearNetwork: () => void;
   onClearPerformance: () => void;
@@ -317,12 +314,10 @@ export function DevConsole(props: DevConsoleProps) {
   const toggleRow = useCallback((id: string, requestId?: string) => {
     setExpandedRow((prev) => {
       const next = prev === id ? null : id;
-      // Response bodies are fetched on demand ONLY for CDP events. A local-mode
-      // row carries its body inline (`local-` prefix, already in the store), and
-      // a synthetic row id (a legacy message with no requestId) has nothing to
-      // fetch — asking the CDP socket for either would be a request for a
-      // request id the backend has never seen.
-      if (next && requestId && !isLocalRequestId(requestId) && !props.responseBodies[requestId]) {
+      // Response bodies are fetched on demand. A row with no requestId (a legacy
+      // message) has nothing to fetch, and asking the socket for it would be a
+      // request for an id the backend has never seen.
+      if (next && requestId && !props.responseBodies[requestId]) {
         props.onRequestBody(requestId);
       }
       return next;
@@ -395,10 +390,8 @@ export function DevConsole(props: DevConsoleProps) {
             </span>
             <button
               aria-label={props.perfRecording ? "Stop performance recording" : "Start performance recording"}
-              title={props.perfAvailable ? undefined : "Performance recording needs Chrome mode"}
-              disabled={!props.perfAvailable}
               onClick={props.onTogglePerfRecording}
-              className="px-2 py-0.5 ml-1 text-[11px] text-neutral-300 hover:text-neutral-100 hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors"
+              className="px-2 py-0.5 ml-1 text-[11px] text-neutral-300 hover:text-neutral-100 hover:bg-neutral-800 rounded transition-colors"
             >
               {props.perfRecording ? "⏹ Stop" : "⏺ Record"}
             </button>
@@ -577,9 +570,7 @@ export function DevConsole(props: DevConsoleProps) {
                 netRows.map((e, i) => {
                   const id = e.requestId || `${e.ts}-${i}`;
                   const isExpanded = expandedRow === id;
-                  // Every row expands. A local-mode row always has something to
-                  // show (URL, timing and, when the page's JS could read it, the
-                  // headers/body); a row with nothing recorded still shows the
+                  // Every row expands. A row with nothing recorded still shows the
                   // explicit "No … available" sections rather than silently
                   // refusing the click.
                   const body: ResponseBody | undefined = props.responseBodies[e.requestId];
@@ -700,7 +691,7 @@ export function DevConsole(props: DevConsoleProps) {
                                 )}
                                 {body == null && (
                                   <div className="text-neutral-500 italic">
-                                    {e.requestId && !isLocalRequestId(e.requestId) ? "Loading body…" : "Body not captured in local mode"}
+                                    {e.requestId ? "Loading body…" : "Body not captured"}
                                   </div>
                                 )}
                               </div>

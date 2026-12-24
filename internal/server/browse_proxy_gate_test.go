@@ -1,19 +1,16 @@
 package server
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/u007/ocode/internal/browse"
 )
 
-// browseGateServer builds a Server with the browse proxy routes registered
+// browseGateServer builds a Server with the browse proxy route registered
 // on the second listener (pointing at a stub loopback origin) so the gate
 // can be exercised through the real listener.
 func browseGateServer(t *testing.T, upstream *httptest.Server) (*Server, string) {
@@ -30,12 +27,6 @@ func browseGateServer(t *testing.T, upstream *httptest.Server) (*Server, string)
 	proxyMux.Handle("/b/", s.browseProxyGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.browseProxy.ServeHTTP(w, r)
 	})))
-	proxyMux.Handle("/__ocode_capture.js", s.browseProxyGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.browseProxy.ServeHTTP(w, r)
-	})))
-	proxyMux.HandleFunc("/api/remote/{host}/browse/{rest...}", s.browseProxyGate(func(w http.ResponseWriter, r *http.Request) {
-		s.handleRemoteBrowseProxy(w, r, r.PathValue("host"))
-	}))
 	proxyHS := &http.Server{Handler: proxyMux}
 	s.shutdownMu.Lock()
 	s.browseProxyLn = proxyLn
@@ -68,9 +59,9 @@ func doProxy(t *testing.T, base, path string, fn func(*http.Request)) *httptest.
 	return rr
 }
 
-// TestBrowseProxyGateRejectsUngranted: a request with neither a `__grant`
-// query param nor an `ocode_browse` cookie is refused by the gate itself
-// (401), so it never reaches the loopback upstream.
+// TestBrowseProxyGateRejectsUngranted: a request without a `__grant` query
+// param is refused by the gate itself (401), so it never reaches the loopback
+// upstream.
 func TestBrowseProxyGateRejectsUngranted(t *testing.T) {
 	var upstreamHits int
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,27 +103,6 @@ func TestBrowseProxyGateAllowsGrant(t *testing.T) {
 	}
 }
 
-// TestBrowseProxyGateAllowsCookie: a request carrying the browse session
-// cookie (no grant) passes the gate.
-func TestBrowseProxyGateAllowsCookie(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
-	_, base := browseGateServer(t, upstream)
-
-	req, _ := http.NewRequest("GET", base+"/b/tab:x/https/example.com/style.css", nil)
-	req.AddCookie(&http.Cookie{Name: "ocode_browse", Value: "sess"})
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (cookie must pass the gate)", resp.StatusCode)
-	}
-}
-
 // TestBrowseProxyGateRateLimits: five ungranted probes from one IP lock it
 // out; the sixth is 429 even though it carries a grant.
 func TestBrowseProxyGateRateLimits(t *testing.T) {
@@ -163,35 +133,23 @@ func TestBrowseProxyGateRateLimits(t *testing.T) {
 	}
 }
 
-// TestBrowseProxyServesCaptureLib: the main browse proxy mux (built in
-// StartBrowse) must route the capture library path to the browse origin. The
-// test drives the real wiring, not a copy of it, so a missing registration fails
-// here. Any ocode_browse cookie passes the gate; the origin serves the bundle
-// without auth, and the upstream it would otherwise fall through to is unused.
-func TestBrowseProxyServesCaptureLib(t *testing.T) {
-	s := New("127.0.0.1:0", "", "", nil)
-	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
-	if err := StartBrowse(s, "apitoken", "http://127.0.0.1:1", nil); err != nil {
-		t.Fatalf("StartBrowse: %v", err)
+// A request carrying a forged grant passes the structural pre-filter but is
+// rejected downstream; that 401 must count toward the per-IP lockout.
+// (Moved from handler_remote_browse_proxy_test.go, which is being removed.)
+func TestBrowseProxyGateCountsDownstreamAuthFailures(t *testing.T) {
+	s := &Server{rl: newRateLimiter()}
+	gate := s.browseProxyGate(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+	var last int
+	for i := 0; i < 20; i++ {
+		r := httptest.NewRequest("GET", "/b/x?__grant=forged", nil)
+		r.RemoteAddr = "203.0.113.9:1234"
+		w := httptest.NewRecorder()
+		gate(w, r)
+		last = w.Code
 	}
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/__ocode_capture_lib.js", s.browseProxyPort), nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.AddCookie(&http.Cookie{Name: "ocode_browse", Value: "x"})
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("get capture lib: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("capture lib status = %d, want 200 body %.120q", resp.StatusCode, body)
-	}
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/javascript") {
-		t.Fatalf("capture lib content-type = %q", ct)
-	}
-	if !strings.Contains(string(body), "window.htmlToImage") {
-		t.Fatalf("capture lib reply is not the embedded bundle: %.120q", body)
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("after repeated forged grants status = %d, want 429", last)
 	}
 }

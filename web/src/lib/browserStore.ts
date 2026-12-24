@@ -1,16 +1,15 @@
 import { Store, useSelector } from "@tanstack/react-store";
 import { normalizeBrowseURL } from "./browseURL";
 import type { DomNode } from "./domInspector";
-// Same function the client's browseSrc uses, so stored URLs and proxied URLs
-// never diverge. Re-exported for existing importers of browserStore.
+// Same function the client uses, so stored URLs and requested URLs never
+// diverge. Re-exported for existing importers of browserStore.
 export { normalizeBrowseURL };
 
-/** Routing predicate shared with the Go `hostIsLiteralPrivate`: the host of a
- *  URL is local (reverse-proxy iframe) when it is a loopback/RFC1918/CGNAT
- *  literal or a `*.localhost` name. Single-label names like "mybox" are
- *  hostnames — they route to Chrome and are blocked at egress if they resolve
- *  private (same as the Go router). Expects the host WITH its `:port` suffix
- *  and IPv6 brackets intact, exactly as `new URL(u).host` yields. */
+/** Predicate shared with the Go `hostIsLiteralPrivate`: true when the host of a
+ *  URL is a loopback/RFC1918/CGNAT literal or a `*.localhost` name. Single-label
+ *  names like "mybox" are hostnames, not literals: they are blocked at egress if
+ *  they resolve private (same as the Go router). Expects the host WITH its
+ *  `:port` suffix and IPv6 brackets intact, exactly as `new URL(u).host` yields. */
 export function isPrivateHost(host: string): boolean {
   const h = host.toLowerCase();
   if (h === "localhost" || h.endsWith(".localhost")) return true;
@@ -116,9 +115,9 @@ export interface NewTabEvent {
   project?: string;
 }
 
-/** Rendering mode for one browser surface: local = reverse-proxy iframe
- *  (private hosts), chrome = headless-Chrome screencast (public hosts). */
-export type BrowseMode = "local" | "chrome";
+/** Rendering mode for one browser surface. Every surface streams headless Chrome
+ *  (CDP screencast), whatever the host. */
+export type BrowseMode = "chrome";
 
 /** DOM inspector state for one browser surface. Display-only and per-tab: never
  *  persisted (a node id/path does not survive a reload) and cleared whenever
@@ -188,7 +187,7 @@ export interface BrowserTabState {
    *  no throttling. Kept in the surface state (not written to disk), so a
    *  viewport remount reapplies the same conditions. */
   networkId: string | null;
-  /** DOM inspector state (Chrome/CDP or local iframe). Never persisted. */
+  /** DOM inspector state (headless Chrome over CDP). Never persisted. */
   dom?: DomInspectState | null;
 }
 
@@ -201,13 +200,6 @@ interface BrowserState {
  *  entries are dropped past the cap, so consumers render the tail. */
 export const CONSOLE_CAP = 1000;
 export const NETWORK_CAP = 1000;
-/** How many LOCAL-mode network rows keep their response body in memory. Local
- *  bodies arrive EAGERLY (a page cannot re-fetch a consumed response), so an
- *  unbounded map would retain every byte a page ever downloaded; local bodies
- *  for rows past this count are dropped and the row falls back to "Body not
- *  available". CDP bodies are fetched on demand and are not capped by this:
- *  they live as long as their row is in the ring buffer. */
-export const NETWORK_BODY_CAP = 20;
 /** Cap on one surface's history list. navigate() and a page's pushState both
  *  append, so a page that pushes on every route would otherwise grow it without
  *  bound. The oldest entries are dropped past the cap. */
@@ -257,115 +249,34 @@ function cap<T>(arr: T[], limit: number): T[] {
   return arr.length > limit ? arr.slice(arr.length - limit) : arr;
 }
 
-/** Local-mode rows carry a `local-` request id (capture.js `localId`). The id is
- *  the only record of which delivery path a body took: local and CDP bodies both
- *  reach the store through `setResponseBody`. */
-export function isLocalRequestId(requestId: string): boolean {
-  return requestId.startsWith("local-");
-}
-
-/** Keeps a body while its row is still shown. A local body is kept only for the
- *  newest `NETWORK_BODY_CAP` local rows. A CDP body was fetched on demand for a
- *  row the user opened, and the row has no way to ask again, so it is kept
- *  until the ring buffer drops the row. Rows are the authoritative order: a body
- *  whose row is gone can never render, so it is dropped.
- *  The rows are walked newest first and only until every body is decided, so a
- *  push costs about the number of bodies, not the whole ring buffer. */
+/** Keeps a body while its row is still shown. A body was fetched on demand for a
+ *  row the user opened, and the row has no way to ask again, so it is kept until
+ *  the ring buffer drops the row. A body whose row is gone can never render, so it
+ *  is dropped. The rows are walked newest first and only until every body is
+ *  decided, so a push costs about the number of bodies, not the whole ring buffer. */
 function retainBodies(
   bodies: Record<string, ResponseBody>,
   networkEvents: NetworkEvent[],
 ): Record<string, ResponseBody> {
-  const ids = Object.keys(bodies);
-  if (ids.length === 0) return bodies;
-  const pendingLocal = new Set<string>();
-  const pendingCdp = new Set<string>();
-  for (const id of ids) {
-    if (isLocalRequestId(id)) pendingLocal.add(id);
-    else pendingCdp.add(id);
-  }
-  // A body leaves `pending` when its row is found: a CDP row at any age, a local
-  // row only while the local window has room. Whatever is still pending after the
-  // walk has no such row, so it is dropped. The local window is the distinct local
-  // row ids among the newest NETWORK_BODY_CAP local rows; once it is full, a local
-  // body not yet seen can never join it.
-  const recentLocal = new Set<string>();
-  for (let i = networkEvents.length - 1; i >= 0; i--) {
-    if (pendingCdp.size === 0 && (pendingLocal.size === 0 || recentLocal.size >= NETWORK_BODY_CAP)) break;
+  const pending = new Set(Object.keys(bodies));
+  if (pending.size === 0) return bodies;
+  for (let i = networkEvents.length - 1; i >= 0 && pending.size > 0; i--) {
     const id = networkEvents[i].requestId;
-    if (!id) continue;
-    if (isLocalRequestId(id)) {
-      if (recentLocal.size < NETWORK_BODY_CAP) {
-        recentLocal.add(id);
-        pendingLocal.delete(id);
-      }
-    } else {
-      pendingCdp.delete(id);
-    }
+    if (id) pending.delete(id);
   }
-  if (pendingLocal.size === 0 && pendingCdp.size === 0) return bodies;
+  if (pending.size === 0) return bodies;
   const next: Record<string, ResponseBody> = {};
-  for (const id of ids) {
-    if (!pendingLocal.has(id) && !pendingCdp.has(id)) next[id] = bodies[id];
+  for (const id of Object.keys(bodies)) {
+    if (!pending.has(id)) next[id] = bodies[id];
   }
   return next;
 }
-
-/** How a same-document page hint changed the history: "push" = pushState (adds
- *  an entry), "replace" = replaceState (overwrites the current entry),
- *  "traverse" = popstate/hashchange (the page moved to an entry it already has). */
-export type PageURLKind = "push" | "replace" | "traverse";
 
 /** Appends `url` after the current entry (dropping forward entries), keeps at
  *  most HISTORY_CAP entries, and returns the list with the new index. */
 function pushHistory(history: string[], idx: number, url: string): { history: string[]; idx: number } {
   const kept = cap([...history.slice(0, idx + 1), url], HISTORY_CAP);
   return { history: kept, idx: kept.length - 1 };
-}
-
-/** Index of the entry for `url` nearest to `from` (the earlier one on a tie), or -1. */
-function nearestIndex(history: string[], from: number, url: string): number {
-  for (let d = 0; d < history.length; d++) {
-    if (history[from - d] === url) return from - d;
-    if (history[from + d] === url) return from + d;
-  }
-  return -1;
-}
-
-interface PageURLStep {
-  tab: BrowserTabState;
-  applied: { url: string; idx: number };
-}
-
-function pageURLStep(t: BrowserTabState, url: string, history: string[], idx: number): PageURLStep {
-  return {
-    tab: { ...t, url, history, historyIndex: idx, scrollY: t.scrollByUrl[url] ?? 0 },
-    applied: { url, idx },
-  };
-}
-
-/** The tab after a same-document page hint, or null when the hint is rejected or
- *  changes nothing. Pure: syncPageURL commits the returned tab. */
-function applyPageURL(t: BrowserTabState, reported: string, kind: PageURLKind): PageURLStep | null {
-  let next: string;
-  try {
-    next = normalizeBrowseURL(reported);
-    if (new URL(next).origin !== new URL(t.url).origin) return null;
-  } catch {
-    // intentionally not logged: a hint that does not parse or has no origin is page noise, same as a cross-origin one
-    return null;
-  }
-  if (next === t.url) return null;
-  if (kind === "push") {
-    const pushed = pushHistory(t.history, t.historyIndex, next);
-    return pageURLStep(t, next, pushed.history, pushed.idx);
-  }
-  // popstate/hashchange: when the URL is an entry already recorded, select that
-  // entry. Only a URL with no entry overwrites the current one.
-  const known = kind === "traverse" ? nearestIndex(t.history, t.historyIndex, next) : -1;
-  if (known >= 0) return pageURLStep(t, next, t.history, known);
-  const history = t.history.slice();
-  history[t.historyIndex] = next;
-  return pageURLStep(t, next, history, t.historyIndex);
 }
 
 function dropTabState(key: StateKey): void {
@@ -434,22 +345,6 @@ export const browserActions = {
       const pushed = pushHistory(t.history, t.historyIndex, url);
       return { ...t, url, history: pushed.history, historyIndex: pushed.idx, navSeq: t.navSeq + 1, loading: true, error: null, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
     });
-  },
-
-  /** Same-document navigation reported by the page (pushState/replaceState/
-   *  popstate/hashchange). Display-untrusted: accepted only for the same
-   *  origin as the surface's current URL, so a page can only choose which
-   *  path of its own site the address bar shows. "push" appends a history entry,
-   *  "replace" overwrites the current one, "traverse" selects the nearest
-   *  existing entry for the URL (overwriting only when there is none). Never
-   *  starts a load. Returns the applied {url, idx}, or null when nothing changed. */
-  syncPageURL(key: StateKey, reported: string, kind: PageURLKind = "replace"): { url: string; idx: number } | null {
-    const cur = browserStore.state.byKey[key];
-    if (!cur) return null;
-    const step = applyPageURL(cur, reported, kind);
-    if (!step) return null;
-    mutate(key, () => step.tab);
-    return step.applied;
   },
 
   back(key: StateKey) {
@@ -534,27 +429,6 @@ export const browserActions = {
     mutate(key, (t) => {
       const networkEvents = cap([...t.networkEvents, ev], NETWORK_CAP);
       return { ...t, networkEvents, responseBodies: retainBodies(t.responseBodies, networkEvents) };
-    });
-  },
-
-  /** Fills the status of an existing row whose status is unknown (0, the
-   *  value a withheld timing status maps to). A row that already has a status
-   *  is never changed, and nothing else on the tab is touched, so a body
-   *  stored under the same requestId survives. */
-  fillNetworkStatus(key: StateKey, requestId: string, status: number) {
-    if (!Number.isFinite(status)) return;
-    mutate(key, (t) => {
-      let idx = -1;
-      for (let i = t.networkEvents.length - 1; i >= 0; i--) {
-        if (t.networkEvents[i].requestId === requestId) {
-          idx = i;
-          break;
-        }
-      }
-      if (idx < 0 || t.networkEvents[idx].status) return t;
-      const networkEvents = t.networkEvents.slice();
-      networkEvents[idx] = { ...networkEvents[idx], status };
-      return { ...t, networkEvents };
     });
   },
 
@@ -693,11 +567,6 @@ export const browserActions = {
       if (!t.dom || t.dom.pick === on) return t;
       return { ...t, dom: { ...t.dom, pick: on } };
     });
-  },
-
-  /** Drop the tree and pick state (navigation, panel close, picker cancel). */
-  clearDom(key: StateKey) {
-    mutate(key, (t) => (t.dom === null ? t : { ...t, dom: null }));
   },
 
   setError(key: StateKey, error: string | null) {

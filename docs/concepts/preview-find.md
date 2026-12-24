@@ -16,7 +16,7 @@ tags:
   - postmessage
   - keyboard
   - shortcuts
-timestamp: 2026-12-17T12:13:27Z
+timestamp: 2026-12-24T15:49:34Z
 ---
 # Preview find: shared FindBar, DOM and PDF engines, iframe agent
 
@@ -56,6 +56,12 @@ iframe the parent cannot read.
 
 Every document preview in the Files tab, sidebar `PreviewHost` and session
 Preview tab can search its **rendered** text — not the raw source.
+
+This page covers document previews only. The embedded browser has its own find
+bar: a Chrome tab searches its headless page (`ChromeViewport`, the `find` and
+`findClose` frames, Ctrl/⌘F). The browser's iframe-mode find (`useLocalBrowserFind`)
+was removed on 2026-12-24 with the reverse-proxy iframe. The HTML preview's own find
+(`htmlFindAgent`, `useIframeFind`) is unchanged.
 
 | Preview kind | Available | Engine |
 |---|---|---|

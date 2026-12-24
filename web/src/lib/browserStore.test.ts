@@ -4,9 +4,7 @@ import {
   browserActions,
   CONSOLE_CAP,
   HISTORY_CAP,
-  NETWORK_BODY_CAP,
   NETWORK_CAP,
-  isLocalRequestId,
   normalizeBrowseURL,
   isPrivateHost,
   type NetworkEvent,
@@ -160,52 +158,23 @@ describe("browserStore", () => {
     expect(browserStore.state.byKey[KEY]?.url).toBe("https://old.com");
   });
 
-  it("retains response bodies for only the newest rows and drops them on clear", () => {
-    browserActions.open(KEY);
-    // Local mode pushes every body EAGERLY (a consumed response cannot be
-    // re-read), so the store must bound what it keeps.
-    const total = NETWORK_BODY_CAP + 4;
-    for (let i = 0; i < total; i++) {
-      const requestId = `local-${i}`;
-      browserActions.pushNetwork(KEY, {
-        requestId,
-        method: "GET",
-        url: `https://a.dev/${i}`,
-        status: 200,
-        durationMs: 1,
-        ts: i,
-      });
-      browserActions.setResponseBody(KEY, requestId, { body: `body-${i}`, base64Encoded: false, truncated: false });
-    }
-
-    const bodies = browserStore.state.byKey[KEY].responseBodies;
-    expect(Object.keys(bodies)).toHaveLength(NETWORK_BODY_CAP);
-    expect(bodies[`local-${total - 1}`].body).toBe(`body-${total - 1}`);
-    expect(bodies["local-0"]).toBeUndefined();
-
-    browserActions.clearNetwork(KEY);
-    expect(browserStore.state.byKey[KEY].responseBodies).toEqual({});
-  });
-
-  it("keeps an on-demand CDP body while its row is in the ring buffer, even past the local body cap", () => {
+  it("keeps an on-demand body while its row is in the ring buffer, and drops it on clear", () => {
     browserActions.open(KEY);
     const cdpId = "1234.56";
     browserActions.pushNetwork(KEY, { requestId: cdpId, method: "GET", url: "https://a.dev/api", status: 200, durationMs: 1, ts: 0 });
     // The user opens the row: the body arrives on demand, after the row.
     browserActions.setResponseBody(KEY, cdpId, { body: "cdp-body", base64Encoded: false, truncated: false });
 
-    // Local rows push their own bodies eagerly, far past the local cap.
-    for (let i = 0; i < NETWORK_BODY_CAP + 5; i++) {
-      const requestId = `local-${i}`;
-      browserActions.pushNetwork(KEY, { requestId, method: "GET", url: `https://a.dev/${i}`, status: 200, durationMs: 1, ts: i + 1 });
-      browserActions.setResponseBody(KEY, requestId, { body: `body-${i}`, base64Encoded: false, truncated: false });
+    // Later rows do not evict it while its row is still in the ring buffer.
+    for (let i = 0; i < 5; i++) {
+      browserActions.pushNetwork(KEY, { requestId: `other-${i}`, method: "GET", url: `https://a.dev/${i}`, status: 200, durationMs: 1, ts: i + 1 });
     }
+    expect(browserStore.state.byKey[KEY].responseBodies[cdpId]?.body).toBe("cdp-body");
 
-    const bodies = browserStore.state.byKey[KEY].responseBodies;
-    expect(bodies[cdpId]?.body).toBe("cdp-body");
-    const localIds = Object.keys(bodies).filter(isLocalRequestId);
-    expect(localIds).toHaveLength(NETWORK_BODY_CAP);
-    expect(bodies["local-0"]).toBeUndefined();
+    browserActions.clearNetwork(KEY);
+    expect(browserStore.state.byKey[KEY].responseBodies).toEqual({});
+    browserActions.pushNetwork(KEY, { requestId: cdpId, method: "GET", url: "https://a.dev/api", status: 200, durationMs: 1, ts: 0 });
+    browserActions.setResponseBody(KEY, cdpId, { body: "cdp-body", base64Encoded: false, truncated: false });
 
     // Once the ring buffer drops the CDP row, its body goes with it.
     for (let i = 0; i < NETWORK_CAP; i++) {
@@ -331,82 +300,6 @@ describe("scroll offsets", () => {
   });
 });
 
-describe("syncPageURL", () => {
-  it("applies a same-origin page hint without adding history, rejects cross-origin", () => {
-    const key = "tab:sync1" as const;
-    browserActions.open(key);
-    browserActions.navigate(key, "https://example.com/a");
-    const got = browserActions.syncPageURL(key, "https://example.com/b?x=1");
-    expect(got).toEqual({ url: "https://example.com/b?x=1", idx: 0 });
-    const t = browserStore.get().byKey[key];
-    expect(t.url).toBe("https://example.com/b?x=1");
-    expect(t.history).toHaveLength(1);
-    expect(browserActions.syncPageURL(key, "https://evil.com/")).toBeNull();
-    expect(browserStore.get().byKey[key].url).toBe("https://example.com/b?x=1");
-  });
-});
-
-describe("syncPageURL push", () => {
-  it("appends a history entry for pushState and keeps back working", () => {
-    const key = "tab:sync2" as const;
-    browserActions.open(key);
-    browserActions.navigate(key, "https://example.com/a");
-    expect(browserActions.syncPageURL(key, "https://example.com/b", "push")).toEqual({ url: "https://example.com/b", idx: 1 });
-    const t = browserStore.get().byKey[key];
-    expect(t.history.slice(-2)).toEqual(["https://example.com/a", "https://example.com/b"]);
-    browserActions.back(key);
-    expect(browserStore.get().byKey[key].url).toBe("https://example.com/a");
-  });
-});
-
-describe("syncPageURL traverse (popstate/hashchange)", () => {
-  it("selects the entry the page moved to instead of overwriting the one it left", () => {
-    const key = "tab:trav1" as const;
-    browserActions.open(key);
-    for (const p of ["a", "b", "c"]) browserActions.navigate(key, `https://example.com/${p}`);
-    // history.back() from C: popstate reports B. Must not become [A,B,B].
-    expect(browserActions.syncPageURL(key, "https://example.com/b", "traverse")).toEqual({ url: "https://example.com/b", idx: 1 });
-    const t = browserStore.get().byKey[key];
-    expect(t.history).toEqual(["https://example.com/a", "https://example.com/b", "https://example.com/c"]);
-    expect(t.historyIndex).toBe(1);
-    expect(t.url).toBe("https://example.com/b");
-  });
-
-  it("picks the nearest matching entry when the URL repeats in the list", () => {
-    const key = "tab:trav2" as const;
-    browserActions.open(key);
-    for (const p of ["a", "b", "c", "b", "d"]) browserActions.navigate(key, `https://example.com/${p}`);
-    expect(browserActions.syncPageURL(key, "https://example.com/b", "traverse")).toEqual({ url: "https://example.com/b", idx: 3 });
-    expect(browserStore.get().byKey[key].history).toHaveLength(5);
-  });
-
-  it("an unknown URL with no entry to select overwrites the current entry", () => {
-    const key = "tab:trav3" as const;
-    browserActions.open(key);
-    browserActions.navigate(key, "https://example.com/a");
-    browserActions.navigate(key, "https://example.com/b");
-    expect(browserActions.syncPageURL(key, "https://example.com/c", "traverse")).toEqual({ url: "https://example.com/c", idx: 1 });
-    expect(browserStore.get().byKey[key].history).toEqual(["https://example.com/a", "https://example.com/c"]);
-  });
-
-  it("replace still overwrites the current entry and keeps earlier ones", () => {
-    const key = "tab:trav4" as const;
-    browserActions.open(key);
-    for (const p of ["a", "b", "c"]) browserActions.navigate(key, `https://example.com/${p}`);
-    expect(browserActions.syncPageURL(key, "https://example.com/d", "replace")).toEqual({ url: "https://example.com/d", idx: 2 });
-    expect(browserStore.get().byKey[key].history).toEqual(["https://example.com/a", "https://example.com/b", "https://example.com/d"]);
-  });
-
-  it("a hint for the URL already current changes nothing", () => {
-    const key = "tab:trav5" as const;
-    browserActions.open(key);
-    browserActions.navigate(key, "https://example.com/a");
-    const before = browserStore.get().byKey[key];
-    expect(browserActions.syncPageURL(key, "https://example.com/a", "traverse")).toBeNull();
-    expect(browserStore.get().byKey[key]).toBe(before);
-  });
-});
-
 describe("history cap", () => {
   it("navigate drops the oldest entries past HISTORY_CAP and keeps the index at the end", () => {
     const key = "tab:cap1" as const;
@@ -419,21 +312,6 @@ describe("history cap", () => {
     expect(t.history[HISTORY_CAP - 1]).toBe(`https://example.com/p${total - 1}`);
     expect(t.historyIndex).toBe(HISTORY_CAP - 1);
     expect(t.url).toBe(`https://example.com/p${total - 1}`);
-  });
-
-  it("page pushState past the cap is capped the same way", () => {
-    const key = "tab:cap2" as const;
-    browserActions.open(key);
-    browserActions.navigate(key, "https://example.com/p0");
-    for (let i = 1; i <= HISTORY_CAP + 4; i++) {
-      expect(browserActions.syncPageURL(key, `https://example.com/p${i}`, "push")).toEqual({
-        url: `https://example.com/p${i}`,
-        idx: Math.min(i, HISTORY_CAP - 1),
-      });
-    }
-    const t = browserStore.get().byKey[key];
-    expect(t.history).toHaveLength(HISTORY_CAP);
-    expect(t.historyIndex).toBe(HISTORY_CAP - 1);
   });
 
   it("a navigate at the cap bumps navSeq while historyIndex stays put, so the viewport still reloads", () => {
@@ -457,18 +335,13 @@ describe("retainBodies equivalence", () => {
     bodies: Record<string, ResponseBody>,
     networkEvents: NetworkEvent[],
   ): Record<string, ResponseBody> {
-    const recentLocal = new Set<string>();
     const rowIds = new Set<string>();
-    for (let i = networkEvents.length - 1; i >= 0; i--) {
-      const id = networkEvents[i].requestId;
-      if (!id) continue;
-      rowIds.add(id);
-      if (isLocalRequestId(id) && recentLocal.size < NETWORK_BODY_CAP) recentLocal.add(id);
+    for (const ev of networkEvents) {
+      if (ev.requestId) rowIds.add(ev.requestId);
     }
     const next: Record<string, ResponseBody> = {};
     for (const id of Object.keys(bodies)) {
-      const keep = isLocalRequestId(id) ? recentLocal.has(id) : rowIds.has(id);
-      if (keep) next[id] = bodies[id];
+      if (rowIds.has(id)) next[id] = bodies[id];
     }
     return Object.keys(next).length === Object.keys(bodies).length ? bodies : next;
   }
@@ -491,9 +364,8 @@ describe("retainBodies equivalence", () => {
     const pick = (n: number) => Math.floor(rand() * n);
     const body = (tag: string): ResponseBody => ({ body: tag, base64Encoded: false, truncated: false });
     let unique = 0;
-    // Row and body ids: local and CDP rows, duplicate CDP ids (redirect reuse),
-    // empty ids, and body ids that never get a row (orphans). Local ids repeat
-    // past NETWORK_BODY_CAP distinct rows.
+    // Row and body ids: two id families, duplicate ids (redirect reuse), empty
+    // ids, and body ids that never get a row (orphans).
     const requestId = () => {
       const r = rand();
       if (r < 0.05) return "";
@@ -577,53 +449,5 @@ describe("reader mode flag", () => {
   it("setReader on an unknown key is a no-op", () => {
     browserActions.setReader("tab:missing" as const, true);
     expect(browserStore.state.byKey["tab:missing" as const]).toBeUndefined();
-  });
-
-  describe("fillNetworkStatus", () => {
-    const LOCAL = "local-7-1";
-    const row = (status: number): NetworkEvent => ({
-      requestId: LOCAL,
-      method: "GET",
-      url: "https://a.dev/app.js",
-      status,
-      durationMs: 3,
-      ts: 1,
-    });
-
-    it("fills a row whose status is unknown (0)", () => {
-      browserActions.open(KEY);
-      browserActions.pushNetwork(KEY, row(0));
-      browserActions.fillNetworkStatus(KEY, LOCAL, 200);
-
-      expect(browserStore.state.byKey[KEY].networkEvents[0].status).toBe(200);
-    });
-
-    it("leaves a status the timing entry already reported alone", () => {
-      browserActions.open(KEY);
-      browserActions.pushNetwork(KEY, row(404));
-      browserActions.fillNetworkStatus(KEY, LOCAL, 200);
-
-      expect(browserStore.state.byKey[KEY].networkEvents[0].status).toBe(404);
-    });
-
-    it("ignores a non-numeric status and an unknown requestId", () => {
-      browserActions.open(KEY);
-      browserActions.pushNetwork(KEY, row(0));
-      browserActions.fillNetworkStatus(KEY, LOCAL, Number.NaN);
-      browserActions.fillNetworkStatus(KEY, "local-missing", 200);
-
-      expect(browserStore.state.byKey[KEY].networkEvents[0].status).toBe(0);
-    });
-
-    it("keeps a stored body when a status-only message fills the row", () => {
-      browserActions.open(KEY);
-      browserActions.pushNetwork(KEY, row(0));
-      browserActions.setResponseBody(KEY, LOCAL, { body: "kept", base64Encoded: false, truncated: false });
-      browserActions.fillNetworkStatus(KEY, LOCAL, 200);
-
-      const s = browserStore.state.byKey[KEY];
-      expect(s.networkEvents[0].status).toBe(200);
-      expect(s.responseBodies[LOCAL]?.body).toBe("kept");
-    });
   });
 });

@@ -82,7 +82,7 @@ describe("useBrowserPersistence project switching", () => {
     browserStore.setState(() => ({
       byKey: {
         "tab:a1": {
-          url: "https://a.com/", status: 200, loading: false, mode: "local", error: null,
+          url: "https://a.com/", status: 200, loading: false, mode: "chrome", error: null,
           history: ["https://a.com/"], historyIndex: 0, navSeq: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: "A Site", scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,

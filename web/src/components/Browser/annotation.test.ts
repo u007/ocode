@@ -4,7 +4,6 @@ import {
   annotationFileName,
   composeAnnotationText,
   cropScreencast,
-  dataUrlToBlob,
   dispatchBrowserAnnotation,
   resolveAnnotationTarget,
   type AnnotationRoutingInput,
@@ -138,21 +137,6 @@ describe("annotationFileName", () => {
   it("is a stable, unique PNG name", () => {
     const at = Date.parse("2026-11-23T10:11:12.345Z");
     expect(annotationFileName(at)).toBe("annotation-20261123T101112345Z.png");
-  });
-});
-
-describe("dataUrlToBlob", () => {
-  it("decodes base64 and plain payloads", () => {
-    const b64 = dataUrlToBlob("data:image/png;base64,aGk=");
-    expect(b64.type).toBe("image/png");
-    expect(b64.size).toBe(2); // "hi"
-    const plain = dataUrlToBlob("data:text/plain,hi%20there");
-    expect(plain.type).toBe("text/plain");
-    expect(plain.size).toBe(8); // "hi there"
-  });
-
-  it("rejects a payload without a comma", () => {
-    expect(() => dataUrlToBlob("data:image/png;base64")).toThrow(/invalid image data/);
   });
 });
 

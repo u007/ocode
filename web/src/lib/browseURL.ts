@@ -1,8 +1,8 @@
 // Shared URL normalization for the embedded browser panel. The store and the
 // client both need it (the store normalizes what the address bar stores; the
-// client normalizes what browseSrc sends to the proxy). Keeping the two in
-// sync in one place prevents the double-normalization drift that once sent
-// "localhost:5173" to the proxy as https (breaking plain-HTTP dev servers).
+// client re-exports it for existing importers). Keeping it in one place
+// prevents the double-normalization drift that once sent "localhost:5173" as
+// https (breaking plain-HTTP dev servers).
 
 const PRIVATE_HOST_RE =
   /^(localhost|[^/]*\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|\[::1\]|\[[^\]]*\])$/i;

@@ -4,8 +4,9 @@ title: capture.js always runs framed, so a window.top gate silently disables it
 description: capture.js runs inside the SPA iframe, so window.top is the SPA. A top-frame gate kills fill, icon and capture in real use while jsdom tests pass. Gate on parent===top instead.
 resource: internal/browse/capture.js
 tags: [browser, capture-js, iframe, vault, testing]
-timestamp: 2026-12-05T13:06:59Z
-status: active
+timestamp: 2026-12-24T15:49:34Z
+status: deprecated
+deprecated_reason: capture.js and the iframe reverse proxy were removed 2026-12-24; every embedded-browser tab renders in headless Chrome over CDP, so there is no framed capture.js to gate. Kept as history only.
 ---
 # capture.js always runs framed: never gate on window.top
 

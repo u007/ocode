@@ -151,9 +151,6 @@ type Server struct {
 	browseProxyLn   net.Listener
 	browseProxyPort int
 	browseProxyHS   *http.Server
-	// tabOrigins hands out the per-tab root-mounted origins (browse_tab_origin.go).
-	// Nil until StartBrowse wires it; the tab-origin endpoint answers 503 before.
-	tabOrigins *tabOrigins
 	// htrNotice is written at boot and then, from background goroutines owned by
 	// the shared HTR daemon, for the lifetime of the server. Guarded by
 	// htrNoticeMu — see SetHTRNotice.
@@ -359,7 +356,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/cloud/connections", s.authMiddleware(s.handler.handleKakiitConnections))
 	s.mux.HandleFunc("POST /api/cloud/token/refresh", s.authMiddleware(s.handler.handleKakiitTokenRefresh))
 	s.mux.HandleFunc("DELETE /api/cloud/oauth/kakiit/disconnect", s.authMiddleware(s.handler.handleKakiitDisconnect))
-	s.mux.HandleFunc("POST /api/browse/tab-origin", s.authMiddleware(s.handleBrowseTabOrigin))
 	s.mux.HandleFunc("POST /api/chat", s.authMiddleware(s.handleChat))
 	s.mux.HandleFunc("GET /api/chat/stream", s.authMiddleware(s.handleChatStream))
 	s.mux.HandleFunc("GET /api/chat/messages", s.authMiddleware(s.handleSessionMessages))
@@ -631,7 +627,7 @@ func (s *Server) registerRoutes() {
 	// methods and proxies to the remote server. ServeMux matches this more
 	// specific pattern ahead of the generic /api/ handlers by specificity,
 	// not registration order.
-	s.mux.HandleFunc("/api/remote/{host}/api/{rest...}", s.authMiddleware(s.handleRemoteAPI))
+	s.mux.HandleFunc("/api/remote/{host}/api/{rest...}", s.authMiddleware(s.handler.HandleRemoteProxy))
 	// Remote host lifecycle (local server, never proxied): status reports what
 	// the registry knows without connecting; connect brings the host up;
 	// restart kills and restarts the host's server. Registered next to the
@@ -1285,23 +1281,22 @@ func (s *Server) EnableBrowse(baseURL string, bs *browse.Server) {
 }
 
 // browseProxyGate wraps a browse-proxy handler with the two protections the
-// proxy routes need because they sit OUTSIDE authMiddleware (iframes and
-// WebSockets cannot send an Authorization header):
+// proxy routes need because they sit OUTSIDE authMiddleware (WebSockets cannot
+// send an Authorization header). The only proxied route is the CDP websocket
+// under /b/, which needs a one-time __grant:
 //
-//  1. A cheap structural pre-filter. The browse origin accepts a request only
-//     if it carries a one-time __grant (the first navigation) or the
-//     ocode_browse session cookie (every later request and subresource).
-//     Anything with neither is rejected here, so an unauthenticated flood
-//     never costs a loopback round-trip. This mirrors browse.authStore.
+//  1. A cheap structural pre-filter. A request without a __grant query param is
+//     rejected here, so an unauthenticated flood never costs a loopback
+//     round-trip. This mirrors browse.authStore.
 //  2. Per-IP rate limiting, shared with the API auth path. A pre-filter
 //     rejection counts as a failure, so repeated unauthenticated probes lock
 //     the IP out (5 failures → 1 minute) exactly like bad credentials do.
 //
 // A request that passes the pre-filter still faces the browse origin's full
-// auth (grant redemption, cookie session, origin check for CDP); a 401/403
-// from there also counts as a rate-limit failure, so a forged __grant or
-// cookie cannot be replayed without limit. The listener is separate from the
-// SPA's, so a browsed page is cross-origin with /api/*.
+// auth (grant redemption, origin check for CDP); a 401/403 from there also
+// counts as a rate-limit failure, so a forged __grant cannot be replayed
+// without limit. The listener is separate from the SPA's, so a browsed page is
+// cross-origin with /api/*.
 func (s *Server) browseProxyGate(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ip := realIP(r)
@@ -1310,37 +1305,18 @@ func (s *Server) browseProxyGate(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.URL.Query().Get("__grant") == "" {
-			if _, err := r.Cookie("ocode_browse"); err != nil {
-				s.rl.recordFailure(ip)
-				http.Error(w, "browse: unauthorized", http.StatusUnauthorized)
-				return
-			}
+			s.rl.recordFailure(ip)
+			http.Error(w, "browse: unauthorized", http.StatusUnauthorized)
+			return
 		}
 		// A request that passed the pre-filter but is rejected downstream
-		// (forged grant, stale cookie) still counts against the IP.
+		// (forged or used grant) still counts against the IP.
 		rec := &statusRecorder{ResponseWriter: w}
 		next(rec, r)
 		if rec.status == http.StatusUnauthorized || rec.status == http.StatusForbidden {
 			s.rl.recordFailure(ip)
 		}
 	}
-}
-
-// handleBrowseRootRelative is the browse-proxy listener's root: a dev-server
-// module import that escaped the /b/ or /api/remote/{host}/browse mount is
-// redirected onto the route its Referer came from (browse.RootRelativeRedirect).
-// No upstream call, no cookie; a blocked IP is still refused.
-func (s *Server) handleBrowseRootRelative(w http.ResponseWriter, r *http.Request) {
-	if s.rl.isBlocked(realIP(r)) {
-		http.Error(w, "too many requests", http.StatusTooManyRequests)
-		return
-	}
-	loc, ok := browse.RootRelativeRedirect(r.Header.Get("Referer"), r.URL.EscapedPath(), r.URL.RawQuery)
-	if !ok {
-		browse.WriteRootRelativeNotFound(w, r, log.Default())
-		return
-	}
-	http.Redirect(w, r, loc, http.StatusTemporaryRedirect)
 }
 
 // statusRecorder captures the status a handler writes. Unwrap lets
@@ -1512,7 +1488,6 @@ func StartBrowse(srv *Server, token string, spaOrigin string, opts *BrowseOption
 		}
 		srv.SetHTRNotice(htrNotice)
 	}
-	bOpts.RemoteMode = srv.remoteMode
 	// Persistent Chrome profile so cookies/logins survive restarts. One
 	// profile per data dir (Chrome is one process per ocode server, shared
 	// across projects), like a normal browser profile.
@@ -1530,7 +1505,6 @@ func StartBrowse(srv *Server, token string, spaOrigin string, opts *BrowseOption
 	// Register endpoints before serving so a startup wiring mistake surfaces
 	// synchronously instead of as a 404 at first panel open.
 	srv.EnableBrowse(bBase, bs)
-	srv.enableTabOrigins(browseProxyBindHost(spaOrigin), newTabPortStoreAt(filepath.Join(dataDir, "browse", "tab-ports.json")))
 	if srv.remoteMode {
 		var htrToken string
 		if opts != nil {
@@ -1539,9 +1513,8 @@ func StartBrowse(srv *Server, token string, spaOrigin string, opts *BrowseOption
 		srv.wireRemoteHTRSurfaces(htrToken)
 	}
 
-	// Second listener: the browse proxy. This serves the browse-proxy routes
-	// (/b/, /__ocode_capture.js, /api/remote/{host}/browse/...) on its OWN
-	// port so browsed pages are cross-origin with the SPA (origin isolation).
+	// Second listener: the browse proxy. It serves the /b/ CDP socket on its
+	// OWN port so browsed pages are cross-origin with the SPA (origin isolation).
 	// It binds the same host as the main server so a direct LAN client can
 	// reach it; over Tailscale the phone reaches it via the separate HTTPS
 	// mount (tailscale serve --https=<proxyHTTPSPort>).
@@ -1555,20 +1528,6 @@ func StartBrowse(srv *Server, token string, spaOrigin string, opts *BrowseOption
 	proxyMux.Handle("/b/", srv.browseProxyGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		srv.browseProxy.ServeHTTP(w, r)
 	})))
-	proxyMux.Handle("/__ocode_capture.js", srv.browseProxyGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		srv.browseProxy.ServeHTTP(w, r)
-	})))
-	proxyMux.Handle("/__ocode_capture_lib.js", srv.browseProxyGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		srv.browseProxy.ServeHTTP(w, r)
-	})))
-	proxyMux.HandleFunc("/api/remote/{host}/browse/{rest...}", srv.browseProxyGate(func(w http.ResponseWriter, r *http.Request) {
-		srv.handleRemoteBrowseProxy(w, r, r.PathValue("host"))
-	}))
-	// Root-relative dev-server imports escape the /b/ (or remote) mount and
-	// land here; redirect them onto the route their Referer came from. Not
-	// gated: a remote mount's browse cookie is path-scoped to the mount, so
-	// these requests carry none, and the redirected request is gated anyway.
-	proxyMux.HandleFunc("/", srv.handleBrowseRootRelative)
 	proxyHS := &http.Server{Handler: proxyMux}
 	// Wrap the browse proxy listener with TLS when the main server does,
 	// so the browse origin scheme matches the SPA's scheme (https vs http)
@@ -1656,9 +1615,7 @@ func (s *Server) browseProxyBaseURL(r *http.Request) string {
 // same-site loopback origin (this client is not local) nor a Tailscale share is
 // available. In that case the SPA must stream through the main origin's
 // /api/browse/cdp route. A tailnet client that CAN reach the shared HTTPS mount
-// gets streamViaMain=false: it loads pages in the iframe as before, and forcing
-// Chrome mode on it would replace a working page with "chrome not found" when
-// Chrome is unconfigured.
+// gets streamViaMain=false.
 func (s *Server) browseOriginFor(r *http.Request) (baseURL string, streamViaMain bool) {
 	local := browseClientIsLocal(r)
 	// A client that is not local cannot use the same-site origin at all. Whether
@@ -1669,13 +1626,9 @@ func (s *Server) browseOriginFor(r *http.Request) (baseURL string, streamViaMain
 		return "", streamViaMain
 	}
 	reqHost := requestHostName(r)
-	// Same-site: when the SPA is loaded directly from this machine (desktop
-	// webview or a local browser), the browse origin MUST share that host
-	// so the SameSite=Lax browse cookie is treated as first-party. A
-	// cross-origin (tailnet) browse origin makes the cookie third-party,
-	// which WKWebView/Safari ITP blocks, breaking local-mode navigation
-	// with 401 "browse: unauthorized". Remote, phone and proxied clients
-	// keep the Tailscale HTTPS URL so they can reach the proxy. The peer
+	// Local clients get the origin on the SPA's own host, so the proxy is
+	// reached directly. Remote, phone and proxied clients keep the Tailscale
+	// HTTPS URL. The peer
 	// address decides, never Host: a proxied tailnet request arrives from
 	// 127.0.0.1 with a loopback Host, so Host alone would send it local.
 	// Known limitation: a client tunnelled to this server over SSH -L or a
@@ -1803,11 +1756,10 @@ func (s *Server) browseProxyScheme(r *http.Request) string {
 }
 
 // sameSiteBrowseBase rewrites base's hostname to the loopback hostname the
-// SPA was loaded from (reqHost). The browse session cookie is SameSite=Lax,
-// and browsers treat localhost, 127.0.0.1 and ::1 as distinct sites, so an
-// iframe on 127.0.0.1 under a SPA on localhost never receives the cookie and
-// every local-mode navigation fails with 401. Non-loopback SPA hosts cannot
-// reach the loopback listener at all, so base is returned unchanged.
+// SPA was loaded from (reqHost). Browsers treat localhost, 127.0.0.1 and ::1
+// as distinct sites, so the origin must use the same name as the page.
+// Non-loopback SPA hosts cannot reach the loopback listener at all, so base is
+// returned unchanged.
 func sameSiteBrowseBase(base, reqHost string) string {
 	reqName := reqHost
 	if h, _, err := net.SplitHostPort(reqHost); err == nil {
@@ -1881,8 +1833,8 @@ func (s *Server) handleBrowseGrant(w http.ResponseWriter, r *http.Request) {
 // requestOrigin returns the origin the SPA page was loaded from, as the
 // browser reports it: the Origin header (always sent on POST fetches), else
 // reconstructed from the request scheme + Host. This — not the server's
-// bound listener address — is the only value the capture script's
-// postMessage(targetOrigin) will match.
+// bound listener address — is the only value the CDP websocket's Origin
+// check will match.
 func requestOrigin(r *http.Request) string {
 	if o := r.Header.Get("Origin"); o != "" && o != "null" {
 		return o
@@ -1911,7 +1863,6 @@ func (s *Server) handleBrowseRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.browse.Revoke(req.StateKey)
-	s.revokeTabOrigins(r, req.StateKey)
 	// A closed browse panel must lose its vault access: the surface id is the
 	// browse state key.
 	if s.handler != nil {
@@ -1924,7 +1875,7 @@ func (s *Server) handleBrowseRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleBrowseProcesses returns per-tab CPU/memory for live Chrome targets.
-// Local-mode surfaces have no OS process and are never included. When Chrome
+// Only live Chrome targets are reported. When Chrome
 // is not running (or the manager is a test fake) the result is an empty
 // list - never an error - so the Processes panel simply keeps estimate rows.
 func (s *Server) handleBrowseProcesses(w http.ResponseWriter, r *http.Request) {
@@ -2773,7 +2724,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			log.Printf("server: shutdown browse cdp manager: %v", err)
 		}
 	}
-	s.dropLiveTabOrigins()
 	if s.procSup != nil {
 		if err := s.procSup.Shutdown(ctx); err != nil {
 			log.Printf("server: shutdown process supervisor: %v", err)

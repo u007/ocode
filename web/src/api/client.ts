@@ -670,8 +670,8 @@ export function apiWsPath(path: string): string {
 }
 
 /** Shared browse-URL normalization (see lib/browseURL.ts). Re-exported here so
- *  existing imports from "@/api/client" keep working; the store and the proxy
- *  path share the same function via lib/browseURL to avoid drift. */
+ *  existing imports from "@/api/client" keep working; the store and this client
+ *  share the same function via lib/browseURL to avoid drift. */
 import { normalizeBrowseURL } from "../lib/browseURL";
 export { normalizeBrowseURL };
 
@@ -6137,7 +6137,6 @@ export type SSEEventHandler = (
 interface BrowseOriginState {
   base: string;
   htrNotice: string;
-  remoteMode: boolean;
   /** True when this SPA is not on the server's machine: pages are rendered by
    *  the server's Chrome and streamed over the main origin, never loaded
    *  through the separate browse listener. */
@@ -6150,17 +6149,10 @@ const _browseOrigins = new Map<string, BrowseOriginState>();
 /** In-flight origin reads by host, so panels mounting together share one request. */
 const _browseOriginReads = new Map<string, Promise<string>>();
 
-/** Hosts whose tab-origin call answered 409 "tab origin unavailable" (a client
- *  on another device, a stream-via-main client, or a remote-mode server). Like
- *  streamViaMain, this is remembered for the session: such a host is loaded in
- *  prefix mode from then on, without asking again. */
-const _tabOriginUnavailable = new Set<string>();
-
 /** Test-only: clear the browse origin state. */
 export function __resetBrowseBaseCache(): void {
   _browseOrigins.clear();
   _browseOriginReads.clear();
-  _tabOriginUnavailable.clear();
 }
 
 /** Browse config for a host. Local is `/api/browse/config`; a remote host asks
@@ -6170,15 +6162,14 @@ function browseConfigPath(host: string): string {
 }
 
 /** Browse API call for a host. A remote host's grant, revoke and bypass run on
- *  that host through its proxy, so the grant records the browser's own Origin
- *  (the capture script's postMessage target) and the host's local-mode gate
- *  sees a grant it minted. */
+ *  that host through its proxy, so the grant records the browser's own Origin,
+ *  and the host that minted the grant must see it. */
 function browseApiPath(host: string, action: string): string {
   return host ? `${remoteApiBase(host)}/api/browse/${action}` : `/api/browse/${action}`;
 }
 
 /** Resolves the browse-origin base URL for a host. The browse origin is a
- *  SEPARATE loopback listener so proxied pages are cross-origin to this SPA.
+ *  SEPARATE loopback listener.
  *
  *  This machine's listener lives as long as this server process, so the local
  *  origin is read once. A remote host's listener binds an ephemeral port that
@@ -6205,13 +6196,11 @@ async function readBrowseOrigin(host: string): Promise<string> {
   const body = (await res.json()) as {
     base_url: string;
     htr_notice?: string;
-    remote_mode?: boolean;
     stream_via_main?: boolean;
   };
   _browseOrigins.set(host, {
     base: body.base_url,
     htrNotice: body.htr_notice ?? "",
-    remoteMode: body.remote_mode ?? false,
     streamViaMain: body.stream_via_main ?? false,
   });
   return body.base_url;
@@ -6247,16 +6236,8 @@ export function browseCdpWsConnection(stateKey: string, grant: string, host: str
   return { url: apiWsPath(`/api/browse/cdp/${encodeURIComponent(stateKey)}?${params.toString()}`), protocols };
 }
 
-/** True when the browse origin backs a remote-workspace server (`ocode serve
- *  --remote`): every host, not just private ones, routes through the
- *  reverse-proxy pipeline, so the panel should never select chrome/CDP mode. */
-export function getBrowseRemoteMode(host: string): boolean {
-  return _browseOrigins.get(host)?.remoteMode ?? false;
-}
-
-/** Mints a one-time grant for a stateKey on the origin's host; the first iframe
- *  navigation carries it and the browse origin exchanges it for an HttpOnly
- *  cookie. */
+/** Mints a one-time grant for a stateKey on the origin's host; the first request
+ *  carries it and the browse origin exchanges it for an HttpOnly cookie. */
 export async function mintBrowseGrant(stateKey: string, host: string, projectPath?: string): Promise<string> {
   const res = await authedFetch(browseApiPath(host, "grant"), {
     method: "POST",
@@ -6267,72 +6248,14 @@ export async function mintBrowseGrant(stateKey: string, host: string, projectPat
   return body.grant;
 }
 
-/** Answer of the tab-origin call. `tab` is the tab's root-mounted origin and the
- *  URL to load in the iframe (grant included). `unavailable` means this client
- *  cannot use a root-mounted origin for the host: load in prefix mode. `connecting`
- *  means the remote host is still connecting; retry after `retryAfterMs`. */
-export type BrowseTabOrigin =
-  | { kind: "tab"; origin: string; url: string }
-  | { kind: "unavailable" }
-  | { kind: "connecting"; retryAfterMs: number };
-
-/** The server's error text from a failed browse call: its JSON `error` field,
- *  or the raw body (a proxy's plain-text page) when it is not JSON. */
-function browseErrorMessage(status: number, raw: string): string {
-  try {
-    const body = JSON.parse(raw) as { error?: unknown };
-    if (typeof body.error === "string") return body.error;
-  } catch {
-    // intentionally not logged: a non-JSON error body is shown as it is
-  }
-  return raw.trim() || `HTTP ${status}`;
-}
-
-/** Opens the root-mounted origin for one tab's upstream URL. `host` is the tab's
- *  project host ("" = this machine); it travels in the body, because this call is
- *  always answered by the local server. A 409 "tab origin unavailable" is the
- *  capability answer: it is remembered for the host and returned as `unavailable`.
- *  Every other failure throws with the server's message; a 503 with Retry-After is
- *  `connecting`. Nothing is cached beyond the unavailable memory. */
-export async function openBrowseTabOrigin(
-  stateKey: string,
-  url: string,
-  host: string,
-  projectPath?: string,
-): Promise<BrowseTabOrigin> {
-  if (_tabOriginUnavailable.has(host)) return { kind: "unavailable" };
-  const res = await authedFetch("/api/browse/tab-origin", {
-    method: "POST",
-    body: JSON.stringify({ state_key: stateKey, url, host, ...(projectPath ? { project_path: projectPath } : {}) }),
-  });
-  if (res.ok) {
-    const body = (await res.json()) as { origin: string; url: string };
-    return { kind: "tab", origin: body.origin, url: body.url };
-  }
-  const raw = await res.text();
-  const message = browseErrorMessage(res.status, raw);
-  if (res.status === 409 && message.startsWith("tab origin unavailable")) {
-    _tabOriginUnavailable.add(host);
-    return { kind: "unavailable" };
-  }
-  const retryAfter = res.headers.get("Retry-After");
-  if (res.status === 503 && retryAfter !== null) {
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds) && seconds >= 0) {
-      return { kind: "connecting", retryAfterMs: seconds * 1000 };
-    }
-  }
-  throw new ApiError(`tab origin: ${message}`, res.status, raw);
-}
-
 /** Best-effort revoke of a browse session (called on panel close). */
 /** Answers a Chrome-mode file chooser: uploads the picked files so headless
  *  Chrome can attach them to the page's <input type=file>. 409 means the
  *  page no longer has a chooser waiting. */
 export async function uploadBrowseFiles(
   stateKey: string,
-  files: File[],
   host: string,
+  files: File[],
 ): Promise<void> {
   const form = new FormData();
   form.append("state_key", stateKey);
@@ -6377,24 +6300,3 @@ export async function bypassBrowseTLS(
   }
 }
 
-/** Builds the iframe src pointing at the browse origin's stateless route:
- *  {base}/b/{stateKey}/{scheme}/{host}/{path}?{query}[&__grant=...].
- *  Only http/https targets are supported. */
-export function browseSrc(
-  base: string,
-  grant: string | null,
-  stateKey: string,
-  url: string,
-): string {
-  const u = new URL(normalizeBrowseURL(url));
-  const scheme = u.protocol.replace(":", "");
-  const host = u.host; // host:port
-  const path = u.pathname === "/" ? "/" : u.pathname;
-  let out = `${base}/b/${stateKey}/${scheme}/${host}${path}`;
-  const params = u.search ? u.search.slice(1) : "";
-  const parts: string[] = [];
-  if (params) parts.push(params);
-  if (grant) parts.push(`__grant=${encodeURIComponent(grant)}`);
-  if (parts.length) out += `?${parts.join("&")}`;
-  return out;
-}

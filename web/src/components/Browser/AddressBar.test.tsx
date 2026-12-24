@@ -32,9 +32,9 @@ describe("AddressBar", () => {
     expect(screen.getByLabelText("Forward")).toBeDisabled();
   });
 
-  it("shows the mode chip and status from props, not the iframe", () => {
-    render(<AddressBar {...base} mode="local" status={304} />);
-    expect(screen.getByText(/local/i)).toBeInTheDocument();
+  it("shows the mode chip and status from props", () => {
+    render(<AddressBar {...base} mode="chrome" status={304} />);
+    expect(screen.getByText(/^chrome$/i)).toBeInTheDocument();
     expect(screen.getByText("304")).toBeInTheDocument();
   });
 
@@ -256,7 +256,7 @@ describe("AddressBar mobile layout", () => {
 
 describe("AddressBar device control", () => {
   it("is hidden when device emulation is not offered (local mode)", () => {
-    render(<AddressBar {...base} mode="local" />);
+    render(<AddressBar {...base} mode="chrome" />);
     expect(screen.queryByTestId("cdp-device-select")).toBeNull();
     expect(screen.queryByTestId("cdp-device-rotate")).toBeNull();
   });
@@ -326,7 +326,7 @@ describe("AddressBar device control", () => {
 
 describe("AddressBar network control", () => {
   it("is hidden when throttling is not offered (local mode)", () => {
-    render(<AddressBar {...base} mode="local" />);
+    render(<AddressBar {...base} mode="chrome" />);
     expect(screen.queryByTestId("cdp-network-select")).toBeNull();
   });
 

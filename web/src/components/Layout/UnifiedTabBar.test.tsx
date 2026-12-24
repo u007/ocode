@@ -221,7 +221,7 @@ describe("UnifiedTabBar", () => {
         state_key: key,
         url: "https://example.com/",
         status: 200,
-        mode: "local",
+        mode: "chrome",
       }),
     );
     expect(within(pill).getByText("🌐")).toBeInTheDocument();
@@ -284,7 +284,7 @@ describe("UnifiedTabBar", () => {
         state_key: key,
         url: "https://example.com/",
         status: 200,
-        mode: "local",
+        mode: "chrome",
       }),
     );
     expect(slotClass()).toBe(idleClass);

@@ -295,7 +295,7 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 		http.Error(w, "browse: missing grant", http.StatusUnauthorized)
 		return
 	}
-	cookieVal, sk, ok := s.auth.redeem(grant, false)
+	cookieVal, sk, ok := s.auth.redeem(grant)
 	if !ok {
 		http.Error(w, "browse: invalid grant", http.StatusUnauthorized)
 		return
