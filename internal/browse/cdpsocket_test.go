@@ -45,6 +45,10 @@ type fakeTarget struct {
 	evalText      string
 	evalIsError   bool
 	evalErr       error
+	evalGate      chan struct{}
+	evalHook      func()
+	evalCancelled bool
+	navGen        uint64
 	zooms         []float64
 	touches       []cdp.TouchEvent
 	devices       []*cdp.DeviceViewport
@@ -159,11 +163,32 @@ func (f *fakeTarget) InsertText(_ context.Context, text string) error {
 	f.inserted = append(f.inserted, text)
 	return nil
 }
-func (f *fakeTarget) ConsoleEval(_ context.Context, expression string) (string, bool, error) {
+func (f *fakeTarget) ConsoleEval(ctx context.Context, expression string) (string, bool, error) {
+	f.mu.Lock()
+	f.evals = append(f.evals, expression)
+	gate := f.evalGate
+	hook := f.evalHook
+	text, isError, err := f.evalText, f.evalIsError, f.evalErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			f.mu.Lock()
+			f.evalCancelled = true
+			f.mu.Unlock()
+			return "", true, ctx.Err()
+		}
+	}
+	return text, isError, err
+}
+func (f *fakeTarget) NavigationGen() uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.evals = append(f.evals, expression)
-	return f.evalText, f.evalIsError, f.evalErr
+	return f.navGen
 }
 func (f *fakeTarget) SetZoom(_ context.Context, factor float64) error {
 	f.mu.Lock()
@@ -1238,7 +1263,7 @@ func TestCDP_InputScaledFromCanvasToLayout(t *testing.T) {
 	}
 }
 
-func TestCDP_EvalRunsScriptAndReportsConsoleEvents(t *testing.T) {
+func TestCDP_EvalRunsScriptAndReportsResults(t *testing.T) {
 	s, fake, ts := newBrowseWithFake(t, "http://example.com")
 	grant := s.MintGrant("tab:x", "http://example.com")
 	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
@@ -1266,17 +1291,16 @@ func TestCDP_EvalRunsScriptAndReportsConsoleEvents(t *testing.T) {
 	if target == nil {
 		t.Fatal("no target")
 	}
-	wantConsole := func(m map[string]any, level, text string) {
+	wantResult := func(m map[string]any, requestID, level, text string) {
 		t.Helper()
-		if m["t"] != "console" || m["level"] != level {
-			t.Fatalf("console event = %v, want level %q", m, level)
+		if m["t"] != "evalResult" || m["requestId"] != requestID || m["level"] != level {
+			t.Fatalf("eval result = %v, want requestId %q level %q", m, requestID, level)
 		}
-		args, _ := m["args"].([]any)
-		if len(args) != 1 || args[0] != text {
-			t.Fatalf("console args = %v, want [%q]", m["args"], text)
+		if m["text"] != text {
+			t.Fatalf("eval text = %v, want %q", m["text"], text)
 		}
 		if _, ok := m["ts"].(float64); !ok {
-			t.Fatalf("console event has no numeric ts: %v", m)
+			t.Fatalf("eval result has no numeric ts: %v", m)
 		}
 	}
 
@@ -1284,10 +1308,9 @@ func TestCDP_EvalRunsScriptAndReportsConsoleEvents(t *testing.T) {
 	target.mu.Lock()
 	target.evalText = "2"
 	target.mu.Unlock()
-	payload, _ := json.Marshal(map[string]any{"t": "eval", "expression": expr})
+	payload, _ := json.Marshal(map[string]any{"t": "eval", "requestId": "r1", "expression": expr})
 	_ = conn.WriteMessage(websocket.TextMessage, payload)
-	m := readJSON()
-	wantConsole(m, "log", "2")
+	wantResult(readJSON(), "r1", "log", "2")
 	target.mu.Lock()
 	if len(target.evals) != 1 || target.evals[0] != expr {
 		t.Fatalf("evals = %q, want the exact multiline expression", target.evals)
@@ -1295,12 +1318,382 @@ func TestCDP_EvalRunsScriptAndReportsConsoleEvents(t *testing.T) {
 	target.evalText, target.evalIsError = "boom", true
 	target.mu.Unlock()
 
-	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","expression":"boom()"}`))
-	wantConsole(readJSON(), "error", "boom")
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r2","expression":"boom()"}`))
+	wantResult(readJSON(), "r2", "error", "boom")
 
 	target.mu.Lock()
 	target.evalText, target.evalIsError, target.evalErr = "", false, errors.New("target gone")
 	target.mu.Unlock()
-	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","expression":"x"}`))
-	wantConsole(readJSON(), "error", "target gone")
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r3","expression":"x"}`))
+	wantResult(readJSON(), "r3", "error", "target gone")
+}
+
+// TestCDP_EvalsRunInSubmissionOrder pins the single eval worker: a second
+// script does not start until the first finishes, and results keep submission
+// order even when the first is a slow promise.
+func TestCDP_EvalsRunInSubmissionOrder(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant := s.MintGrant("tab:x", "http://example.com")
+	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	readJSON := func() map[string]any {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, data, rerr := conn.ReadMessage()
+		if rerr != nil {
+			t.Fatalf("read: %v", rerr)
+		}
+		var m map[string]any
+		if uerr := json.Unmarshal(data, &m); uerr != nil {
+			t.Fatalf("unmarshal %q: %v", data, uerr)
+		}
+		return m
+	}
+	if m := readJSON(); m["t"] != "perfState" {
+		t.Fatalf("initial message = %v, want perfState", m)
+	}
+	target := fake.targetFor("tab:x")
+	if target == nil {
+		t.Fatal("no target")
+	}
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	release := func() { gateOnce.Do(func() { close(gate) }) }
+	defer release()
+	target.mu.Lock()
+	target.evalGate = gate
+	target.evalText = "ok"
+	target.mu.Unlock()
+
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r1","expression":"slow()"}`))
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r2","expression":"fast()"}`))
+	// Wait for the first eval to start, then give the worker a moment to show
+	// whether it also started the second.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		target.mu.Lock()
+		n := len(target.evals)
+		target.mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first eval never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	target.mu.Lock()
+	started := append([]string(nil), target.evals...)
+	target.mu.Unlock()
+	if len(started) != 1 || started[0] != "slow()" {
+		t.Fatalf("evals started while slow() blocked = %q, want only slow()", started)
+	}
+
+	release()
+	m1 := readJSON()
+	if m1["t"] != "evalResult" || m1["requestId"] != "r1" || m1["text"] != "ok" {
+		t.Fatalf("first result = %v, want evalResult r1", m1)
+	}
+	m2 := readJSON()
+	if m2["t"] != "evalResult" || m2["requestId"] != "r2" || m2["text"] != "ok" {
+		t.Fatalf("second result = %v, want evalResult r2", m2)
+	}
+	target.mu.Lock()
+	order := append([]string(nil), target.evals...)
+	target.mu.Unlock()
+	if len(order) != 2 || order[0] != "slow()" || order[1] != "fast()" {
+		t.Fatalf("eval order = %q, want [slow() fast()]", order)
+	}
+}
+
+// TestCDP_QueuedEvalSkipsAfterNavigation pins that a script queued before the
+// page navigated does not run on the new document: the first (already
+// running) eval completes, the queued one gets an error, and a script
+// submitted after the navigation still runs.
+func TestCDP_QueuedEvalSkipsAfterNavigation(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant := s.MintGrant("tab:x", "http://example.com")
+	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	readJSON := func() map[string]any {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, data, rerr := conn.ReadMessage()
+		if rerr != nil {
+			t.Fatalf("read: %v", rerr)
+		}
+		var m map[string]any
+		if uerr := json.Unmarshal(data, &m); uerr != nil {
+			t.Fatalf("unmarshal %q: %v", data, uerr)
+		}
+		return m
+	}
+	if m := readJSON(); m["t"] != "perfState" {
+		t.Fatalf("initial message = %v, want perfState", m)
+	}
+	target := fake.targetFor("tab:x")
+	if target == nil {
+		t.Fatal("no target")
+	}
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	release := func() { gateOnce.Do(func() { close(gate) }) }
+	defer release()
+	target.mu.Lock()
+	target.evalGate = gate
+	target.evalText = "ok"
+	target.mu.Unlock()
+
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r1","expression":"slow()"}`))
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		target.mu.Lock()
+		n := len(target.evals)
+		target.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first eval never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Queue the second while the first is still blocked, then navigate.
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r2","expression":"queued()"}`))
+	time.Sleep(20 * time.Millisecond)
+	target.mu.Lock()
+	target.navGen++
+	target.mu.Unlock()
+
+	release()
+	m1 := readJSON()
+	if m1["t"] != "evalResult" || m1["requestId"] != "r1" || m1["level"] != "log" || m1["text"] != "ok" {
+		t.Fatalf("first result = %v, want evalResult r1 ok", m1)
+	}
+	m2 := readJSON()
+	text2, _ := m2["text"].(string)
+	if m2["t"] != "evalResult" || m2["requestId"] != "r2" || m2["level"] != "error" || !strings.Contains(text2, "Page navigated") {
+		t.Fatalf("queued result = %v, want evalResult r2 navigation error", m2)
+	}
+	target.mu.Lock()
+	before := append([]string(nil), target.evals...)
+	target.mu.Unlock()
+	if len(before) != 1 || before[0] != "slow()" {
+		t.Fatalf("evals run = %q, queued() must not reach ConsoleEval after navigation", before)
+	}
+
+	// A script submitted after the navigation stamps the new generation and runs.
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r3","expression":"after()"}`))
+	m3 := readJSON()
+	if m3["t"] != "evalResult" || m3["requestId"] != "r3" || m3["level"] != "log" || m3["text"] != "ok" {
+		t.Fatalf("post-navigation result = %v, want evalResult r3 ok", m3)
+	}
+}
+
+// TestCDP_EvalResultFollowsScriptConsoleLogs pins that a console row the
+// script logged is queued before the evalResult on the single FIFO channel, so
+// the result can never overtake its own output.
+func TestCDP_EvalResultFollowsScriptConsoleLogs(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant := s.MintGrant("tab:x", "http://example.com")
+	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	readJSON := func() map[string]any {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, data, rerr := conn.ReadMessage()
+		if rerr != nil {
+			t.Fatalf("read: %v", rerr)
+		}
+		var m map[string]any
+		if uerr := json.Unmarshal(data, &m); uerr != nil {
+			t.Fatalf("unmarshal %q: %v", data, uerr)
+		}
+		return m
+	}
+	if m := readJSON(); m["t"] != "perfState" {
+		t.Fatalf("initial message = %v, want perfState", m)
+	}
+	target := fake.targetFor("tab:x")
+	sink := fake.sinkFor("tab:x")
+	if target == nil || sink == nil {
+		t.Fatal("missing target or sink")
+	}
+	var once sync.Once
+	target.mu.Lock()
+	target.evalText = "done"
+	target.evalHook = func() {
+		once.Do(func() {
+			sink.Console(cdp.ConsoleEvent{Level: "log", Args: []string{"from script"}, TS: 7})
+		})
+	}
+	target.mu.Unlock()
+
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r1","expression":"x"}`))
+	first := readJSON()
+	if first["t"] != "console" {
+		t.Fatalf("first message = %v, want the script's console log before evalResult", first)
+	}
+	args, _ := first["args"].([]any)
+	if len(args) != 1 || args[0] != "from script" {
+		t.Fatalf("console args = %v, want [from script]", first["args"])
+	}
+	second := readJSON()
+	if second["t"] != "evalResult" || second["requestId"] != "r1" || second["text"] != "done" {
+		t.Fatalf("second message = %v, want evalResult r1 done", second)
+	}
+}
+
+// TestCDPSocketEntryBlockingSendWaitsForSpace pins the reliable send path: a
+// full shared buffer makes the sender wait rather than drop, a racing frame
+// trySend cannot steal the freed slot, and the waiter is served next.
+func TestCDPSocketEntryBlockingSendWaitsForSpace(t *testing.T) {
+	send := make(chan wsOut, 1)
+	entry := &cdpSocketEntry{send: send, done: make(chan struct{})}
+	entry.trySend(wsOut{data: []byte("first")})
+	if len(send) != 1 {
+		t.Fatalf("buffer = %d, want the frame queued", len(send))
+	}
+	blocked := make(chan bool, 1)
+	go func() { blocked <- entry.sendBlocking(wsOut{data: []byte("evalResult")}) }()
+	select {
+	case ok := <-blocked:
+		t.Fatalf("sendBlocking returned %v while the buffer was full", ok)
+	case <-time.After(30 * time.Millisecond):
+	}
+	if first := <-send; string(first.data) != "first" {
+		t.Fatalf("first message = %q, want first", first.data)
+	}
+	// The blocked sender now owns the freed slot; a frame trySend must drop
+	// instead of overtaking it.
+	entry.trySend(wsOut{data: []byte("frame")})
+	select {
+	case ok := <-blocked:
+		if !ok {
+			t.Fatal("sendBlocking returned false after space freed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked sender never completed")
+	}
+	if got := <-send; string(got.data) != "evalResult" {
+		t.Fatalf("next message = %q, want evalResult", got.data)
+	}
+	select {
+	case extra := <-send:
+		t.Fatalf("unexpected extra message %q: frame overtook the blocked sender", extra.data)
+	default:
+	}
+}
+
+// TestCDPSocketEntryBlockingSendWakesOnClose pins teardown of a blocked sender:
+// closeDone unblocks it with false and never closes send, so a racing trySend
+// cannot panic.
+func TestCDPSocketEntryBlockingSendWakesOnClose(t *testing.T) {
+	send := make(chan wsOut, 1)
+	entry := &cdpSocketEntry{send: send, done: make(chan struct{})}
+	send <- wsOut{data: []byte("full")}
+	result := make(chan bool, 1)
+	go func() { result <- entry.sendBlocking(wsOut{data: []byte("blocked")}) }()
+	time.Sleep(20 * time.Millisecond)
+	entry.closeDone()
+	select {
+	case ok := <-result:
+		if ok {
+			t.Fatal("blocked send reported success after closeDone")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked send did not wake on closeDone")
+	}
+	// trySend after teardown is a safe drop (send is never closed).
+	entry.trySend(wsOut{data: []byte("late")})
+	entry.closeDone() // idempotent
+}
+
+// TestCDP_SupersedeCancelsBlockedEval pins that a superseding socket waking the
+// old writer cancels the old socket's in-flight evaluation instead of leaving
+// it blocked until the eval timeout.
+func TestCDP_SupersedeCancelsBlockedEval(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant1 := s.MintGrant("tab:x", "http://example.com")
+	c1, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant1), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial1: %v", err)
+	}
+	defer c1.Close()
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, rerr := c1.ReadMessage(); rerr != nil { // drain initial perfState
+		t.Fatalf("read initial: %v", rerr)
+	}
+	target := fake.targetFor("tab:x")
+	if target == nil {
+		t.Fatal("no target")
+	}
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	release := func() { gateOnce.Do(func() { close(gate) }) }
+	defer release()
+	target.mu.Lock()
+	target.evalGate = gate
+	target.evalText = "slow"
+	target.mu.Unlock()
+	_ = c1.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","requestId":"r1","expression":"slow()"}`))
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		target.mu.Lock()
+		n := len(target.evals)
+		target.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("eval did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	grant2 := s.MintGrant("tab:x", "http://example.com")
+	c2, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant2), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial2: %v", err)
+	}
+	defer c2.Close()
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	sawDetached := false
+	for {
+		_, data, rerr := c1.ReadMessage()
+		if rerr != nil {
+			break
+		}
+		var m map[string]any
+		if json.Unmarshal(data, &m) == nil && m["t"] == "detached" {
+			sawDetached = true
+		}
+	}
+	if !sawDetached {
+		t.Fatal("old socket never received detached")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		target.mu.Lock()
+		cancelled := target.evalCancelled
+		target.mu.Unlock()
+		if cancelled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("blocked eval was not cancelled when the socket was superseded")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release()
 }

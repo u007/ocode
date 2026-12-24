@@ -9,8 +9,6 @@
 - **TODO: the production egress dialer refusal answers 502, not 403.** `browse.NewSafeDialer` wraps `errPrivateAddr`, not `cdp.ErrBlocked`, so `classifyDialErr` never sets `X-Ocode-Blocked` for it. Predates this change.
 - **TODO: `RevokePartition` does not close page-opened tabs.** They adopt the context's egress scope but are not recorded in `partitionOf` (`internal/browse/cdp/manager.go`). Predates this change.
 - **TODO: a page-opened tab can be missed during a long attach.** `maybeRegisterNewTab` waits on `attachMu`; the target event subscriptions are lossy while the handler waits.
-- **TODO: DevConsole eval results are best-effort on the shared socket buffer.** `case "eval"` replies through `entry.trySend` like console and frame events (32-slot buffer), so heavy frame pressure or a reconnect mid-eval can drop a result; add a correlated reply or a dedicated queue if results must be reliable.
-- **TODO: rapid DevConsole submissions can finish out of order.** Each `eval` runs in its own goroutine with no correlation id; serialize evaluations or tag results if ordering matters.
 - **TODO: verify the DevConsole console prompt in the running app.** Covered by component/wire tests and the gated real-Chrome `TestConsoleEvalRealChrome`; the rendered prompt and history in the rebuilt app have not been checked live.
 - **TODO: fix the `uploadBrowseFiles` argument order mismatch at HEAD.** `web/src/components/Browser/ChromeViewport.tsx` passes `(stateKey, host, files)` while `web/src/api/client.ts` at HEAD declares `(stateKey, files, host)`, so `bun check .` fails at ChromeViewport.tsx:493 and page file uploads may be broken. The main checkout already has an uncommitted fix swapping the client args; land that fix here instead of duplicating it.
 

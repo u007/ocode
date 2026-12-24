@@ -621,7 +621,7 @@ describe("useCdpSocket login autofill", () => {
     expect(ws.sent).toContain(JSON.stringify({ t: "vaultCollect" }));
   });
 
-  it("sendEval writes an eval frame only while the socket is open and never queues it", async () => {
+  it("sendEval writes a correlated eval frame only while the socket is open and never queues it", async () => {
     render(<Harness stateKey="tab:abc" host="" base="http://127.0.0.1:54321" enabled />);
     await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
     const ws = lastSocket();
@@ -637,6 +637,37 @@ describe("useCdpSocket login autofill", () => {
       ok = lastApi!.sendEval("1 + 1");
     });
     expect(ok).toBe(true);
-    expect(ws.sent).toContain(JSON.stringify({ t: "eval", expression: "1 + 1" }));
+    const sent = ws.sent.map((m) => (typeof m === "string" ? JSON.parse(m) : m)) as Array<Record<string, unknown>>;
+    const frame = sent.find((m) => m.t === "eval");
+    expect(frame).toMatchObject({ t: "eval", expression: "1 + 1" });
+    expect(typeof frame?.requestId).toBe("string");
+    expect(String(frame?.requestId).length).toBeGreaterThan(0);
+  });
+
+  it("routes evalResult into consoleEvents and clears the pending eval", async () => {
+    const ws = await openSocket();
+    act(() => {
+      expect(lastApi!.sendEval("1 + 1")).toBe(true);
+    });
+    const frame = JSON.parse(String(ws.sent[ws.sent.length - 1])) as { requestId: string };
+    act(() => {
+      ws.serverMessage(JSON.stringify({ t: "evalResult", requestId: frame.requestId, level: "log", text: "2", ts: 123 }));
+    });
+    expect(browserStore.state.byKey["tab:abc"].consoleEvents).toContainEqual({ level: "log", text: "2", ts: 123 });
+    act(() => ws.serverClose());
+    const events = browserStore.state.byKey["tab:abc"].consoleEvents;
+    expect(events.some((e) => e.text.includes("connection closed"))).toBe(false);
+  });
+
+  it("reports a pending eval as lost when its socket closes before the result", async () => {
+    const ws = await openSocket();
+    act(() => {
+      expect(lastApi!.sendEval("fetch('/slow')\n.then(r => r.text())")).toBe(true);
+    });
+    act(() => ws.serverClose());
+    const events = browserStore.state.byKey["tab:abc"].consoleEvents;
+    expect(
+      events.some((e) => e.level === "error" && e.text.includes("connection closed") && e.text.includes("fetch('/slow')")),
+    ).toBe(true);
   });
 });

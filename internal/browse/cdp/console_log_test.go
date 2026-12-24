@@ -559,3 +559,44 @@ func TestConsoleEvalRunsInMainWorldAndFormatsValues(t *testing.T) {
 		t.Fatalf("CDP failure = (isError=%v, err=%v), want transport error", isError, err)
 	}
 }
+
+// TestNavigationGenTracksMainFrameNavigations pins the generation the eval
+// queue stamps at submission: main-frame navigation events and requested
+// Navigate/Reload bump it, child-frame navigation does not.
+func TestNavigationGenTracksMainFrameNavigations(t *testing.T) {
+	tgt, stub := newHeadlessCaptureTarget(t, "tab:navgen")
+	tgt.mu.Lock()
+	tgt.mainFrameID = "mf"
+	tgt.mu.Unlock()
+	before := tgt.NavigationGen()
+	stub.InjectEvent(tgt.sessionID, "Page.frameNavigated", map[string]any{
+		"frame": map[string]any{"id": "mf", "url": "https://example.com/"},
+	})
+	waitFor(t, func() bool { return tgt.NavigationGen() > before })
+	afterMain := tgt.NavigationGen()
+
+	stub.InjectEvent(tgt.sessionID, "Page.frameNavigated", map[string]any{
+		"frame": map[string]any{"id": "child", "parentId": "mf", "url": "https://example.com/frame"},
+	})
+	time.Sleep(30 * time.Millisecond)
+	if got := tgt.NavigationGen(); got != afterMain {
+		t.Fatalf("child-frame navigation bumped generation: %d -> %d", afterMain, got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	before = tgt.NavigationGen()
+	if err := tgt.Navigate(ctx, "https://example.com/next"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if got := tgt.NavigationGen(); got <= before {
+		t.Fatalf("Navigate did not bump generation: %d -> %d", before, got)
+	}
+	before = tgt.NavigationGen()
+	if err := tgt.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if got := tgt.NavigationGen(); got <= before {
+		t.Fatalf("Reload did not bump generation: %d -> %d", before, got)
+	}
+}

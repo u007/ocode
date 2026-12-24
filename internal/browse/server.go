@@ -177,9 +177,12 @@ type wsOut struct {
 
 // cdpSocketEntry tracks one active __cdp WebSocket per stateKey.
 type cdpSocketEntry struct {
-	// send is the writer channel (frames + JSON). Guarded by mu/closed below
-	// so no sender ever writes to it once it's closed.
+	// send is the single FIFO writer channel (frames + JSON). It is never
+	// closed; done is closed once (writer exit or connection teardown) so
+	// blocking senders wake without a send-on-closed race.
 	send chan wsOut
+	// done is closed when the writer has stopped or teardown wants it to.
+	done chan struct{}
 
 	mu     sync.Mutex
 	closed bool
@@ -213,16 +216,44 @@ func (e *cdpSocketEntry) trySend(v wsOut) {
 	}
 }
 
-// closeSend closes the writer channel exactly once, synchronized with
-// trySend so a racing sender never sends on a closed channel.
-func (e *cdpSocketEntry) closeSend() {
+// sendBlocking enqueues v on the single FIFO writer channel, waiting for a
+// slot instead of dropping it. The writer flushes buffered messages before
+// exiting. It returns false when the entry is already finished.
+func (e *cdpSocketEntry) sendBlocking(v wsOut) bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	done := e.done
+	closed := e.closed
+	e.mu.Unlock()
+	if closed || done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return false
+	default:
+	}
+	select {
+	case e.send <- v:
+		return true
+	case <-done:
+		return false
+	}
+}
+
+// closeDone wakes the writer and any blocked sender exactly once. The send
+// channel itself is never closed, so a concurrent trySend cannot panic.
+func (e *cdpSocketEntry) closeDone() {
+	e.mu.Lock()
 	if e.closed {
+		e.mu.Unlock()
 		return
 	}
 	e.closed = true
-	close(e.send)
+	done := e.done
+	e.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
 }
 
 // Server is the isolated browse origin. Proxied content is served only here,

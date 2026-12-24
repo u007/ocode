@@ -67,7 +67,8 @@ export interface CdpSocketApi {
   /** Ask the server to read the page's current login (replies through onVaultCaptured). */
   sendVaultCollect(): void;
   /** Evaluate a DevConsole expression now. Returns false and sends nothing unless the
-   *  socket is open: a queued eval would run later against a different page. */
+   *  socket is open: a queued eval would run later against a different page.
+   *  The pending result is reported as lost if this socket closes first. */
   sendEval(expression: string): boolean;
   /** Ask the page for the deepest node at (x,y). Resolves with node info; rejects with timeout/disconnected/error. */
   getNodeAt(x: number, y: number): Promise<NodeResult>;
@@ -132,6 +133,11 @@ export function useCdpSocket(
   // can reject or ignore them instead of leaking or double-resolving.
   const pendingRef = useRef<Map<string, PendingRequest>>(new Map());
   const requestSeqRef = useRef(0);
+  const evalSeqRef = useRef(0);
+  // Pending DevConsole evals for the socket that is currently open. Each
+  // socket owns the map created in connect(); a close reports its own map's
+  // entries even when a newer socket has already superseded it.
+  const evalPendingRef = useRef<{ ws: WebSocket; ids: Map<string, string> } | null>(null);
   // One JPEG decode at a time, and at most ONE frame waiting behind it (newest
   // wins). An unbounded decode chain held every frame whenever decoding fell
   // behind the stream, which grew the WKWebView by ~1 GB per 20 s.
@@ -188,6 +194,8 @@ export function useCdpSocket(
         const ws = new WebSocket(wsUrl, protocols);
         ws.binaryType = "arraybuffer";
         wsRef.current = ws;
+        const pendingEvalIds = new Map<string, string>();
+        evalPendingRef.current = { ws, ids: pendingEvalIds };
 
         ws.onopen = () => {
           if (wsRef.current !== ws) return;
@@ -247,6 +255,10 @@ export function useCdpSocket(
           switch (msg.t) {
             case "console":
               browserActions.pushConsole(key, { level: msg.level, text: msg.args.join(" "), ts: msg.ts });
+              break;
+            case "evalResult":
+              pendingEvalIds.delete(msg.requestId);
+              browserActions.pushConsole(key, { level: msg.level, text: msg.text, ts: msg.ts ?? Date.now() });
               break;
             case "network":
               browserActions.pushNetwork(key, {
@@ -343,6 +355,19 @@ export function useCdpSocket(
         ws.onclose = () => {
           const current = wsRef.current === ws;
           if (current) wsRef.current = null;
+          if (evalPendingRef.current?.ids === pendingEvalIds) evalPendingRef.current = null;
+          // A result cannot arrive on a closed socket; say so instead of
+          // leaving the echoed command with no outcome.
+          if (pendingEvalIds.size > 0) {
+            for (const preview of pendingEvalIds.values()) {
+              browserActions.pushConsole(key, {
+                level: "error",
+                text: `Console connection closed before this script's result arrived — it may have run: ${preview}`,
+                ts: Date.now(),
+              });
+            }
+            pendingEvalIds.clear();
+          }
           // Reject requests even when this socket was superseded or closed by
           // effect cleanup; otherwise callers can wait forever for a response.
           rejectPending(new Error("disconnected"), ws);
@@ -442,8 +467,12 @@ export function useCdpSocket(
   // page the next socket attaches to, after the user typed it for this one.
   const sendEval = useCallback((expression: string): boolean => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ t: "eval", expression }));
+    const pending = evalPendingRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !pending || pending.ws !== ws) return false;
+    const requestId = `eval-${++evalSeqRef.current}`;
+    const preview = expression.trim().replace(/\s+/g, " ").slice(0, 80);
+    pending.ids.set(requestId, preview);
+    ws.send(JSON.stringify({ t: "eval", requestId, expression }));
     return true;
   }, []);
 
