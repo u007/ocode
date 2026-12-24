@@ -667,6 +667,38 @@ func (m *Manager) ownsBrowserContext(bcID string) bool {
 	return false
 }
 
+// popupAuthFor returns the egress scope and proxy credentials of the browser
+// context bcID, the context a popup was opened in. The scope comes from a live
+// target in that context, else from the pooled partition that owns it. It
+// never mints a scope from the popup's own state key: the context already
+// authenticates as its opener's scope. Empty results mean no owner is known.
+func (m *Manager) popupAuthFor(bcID string) (scope, user, pass string) {
+	if bcID == "" {
+		return "", "", ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.targets {
+		if t.browserContextID == bcID && t.scope != "" {
+			scope = t.scope
+			break
+		}
+	}
+	if scope == "" {
+		for partition, id := range m.partitionCtxs {
+			if id == bcID {
+				scope = tabScope(partition, "")
+				break
+			}
+		}
+	}
+	if scope == "" || m.proxy == nil {
+		return scope, "", ""
+	}
+	_, pass = m.proxy.UserPass()
+	return scope, m.proxy.ScopedUser(scope), pass
+}
+
 // maybeRegisterNewTab turns a spontaneous "page" target — one Chrome
 // attached to on its own — into a fresh browsable tab. Attach() records its
 // own targetID in m.pending before Chrome can echo the matching
@@ -724,6 +756,14 @@ func (m *Manager) maybeRegisterNewTab(targetID, targetType, url, browserContextI
 		url = info.TargetInfo.URL
 	}
 
+	// A popup shares its opener's browser context, so it authenticates as the
+	// opener's egress scope. Its scope and credentials must be in place before
+	// startHandlers (the auth handler reads them) and before its first
+	// navigation registers a host.
+	scope, proxyUser, proxyPass := m.popupAuthFor(browserContextID)
+	if scope == "" && m.opts.Log != nil {
+		m.opts.Log.Printf("browse cdp: popup %s in context %s has no owning scope; its loopback navigations will be refused", targetID, browserContextID)
+	}
 	t := &Target{
 		manager:          m,
 		stateKey:         stateKey,
@@ -732,6 +772,9 @@ func (m *Manager) maybeRegisterNewTab(targetID, targetType, url, browserContextI
 		sessionID:        sessionID,
 		conn:             conn,
 		sharedContext:    true,
+		scope:            scope,
+		proxyUser:        proxyUser,
+		proxyPass:        proxyPass,
 	}
 	t.perfRecording = true
 	if err := t.startHandlers(); err != nil {

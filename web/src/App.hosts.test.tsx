@@ -76,6 +76,26 @@ const bus = vi.hoisted(() => ({
 }));
 vi.mock("./lib/eventBus", () => ({ eventBus: bus }));
 
+// The standalone browser strip, fixed per test. Real state can only be reached
+// through the UI, so the test sets which tabs exist and which one is active; the
+// real hooks still run for everything else.
+const browserFixture = vi.hoisted(() => ({
+  tabs: [] as Array<{ projectPath: string; tab: { id: string; title: string; manualTitle: string | null } }>,
+  activeId: null as string | null,
+}));
+vi.mock("./stores/browserTabsStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./stores/browserTabsStore")>();
+  return {
+    ...actual,
+    useAllBrowserTabs: () => browserFixture.tabs,
+    useBrowserTabs: (projectPath: string) => {
+      const real = actual.useBrowserTabs(projectPath);
+      const owns = browserFixture.tabs.some((t) => t.projectPath === projectPath);
+      return owns ? { ...real, activeId: browserFixture.activeId } : real;
+    },
+  };
+});
+
 vi.mock("./components/Browser/BrowserPanel", () => ({ BrowserPanel: () => null }));
 vi.mock("./components/Chat/ChatPanel", () => ({ default: () => null }));
 vi.mock("./components/Chat/AgentPreview", () => ({ default: () => null }));
@@ -136,6 +156,8 @@ beforeEach(() => {
   appApi.listGroups.mockReset().mockResolvedValue([]);
   appApi.getSpending.mockReset().mockResolvedValue({ spending_usd: 0 });
   appApi.getTabs.mockReset().mockResolvedValue({ projects: {} });
+  browserFixture.tabs = [];
+  browserFixture.activeId = null;
 });
 
 describe("App per-host event streams", () => {
@@ -160,6 +182,46 @@ describe("App per-host event streams", () => {
 
     await waitFor(() => expect(bus.setProjects).toHaveBeenCalledWith(["/local"]));
     expect(bus.setHosts).toHaveBeenLastCalledWith([]);
+    expect(bus.setHosts.mock.calls.flat().flat()).not.toContain("me@ssh");
+  });
+});
+
+describe("App browser-tab event streams", () => {
+  const REMOTE_BROWSER_TAB = { projectPath: "/remote", tab: { id: "b1", title: "New tab", manualTitle: null } };
+
+  function persistView(focusedKind: "browser" | "chat") {
+    window.localStorage.setItem(
+      "ocode.ui.view-state.v1",
+      JSON.stringify({ version: 1, projects: { "/remote": { view: "sessions", focusedKind } } }),
+    );
+  }
+
+  it("declares the host of an activated browser tab when the remote project has no open chat tab", async () => {
+    // The remote project is active and its only open surface is a standalone
+    // browser tab, focused. Its host must still get a relay: browse_nav, title and
+    // newtab events arrive over that stream.
+    appApi.getCurrentProject.mockResolvedValue({ project: REMOTE_PROJECT });
+    persistView("browser");
+    browserFixture.tabs = [REMOTE_BROWSER_TAB];
+    browserFixture.activeId = "b1";
+
+    renderApp();
+
+    await waitFor(() => expect(bus.setHosts).toHaveBeenLastCalledWith(["me@ssh"]));
+  });
+
+  it("declares no host for a persisted browser tab that was never activated", async () => {
+    appApi.getCurrentProject.mockResolvedValue({ project: REMOTE_PROJECT });
+    persistView("chat");
+    browserFixture.tabs = [REMOTE_BROWSER_TAB];
+    browserFixture.activeId = null;
+
+    renderApp();
+
+    // Wait for the active project to load, so the derivation has run with it.
+    await waitFor(() => expect(appApi.getCurrentProject).toHaveBeenCalled());
+    await waitFor(() => expect(bus.setHosts).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(bus.setHosts.mock.calls.flat().flat()).not.toContain("me@ssh");
   });
 });

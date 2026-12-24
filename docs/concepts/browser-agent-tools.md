@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Browser agent tool — agents see and drive the browser tabs of their session's machine
-description: 'The single browser tool (action enum) that any agent of a web/desktop session can use to list, open, screenshot, read, snapshot, find, find_all, controls, click, dblclick, drag_refs, hover, fill, type, check, select, pick, fill forms, scroll_to, upload files, wait on, read the console and network, and extract attributes/html/values/page info, collect/extract data, handle dialogs, mock/block/unmock network, and recordings/context/trace of browser tabs. Covers how a session reaches tabs (the browsertabs strip, tab:<id> stateKeys, headless attach-if-absent that never replaces a panel sink, agent-opened tabs), the backend-neutral tool schema and the static [ocode:htr_routing] shell-htrcli availability fragment, element refs and their stale rule, same-origin iframe frames, upload confinement, remote-project sessions driving their host''s Chrome or, with an htrcli token, the client''s browser over htrcli, subagents (own instances, same permission asks), the optional Upstash box backend (the backend field, start and terminate, retained boxes, the box start ask, login states), the screenshot coordinate contract, timed frames contact sheets (view-only) and then_text waits, permission classes, the human-only cdp/command escape hatches (eval follows the ordinary browser rule since 2026-12-10), which page-derived results the inbound guard scans, Stop cancellation on the image path, and known limits. The agent's browser tabs join the project's pooled Chrome login pool, keyed by a server-validated project partition.'
+description: 'The single browser tool (action enum) that any agent of a web/desktop session can use to list, open, screenshot, read, snapshot, find, find_all, controls, click, dblclick, drag_refs, hover, fill, type, check, select, pick, fill forms, scroll_to, upload files, wait on, read the console and network, and extract attributes/html/values/page info, collect/extract data, handle dialogs, mock/block/unmock network, and recordings/context/trace of browser tabs. Covers how a session reaches tabs (the browsertabs strip, tab:<id> stateKeys, headless attach-if-absent that never replaces a panel sink, agent-opened tabs), the backend-neutral tool schema and the static [ocode:htr_routing] shell-htrcli availability fragment, element refs and their stale rule, same-origin iframe frames, upload confinement, remote-project sessions driving their host''s Chrome or, with an htrcli token, the client''s browser over htrcli, subagents (own instances, same permission asks), the optional Upstash box backend (the backend field, start and terminate, retained boxes, the box start ask, login states), the screenshot coordinate contract, timed frames contact sheets (view-only) and then_text waits, permission classes, the human-only cdp/command escape hatches (eval follows the ordinary browser rule since 2026-12-10), which page-derived results the inbound guard scans, Stop cancellation on the image path, and known limits. The agent''s browser tabs join the project''s pooled Chrome login pool, keyed by a server-validated project partition.'
 tags:
   - browser
   - agent
@@ -15,7 +15,7 @@ tags:
   - desktop
   - htr
   - htrcli
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:55Z
 ---
 # Browser agent tool
 
@@ -267,7 +267,7 @@ ensure and a panel attach for one key can never both create a target, and the
 panel's sink is never overwritten by a headless path. `TestEnsureHeadlessAndAttachRaceCreatesOneTarget`
 checks this under `-race`.
 
-Headless attach ignores which surface the panel shows. The agent's navigate ask is
+Headless attach ignores what the panel shows. The agent's navigate ask is
 what gates that network access, as it does for bash.
 
 ## Project login pool: the agent shares the tab's Chrome context
@@ -275,14 +275,14 @@ what gates that network access, as it does for bash.
 The browser tool is bound to the session's project root (`projectKey`,
 `internal/server/browser_tool.go:300`). Before every attach it sets
 `cdp.WithPartition(ctx, browsePartitionKey(projectKey))`
-(`WithPartition`, `internal/browse/cdp/manager.go:928`; the calls are in `internal/server/browser_tool.go`) on the action context, so
+(`WithPartition`, `internal/browse/cdp/manager.go:977`; the calls are in `internal/server/browser_tool.go`) on the action context, so
 `AgentTarget` and `OpenAgentTab`
 (`internal/browse/server.go:425`, `:517`) attach through
 `EnsureHeadlessPartition` / `OpenHeadlessPartition`
-(`internal/browse/cdp/manager.go:865`, `:886`): agent tabs live in the
+(`internal/browse/cdp/manager.go:914`, `:935`): agent tabs live in the
 project's pooled Chrome context, and every tab of the project shares its
 login cookies until `RevokePartition`
-(`internal/browse/cdp/manager.go:1184`). An existing target keeps its
+(`internal/browse/cdp/manager.go:1233`). An existing target keeps its
 original context; a tab attached without a partition (a panel tab minted
 with a legacy grant) keeps today's per-tab context. The CDP socket path
 joins the same pool: `internal/browse/cdpsocket.go:366` wraps the request
@@ -298,20 +298,26 @@ Closing one tab (`Server.Revoke`, `:640`) ends that surface only — the
 pool, its jar and its context survive for the project's other tabs. The
 whole pool (sessions, jar, pooled context and its targets) is wiped by
 `Server.RevokePartition` (`:675`) on local project removal
-(`handleRemoveProject`, `internal/server/server.go:3761`, host empty) and
+(`handleRemoveProject`, `internal/server/server.go:3775`, host empty) and
 by an explicit sign-out; never by an ordinary tab close.
 
-**Accepted risk.** Everyone driving tabs of one project — the panel
-iframes, the agent tool, peer `session browser` actions — shares that
+**Accepted risk.** Everyone driving tabs of one project — the panel's
+Chrome tabs, the agent tool, peer `session browser` actions — shares that
 project's login pool: signing one project out ends it for all of that
 project's surfaces. Cross-project isolation holds because the partition is
 server-derived from `allowedProjectRoots`
 (`browsePartitionForProject`, `internal/server/browse_tab_origin.go:405`);
 the grant endpoint (`POST /api/browse/grant`,
-`internal/server/server.go:1873`) records it, and a forged or unknown
+`internal/server/server.go:1260`) records it, and a forged or unknown
 project path degrades to the legacy per-surface grant. A remote project's
 login is pooled on its host, never here; an old host that ignores
 `project_path` gets a legacy grant.
+
+**Page-opened tabs.** A tab a page opens itself (`window.open`, `target="_blank"`,
+middle-click) joins its opener's browser context, so it also takes that project's
+egress scope and proxy credentials (`popupAuthFor`, `internal/browse/cdp/manager.go`
+line 675). See [render-in-chrome, page-opened tabs](browser-local-projects-render-in-chrome.md#page-opened-tabs).
+This scope adoption is not in release 0.9.66.
 
 ## Peer sessions: `ocode session browser`
 
@@ -368,9 +374,10 @@ peer surface is described in [inter-session-communication.md](inter-session-comm
   through the browse egress proxy, whose dialer refuses RFC1918, CGNAT, link-local,
   ULA and unspecified addresses by resolved IP, after DNS. Chrome runs with
   `proxyBypassList` `<-loopback>`, which removes its implicit loopback bypass, so
-  loopback traffic is proxied too. Loopback is allowed only under a registered
-  top-level host (the local-preview path), and only within that browser context's
-  scope. A LAN subresource therefore fails with a blocked-connection error, while a
+  loopback traffic is proxied too. Loopback is allowed under a registered
+  top-level host (the local-preview path), within that browser context's scope, and
+  on a top-level login return to a loopback port within 10 minutes of a localhost
+  page leaving the tab (see [render-in-chrome, login return](browser-local-projects-render-in-chrome.md#login-return-to-a-localhost-app)). A LAN subresource therefore fails with a blocked-connection error, while a
   LAN top-level page is allowed.
 - **Top-level host: resolved once, checked, pinned.** The proxy registers each
   page's top-level host per scope (`Target.navHost`, `AllowHost(scope, host)`; the
@@ -388,7 +395,7 @@ peer surface is described in [inter-session-communication.md](inter-session-comm
   CGNAT and ULA stay allowed, so a rebinding public page can still reach a LAN address
   there. Other hosts, including subresources and redirect hops to them, go through the
   policy dialer. Accepted trade-off: while a localhost tab is open, a public page in
-  the same scope can reach a loopback service. The decision and its reasoning are in
+  the same scope can reach a loopback service, and for 10 minutes after a localhost page leaves the tab a top-level navigation to any loopback port from that scope is admitted too. The decision and its reasoning are in
   [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
   Remaining LAN question and related gaps are tracked in TODO.md.
 - **Egress judging.** `navigate` and `open` are also egress targets for the outbound
@@ -900,7 +907,7 @@ open.
   running and the tab's URL matches a daemon tab, and the embedded BrowserPanel shows
   a "Connected to htrcli — tab <id> (<browser>)" banner under the address bar. The
   match is by exact URL and is heuristic (a same-URL tab in the user's own browser
-  can false-match; a proxied iframe never matches) — see "The tab-strip and panel
+  can false-match, and the URL alone cannot say which browser a page runs in) — see "The tab-strip and panel
   connection indicator" in htr-shared-daemon.md.
 
 ## Limits

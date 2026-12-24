@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs
-description: 'Why client routers (TanStack Router SPA mode, React Router, Vue Router) failed inside the embedded browser with "Expected to find a match below the root match", and how iframe tabs (remote and tailnet; local projects render in Chrome since 2026-12-24) load on a root-mounted per-tab origin: one loopback listener per (stateKey, scheme, host), a stable persisted port, a per-tab cookie, a reserved route for foreign upstreams, a root-mode request header for remote projects, and one tailnet HTTPS port per tab for non-local clients while the Tailscale share runs. Browse login is pooled per project: grants carry a server-validated project partition ("local:<canonical root>"), and the cookie jar and pooled Chrome context follow it; the per-tab cookie name is unchanged.'
+description: Why client routers failed in the embedded browser iframe (Expected to find a match below the root match) and the root-mounted per-tab origin that fixed it. No tab uses it since 2026-12-24.
 resource: internal/browse/tab_origin.go
 tags:
   - browser
@@ -10,7 +10,7 @@ tags:
   - spa
   - routing
   - tailscale
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:55Z
 status: active
 ---
 
@@ -31,7 +31,7 @@ Reproduced on a remote SSH project, where the tab sat at
 
 ## How it works now
 
-**Scope (2026-12-24):** the SPA loads an iframe only for a remote-project tab and for an unknown host. A local project's tab renders in Chrome and never calls `POST /api/browse/tab-origin`, so the "local tabs" and "local client" parts below are no longer reached from the SPA for local projects. The remote-project and tailnet parts still apply. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
+**Scope (2026-12-24): no browser tab uses this origin or its iframe any more.** Every tab renders in Chrome, remote projects included ([browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)). The server listener, grant, forwarder and tailnet code below is still in the tree but is not reached from a tab. Nothing in the SPA calls `openBrowseTabOrigin`, and the iframe loader and message gate that consumed it were deleted. The SPA sections below are history.
 
 **How it worked:** every top-level iframe loaded
 `browseBase/b/<stateKey>/<scheme>/<host>/<path>` from the single browse base returned
@@ -44,8 +44,8 @@ breaks reload, deep links and bare-relative URLs.
 
 **What changes:** a local client gets a loopback origin of its own for each tab, and
 that origin's root IS the upstream. The document path is the upstream path, so
-`location.pathname` is the upstream path. The SPA calls `POST /api/browse/tab-origin`
-on every load and gets back the origin plus a one-use grant. A non-local client (a
+`location.pathname` is the upstream path. The SPA called `POST /api/browse/tab-origin`
+on every load and got back the origin plus a one-use grant. A non-local client (a
 phone or another tailnet device) gets an origin on the Tailscale share's HTTPS host
 while that share runs with its browse mount (see "Tailnet clients" below). Clients the
 endpoint still refuses (409: a remote-mode server, or a non-local client with no such
@@ -104,7 +104,7 @@ share) keep prefix mode.
   minted for another panel is still refused (`refuseGrantForPanel`), and a grant
   on the reserved foreign route is refused and left unconsumed
   (`refuseGrantOnForeignRoute`). The tab-origin endpoint and `POST
-  /api/browse/grant` (`internal/server/server.go:1873`) both go through
+  /api/browse/grant` (`internal/server/server.go:1260`) both go through
   `mintBrowseGrantForProject`.
 
 ### Reserved route for foreign upstreams
@@ -120,8 +120,7 @@ share) keep prefix mode.
 - Foreign document (top-level, or an iframe, since `isDocumentRequest` counts
   `Sec-Fetch-Dest: iframe`): the tab origin does not serve it. `serveBoundTarget`
   publishes a nav event (mode `local` for a private host, `chrome` otherwise; the SPA
-  no longer uses that mode to pick its surface) and answers 204. The SPA then loads that upstream through its own tab origin. This is a
-  handoff, not a redirect: the iframe follows nothing. A 3xx from the binding to a
+  no longer uses that mode to pick its surface) and answers 204. The 204 is a handoff, not a redirect. A 3xx from the binding to a
   foreign document is handed off the same way (`handOffNav`, `local.go`).
 - Foreign subresource: proxied through `handleLocal`, with the foreign target. The
   SSRF-safe dialer, the local-mode gate for a private host and the cookie jar all apply,
@@ -172,7 +171,7 @@ share is running with its browse mount.
 
 - **Gate.** `tailnetTabOriginAvailable` (`internal/server/browse_tab_origin.go:568`) is
   true when the share is running and has a browse URL. It is the same predicate
-  `browseOriginFor` (`internal/server/server.go:1658`) uses to hand such a client the
+  `browseOriginFor` (`internal/server/server.go:1661`) uses to hand such a client the
   shared browse URL. Without it the endpoint answers the 409 prefix-mode refusal.
 - **Expose.** `tailscaleShare.exposeTab` (`internal/server/tailscale_share.go:565`) runs
   `tailscale serve --bg --https=<port> http://<bind host>:<port>` through
@@ -204,7 +203,7 @@ share is running with its browse mount.
 
 **Boot order.** The auto-share must start after the browse proxy exists. The share reads
 the browse-proxy port that `StartBrowse` records (`setBrowseProxyPort`,
-`internal/server/tailscale_share.go:131`, called from `internal/server/server.go:1581`).
+`internal/server/tailscale_share.go:131`, called from `internal/server/server.go:1584`).
 `internal/desktop/boot.go` used to call
 `startAutoShareIfEnabled` before `server.StartBrowse`. The auto-share goroutine could finish `start` while the port was still 0,
 so `browseExpose` returned no URL and the browse mount was never created. `start` is
@@ -223,17 +222,17 @@ where `url` is the origin, the upstream path, the upstream query, and
 
 `handleBrowseTabOrigin` checks in this order:
 
-| Status | When | SPA reaction (`openBrowseTabOrigin`) |
-|---|---|---|
-| 400 | Bad JSON, empty `state_key`, body and query `host` differ, URL not http(s), no host, or credentials | Tab error |
-| 409 `tab origin unavailable: this server runs in remote mode` | Server runs in remote mode | Capability answer: prefix mode, remembered per host for the session |
-| 409 `tab origin unavailable: the client is not on this machine` | `browseClientIsLocal` is false AND no Tailscale share with a browse URL is running (`tailnetTabOriginAvailable` is false). A non-local client with a running share does not get this; it gets 200 with a tailnet origin | Same as above |
-| 403 | `host` is not a saved project | Tab error |
-| 503 `tab origin unavailable: …` | Listener bind failed (per-state cap, listen error), or a non-local client's tailnet expose failed (`exposeTab`) | Tab error. Not 409, so no prefix fallback |
-| 503 `tab origin: browse origin not available` | Tab-origin manager or browse server not wired | Tab error |
-| 500 | Persisting the port failed | Tab error |
-| Host's status, wrapped as `tab origin: remote grant: …` | Remote grant refused by the host, e.g. 409 "remote host not connected" | Tab error |
-| 200 | Success | Iframe loads `url`; page origin set to `origin` |
+| Status | When |
+|---|---|
+| 400 | Bad JSON, empty `state_key`, body and query `host` differ, URL not http(s), no host, or credentials |
+| 409 `tab origin unavailable: this server runs in remote mode` | Server runs in remote mode |
+| 409 `tab origin unavailable: the client is not on this machine` | `browseClientIsLocal` is false AND no Tailscale share with a browse URL is running (`tailnetTabOriginAvailable` is false). A non-local client with a running share does not get this; it gets 200 with a tailnet origin |
+| 403 | `host` is not a saved project |
+| 503 `tab origin unavailable: …` | Listener bind failed (per-state cap, listen error), or a non-local client's tailnet expose failed (`exposeTab`). Not 409, so a caller must not fall back |
+| 503 `tab origin: browse origin not available` | Tab-origin manager or browse server not wired |
+| 500 | Persisting the port failed |
+| Host's status, wrapped as `tab origin: remote grant: …` | Remote grant refused by the host, e.g. 409 "remote host not connected" |
+| 200 | Success; the body carries `origin`, `grant` and `url` |
 
 Two cases need care:
 
@@ -241,44 +240,15 @@ Two cases need care:
   answer. A 409 relayed from the host's grant call therefore shows as an error.
 - A remote host that is still connecting answers 503 with `Retry-After` on the
   forwarded-request path (`connectedBrowseTunnel`). On the POST path, the grant relay
-  copies no headers (`writeError` sets none), so the SPA sees a 503 without `Retry-After`
-  and shows an error. See Known gaps.
+  copies no headers (`writeError` sets none), so a caller sees a 503 without `Retry-After`.
 
-The SPA treats a 409 with the `tab origin unavailable` prefix as the capability answer.
-It remembers that answer per host for the session (`_tabOriginUnavailable`) and loads
-prefix mode with a fresh grant per load (`mintBrowseGrant`, `browseSrc`). A 503 with a
-numeric `Retry-After` is `connecting`: the panel retries after that delay and gives up
-with a visible error once `REMOTE_STALL_AFTER_MS` has passed. Anything else is thrown as
-an error on the tab, and prefix mode is not tried.
+No tab calls this endpoint any more (see Scope).
 
-### SPA loading and message trust
+### The removed SPA loader
 
-- `BrowserPanel.loadInto` calls `openBrowseTabOrigin` for every iframe load, remote
-  tabs included. A navigation, such as a foreign-document nav event that changes
-  `s.url`, runs the load again. The remote origin is therefore read on every load.
-- `browseOrigin.ts` holds the message gate: `browseOriginOf` and `isTrustedBrowseMessage`.
-  `useBrowserMessages` accepts a message from the iframe only when its origin equals the
-  origin of the page the panel last loaded (`pageOriginRef`: the tab origin, or the prefix
-  base in prefix mode) and its source is the iframe's window. The page's own
-  `ocode:browse:nav` report (pushState/replaceState/popstate/hashchange, carrying the
-  original site URL) is a same-document hint: `browserActions.syncPageURL` applies it only
-  when its origin equals the tab's current URL origin, appends a history entry for `pushState` (`kind: "push"`), replaces the current one for
-  `replaceState` (`kind: "replace"`), and for `popstate`/`hashchange` (`kind: "traverse"`) selects the nearest existing entry for that URL, replacing the current one only when no entry matches. `capture.js` does not re-send a URL equal to the last one it posted, and the history list is capped at `HISTORY_CAP` (200) entries.
-  Document loads and foreign hand-offs still follow server nav events.
-  `BrowserPanel`'s load effect re-assigns `iframe.src` only when the `historyIndex`, surface,
-  iframe element or upstream origin changed since the last assignment; a same-origin `s.url`
-  change at the same index (page hint, link click, in-proxy redirect) is the iframe already
-  being there, and reloading it would be a double load.
-- A load awaits its grant (`openBrowseTabOrigin`, `mintBrowseGrant`) before it assigns
-  `iframe.src`. `loadInto` takes a generation from `loadGeneration` at its start (through
-  `supersedeLoad`) and checks it after each await, so a stale load stops without committing
-  its `src`, `pageOriginRef` or base. The load effect records the target before those awaits
-  (so a re-run does not double-load), and a failed load clears that record only if it is
-  still current. A page nav hint that is applied while a load is pending calls
-  `supersedeLoad` (`BrowserPanel`'s `onNav`), cancels a scheduled connect retry and overwrites
-  the record with the URL the page reported. The iframe still shows that page, so the
-  record stays true. The pending navigation is dropped in favour of the page's own
-  same-origin hint, and the address bar shows the hint's URL.
+The iframe loader (`BrowserPanel.loadInto`), its message gate (`browseOrigin.ts`) and the
+tab-origin load and retry rules (prefix-mode fallback on a 409, `Retry-After` on a 503)
+were deleted with the tab's iframe path. Only the server side above remains.
 
 ## Invariants
 
@@ -303,10 +273,7 @@ an error on the tab, and prefix mode is not tried.
 - A tab's port is persisted before its grant is minted (`bind`, then `persist`, then
   `tabGrant`). The store merges under the file lock and never replaces the whole map.
 - The endpoint answers the capability refusal only as 409 with the `tab origin unavailable`
-  prefix, and the SPA maps that exact answer to prefix mode. Every other failure is shown
-  and never falls back.
-- The SPA accepts a page message only when its origin is the page the panel last loaded
-  and its source is the iframe window (`isTrustedBrowseMessage`).
+  prefix. Every other failure is shown and never falls back.
 - Revoke closes the panel's tab listeners and drops its persisted ports
   (`TestTabOriginRevokeClosesListeners`, `TestRemoteTabRevokeClosesForwardersAndHostSession`).
   It ends ONE surface: sessions, the CDP target, the socket, bypass and tab listeners —
@@ -315,8 +282,8 @@ an error on the tab, and prefix mode is not tried.
   The pool dies only via `Server.RevokePartition`
   (`internal/browse/server.go:675`), which wipes every session in the pool, its jar
   (`ClearJar`, `internal/browse/cookiejar.go:77`) and its pooled Chrome context
-  (`cdp.RevokePartition`, `internal/browse/cdp/manager.go:1184`). It is called on
-  local project removal (`handleRemoveProject`, `internal/server/server.go:3761`,
+  (`cdp.RevokePartition`, `internal/browse/cdp/manager.go:1233`). It is called on
+  local project removal (`handleRemoveProject`, `internal/server/server.go:3775`,
   host empty) and by an explicit sign-out; never by an ordinary tab close. For a remote
   binding it also revokes the host's session.
 
@@ -325,21 +292,7 @@ an error on the tab, and prefix mode is not tried.
 These are the open items recorded in the `TODO.md` blocks "Browse per-tab origin"
 and re-checked against the code. Items the code has since overtaken are left out.
 
-- **Old-document hint after commit.** Found by reading `BrowserPanel`, not reproduced. A
-  page hint that the outgoing document sends after `iframe.src` is assigned, but before the
-  new document replaces it, is still applied, because the origin gate passes for a same-origin
-  navigation. The store and the iframe can then disagree until the next load. A supersede
-  covers only the window before the commit.
-- **Foreign iframe does not render.** A foreign document in an iframe on a tab origin
-  gets a 204 and a nav event, so the embed stays empty. This is deliberate: a foreign
-  page on the tab origin would share an origin with the binding's page. The rule for
-  iframes is not decided.
-- **Top-level POST to a foreign host loses its body.** The 204 handoff carries no body,
-  so the SPA loads the foreign URL as a GET.
 - **Prefix-mode tabs still send the browse origin in `Origin`.** For a root-mounted tab, `rewriteTabOrigin` (`internal/browse/local.go`, also called by `forwardRemoteTab` in `internal/browse/tab_remote.go` before the tunnel) maps a same-origin request's `Origin` to the binding's upstream origin (default ports stripped); a foreign target that sent an `Origin` gets the binding origin; `null`, third-party and other-port origins are untouched. This keeps upstream Origin guards such as Next 16 dev's `blockCrossSiteDEV` from rejecting `/_next/hmr`. Prefix-mode targets (`RootMounted` false) are not rewritten yet.
-- **JS navigation to an absolute foreign URL is not rerouted.** `capture.js` wraps fetch,
-  XHR, WebSocket and script or link URLs, but not `location.href = …` or `window.open`.
-  On a remote tab, such a page was observed not to render. Prefix mode has the same gap.
 - **Foreign HTML as a subresource gets the binding's capture.** `<object>` and `<embed>`
   content from a foreign host is rewritten with the binding's `rootMode`, so its reported
   pathname and title are wrong.
@@ -373,9 +326,6 @@ and re-checked against the code. Items the code has since overtaken are left out
   new scope, awaiting the user's confirmation. The jar is keyed by partition now, but a
   restart still drops every project's site cookies: stable ports keep a tab's origin,
   its cookies do not survive a restart.
-- **Remote 503 loses `Retry-After`.** `mintRemoteGrant` relays the host's status through
-  `writeError`, which copies no headers. The SPA therefore shows an error instead of
-  retrying. Fix in `browse_tab_remote.go`.
 - **Remote foreign nav events go to the host's bus.** A foreign document on a forwarded
   tab publishes its nav event on the host's SSE bus, not this machine's. The local SPA sees
   it only through the host's event stream. Not verified end to end.
@@ -394,29 +344,16 @@ and re-checked against the code. Items the code has since overtaken are left out
   per-tab cookie, and it is reachable only from the tailnet.
 - **`tabPorts` is in memory.** A mount left by a crashed process is not removed by `stop`.
   The next expose of the same persisted port runs `tailscale serve` for it again.
-- **Capture bundle version skew.** `/__ocode_capture.js` comes from this machine's binary,
-  while the bootstrap (`rootMode`, binding) comes from the host. A host on another ocode
-  version is not checked.
 - **WebSocket subprotocol path tested at the browse layer only.**
   `TestForwardTabWebSocketSubprotocolPassesThrough` covers the 101 path. No server-level test
   goes through the tab-origin POST.
 - **Public upstream on a remote host.** The host serves it through its external transport.
   The host's SSRF-safe path is not covered by a test here.
-- **Prefix proxy 503 change on remote connecting.** `handleRemoteBrowseProxy` answers 503 with
-  `Retry-After` while a host connects (it used to answer 409). The SPA's prefix path has
-  not been re-checked against this.
-- **Reload burst after a foreign handoff.** One 302 handoff to a second upstream produced
-  about 30 upstream GETs in about 2 s, then stopped. The cause is not established. The nav
-  event carries `upstream + Path` without the query, so `?q=` is dropped and one reload
-  follows.
 - **Duplicated test helper.** The headless Chrome launcher in
   `internal/server/browse_tab_remote_repro_test.go` copies the one in
   `internal/browse/pathname_repro_test.go`. Share it if a third copy appears.
 - **Slow eviction test.** `TestTabOriginStoreEvictsLeastRecentlyUsed` writes 513 entries one
   at a time (about 3 s).
-- **Stable ports across restart rely on the WKWebView data store.** Plan 05 found no
-  non-persistent store in Wails v3.1.0 or ocode-desktop, so the default store is assumed
-  to persist. Not confirmed at runtime.
 
 ## Verification
 
@@ -454,11 +391,6 @@ Automated, run on 2026-11-02 (macOS) for this page:
   `TestReproTabOriginForeignSubresourceThroughProxy`, `TestReproTabOriginSelfLinkNavigatesToOwnPath`
   (`tab_origin_self_repro_test.go`), and `TestReproRemoteTabPageSeesUpstreamPathname`
   (`internal/server/browse_tab_remote_repro_test.go`).
-- Web: `web/src/components/Browser/browseOrigin.test.ts` and `BrowserPanel.test.tsx`, with
-  the tab-origin cases (local tab loaded through its root-mounted origin with the grant in
-  the URL, a tab-origin failure becomes the tab's error and never loads prefix mode, a
-  connecting remote host retried after `Retry-After`, a remote origin re-read per load).
-  41 tests pass across the two files under vitest.
 
 Added 2026-11-17 (tailnet tab origins), unit tests only:
 
@@ -476,8 +408,6 @@ Not done:
 - A phone run over the tailnet: whether a tailnet tab loads through the tab origin end to
   end (`tailscale serve` taking the ephemeral HTTPS port was verified by probe 2026-11-18).
 - A desktop launch with auto-share on, to confirm the boot order in practice.
-- The desktop WKWebView certificate-pin check (an iframe on `https://127.0.0.1:<port>/` against
-  the pin in `cmd/ocode-desktop/localcert_darwin.m`). Plan 06 requires it; it has not been run.
 - A real SSH-host end-to-end run (the aimsai2 TanStack SPA through the workspace tunnel),
   including reload and restart with storage kept. Not run.
 - Windows and Linux. Not run.
@@ -488,14 +418,14 @@ Not done:
   tunnel; the upstream answers 101 only for the binding origin). The root-mode local target
   was verified live in headless Chrome through a patched standalone `ocode serve` (122 React
   fibers, `/_next/hmr` 101, the Notifications drawer opened). Not run: a live remote
-  forwarded-tab end to end, and the rebuilt `ocode.app` WebKit iframe.
+  forwarded-tab end to end.
 
 ## Related
 
 - [Embedded Browser — Chrome Mode Streams Over the Main Origin](browse-stream-via-main-origin.md)
 - [Embedded Browser — Root-Relative Redirect for Dev-Server Module Graphs](browse-root-relative-redirect.md)
-- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - the title channel for the iframe (capture.js, remote-project tabs) and Chrome mode.
-- [Local-project tabs render in Chrome](browser-local-projects-render-in-chrome.md) - why the iframe path is remote-only.
+- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - the title channel for Chrome mode, which every tab uses.
+- [Local-project tabs render in Chrome](browser-local-projects-render-in-chrome.md) - why no tab uses the iframe any more.
 - [Web/Desktop Server Project Scoping](web-server-project-scoping.md)
 - [Browser agent tool](browser-agent-tools.md)
 - Plan: `plans/2026-11-02-browse-per-tab-origin/INDEX.md`

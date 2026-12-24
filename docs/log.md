@@ -5,6 +5,10 @@ Durable changes to the bundle, newest first. This file is not a bundle doc
 
 ## 2026-12-24
 
+**Browser read and navigation corrections** — the browse-config read in `docs/concepts/browser-local-projects-render-in-chrome.md` is no longer described as giving up. A 503 (remote host still connecting) is retried without limit; after `REMOTE_STALL_AFTER_MS` a "still connecting" message shows once and clears on a successful read, and a 502 still shows an error. Also documented that the viewport reloads on `navSeq`, not `historyIndex`, which stops at `HISTORY_CAP`.
+
+**Remote-tab upload routing** — corrected the "not verified" note in `docs/concepts/browser-local-projects-render-in-chrome.md`. A Chrome-mode file chooser on a remote-project tab uploads through the host (`uploadBrowseFiles`, `POST /api/remote/{host}/api/browse/upload`). Unit-tested in `ChromeViewport.test.tsx`; not tried against a real remote machine. Also documented that a failed browse-config read is retried by Reload or an address-bar navigation.
+
 **Velo initialization status** — `velowatch.Status.Initializing` (true while `starting` or before the running watcher's first `] snapshot ` line when no `.velo/LAST` or `.veloconf.conf` existed at launch) is exposed as `initializing` on `GET /api/velo/status`. The web/desktop chat StatusBar shows a `velo initializing` spinner while the active session's project watcher initializes, polling only then and re-reading on the `ocode:velo-changed` toggle event; VeloForm shows and polls the same phase. Documented that ocode never runs `velo init` because `velo watch --root` creates the store and takes the first snapshot itself.
 
 Doc: `docs/concepts/velo-project-snapshots.md`.

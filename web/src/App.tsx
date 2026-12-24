@@ -317,20 +317,6 @@ function HomeApp() {
     eventBus.setProjects(paths);
   }, [projectState.tabsByProject]);
 
-  // Declare the remote hosts with at least one open tab so the bus keeps a
-  // per-host `/api/events` stream alongside the local one. Derived from every
-  // open tab (not the active project): a host leaves the set only when its
-  // LAST tab closes, so background tabs in a remote project keep receiving
-  // their events. `resolveSessionHost` reads only `tabsByProject` and
-  // `projects`, so both are the complete dependency set for this derivation.
-  useEffect(() => {
-    const hosts = new Set<string>();
-    for (const tab of Object.values(projectState.tabsByProject).flat()) {
-      const host = resolveSessionHost(projectState, tab.id);
-      if (host) hosts.add(host);
-    }
-    eventBus.setHosts([...hosts]);
-  }, [projectState.tabsByProject, projectState.projects]);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [selectedAgentRunId, setSelectedAgentRunId] = useState<string | null>(null);
   // "pulse" is the cross-project live-sessions dashboard. This app has no
@@ -516,6 +502,29 @@ function HomeApp() {
       return changed ? next : current;
     });
   }, [allBrowserTabs]);
+  // Declare the remote hosts this client is viewing so the bus keeps a per-host
+  // `/api/events` stream alongside the local one. Two sources:
+  //   - every open chat tab (`resolveSessionHost` reads only `tabsByProject` and
+  //     `projects`);
+  //   - every ACTIVATED standalone browser tab (`hostForProject` reads only
+  //     `projects`). A remote project whose only open surface is a browser tab
+  //     still needs its browse_nav/title/newtab events. Only activated tabs count,
+  //     so a persisted tab that was never opened does not start a relay.
+  // Derived from all open surfaces, not the active project: a host leaves the set
+  // only when its last such surface closes.
+  useEffect(() => {
+    const hosts = new Set<string>();
+    for (const tab of Object.values(projectState.tabsByProject).flat()) {
+      const host = resolveSessionHost(projectState, tab.id);
+      if (host) hosts.add(host);
+    }
+    for (const { projectPath, tab } of allBrowserTabs) {
+      if (!activatedBrowserKeys.has(`tab:${tab.id}`)) continue;
+      const host = hostForProject(projectState.projects, projectPath);
+      if (host) hosts.add(host);
+    }
+    eventBus.setHosts([...hosts]);
+  }, [projectState.tabsByProject, projectState.projects, allBrowserTabs, activatedBrowserKeys]);
   // The side browser panel accompanies chat/terminal focus (never the
   // full-width browser *tab*, which has its own `tab:` state surface).
   const sidePanelKind = focusedKind === "terminal" ? "term" : "chat";

@@ -435,6 +435,19 @@ describe("history cap", () => {
     expect(t.history).toHaveLength(HISTORY_CAP);
     expect(t.historyIndex).toBe(HISTORY_CAP - 1);
   });
+
+  it("a navigate at the cap bumps navSeq while historyIndex stays put, so the viewport still reloads", () => {
+    const key = "tab:cap3" as const;
+    browserActions.open(key);
+    for (let i = 0; i < HISTORY_CAP; i++) browserActions.navigate(key, `https://example.com/p${i}`);
+    const before = browserStore.get().byKey[key];
+    expect(before.historyIndex).toBe(HISTORY_CAP - 1);
+    browserActions.navigate(key, "https://example.com/next");
+    const after = browserStore.get().byKey[key];
+    expect(after.url).toBe("https://example.com/next");
+    expect(after.historyIndex).toBe(HISTORY_CAP - 1);
+    expect(after.navSeq).toBe(before.navSeq + 1);
+  });
 });
 
 describe("retainBodies equivalence", () => {

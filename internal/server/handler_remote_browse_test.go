@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/u007/ocode/internal/remote"
 )
@@ -37,8 +38,9 @@ func TestRemoteBrowseConfigUsesHostBrowseOrigin(t *testing.T) {
 		t.Fatalf("status = %d body %q, want 200", w.Code, w.Body.String())
 	}
 	var body struct {
-		BaseURL    string `json:"base_url"`
-		RemoteMode bool   `json:"remote_mode"`
+		BaseURL       string `json:"base_url"`
+		RemoteMode    bool   `json:"remote_mode"`
+		StreamViaMain bool   `json:"stream_via_main"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -48,6 +50,37 @@ func TestRemoteBrowseConfigUsesHostBrowseOrigin(t *testing.T) {
 	}
 	if !body.RemoteMode {
 		t.Error("remote_mode = false, want true for a remote host")
+	}
+	// A remote tab is always Chrome, and its screencast must ride the main origin.
+	if !body.StreamViaMain {
+		t.Error("stream_via_main = false, want true: a remote tab streams over /api/browse/cdp?host=")
+	}
+}
+
+// TestRemoteBrowseConfigAnswers503WhileConnecting: a remote host whose connect is
+// still running is 503 + Retry-After, which the SPA retries. A 502 would tell it
+// the host is unreachable.
+func TestRemoteBrowseConfigAnswers503WhileConnecting(t *testing.T) {
+	old := remoteConnectWaitBound
+	remoteConnectWaitBound = 30 * time.Millisecond
+	t.Cleanup(func() { remoteConnectWaitBound = old })
+
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h := newTestProxyHandler(t, "user@realhost", "/home/user/project", &fakeTestWorkspace{})
+	h.remoteHosts = newTestRegistry(func(remote.Target, string) (remoteHostWorkspace, error) {
+		<-release
+		return &fakeTestWorkspace{state: remote.ServeState{BrowsePort: 40263}}, nil
+	})
+	s := &Server{handler: h, rl: newRateLimiter()}
+	s.browseProxyPort = 9999
+
+	w := browseConfigFor(t, s, "user@realhost", "localhost:9999")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d body %q, want 503 while the connect runs", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Retry-After") == "" {
+		t.Error("Retry-After missing on the connecting 503")
 	}
 }
 
