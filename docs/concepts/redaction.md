@@ -11,7 +11,7 @@ tags:
   - vault
   - config
   - agent
-timestamp: 2026-12-05T12:49:48Z
+timestamp: 2026-12-24T13:18:00Z
 ---
 # Opt-in PII redaction
 
@@ -77,7 +77,7 @@ Merged spans are put in a **total order** — sort by `(Start, End, Kind)`. Ever
 |---|---|
 | TUI typed input, and re-scrub of existing user messages | `redactText` (`internal/tui/redaction.go:308`), `scrubExistingMessages` |
 | Tool results | `scanToolResult` (`internal/agent/agent.go:4189`) through `piiRedactForToolResult` |
-| Egress safety net over every outgoing message | `applyRedactionSafetyNet` (`internal/agent/client.go:5454`); its caller propagates the error |
+| Egress safety net over every outgoing message | `applyRedactionSafetyNet` (`internal/agent/client.go:5730`); its caller propagates the error |
 | Advisor advice | `redactWithPII` (`internal/agent/advisor_checkpoint.go:232`) |
 | Note bus bodies | `RedactBodyWith` (`internal/notebus/redact.go:34`), installed in `internal/agent/group_bus.go` |
 | A `/btw` side-query child | inherits the parent's set (`internal/agent/ask.go:301`), because it is its own conversation |
@@ -97,7 +97,7 @@ As built, the secrets-only helper keeps its name `redactText` and is not called 
 
 The carve-out is a **masking** rule: those payloads stay secrets-only, so they can still carry raw PII (the permission judge is meant to see the email it is judging while a secret in the same payload stays masked). It is enforced by signatures, not discipline — `DetectSecrets` has no category parameter.
 
-Categories ride on `GenericClient.PIICategories` (`internal/agent/client.go:281`), whose zero value is secrets-only. Only `applyPIIToClient` (`internal/agent/agent.go:4162`) writes it, and only onto a `*GenericClient`; `SetRedactionPIICategories` (`internal/agent/agent.go:4154`) is the entry point. `bindSideClient`/`attachRedactionHook` write only the tier-1 `NetHook`, so judgement, compaction, small-model and interpreter side clients never receive categories. `applySpecModel` re-applies them after it swaps the client, because that path goes through `bindSideClient`.
+Categories ride on `GenericClient.PIICategories` (`internal/agent/client.go:290`), whose zero value is secrets-only. Only `applyPIIToClient` (`internal/agent/agent.go:4162`) writes it, and only onto a `*GenericClient`; `SetRedactionPIICategories` (`internal/agent/agent.go:4154`) is the entry point. `bindSideClient`/`attachRedactionHook` write only the tier-1 `NetHook`, so judgement, compaction, small-model and interpreter side clients never receive categories. `applySpecModel` re-applies them after it swaps the client, because that path goes through `bindSideClient`.
 
 ## Vault and `/reset-id`
 

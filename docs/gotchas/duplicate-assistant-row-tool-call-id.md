@@ -4,7 +4,7 @@ title: Duplicate assistant rows make provider requests 400 with duplicate tool-c
 description: A byte-identical duplicated assistant message in the SQLite transcript makes every provider request 400; dropDuplicateAssistantToolCalls dedups by ID + name + args at send time and re-keys legitimately reused IDs to call_reused_<n>.
 resource: internal/agent/client.go
 tags: [transcript, tool-calls, provider-request, opencode-go, sqlite, repair]
-timestamp: 2026-12-22T13:19:33Z
+timestamp: 2026-12-24T11:48:39Z
 status: active
 ---
 
@@ -26,11 +26,11 @@ The session's SQLite transcript stored the same assistant message twice — byte
 
 ## Fix
 
-`dropDuplicateAssistantToolCalls` (`internal/agent/client.go:3004`) runs at send time, before provider conversion, at three call sites:
+`dropDuplicateAssistantToolCalls` (`internal/agent/client.go:3005`) runs at send time, before provider conversion, at three call sites:
 
-- `repairToolCallSequence` (`internal/agent/client.go:2898`), which wraps the OpenAI chat/completions path (`convertToOpenAIMessages`, `client.go:3129`) and the Anthropic path (`chatAnthropic`, `client.go:4224`); the dedup call itself is at `client.go:2918`.
-- `convertToGoogleSteps` (Google, `client.go:1829`); the dedup call is at `client.go:1838`.
-- `chatOpenAIResponsesAttempt` (OpenAI Responses, `client.go:3370`); the dedup call is at `client.go:3371`.
+- `repairToolCallSequence` (`internal/agent/client.go:2914`), which wraps the OpenAI chat/completions path (`convertToOpenAIMessages`, `client.go:3129`) and the Anthropic path (`chatAnthropic`, `client.go:4222`); the dedup call itself is at `client.go:2919`.
+- `convertToGoogleSteps` (Google, `client.go:1838`); the dedup call is at `client.go:1839`.
+- `chatOpenAIResponsesAttempt` (OpenAI Responses, `client.go:3371`); the dedup call is at `client.go:3372`.
 
 It:
 
@@ -50,4 +50,4 @@ The repair only sanitizes the outgoing payload; it does **not** stop the duplica
 
 ## Anchors
 
-Line anchors (`client.go:1829`, `:1838`, `:2898`, `:2918`, `:3004`, `:3129`, `:3370`, `:3371`, `:4224`) were verified against the source at write time; re-derive them by symbol (`repairToolCallSequence`, `dropDuplicateAssistantToolCalls`, `convertToGoogleSteps`, `chatOpenAIResponsesAttempt`) if `client.go` changes.
+Line anchors (`client.go:1838`, `:1839`, `:2914`, `:2919`, `:3005`, `:3129`, `:3371`, `:3372`, `:4222`) were re-derived against the working tree on 2026-12-24; re-derive them by symbol (`repairToolCallSequence`, `dropDuplicateAssistantToolCalls`, `convertToGoogleSteps`, `chatOpenAIResponsesAttempt`) if `client.go` changes.

@@ -10,7 +10,7 @@ tags:
   - secrets
   - vault
   - security
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-24T13:18:00Z
 status: approved
 ---
 # Opt-in PII redaction via piiscrub (design)
@@ -120,7 +120,7 @@ The split is the enforcement mechanism: a call site that must stay secrets-only 
 | TUI typed input | `internal/tui/redaction.go:249` (the TUI's own `redactText`), `:48` (`scrubExistingMessages`) |
 | TUI tool-result display | `internal/tui/model.go:14879` |
 | Agent tool results | `internal/agent/agent.go:3929` (`scanToolResult`) |
-| Egress safety net | `internal/agent/client.go:5449` |
+| Egress safety net | `internal/agent/client.go:5730` |
 | Advisor advice | `internal/agent/advisor_checkpoint.go:226` |
 | Notes bus | `internal/notebus/redact.go:29` |
 
