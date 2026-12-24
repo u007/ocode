@@ -4,7 +4,7 @@ title: Chrome-mode device emulation
 description: Chrome-mode device presets and network throttling from address-bar controls; per-viewer state and letterbox fit. Present on every tab, since every tab (local and remote) renders in Chrome.
 resource: web/src/components/Browser/ChromeViewport.tsx
 tags: [browser, chrome-mode, cdp, device-emulation, network-throttling]
-timestamp: 2026-12-24T11:10:49Z
+timestamp: 2026-12-24T15:49:34Z
 status: active
 ---
 
@@ -119,7 +119,7 @@ Every tab renders in Chrome, so the device and network controls are on every tab
 
 ### Security note
 
-A private-host tab in Chrome is still guarded by Chrome's egress proxy (`setTopLevelHost` in `internal/browse/cdp/target.go`, and `dialTopLevel` / `dialLoopback` in `internal/browse/cdp/egress.go`), which resolves, checks and pins addresses. Allow rules are scoped per browser context, so a public page in the same context can reach a loopback service while a localhost tab is open (accepted trade-off, in the decision doc). The SPA only picks the renderer.
+A private-host tab in Chrome is still guarded by Chrome's egress proxy (the explicit-navigation registration in `setTopLevelHost`, the page-commit registration in `commitTopLevelHost`, both in `internal/browse/cdp/target.go`, and `dialTopLevel` / `dialLoopback` in `internal/browse/cdp/egress.go`), which resolves, checks and pins addresses. Allow rules are scoped per browser context, so a public page in the same context can reach a loopback service while a localhost tab is open (accepted trade-off, in the decision doc). The SPA only picks the renderer.
 
 ## Related
 

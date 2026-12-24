@@ -185,6 +185,11 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
   if (!inputGuardRef.current) inputGuardRef.current = createTerminalInputGuard();
   // Hidden native picker answering the page's intercepted <input type=file>.
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Last failed chooser upload, shown as a dismissible banner. uploadGenRef
+  // bumps on every pick, navigation and stateKey switch, so a late failure from
+  // an older upload is dropped instead of showing on another tab.
+  const [uploadError, setUploadError] = useState<{ names: string[]; message: string } | null>(null);
+  const uploadGenRef = useRef(0);
   const activeRef = useRef(active);
   activeRef.current = active;
   const [hasFrame, setHasFrame] = useState(false);
@@ -484,14 +489,29 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, status, url, stateKey, send]);
 
+  // The banner belongs to the page it was raised on: navigation and a stateKey
+  // switch clear it and retire any upload still in flight (its gen goes stale).
+  useEffect(() => {
+    uploadGenRef.current += 1;
+    setUploadError(null);
+  }, [navSeq, stateKey]);
+
   const onFilesPicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     if (files.length === 0) {
       send({ t: "fileChooserCancel" });
       return;
     }
+    const gen = ++uploadGenRef.current;
+    setUploadError(null);
+    const names = files.map((f) => f.name);
     uploadBrowseFiles(stateKey, host, files).catch((err: unknown) => {
-      console.error("cdp: file upload for chooser failed", { stateKey, files: files.map((f) => f.name) }, err);
+      console.error("cdp: file upload for chooser failed", { stateKey, files: names }, err);
+      // A failure from an upload that a later pick, navigation or tab switch
+      // superseded must not appear on whatever is showing now.
+      if (uploadGenRef.current !== gen) return;
+      const message = (err instanceof Error ? err.message : String(err)) || "Unknown error";
+      setUploadError({ names, message });
     });
   };
 
@@ -1533,6 +1553,26 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
             onClick={() => openExternalURL(url)}
           >
             Open externally ↗
+          </button>
+        </div>
+      )}
+      {uploadError && (
+        <div
+          role="alert"
+          data-testid="cdp-upload-error"
+          className="absolute bottom-2 left-2 right-2 z-20 flex items-start gap-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white/95 dark:bg-neutral-900/95 px-2.5 py-1.5 text-xs shadow"
+        >
+          <span className="flex-1 min-w-0 break-words text-red-600 dark:text-red-400">
+            {`File upload failed: ${uploadError.names.join(", ")}. ${uploadError.message}`}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss upload error"
+            title="Dismiss"
+            className="px-1.5 py-0.5 rounded hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            onClick={() => setUploadError(null)}
+          >
+            {"\u2715"}
           </button>
         </div>
       )}

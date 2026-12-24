@@ -11,6 +11,7 @@ const FIELDS: { key: keyof CompactConfig; label: string; type: "text" | "number"
   { key: "summary_provider", label: "Summary provider override", type: "text", hint: "Only applies when Summary model is a BARE name (no provider/ prefix). A picked model already names its own provider, and picking one clears this field." },
   { key: "summary_model", label: "Summary model", type: "text" },
   { key: "token_threshold", label: "Token threshold (0-1)", type: "number" },
+  { key: "max_input_tokens", label: "Max input tokens", type: "number", hint: "Absolute auto-compaction ceiling; whichever of this and Token threshold × model window is reached first fires compaction. 0 uses the 400000 default." },
   { key: "keep_recent_turns", label: "Keep recent turns", type: "number" },
   { key: "keep_recent_tokens", label: "Keep recent tokens", type: "number" },
   { key: "min_messages", label: "Min messages", type: "number" },

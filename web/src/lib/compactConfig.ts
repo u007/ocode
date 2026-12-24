@@ -11,6 +11,7 @@ export const EMPTY_COMPACT_CONFIG: CompactConfig = {
   summary_provider: "",
   summary_model: "",
   token_threshold: 0,
+  max_input_tokens: 0,
   keep_recent_turns: 0,
   keep_recent_tokens: 0,
   min_messages: 0,

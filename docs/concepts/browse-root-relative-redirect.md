@@ -8,7 +8,9 @@ tags:
   - browse
   - remote
   - vite
-timestamp: 2026-12-24T11:10:55Z
+timestamp: 2026-12-24T15:49:34Z
+status: deprecated
+deprecated_reason: The iframe reverse proxy, its root-relative 307 (RootRelativeRedirect in rootrelative.go) and the desktop browse-proxy root handler were removed 2026-12-24. Every tab renders in headless Chrome over CDP. Kept as history only; see browser-local-projects-render-in-chrome.md.
 ---
 
 # Root-relative redirect for dev-server module graphs

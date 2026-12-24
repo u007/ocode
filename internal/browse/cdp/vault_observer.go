@@ -44,10 +44,7 @@ type VaultSink interface {
 // Go constant, not a go:embed file, so it needs no extra tracked file. It must
 // stay free of backticks, since it is a raw string literal.
 //
-// Detection, icon, fill and capture follow internal/browse/capture.js (the
-// local-mode observer), which runs in the page's main world and reports via
-// postMessage. This copy runs in the isolated world and reports via bindings.
-// The top frame only. The API is published once, on a non-writable global
+// Runs in the isolated world, top frame only, and reports via bindings. The API is published once, on a non-writable global
 // that page code cannot reach.
 const vaultObserverSource = `(function () {
   if (window.top !== window) return;

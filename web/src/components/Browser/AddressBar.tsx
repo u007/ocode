@@ -15,18 +15,15 @@ export interface AddressBarProps {
   error: string;
   canBack: boolean;
   canForward: boolean;
-  /** Chrome-mode page zoom (1 = 100%); omitted in local (iframe) mode, which
-   *  has no independent zoom. */
+  /** Page zoom (1 = 100%). */
   zoom?: number;
   /** Chrome-mode device preset id (null or stale = responsive). */
   deviceId?: string | null;
   /** Chrome-mode device orientation; true = landscape. */
   landscape?: boolean;
-  /** Sets the device preset and orientation. Omitted where device emulation is
-   *  not offered (local mode), which hides the device control. */
+  /** Sets the device preset and orientation. Omitting it hides the device control. */
   onDeviceChange?: (deviceId: string | null, landscape: boolean) => void;
-  /** Chrome-mode network throttling preset id (null = off). Omitted where
-   *  throttling is not offered (local mode), which hides the network control. */
+  /** Network throttling preset id (null = off). */
   networkId?: string | null;
   onNetworkChange?: (networkId: string | null) => void;
   onNavigate: (url: string) => void;
@@ -35,7 +32,7 @@ export interface AddressBarProps {
   onReload: () => void;
   onOpenExternal: () => void;
   onResetZoom?: () => void;
-  /** Opens the saved-login picker. Omitted where autofill is not wired (chrome mode), which hides the key button. */
+  /** Opens the saved-login picker. Omitting it hides the key button. */
   onVaultClick?: () => void;
   /** This project's visited URLs, most recent first: the input's autocomplete
    *  and the history menu. Omitted (or empty) hides the history button. */

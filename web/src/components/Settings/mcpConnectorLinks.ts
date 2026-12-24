@@ -19,9 +19,9 @@ export const CONNECTOR_APPS: readonly ConnectorApp[] = [
   {
     id: "chatgpt",
     name: "ChatGPT",
-    detail: "Opens ChatGPT's connector settings. The address is copied for you to paste.",
+    detail: "Opens ChatGPT Plugins. The address is copied for you to paste.",
     steps:
-      "Settings → Apps → Advanced settings → turn on Developer mode, then create a connector, paste the URL and choose OAuth.",
+      "In ChatGPT Plugins, select the plus button, then Add custom MCP server. Name it ocode, paste the address as the public endpoint, select Create as a plugin, and sign in with your kakiit account.",
   },
   {
     id: "gemini",
@@ -34,14 +34,15 @@ export const CONNECTOR_APPS: readonly ConnectorApp[] = [
 /**
  * The page to open when the user chooses to connect an AI app to ocode's
  * public MCP URL. Claude has a documented prefill link; ChatGPT and Gemini have
- * none, so they open their own settings page and the user pastes the URL.
+ * none, so they open their own page (ChatGPT Plugins, the Gemini web app) and
+ * the user pastes the URL.
  */
 export function connectorInstallLink(id: ConnectorAppId, publicUrl: string): string {
   switch (id) {
     case "claude":
       return `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ocode&connectorUrl=${encodeURIComponent(publicUrl)}`;
     case "chatgpt":
-      return "https://chatgpt.com/#settings/Connectors";
+      return "https://chatgpt.com/plugins";
     case "gemini":
       return "https://gemini.google.com/";
     default:

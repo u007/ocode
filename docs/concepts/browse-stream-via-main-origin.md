@@ -10,7 +10,7 @@ tags:
   - cdp
   - tailscale
   - remote
-timestamp: 2026-12-24T11:10:49Z
+timestamp: 2026-12-24T15:49:34Z
 status: active
 ---
 
@@ -19,9 +19,8 @@ status: active
 > **Scope (2026-12-24):** this page covers only how the Chrome screencast socket is
 > reached. Every tab, local and remote, renders in Chrome
 > ([browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)),
-> so `stream_via_main` never picks the surface. No tab uses the reverse-proxy iframe
-> any more, so the per-tab origins in [browse-per-tab-origin.md](browse-per-tab-origin.md)
-> are no longer used by the tab.
+> so `stream_via_main` never picks the surface. The reverse-proxy iframe and its
+> per-tab origins were removed on 2026-12-24; no tab loads a browse-listener page.
 
 ## Problem
 
@@ -63,9 +62,10 @@ loopback-bound, and it is mixed content when the SPA is HTTPS.
    (`internal/browse/cdpsocket.go`). `handleCDP` is a thin wrapper over the same
    `ServeCDP`.
 5. Chrome runs on the host machine, so `https://localhost:3510` is the host's own
-   loopback. An SSH `-L` tunnel there serves it. Chrome navigation allows loopback
-   targets through `Target.setTopLevelHost`, which calls `EgressProxy.AllowHost` under
-   the tab's scope. The scope rules are in the decision doc.
+   loopback. An SSH `-L` tunnel there serves it. The tab's egress scope admits
+   loopback targets: an explicit navigation registers its host through
+   `Target.setTopLevelHost`, and a page-started commit registers only when the scope
+   already admits it (`commitTopLevelHost`). The scope rules are in the decision doc.
 
 The one-time `__grant` redeem and the SPA-origin match inside `ServeCDP` still apply.
 The grant mint records the SPA's own `Origin`, so the main-origin WebSocket passes
@@ -140,6 +140,5 @@ that check.
 - [Browser agent tool](browser-agent-tools.md) - agent-side access to the same Chrome tabs.
 - [Local-project tabs render in Chrome](browser-local-projects-render-in-chrome.md) - which surface a tab uses, and the egress scope.
 - [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - how the tab title is fed in Chrome (a per-target `Target.getTargetInfo` poll, and host events for remote tabs).
-- [Embedded Browser — Root-Relative Redirect](browse-root-relative-redirect.md) - the other browse-listener redirect path (no longer used by the tab).
 - [Embedded browser DOM inspector and annotations](browser-dom-inspector-annotations.md) - the right-click inspector and composer annotation in Chrome.
 - [Embedded Browser — WebSocket Proxy 404](../gotchas/embedded-browser-websocket-proxy-404.md) - the listener-side WebSocket failure mode this path avoids for stream clients.

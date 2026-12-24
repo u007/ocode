@@ -288,10 +288,12 @@ export default function OpencodeMcpForm() {
                 <span className="text-muted-foreground"> ({cloud.device_id})</span>
               </div>
               <div className="text-xs">
-                <span className={cloud.enabled && cloud.relay.running ? "text-emerald-400" : "text-muted-foreground"}>
+                <span className={cloud.enabled && cloud.relay.running && !cloud.relay.last_error ? "text-emerald-400" : "text-muted-foreground"}>
                   {cloud.enabled
                     ? cloud.relay.running
-                      ? "Relay connected"
+                      ? cloud.relay.last_error
+                        ? "Relay retrying"
+                        : "Relay connected"
                       : "Enabled, relay not connected"
                     : "Disabled"}
                 </span>

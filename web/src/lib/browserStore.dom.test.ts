@@ -64,7 +64,7 @@ describe("DOM inspector store actions", () => {
 
   it("records an error for the matching generation only", () => {
     seed();
-    const gen = browserActions.beginDomInspect(KEY, "local");
+    const gen = browserActions.beginDomInspect(KEY, "chrome");
     browserActions.setDomError(KEY, gen + 1, "stale");
     expect(dom()?.error).toBeNull();
     browserActions.setDomError(KEY, gen, "boom");
@@ -83,13 +83,6 @@ describe("DOM inspector store actions", () => {
     expect(dom()).toMatchObject({ selectedId: "7", pick: false });
     browserActions.hoverDomNode(KEY, null);
     expect(dom()?.hoverId).toBeNull();
-  });
-
-  it("clearDom drops the tree", () => {
-    seed();
-    browserActions.beginDomInspect(KEY, "chrome");
-    browserActions.clearDom(KEY);
-    expect(dom()).toBeNull();
   });
 });
 
@@ -123,13 +116,6 @@ describe("DOM inspector invalidation", () => {
     ready({ history: ["https://example.com/", "https://example.com/b"], historyIndex: 0 });
     browserActions.forward(KEY);
     expect(dom()).toBeNull();
-  });
-
-  it("a same-document URL update keeps the tree (the DOM did not reload)", () => {
-    ready();
-    const applied = browserActions.syncPageURL(KEY, "https://example.com/route", "push");
-    expect(applied).not.toBeNull();
-    expect(dom()?.root).toBe(ROOT);
   });
 
   it("a shared navigation to another URL clears it, the same URL keeps it", () => {

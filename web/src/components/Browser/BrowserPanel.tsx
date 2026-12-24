@@ -42,7 +42,7 @@ function isConnectingError(e: unknown): boolean {
  *  `null` means the owning project is not known (its host could not be resolved):
  *  the panel then loads nothing, because treating an unknown project as local would
  *  fetch a remote project's `localhost` page from this machine. */
-export function BrowserPanel({ stateKey, mode, active = true, host, projectPath }: { stateKey: StateKey; mode: "side" | "full"; active?: boolean; host: string | null; projectPath?: string; onNewTab?: (id: string, project?: string) => void }) {
+export function BrowserPanel({ stateKey, mode, active = true, host, projectPath }: { stateKey: StateKey; mode: "side" | "full"; active?: boolean; host: string | null; projectPath?: string }) {
   const s = useBrowserStore(stateKey);
   const actions = useBrowserActions();
   // The owning project's shared URL history key. Empty (no project) disables
@@ -439,7 +439,6 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath 
         responseBodies={s.responseBodies}
         perfMetrics={s.perfMetrics}
         perfRecording={s.perfRecording}
-        perfAvailable
         onClearConsole={() => actions.clearConsole(stateKey)}
         onEvaluate={(expression) => {
           actions.pushConsole(stateKey, { level: "log", text: `> ${expression}`, ts: Date.now() });

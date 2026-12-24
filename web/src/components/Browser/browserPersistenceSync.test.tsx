@@ -365,7 +365,7 @@ describe("useBrowserPersistence sync with the server", () => {
         state_key: "tab:b1",
         url: "https://a.example/",
         status: 200,
-        mode: "local",
+        mode: "chrome",
       }),
     );
     await settle();
@@ -466,7 +466,7 @@ describe("useBrowserPersistence sync with the server", () => {
       await settle();
       // This client's proxy redirects X to Y.
       act(() =>
-        browserActions.applyNavEvent("tab:b1", { state_key: "tab:b1", url: Y, status: 200, mode: "local" }),
+        browserActions.applyNavEvent("tab:b1", { state_key: "tab:b1", url: Y, status: 200, mode: "chrome" }),
       );
       await settle();
       expect(fake.puts).toHaveLength(round);

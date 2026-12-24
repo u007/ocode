@@ -2933,7 +2933,7 @@ func (a *Agent) warnIfNearWindow(promptTokens int64) {
 	if !rt.Enabled || rt.WindowTokens <= 0 {
 		return
 	}
-	limit := int64(float64(rt.WindowTokens) * rt.TokenThreshold)
+	limit := int64(compactTriggerLimit(rt))
 	if promptTokens >= limit {
 		a.emitDebug("COMPACT", fmt.Sprintf("warning: prompt tokens=%d ≥ threshold=%d (window=%d); compaction will run after this Step", promptTokens, limit, rt.WindowTokens))
 	}
@@ -2959,7 +2959,11 @@ func (a *Agent) resolveCompactRuntime(force bool) compactRuntime {
 	}
 	rt.TokenThreshold = c.TokenThreshold
 	if rt.TokenThreshold <= 0 || rt.TokenThreshold > 1 {
-		rt.TokenThreshold = 0.85
+		rt.TokenThreshold = 0.80
+	}
+	rt.MaxInputTokens = c.MaxInputTokens
+	if rt.MaxInputTokens <= 0 {
+		rt.MaxInputTokens = 400000
 	}
 	if a.client != nil {
 		model := a.client.GetModel()
@@ -3040,10 +3044,10 @@ func (a *Agent) MaybeCompactAsync(messages []Message) bool {
 			window = 100_000
 		}
 		a.emitDebug("COMPACT", fmt.Sprintf("below threshold: ~%d tokens used, window=%d, threshold=%.2f (limit=%d), messages=%d",
-			used, window, rt.TokenThreshold, int(float64(window)*rt.TokenThreshold), len(messages)))
+			used, window, rt.TokenThreshold, compactTriggerLimit(rt), len(messages)))
 		return false
 	}
-	return a.startCompactAsync(messages, rt, "", fmt.Sprintf("triggered: ~%d tokens used, window=%d, threshold=%.2f", used, rt.WindowTokens, rt.TokenThreshold), false)
+	return a.startCompactAsync(messages, rt, "", fmt.Sprintf("triggered: ~%d tokens used, window=%d, threshold=%.2f (limit=%d)", used, rt.WindowTokens, rt.TokenThreshold, compactTriggerLimit(rt)), false)
 }
 
 // MaybeCompactSync is MaybeCompactAsync run inline: when the context is over
@@ -3075,7 +3079,7 @@ func (a *Agent) MaybeCompactSync(messages []Message) (res CompactResult, started
 	defer a.compactMu.Unlock()
 	snapshot := make([]Message, len(messages))
 	copy(snapshot, messages)
-	a.emitDebug("COMPACT", fmt.Sprintf("triggered between steps: ~%d tokens used, window=%d, threshold=%.2f", used, rt.WindowTokens, rt.TokenThreshold))
+	a.emitDebug("COMPACT", fmt.Sprintf("triggered between steps: ~%d tokens used, window=%d, threshold=%.2f (limit=%d)", used, rt.WindowTokens, rt.TokenThreshold, compactTriggerLimit(rt)))
 	ctx, release := a.beginCompactPass()
 	defer release()
 	if a.OnCompactStart != nil {

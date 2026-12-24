@@ -10,7 +10,7 @@ tags:
   - gateway
   - models-registry
   - auth
-timestamp: 2026-12-05T12:49:48Z
+timestamp: 2026-12-24T13:18:00Z
 ---
 # kakiit LLM Gateway Provider
 
@@ -35,13 +35,13 @@ live end-to-end call has been made yet** (the gateway is not deployed — see
 - **Connect:** `ocode /connect kakiit` → stores an auth.json `kakiit` entry
   (API-key credential). Env fallback: `KAKIIT_API_KEY`
   (the kakiit entry in the `Providers` slice, `internal/auth/providers.go` — and the
-  providers map `internal/agent/client.go:4616`). Key resolution is the
+  providers map `internal/agent/client.go:4896`). Key resolution is the
   standard order every keyed provider follows: env var wins over auth.json
   (pinned by `TestKakiitAPIKeyResolutionPrecedence`).
 - **Keyless is a typed refusal, not a 401 later.** kakiit is deliberately NOT
-  in `keyOptionalProviders` (`internal/agent/client.go:4548-4553` — only
+  in `keyOptionalProviders` (`internal/agent/client.go:4826-4833` — only
   opencode/opencode-go/lmstudio/local), so `NewClient` returns nil when no
-  credential exists (`client.go:5029-5049`, pinned by
+  credential exists (`client.go:5319-5334`, pinned by
   `TestKakiitNoCredentialYieldsClearTypedError`). A keyless client would 401
   on its first request; callers (model switch, `ResolveSmallModel`,
   compaction client) skip instead.
@@ -52,7 +52,7 @@ live end-to-end call has been made yet** (the gateway is not deployed — see
   `internal/config/ocodeconfig.go:1308-1313`) > default.
 - **The two base-URL paths disagree on where the auth.json per-credential
   override sits — deliberately.**
-  - *Chat* (`NewClientWithProfile`, `client.go:4922-4930`): the standard
+  - *Chat* (`NewClientWithProfile`, `client.go:5205-5213`): the standard
     per-credential override is applied first, then the kakiit branch overrides
     it when env/config is set — so env/config **win** over auth.json for chat.
     (Same shape as LM Studio's `LMSTUDIO_BASE_URL`.)
@@ -110,19 +110,19 @@ merges the live `kakiit/` ids into the picker list
 
 The gateway serves three upstream protocols and declares which one each model
 speaks via `x_kakiit_protocol`. ocode routes through the **existing dispatch**
-(`ChatWithContext`, `internal/agent/client.go:884-892`):
+(`ChatWithContext`, `internal/agent/client.go:997`):
 
 | `x_kakiit_protocol` | Transport | Endpoint (via `apiRoot()`) |
 |---|---|---|
-| `anthropic-messages` | `chatAnthropic` (via `usesAnthropicMessagesAPI`, `client.go:763-796`) | `{BaseURL}/v1/messages` |
-| `openai-responses` | `chatOpenAIResponses` (guard-first branch in `chatOpenAI`, `client.go:1482-1495`) | `{BaseURL}/v1/responses` |
+| `anthropic-messages` | `chatAnthropic` (via `usesAnthropicMessagesAPI`, `client.go:864-877`) | `{BaseURL}/v1/messages` |
+| `openai-responses` | `chatOpenAIResponses` (guard-first branch in `chatOpenAI`, `client.go:1602-1612`) | `{BaseURL}/v1/responses` |
 | `openai-chat` | `chatOpenAI` fall-through | `{BaseURL}/v1/chat/completions` |
 
 - **`apiRoot()` inserts the `/v1` segment for kakiit**
   (`client_kakiit.go:176-181`): the declared BaseURL is the gateway ROOT
   (…/api/llm), unlike `api.openai.com/v1`-style providers whose map entry
   already carries the version. All three transports append their suffix to
-  `apiRoot()` (`client.go:1513, 3824, 3967`), so one helper keeps them
+  `apiRoot()` (`client.go:1634, 4065, 4223`), so one helper keeps them
   consistent.
 - **Refusing to guess.** A model absent from the cache (fetch never ran,
   failed, or an id typo) or carrying a missing/unknown protocol is a **hard
@@ -149,16 +149,16 @@ speaks via `x_kakiit_protocol`. ocode routes through the **existing dispatch**
 - **`X-Opencode-Session` rides kakiit requests** via the existing
   `setOpencodeSessionHeader` gate, which now admits kakiit
   (`!c.isOpencodeProvider() && !c.isKakiitProvider()`,
-  `client.go:416-423`). Behaviour for opencode* providers is byte-identical;
+  `client.go:501`). Behaviour for opencode* providers is byte-identical;
   the gateway spec requires the same sticky header so session affinity (and
   upstream prompt-cache affinity) survives the gateway. All five transport
-  call sites stamp it (`client.go:1563, 1670, 3359, 4045, 5341`).
+  call sites stamp it (`client.go:1684, 1791, 3600, 4301, 5627`).
 - **`X-Request-Id` is minted once per turn and is SINGLE-USE at the
   gateway.** A `req_`-prefixed UUIDv7 (`kakiitTurnRequestID`,
   `client_kakiit.go:186-188`; `newUUIDv7` implemented locally,
   `client_kakiit.go:194-227`, rather than promoting google/uuid from an
   indirect dependency) is parked on the context in `ChatWithContext` BEFORE
-  the attempt loop (`client.go:840-848`), so every retry inside one turn
+  the attempt loop (`client.go:953-961`), so every retry inside one turn
   reuses it; the next turn mints a new one (pinned by
   `TestKakiitRequestIDStableAcrossRetriesUniqueAcrossTurns`).
 - **That reuse is fail-closed, not idempotent.** The id is the gateway's
@@ -168,7 +168,7 @@ speaks via `x_kakiit_protocol`. ocode routes through the **existing dispatch**
   same-turn retry that reaches the gateway after the first attempt was
   accepted therefore fails the turn with the duplicate-id message (below)
   instead of silently billing a second upstream call. `setKakiitHeaders` is
-  stamped at the three transport sites (`client.go:1565, 3361, 4047`); its
+  stamped at the three transport sites (`client.go:1686, 3602, 4303`); its
   doc comment records the consequence for retries
   (`client_kakiit.go:83-98`).
 - **Why single-use:** the gateway keeps the id on every ledger row it touches
@@ -204,9 +204,9 @@ The gateway returns HTTP 402 with an OpenAI-shaped envelope whose code is
   on those routes silently stayed generic. `statusProviderLabel(fallback)`
   (`client_kakiit.go:63-75`) returns `kakiit` for a kakiit client and the
   protocol label for every other provider; the Responses and Anthropic
-  transports now pass their label through it (`client.go:3402`,
-  `client.go:4073`), and chat/completions already used `c.Provider`
-  (`client.go:1578`). Pinned by `TestKakiit402MapsOnAllThreeProtocols` and
+  transports now pass their label through it (`client.go:3643`,
+  `client.go:4329`), and chat/completions already used `c.Provider`
+  (`client.go:1699`). Pinned by `TestKakiit402MapsOnAllThreeProtocols` and
   `TestNonKakiitProvidersKeepProtocolLabels`.
 - **User-facing line** (verbatim, `KakiitTopUpMessage`,
   `client_kakiit.go:103`): *Insufficient kakiit credits — top up at
@@ -221,8 +221,8 @@ The gateway returns HTTP 402 with an OpenAI-shaped envelope whose code is
   line, not the raw JSON envelope.
 - **No auto-retry:** 402 is outside the retryable set — typed status errors
   retry only via the 429 / 500-504-529 arms (`isRateLimitError`,
-  `internal/agent/client.go:1083-1093`; `isServerUnavailableError`,
-  `client.go:1127-1136`), and `isRetryableLLMClientError` excludes typed
+  `internal/agent/client.go:1200`; `isServerUnavailableError`,
+  `client.go:1244-1253`), and `isRetryableLLMClientError` excludes typed
   status errors outright. The turn fails once with the top-up line. Pinned by
   `TestKakiit402IsNotRetried`.
 
@@ -257,7 +257,7 @@ The gateway answers `409` with an OpenAI-shaped envelope whose code is
   under the same id is not.
 - **No auto-retry:** like 402, 409 is outside the retryable set (the typed
   status arms are 429 and 500/502/503/504/529 only,
-  `client.go:1083-1093, 1127-1136`), and `isRetryableLLMClientError` excludes
+  `client.go:1200, 1244-1253`), and `isRetryableLLMClientError` excludes
   typed status errors. The turn fails once with the duplicate-id line. Pinned
   by `TestKakiit409DuplicateRequestIDMapsToClearMessage`.
 
@@ -266,14 +266,14 @@ The gateway answers `409` with an OpenAI-shaped envelope whose code is
 No playbook doc existed for registering a new provider; these are the sites
 commit `8ab8d978` touched, in the order that matters:
 
-1. **Providers map** (`internal/agent/client.go:4616`): `id → {envKey,
+1. **Providers map** (`internal/agent/client.go:4896`): `id → {envKey,
    baseURL}`. `NewClient`/`NewClientWithProfile` read env + auth.json from it.
 2. **`auth.Providers`** (`internal/auth/providers.go`, the `Providers` slice): the `/connect`
    dialog list — and note the **positional pin**: kakiit had to be appended
    LAST (index 30) because `internal/tui/connect_filter_test.go:79` pins
    `codex` at index 29 for the "OPENAI" fuzzy-match assertion. Adding a
    provider mid-slice breaks that test.
-3. **`keyOptionalProviders` non-membership** (`client.go:4548-4553`): decide
+3. **`keyOptionalProviders` non-membership** (`client.go:4826-4833`): decide
    keyless-allowed vs typed refusal; kakiit is refused (see Setup).
 4. **Preload sites**: TUI `Init` (`internal/tui/model.go:3154`) and server
    `Serve` (`internal/server/server.go:2564`) call `PreloadKakiitModels()`.
@@ -282,7 +282,7 @@ commit `8ab8d978` touched, in the order that matters:
    `:1267`) — live-only here, snapshot-fallback for models.dev providers.
 6. **Optional env/config overrides**: `KakiitBaseURL()` +
    `kakiit_base_url` config field (`internal/config/ocodeconfig.go:1314`) and
-   the `NewClientWithProfile` override branch (`client.go:4922-4930`).
+   the `NewClientWithProfile` override branch (`client.go:5205-5213`).
 
 Tests live in `internal/agent/{client_kakiit_test.go,
 client_kakiit_protocol_test.go, client_kakiit_protocol_errors_test.go,

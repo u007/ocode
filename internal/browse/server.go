@@ -2,7 +2,6 @@ package browse
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -79,13 +78,6 @@ type Options struct {
 	NoSandbox bool
 	// RemoteDebugging exposes Chrome's loopback-only DevTools port (browser.remote_debugging).
 	RemoteDebugging bool
-	// RemoteMode is true when this server backs a `ocode serve --remote`
-	// workspace: there is no guarantee Chrome is even installed on this host,
-	// and the whole point of a remote workspace is that browsing should
-	// egress from here rather than the desktop. External (non-private) hosts
-	// are routed through the same reverse-proxy/rewrite pipeline as private
-	// dev servers instead of handed off to CDP/chrome mode.
-	RemoteMode bool
 }
 
 // Optional interface: DOM.getNodeForLocation (used by context-menu lookup).
@@ -256,9 +248,9 @@ func (e *cdpSocketEntry) closeDone() {
 	}
 }
 
-// Server is the isolated browse origin. Proxied content is served only here,
-// cross-origin to the ocode SPA, so page scripts cannot reach the SPA DOM,
-// token, or /api/*.
+// Server is the isolated browse origin. Chrome-mode tabs stream over the
+// per-stateKey __cdp WebSocket; the origin is cross-origin to the ocode SPA,
+// so page scripts cannot reach the SPA DOM, token, or /api/*.
 type Server struct {
 	apiToken string
 	auth     *authStore
@@ -274,40 +266,12 @@ type Server struct {
 	// Installed via SetNewTabPublisher; nil in tests that don't need it.
 	newTabPublish func(stateKey string, ev NewTabEvent)
 
-	// spaOrigin is the main (SPA) origin, set via EnableBrowse wiring; the
-	// server-wide default postMessage targetOrigin for the capture script.
-	// Real traffic uses the per-stateKey origin recorded at grant mint
-	// (see spaOriginFor) — the bound address ("127.0.0.1:4096") is not
-	// necessarily the origin the user opened ("localhost:4096").
+	// spaOrigin is the main (SPA) origin, set via EnableBrowse wiring. The
+	// recorded per-stateKey origin is what the CDP websocket's Origin header
+	// must equal (see ServeCDP in cdpsocket.go; spaOriginFor). The bound address
+	// ("127.0.0.1:4096") is not necessarily the origin the user opened
+	// ("localhost:4096").
 	spaOrigin string
-
-	// localTransport caches the allowPrivate transport used ONLY by
-	// handleLocal (Part 06). Guarded by Once; never used for external mode.
-	localTransportOnce         sync.Once
-	localTransportVal          *http.Transport
-	localInsecureTransportOnce sync.Once
-	localInsecureTransportVal  *http.Transport
-	// externalTransport caches the SSRF-safe transport for genuine public
-	// hosts reaching handleLocal via remote-workspace mode. See chooseLocalTransport.
-	externalTransportOnce sync.Once
-	externalTransportVal  *http.Transport
-
-	// bypass tracks per-stateKey hosts the user has explicitly allowed
-	// after seeing a TLS “not trusted” interstitial (RFC1918 LAN hosts).
-	// Loopback hosts (localhost, 127.0.0.1, ::1) are auto-allowed without
-	// prompting, so they never need an entry here. Cleared on Revoke.
-	bypassMu sync.Mutex
-	bypass   map[string]map[string]bool // stateKey -> host -> true
-
-	// cookies holds upstream site cookies per stateKey (local mode); see
-	// cookiejar.go. Cleared on Revoke.
-	cookies *cookieJar
-
-	// conns enforces the per-stateKey concurrent upstream connection cap
-	// (spec § External mode limits: 32). External and local traffic for one
-	// stateKey share a single semaphore — they consume the same upstream
-	// resource, so the cap is per-stateKey, not per-mode.
-	conns *connLimiter
 
 	cdp      chromeManager
 	cdpMu    sync.Mutex
@@ -326,33 +290,15 @@ type Server struct {
 	cpuLast   map[int32]float64
 	cpuAt     time.Time
 	procCache map[int32]*process.Process
-
-	// remoteMode mirrors Options.RemoteMode: external hosts route through
-	// the reverse-proxy pipeline instead of CDP/chrome mode. See handleBrowse.
-	remoteMode bool
-
-	// tabs holds the root-mounted per-tab listeners (ListenTab), keyed by their
-	// immutable binding. Guarded by tabsMu; closed by Revoke and Close.
-	tabsMu sync.Mutex
-	tabs   map[tabKey]*tabServer
 }
 
 func New(apiToken string, logger *log.Logger, opts ...Options) *Server {
 	if logger == nil {
 		logger = log.Default()
 	}
-	s := &Server{apiToken: apiToken, auth: newAuthStore(), log: logger, mux: http.NewServeMux(), cdpSocks: make(map[string]*cdpSocketEntry), bypass: make(map[string]map[string]bool), cookies: newCookieJar(), tabs: make(map[tabKey]*tabServer)}
-	s.conns = newConnLimiter(maxUpstreamConnsPerKey)
-	s.mux.HandleFunc("/b/", s.handleBrowse)
-	s.mux.HandleFunc("GET /__ocode_capture.js", s.serveCapture)
-	s.mux.HandleFunc("GET "+captureLibPath, s.serveCaptureLib)
+	s := &Server{apiToken: apiToken, auth: newAuthStore(), log: logger, mux: http.NewServeMux(), cdpSocks: make(map[string]*cdpSocketEntry)}
 	s.mux.HandleFunc("GET /b/{stateKey}/__cdp", s.handleCDP)
-	s.mux.HandleFunc("POST /b/{stateKey}/__bypass", s.handleBypass)
-	// Everything else is a root-relative subresource escaping the /b/ mount
-	// (dev-server module imports); redirected onto the route it belongs to.
-	s.mux.HandleFunc("/", s.handleRootRelative)
 	if len(opts) > 0 {
-		s.remoteMode = opts[0].RemoteMode
 		s.initManager(opts[0])
 	}
 	return s
@@ -620,39 +566,6 @@ func (s *Server) MintGrantPartition(stateKey, partition, spaOrigin string) strin
 	return s.auth.mintPartition(stateKey, partition, spaOrigin)
 }
 
-// PartitionKeyForCookie resolves a session cookie value to its pool key:
-// the session's partition when set, else its stateKey. Used by local mode
-// to pick the shared cookie jar.
-func (s *Server) PartitionKeyForCookie(cookie string) (string, bool) {
-	return s.auth.partitionForCookie(cookie)
-}
-
-// JarKeyForRequest resolves the jar key for an authenticated serveBoundTarget
-// request: the session's partition pool when it has one, else the surface's
-// stateKey (legacy behaviour).
-func (s *Server) JarKeyForRequest(r *http.Request, cookieName, stateKey string) string {
-	if c, err := r.Cookie(cookieName); err == nil {
-		if k, ok := s.auth.partitionForCookie(c.Value); ok {
-			return k
-		}
-	}
-	return stateKey
-}
-
-// partitionForRequest is JarKeyForRequest for handleLocal, which serves both
-// prefix mode (browseCookie) and tab listeners (per-tab cookie name) and is
-// not handed cookieName. It tries both names, then the surface's own key.
-func (s *Server) partitionForRequest(r *http.Request, stateKey string) string {
-	for _, name := range []string{browseCookie, tabCookieName(stateKey)} {
-		if c, err := r.Cookie(name); err == nil {
-			if k, ok := s.auth.partitionForCookie(c.Value); ok {
-				return k
-			}
-		}
-	}
-	return stateKey
-}
-
 // SetFiles answers stateKey's pending Chrome-mode file chooser with local
 // file paths (already saved by the main server's upload endpoint).
 func (s *Server) SetFiles(ctx context.Context, stateKey string, paths []string) error {
@@ -662,23 +575,13 @@ func (s *Server) SetFiles(ctx context.Context, stateKey string, paths []string) 
 	return s.cdp.SetFiles(ctx, stateKey, paths)
 }
 
-// Revoke tears down ONE surface: its sessions, its CDP target, its socket,
-// bypass, titles and tab listeners. It deliberately does NOT clear a shared
-// project cookie jar or Chrome context: signing in on one tab of a project
-// must keep the login for its sibling tabs. The pool dies only via
-// RevokePartition (project removal or an explicit sign-out). A legacy
-// per-surface session (no partition) still clears its own jar here.
+// Revoke tears down ONE surface: its sessions, its CDP target, its socket and
+// its titles. It deliberately does NOT clear a shared project Chrome context:
+// signing in on one tab of a project must keep the login for its sibling
+// tabs. The pool dies only via RevokePartition (project removal or an
+// explicit sign-out).
 func (s *Server) Revoke(stateKey string) {
-	// Capture the surface's pools BEFORE its sessions die: a legacy session
-	// (partition "") still clears its own stateKey jar; a pooled session
-	// leaves the shared jar for its sibling tabs.
-	pools := s.auth.partitionsForStateKey(stateKey)
 	s.auth.revoke(stateKey)
-	for _, p := range pools {
-		if p == "" {
-			s.cookies.Clear(stateKey)
-		}
-	}
 	if s.cdp != nil {
 		s.cdp.Revoke(stateKey)
 	}
@@ -689,33 +592,27 @@ func (s *Server) Revoke(stateKey string) {
 		delete(s.cdpSocks, stateKey)
 	}
 	s.cdpMu.Unlock()
-	s.bypassMu.Lock()
-	delete(s.bypass, stateKey)
-	s.bypassMu.Unlock()
 	s.procMu.Lock()
 	delete(s.procTitle, stateKey)
 	delete(s.procURL, stateKey)
 	s.procMu.Unlock()
-	s.closeTabListeners(func(k tabKey) bool { return k.stateKey == stateKey })
 }
 
-// RevokePartition wipes one whole project login pool: every session in it,
-// its cookie jar, and its pooled Chrome context (with that context's
-// targets). Called on project removal and by an explicit sign-out; never by
-// an ordinary tab close. partition must be the server-derived pool key.
+// RevokePartition wipes one whole project login pool: every session in it
+// and its pooled Chrome context (with that context's targets). Called on
+// project removal and by an explicit sign-out; never by an ordinary tab
+// close. partition must be the server-derived pool key.
 func (s *Server) RevokePartition(partition string) {
 	if partition == "" {
 		return
 	}
 	s.auth.revokePartition(partition)
-	s.cookies.ClearJar(partition)
 	if s.cdp != nil {
 		s.cdp.RevokePartition(partition)
 	}
 }
 
 func (s *Server) Close(ctx context.Context) error {
-	s.closeTabListeners(func(tabKey) bool { return true })
 	if s.cdp != nil {
 		return s.cdp.Close(ctx)
 	}
@@ -768,31 +665,10 @@ func (s *Server) emitNav(ev NavEvent) {
 	}
 }
 
-// isBypassed reports whether stateKey has explicitly bypassed TLS verification for host.
-func (s *Server) isBypassed(stateKey, host string) bool {
-	s.bypassMu.Lock()
-	defer s.bypassMu.Unlock()
-	if m, ok := s.bypass[stateKey]; ok {
-		return m[host]
-	}
-	return false
-}
-
-// setBypassed records that stateKey has approved host's self-signed cert.
+// setBypassed records that stateKey has approved host's self-signed cert. In
+// Chrome mode the decision lifts Chrome's certificate enforcement for that
+// tab's host. Optional method — test fakes need not grow it.
 func (s *Server) setBypassed(stateKey, host string) {
-	s.bypassMu.Lock()
-	if s.bypass == nil {
-		s.bypass = make(map[string]map[string]bool)
-	}
-	if s.bypass[stateKey] == nil {
-		s.bypass[stateKey] = make(map[string]bool)
-	}
-	s.bypass[stateKey][host] = true
-	s.bypassMu.Unlock()
-	// Chrome mode: the same decision lifts Chrome's certificate enforcement
-	// for that tab's host. Optional method — test fakes need not grow it.
-	// Runs outside bypassMu: it is a CDP round trip, and every local-mode
-	// HTTPS request takes the same lock via isBypassed.
 	if th, ok := s.cdp.(interface {
 		TrustHost(context.Context, string, string) error
 	}); ok {
@@ -808,40 +684,6 @@ func (s *Server) setBypassed(stateKey, host string) {
 // server's /api/browse/bypass endpoint).
 func (s *Server) AllowBypass(stateKey, host string) { s.setBypassed(stateKey, host) }
 
-// handleBypass records an explicit user “Continue anyway” for a TLS failure.
-// POST /b/{stateKey}/__bypass  { "host": "192.168.1.5:3000" }
-func (s *Server) handleBypass(w http.ResponseWriter, r *http.Request) {
-	stateKey := r.PathValue("stateKey")
-	cookieVal := ""
-	if c, err := r.Cookie(browseCookie); err == nil {
-		cookieVal = c.Value
-	}
-	if !s.auth.isValidSession(cookieVal, stateKey) {
-		http.Error(w, "browse: unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var body struct {
-		Host string `json:"host"`
-	}
-	if r.Header.Get("Content-Type") == "application/json" {
-		_ = json.NewDecoder(r.Body).Decode(&body)
-	}
-	if body.Host == "" {
-		body.Host = r.URL.Query().Get("host")
-	}
-	if body.Host == "" {
-		http.Error(w, "browse: missing host", http.StatusBadRequest)
-		return
-	}
-	host := strings.TrimSpace(body.Host)
-	if !IsPrivateHost(host) {
-		http.Error(w, "bypass only allowed for private hosts", http.StatusBadRequest)
-		return
-	}
-	s.setBypassed(stateKey, host)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // Listen binds addr and returns the listener plus the base URL the SPA uses.
 func (s *Server) Listen(addr string) (net.Listener, string, error) {
 	ln, err := net.Listen("tcp", addr)
@@ -849,120 +691,6 @@ func (s *Server) Listen(addr string) (net.Listener, string, error) {
 		return nil, "", err
 	}
 	return ln, "http://" + ln.Addr().String(), nil
-}
-
-// handleBrowse is the single entrypoint. Part 01 authenticates and returns a
-// stub 200 for a valid target; Parts 03/06 replace the stub with real
-// external/local proxying.
-func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
-	if isRootModeRequest(r) {
-		s.handleRootModeBrowse(w, r)
-		return
-	}
-	// The mount prefix under which this origin is reached ("" = root-mounted).
-	// A reverse proxy in front of the origin sets it; every absolute path the
-	// origin emits (redirect, cookie path, body rewrite, capture script) is
-	// prefixed with it. See basepath.go.
-	basePath := basePathFor(r)
-	// parseTarget is pure, so it runs first: a grant redeemed here enters local
-	// mode only for a local target (t.Local is false when the parse failed).
-	t, perr := parseTarget(r.URL.Path, r.URL.RawQuery)
-	stateKey, redirect, ok := s.auth.authenticate(w, r, basePath, browseCookie, t.Local)
-	if !ok {
-		http.Error(w, "browse: unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if redirect != "" {
-		http.Redirect(w, r, redirect, http.StatusFound)
-		return
-	}
-	if perr != nil {
-		s.log.Printf("browse: parseTarget failed for %q: %v", r.URL.Path, perr)
-		http.Error(w, "browse: bad target", http.StatusBadRequest)
-		return
-	}
-	s.serveBoundTarget(w, r, t, stateKey, browseCookie, basePath)
-}
-
-// serveBoundTarget runs the checks every browse origin shares once a request's
-// target is known: the cookie-vs-target state-key binding, the local-mode gate
-// and the local/chrome dispatch. Prefix mode (handleBrowse) and a root-mounted
-// tab listener (serveTab) both call it; only how t and stateKey were obtained
-// differs. cookieName is the session cookie this origin reads.
-func (s *Server) serveBoundTarget(w http.ResponseWriter, r *http.Request, t target, stateKey, cookieName, basePath string) {
-	if t.StateKey != stateKey {
-		// Cookie belongs to a different panel; never cross state keys.
-		http.Error(w, "browse: state key mismatch", http.StatusForbidden)
-		return
-	}
-	// Authenticate has already validated the session against this request, so
-	// the cookie is present unless this is the grant-redeem request (which
-	// redirects before this runs). Guard nonetheless.
-	cookieVal := ""
-	if c, err := r.Cookie(cookieName); err == nil {
-		cookieVal = c.Value
-	}
-	// effectiveLocal additionally routes external hosts through the local-mode
-	// reverse proxy in remote-workspace mode (Server.remoteMode) — see
-	// Options.RemoteMode — and every foreign route (t.Foreign), whose
-	// subresources reach the page only through the proxy. t.Local itself (the
-	// literal-private-host check) never changes.
-	effectiveLocal := t.Local || s.remoteMode || t.Foreign
-	// Server-authoritative local-mode gate (spec § Local mode). External pages
-	// must never navigate (or fetch) the panel into local mode: local upstreams
-	// are only reachable while this session is marked local, and a session is
-	// only ever marked local by a fresh SPA grant whose target was a private
-	// upstream (see auth.authenticate). The gate keys off session state, NOT
-	// the Referer header — a suppressed, missing, or malicious Referer must not
-	// widen the surface. It applies to ALL local-mode requests, documents and
-	// subresources alike, so an external page cannot probe the local network
-	// through <img>/<script>/fetch either.
-	if t.Local {
-		if !s.auth.sessionLocalDoc(cookieVal) {
-			// Entering local mode requires a fresh grant minted by the
-			// authenticated SPA (typed / back-forward / /rc address-bar
-			// navigation). Without one, the session is either brand new (no
-			// earlier local document) or sat on an external document — both
-			// mean an external page could be driving this request.
-			s.emitNav(NavEvent{
-				StateKey: t.StateKey,
-				URL:      upstreamOrigin(t) + t.Path,
-				Status:   http.StatusForbidden,
-				Mode:     "local",
-				Error:    "local navigation requires user action",
-			})
-			http.Error(w, "browse: local navigation requires user action", http.StatusForbidden)
-			return
-		}
-	} else if isDocumentRequest(r) && !t.Foreign {
-		// Serving an external document moves the session BACK out of local
-		// mode: the next local-mode request from this session is refused until
-		// a fresh local grant re-enters it. Subresources do not flip the mode —
-		// an external <img> on a local page is still local traffic. A foreign
-		// document is never served here, so it leaves the session's mode as it is.
-		s.auth.setLocalDoc(cookieVal, false)
-	}
-	urlStr := t.Scheme + "://" + t.Host + t.Path
-	if t.RawQuery != "" {
-		urlStr += "?" + t.RawQuery
-	}
-	if t.Foreign && isDocumentRequest(r) {
-		// A foreign upstream's document is never served on the tab origin. The
-		// SPA navigates to it instead, through that upstream's own tab origin.
-		s.emitNav(NavEvent{StateKey: t.StateKey, URL: urlStr, Status: 0, Mode: foreignNavMode(t.Local)})
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if effectiveLocal {
-		s.handleLocal(w, r, t, basePath)
-		return
-	}
-	// Non-local (chrome) mode: never proxy. The SPA switches to ChromeViewport
-	// and the target navigates via the CDP socket. No upstream fetch happens here.
-	if isDocumentRequest(r) {
-		s.emitNav(NavEvent{StateKey: t.StateKey, URL: urlStr, Status: 0, Mode: "chrome"})
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // BrowserProcessStat is one Processes-tab row for a Chrome-mode browser tab.
@@ -994,8 +722,8 @@ type cdpProcessProvider interface {
 }
 
 // BrowserProcesses snapshots per-tab CPU/memory for live Chrome targets.
-// Local-mode surfaces have no OS process and are never included — the panel
-// keeps showing their JS-state estimates.
+// Only live Chrome targets are reported; the panel keeps its estimate rows
+// for the rest.
 func (s *Server) BrowserProcesses(ctx context.Context) []BrowserProcessStat {
 	prov, ok := s.cdp.(cdpProcessProvider)
 	if !ok || prov == nil {

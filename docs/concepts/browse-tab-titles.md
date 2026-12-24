@@ -10,7 +10,7 @@ tags:
   - chrome
   - titles
   - sse
-timestamp: 2026-12-24T11:10:55Z
+timestamp: 2026-12-24T15:49:34Z
 status: active
 ---
 
@@ -25,16 +25,16 @@ Every tab renders in Chrome (see
 [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)),
 so there is one title producer: the headless Chrome of the tab's host. The Chrome
 events end at the store action `browserStore.setPageTitle`
-(`web/src/lib/browserStore.ts:471`). An empty title is an explicit clear (the page
-removed its `<title>`), so the strip falls back to the manual rename or "New tab"
-(`web/src/components/Layout/UnifiedTabBar.tsx:345`).
+(`setPageTitle` in `web/src/lib/browserStore.ts`). An empty title is an explicit clear
+(the page removed its `<title>`), so the strip falls back to the manual rename or
+"New tab" (`web/src/components/Layout/UnifiedTabBar.tsx`).
 
 ## Remote-project tabs
 
 A remote tab's Chrome runs on the remote host. Its title is the host's own
 `browse_title` event, relayed to this machine over the global event stream, so it
 takes the same `setPageTitle` path. The reverse-proxy iframe and its `capture.js`
-title observer are no longer used by any tab. They remain in the tree, unconsumed.
+title observer were removed on 2026-12-24.
 
 ## Chrome mode: load-event probe, with a `Target.getTargetInfo` poll backstop
 
@@ -111,18 +111,17 @@ Delivery chain:
 1. `Target.probeTitle` (`internal/browse/cdp/target.go`, called by `handleLoadEvent` and by
    `watchTitle`) → `Target.emitTitleIfChanged` (same file) → `Manager.emitTitle`
    (`internal/browse/cdp/manager.go`) → `ManagerOptions.EmitTitle`.
-2. Wired in `internal/browse/server.go:343` → `Server.emitTitle`
-   (`internal/browse/server.go:597`). This also records the last non-empty
+2. Wired in `internal/browse/server.go` → `Server.emitTitle`. This also records the last non-empty
    title and last non-empty URL per stateKey (`procTitle`/`procURL`), which label
    `BrowserProcesses` rows — a clear does not delete that label.
-3. `SetTitlePublisher` (`internal/browse/server.go:587`, wired in the server's browse setup in
+3. `SetTitlePublisher` (`internal/browse/server.go`, wired in the server's browse setup in
    `internal/server/server.go`) → `publishBrowseTitle` (`internal/server/server.go`) →
    `bus.Publish("browse_title", "", "", ev)`.
 4. `browse_title` is a **global/project-scoped** event: it must never be added to
-   `sessionScopedEvents` (`internal/server/event_bus.go:56`); the stateKey rides
+   `sessionScopedEvents` (`internal/server/event_bus.go`); the stateKey rides
    in the payload.
-5. SPA: `ROUTABLE_EVENTS` (`web/src/lib/sessionEvents.ts:229`) →
-   `routeBusEnvelope`'s `browse_title` branch (`sessionEvents.ts:502`) →
+5. SPA: `ROUTABLE_EVENTS` (`web/src/lib/sessionEvents.ts`) →
+   `routeBusEnvelope`'s `browse_title` branch →
    `browserActions.setPageTitle(t.state_key, t.title, t.url)`.
 
 `handleTargetInfoChanged` (`internal/browse/cdp/manager.go`) is kept: it
@@ -158,7 +157,7 @@ before.
 Title updates still arrive after an SPA route change:
 `Target.watchTitle`/`probeTitle` polls `Target.getTargetInfo` →
 `emitTitleIfChanged` → `Server.emitTitle` → `publishBrowseTitle` → the bus
-`browse_title` event → `sessionEvents.ts:502` → `setPageTitle`. The poll's
+`browse_title` event → `setPageTitle` (in `sessionEvents.ts`). The poll's
 event carries no URL, so it skips `setPageTitle`'s stale-event URL guard and
 is applied directly; a URL-bearing title event is applied once its URL matches
 the surface URL that `applyNavEvent` updated first. Either way the tab does
@@ -167,11 +166,11 @@ up within `titlePollInterval` (2 s).
 
 ## The stale-event URL guard, and why the poll omits the URL
 
-`setPageTitle` (`web/src/lib/browserStore.ts:471`) applies an event carrying a
+`setPageTitle` (`web/src/lib/browserStore.ts`) applies an event carrying a
 URL only when `normalizeBrowseURL(url) === t.url`; otherwise it drops the update
 as stale (closed-tab echo, or a title from before the current navigation) —
 clears included. The contract is documented on `TitleEvent` in
-`web/src/lib/browserStore.ts:102` and `internal/browse/server.go:37`.
+`TitleEvent` in `web/src/lib/browserStore.ts` and `internal/browse/server.go`.
 
 The poll emits a **URL-less** `TitleEvent` on purpose. It already reads *this
 target's* live document, so it cannot be an event about some other page. Adding a
@@ -202,14 +201,14 @@ the poll's URL-less event would not.
 
 ## Tests
 
-- `internal/browse/cdp/target_title_test.go:79`
+- `internal/browse/cdp/target_title_test.go`
   (`TestTarget_TitlePollReportsRenderedTitle`) with a stub CDP and a 10 ms
   interval pins: no event before a title exists, one event per changed title, no
   re-emit for an unchanged title, **same-title navigation must re-emit**, exactly
   one empty-title clear, and `URL == ""` on every event. Mutation-checked:
   dropping `|| url != t.lastURL` fails the same-title-navigation assertion, and
   removing `go t.watchTitle(stop)` fails the poll pin.
-- `TestTarget_StopHandlersTwiceIsSafe` (`target_title_test.go:132`) pins that a
+- `TestTarget_StopHandlersTwiceIsSafe` (`target_title_test.go`) pins that a
   revoke and a Chrome exit both calling `stopHandlers` do not panic on a second
   close of `titleStop`.
 - `internal/browse/title_processes_test.go` pins the `procTitle`/`procURL` side
@@ -230,6 +229,5 @@ the poll's URL-less event would not.
 ## Related
 
 - [Embedded Browser — Chrome Mode Streams Over the Main Origin](browse-stream-via-main-origin.md) - the Chrome screencast transport this title poll rides alongside.
-- [Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs](browse-per-tab-origin.md) - the iframe origin, no longer used by any tab.
 - [Browser DevConsole network capture](browser-dev-console-network-capture.md) - the Chrome network telemetry channel.
 - [Browser agent tool](browser-agent-tools.md) - agents reading page titles through the browser tool.

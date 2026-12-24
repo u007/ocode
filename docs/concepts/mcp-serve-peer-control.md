@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
-description: How `ocode mcp serve` lets an outside AI tool list, read, message, wait for, stop and (for a non-agent caller) answer the asks of live ocode sessions through the existing peer control Unix socket; the 14 tools, the Settings access toggle (`mcp_access_enabled`) and its fail-closed read, the read_logs tool (browser console, debug log and log files, secrets redacted), the agent-started guard, the peer-socket tools it reuses, the editor-tabs push behind open_tabs, the bash ask, the accepted approval risk, and what is verified; plus the Settings → MCP "Connect a desktop AI app" section (Claude Desktop, ChatGPT Desktop, Gemini Desktop), its routes, toggle/remote-mode guards, per-client behavior and limits, and ocode binary resolution; plus the Settings → MCP "Cloud connector" section (`mcp-cloud`): a public HTTPS MCP endpoint for cloud OAuth connectors (ChatGPT, Gemini) via a kakiit outbound relay, OAuth 2.1 `mcp:connect`, device-scoped URL, explicit opt-in toggle, and its limits.
+description: How `ocode mcp serve` lets an outside AI tool list, read, message, wait for, stop and (for a non-agent caller) answer the asks of live ocode sessions through the existing peer control Unix socket; the 17 tools (including the three remote-host tools), the Settings access toggle (`mcp_access_enabled`) and its fail-closed read, the read_logs tool (browser console, debug log and log files, secrets redacted), the agent-started guard, the peer-socket tools it reuses, the editor-tabs push behind open_tabs, the bash ask, the accepted approval risk, and what is verified; plus the Settings → MCP "Connect a desktop AI app" section (Claude Desktop, ChatGPT Desktop, Gemini Desktop), its routes, toggle/remote-mode guards, per-client behavior and limits, and ocode binary resolution; plus the Settings → MCP "Cloud connector" section (`mcp-cloud`): a public HTTPS MCP endpoint for cloud OAuth connectors (ChatGPT, Gemini) via a kakiit outbound relay, OAuth 2.1 `mcp:connect`, device-scoped URL, explicit opt-in toggle, tools gated by the token's `ocode:read` / `ocode:control` / `ocode:approve` scopes (approve includes the ask resolvers), and its limits.
 resource: internal/mcpcli/serve.go
 tags:
   - mcp
@@ -11,7 +11,7 @@ tags:
   - editor-tabs
   - desktop
   - cloud-connectors
-timestamp: 2026-12-23T09:15:07Z
+timestamp: 2026-12-24T12:55:15Z
 status: active
 ---
 # ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
@@ -32,7 +32,7 @@ stdout is the protocol. Nothing on that path may print to stdout; diagnostics go
 
 ## Tools
 
-The server lists 14 tools, sorted by name. The MCP names below are the ones an outside client
+The server lists 17 tools, sorted by name. The MCP names below are the ones an outside client
 sees. The socket-side names used by the server-owned tools are in the next section.
 
 | Group | MCP tool | What it does |
@@ -46,6 +46,9 @@ sees. The socket-side names used by the server-owned tools are in the next secti
 | Read | `ask_session` | A read-only side question, answered from the session's context and the repository. Nothing is changed or saved to its transcript. |
 | Logs | `read_logs` | Recent logs of the running app, newest first, with secrets redacted: `source=frontend` (browser console of open windows), `source=backend` (in-memory debug log) or `source=file` (a file in the ocode logs directory; omit `file` to list them). Filters `search`, `level`, `session_id`; paginated. See "Logs (`read_logs`)". |
 | Act | `send_message` | Queues a message to a live session as an external agent. It runs as the session's next user turn and never starts a second concurrent turn. |
+| Remote | `list_remote_sessions` | Sessions of the SSH/WSL remote hosts connected in the app: id, host, status, project, title, `turn_active`, `pending_ask`. A host that is not connected is named under `notes`. Read only; nothing is dialled. Paginated (`limit`, `offset`), but the remote read stops after 3 pages of 100; a host with more rows adds a `partial` entry to `notes`. Idle rows older than 7 days are not listed. |
+| Remote | `send_remote_message` | Queues a message to one session on a connected remote host, as an external agent. `host` and the exact `session_id` come from `list_remote_sessions` (no prefix). Posted as the next turn when the session is idle, queued when it is busy. Never dials. |
+| Remote | `control_remote_session` | Stops, pauses or resumes one session on a connected remote host. `action` is `stop`, `pause` or `resume`; `host` and the exact `session_id` come from `list_remote_sessions`. Stop cancels the running turn, the same interrupt as a local stop. Pause holds queued messages after the current turn until resume. Never dials: a host that is not connected is refused and nothing changes. Not served to the cloud relay. |
 | Act | `wait_session` | Waits until a live session has no running turn or is parked on a pending ask. Times out with an error that says the session is still busy. |
 | Act | `stop_session` | Stops the running turn. Does not end the session. |
 | Resolve | `resolve_permission` | Allow or deny a permission ask (`request_id` from `pending_asks`). |
@@ -75,7 +78,13 @@ their human-only guards apply exactly as they do to the assistant: `session_ask`
 session's pending asks), and each resolver tool to its Pulse namesake. `ask_session` is not
 a Pulse tool: it sends the socket's `OpAsk` operation for the side question. The other MCP
 tools (`list_sessions`, `session_info`, `send_message`, `wait_session`, `stop_session`) use the
-socket's other operations, not `OpTool`.
+socket's other operations, not `OpTool`. The remote tools (`list_remote_sessions`,
+`send_remote_message`, `control_remote_session`) do not go through the tool host either:
+`runListRemoteSessions`, `runSendRemoteMessage` and `runControlRemoteSession`
+(`internal/mcpcli/serve.go`) call `peerctl.ListRemote`, `peerctl.SendRemote` and
+`peerctl.ControlRemote`. These use the socket operations `remote_list` and `remote_queue`
+(`OpRemoteList`, `OpRemoteQueue`), and `remote_stop`, `remote_pause` and `remote_resume`
+(`OpRemoteStop`, `OpRemotePause`, `OpRemoteResume`), all in `internal/peerctl/protocol.go`.
 
 Every socket call that names a session goes through `sessionCommTargetAllowed("", id)`: a
 `pulse_` id, an id whose project is not a registered root, or an unknown id is refused. A
@@ -97,6 +106,17 @@ the caller gets an error telling it to start `ocode serve` or the desktop app.
 The TUI process serves sessions but has no tool host, so `session_search`, `open_tabs` and
 `read_logs` answer from the first app process that has one. A TUI-only setup cannot serve those
 three tools.
+
+`list_remote_sessions` reads every live socket (`peerctl.ListRemote`) and merges the answers.
+`send_remote_message` finds the socket that listed the session and sends on that one only; it is
+never retried on another socket. `control_remote_session` does the same for stop, pause and resume.
+The remote side reads through `pulseRemoteHostRows` and sends through `pulseRemoteSessionSend`
+(`internal/server/peer_remote.go`). Stop, pause and resume run in `internal/server/peer_remote_control.go`
+(`RemoteStop`, `RemotePause`, `RemoteResume`) through the host's own routes: `POST
+/api/sessions/{id}/cancel`, `POST /api/sessions/{id}/peer-pause` (`HandlePeerPause`,
+`internal/server/peer_host.go`) and `POST /api/sessions/{id}/peer-resume`. A host running an older
+ocode has no `peer-pause` route, so pause is refused with "restart its serve to pause sessions".
+Only already-connected remote workspaces are used, and the host must be a saved project's host.
 
 ## The agent-started guard
 
@@ -174,7 +194,11 @@ absent key or file means enabled, and an explicit `false` disables it.
   log the reason (to stderr in `mcp serve`, because stdout is the protocol). The config
   read-back returns a 500, never `enabled`.
 - **Not applied to `ocode session` ops.** The socket operations behind `ocode session` (info, ask,
-  queue, stop and the rest) do not pass through `CallTool`, so the toggle does not reach them. It is
+  queue, stop and the rest) do not pass through `CallTool`, so the toggle does not reach them. The
+  socket operations `remote_list` and `remote_queue` (behind `ocode session ls --remote` and
+  `ocode session tell --host`), and `remote_stop`, `remote_pause` and `remote_resume` (behind
+  `ocode session stop`, `pause` and `resume --host`), are in the same position. The MCP remote tools are gated: `toolsCall`
+  refuses every `tools/call` while the toggle is off, before any argument is read. It is
   therefore **not a security boundary against direct socket clients**. It switches off the MCP
   surface only; it is not a way to lock out a local process that speaks the socket.
 - **Settings and routes.** The web Settings form (`web/src/components/Settings/OpencodeMcpForm.tsx`)
@@ -240,7 +264,9 @@ relay vs direct funnel", 2026-12-18).
 The relay is explicit opt-in and device-scoped:
 
 - **kakiit (hub).** `src/server/api/routes/ocode.mcp.ts` serves the sync-bearer routes
-  `POST /poll` (long-poll, 25 s), `POST /reply` and `GET /status` on `/api/ocode/mcp`.
+  `POST /poll` (long-poll, 25 s), `POST /reply` and `GET /status` on `/api/ocode/mcp`. A poll
+  reply is `{request: {id, payload, scopes}}`: `scopes` are the OAuth scopes of the token that
+  made the request, and ocode gates its tools on them (see "Scopes decide the tools" below).
   `src/server/api/routes/mcp-ocode.ts` serves the public stateless Streamable HTTP JSON-RPC
   endpoint at `/api/mcp/ocode/:deviceId` (mounted in `src/server/api/mcp.ts`), protected by
   OAuth 2.1 through `authenticateMcpRequest` with the `mcp:connect` scope; the bearer token's
@@ -248,7 +274,9 @@ The relay is explicit opt-in and device-scoped:
   `202`, returns JSON-RPC error `-32001` when the device is offline, and is rate-limited with the
   existing MCP limiter. Path-scoped protected-resource metadata lives at
   `/.well-known/oauth-protected-resource/api/mcp/ocode/:deviceId` (helpers in
-  `src/server/lib/oauth-metadata.ts`), and `WWW-Authenticate` points there.
+  `src/server/lib/oauth-metadata.ts`), and `WWW-Authenticate` points there. The ocode scopes are
+  advertised only on that device's protected-resource metadata, and the consent page shows them.
+  OAuth with a kakiit staff account was already required.
 - **Device table.** Migration `0334_ocode_mcp_relay.sql` plus snapshot reconcile `0335` create
   `ocode_mcp_device` (unique on `(userId, deviceId)`, explicit `updatedAt`) and
   `ocode_mcp_request` (status `pending`/`claimed`/`done`/`expired`, `expiresAt` index). The
@@ -259,10 +287,12 @@ The relay is explicit opt-in and device-scoped:
 - **ocode.** `mcp_cloud_enabled` in ocodeconfig (default off, fail-closed read, targeted
   `SaveMCPCloudEnabled`); `internal/mcpcloud` runs the long-poll relay loop from the device
   identity file `<OcodeGlobalDataDir>/mcp/cloud-device.json` (mode `0600`), stops on `401`/`403`
-  (revoked sync token) and backs off on transient failures; `internal/mcpcli/serve_cloud.go`
-  serves `CloudRelay.Handle` over a hard-coded 11-tool allowlist that omits
-  `resolve_permission`, `answer_question` and `dismiss_question` (never an exclusion list;
-  `TestCloudRelayToolSetNeverIncludesAskResolvers`); `GET/PUT /api/config/ocode/mcp-cloud`
+  (revoked sync token) and backs off on transient failures. It uses its own HTTP/1.1 transport:
+  the likely cause of repeated poll timeouts was reuse of a dead HTTP/2 connection (an inference
+  from the log pattern, not proven). Each relayed request runs in its own goroutine with a 27 s
+  timeout, and a successful poll clears `last_error`. `internal/mcpcli/serve_cloud.go` serves
+  `CloudRelay.Handle` with the tool set chosen by token scope (`cloudRelayScopes`, below);
+  `GET/PUT /api/config/ocode/mcp-cloud`
   answers `409` when MCP access is off or there is no sync login, and `409` on a
   `serve --remote` host, and shows the target machine plus the device-scoped public URL. Wired
   at boot in `Serve`, on sync login/logout and in `Handler.Shutdown`.
@@ -270,19 +300,42 @@ The relay is explicit opt-in and device-scoped:
   types in `web/src/api/client.ts` and `web/src/api/types.ts`,
   `OpencodeMcpForm.mcpCloud.test.tsx` with 18 passing web tests) that names the target machine
   (`device_name` + `device_id`), shows the device-scoped public URL with a copy button, and
-  enables/disables the connector.
+  enables/disables the connector. While `last_error` is set, the card shows "Relay retrying" and
+  the error.
 
-**What a cloud caller can do.** The allowlist excludes the ask resolvers: a cloud caller must
-never answer a pending permission ask (the self-escalation rule that also keeps `mcp serve`'s
-resolvers hidden from agent-started servers). `send_message` queues a normal session turn, which
-still faces that session's own permission ask and auto-judge; the read and stop tools execute no
-shell and no writes. Every `tools/call` still checks `mcp_access_enabled`.
+**Scopes decide the tools.** `cloudRelayScopes` in `internal/mcpcli/serve_cloud.go` maps each
+relayed tool to the one OAuth scope that unlocks it. A tool whose scope the token lacks is neither
+listed nor callable, and a token with no scopes gets no tools at all:
+
+- `ocode:read`: `list_sessions`, `search_sessions`, `read_session`, `session_info`, `ask_session`,
+  `wait_session`, `pending_asks`, `open_tabs`, `read_logs`.
+- `ocode:control`: `send_message`, `stop_session`.
+- `ocode:approve`: `resolve_permission`, `answer_question`, `dismiss_question`.
+
+The remote-session tools (`list_remote_sessions`, `send_remote_message`, `control_remote_session`) are local-only: they are not
+in the map, so the relay never serves them (`TestCloudRelayExcludesRemoteSessionTools`). The
+server-side refusals still apply to what is served: elevation, box start, the browser escape hatch
+and login state stay refused (see "Refused even when approved over the socket" above).
+
+**What a cloud caller can do.** The relay serves the three ask resolvers, and only under
+`ocode:approve` (user decision, 2026-12-24). A token with `ocode:approve` can answer a pending
+permission or question ask on this machine, so a connection holding that scope can approve commands
+that run here. `send_message` queues a normal session turn, which still faces that session's own
+permission ask and auto-judge; `stop_session` and the read tools execute no shell and no writes.
+Every `tools/call` still checks `mcp_access_enabled`.
 
 **Data and limits.** The hub sees and briefly stores JSON-RPC payloads (short TTL, hard prune
 after a grace period, no payload logging). The toggle defaults off; disabling the cloud connector
-stops polling; sync logout stops it; `mcp_access_enabled` off refuses every `tools/call`.
+stops polling; sync logout stops it; `mcp_access_enabled` off refuses every `tools/call`. The relay
+does not bind a token to an audience; the device check is only that the token's user owns the
+device. `Stop()` may wait up to 27 s for an in-flight `wait_session` to return.
 
-**Honest limits.** Not live-tested against the real ChatGPT/Gemini OAuth connector flow.
+**Go-live order.** Hub deploy first, then ocode rebuild and restart, then reconnect the connector.
+
+**Honest limits.** Not deployed to the production hub, not tested end to end through the hub, and
+not live-tested against the real ChatGPT/Gemini OAuth connector flow. The approve-scope path is
+covered only by unit tests (`TestCloudRelayResolversNeedApproveScope`,
+`TestCloudRelayResolversListedWithApprove`).
 
 This is separate from "Connect desktop AI apps (`mcp-clients`)" above, which provisions local
 stdio `mcp serve` for Claude Desktop, ChatGPT Desktop (Codex surface) and Gemini Desktop. The
@@ -370,6 +423,22 @@ Rejected alternatives:
   socket client.
 - The guards are best effort: a direct socket client bypasses the hidden tool list, and the bash
   ask is a static text check.
+- **Remote listing is partial.** `list_remote_sessions` reads at most 3 pages of 100 per host. A host
+  with more rows shows a partial list, and `notes` carries a `partial: true` entry for it
+  (`listing truncated: ...`). Idle rows older than 7 days are not listed. `send_remote_message` and
+  `control_remote_session` take the exact session id only, with no prefix.
+- **Socket failures are named only in part.** A transport failure of one socket (dial, timeout or
+  decode) gives one note with an empty `host` that names the socket, and its hosts are absent from
+  the list. A reply error from an older ocode, or from a socket with no remote host, is skipped
+  silently, so its hosts are absent with no note (TODO.md).
+- **Remote is list, queue, stop, pause and resume only.** Ask, info, wait and browser are not implemented
+  for remote sessions. Pause needs the host's serve to be new enough to have `peer-pause`. A host
+  must already be connected in the app, and a running ocode process needs a restart to pick up the
+  remote operations.
+- **Remote writes are not asked for.** `ocode session tell --host`, and the `--host` forms of `stop`,
+  `pause` and `resume`, are classified the same as their local forms (no peer-control escalation
+  ask; the normal bash rules apply). `control_remote_session` has no approval step of its own, the
+  same as `send_remote_message`. Whether a remote write should ask is an open decision (TODO.md).
 
 ## Verification
 
@@ -386,7 +455,20 @@ The access toggle and `read_logs` have their own unit tests, run on 2026-12-14 a
 (7 tests). The toggle's fail-closed path, the session-ops exemption and the secret redaction are
 covered by those tests.
 
-Not live-tested: `send_message`, and the resolver tools (`resolve_permission`, `answer_question`,
+The remote pair has unit tests that pass on 2026-12-24: `go test ./internal/mcpcli -run
+'TestServeRemoteToolsRoundTrip'` (`serve_remote_test.go`), plus the `Remote` tests in
+`./internal/peerctl`, `./internal/sessioncli` and `./internal/server` (`remote_test.go`,
+`peers_remote_test.go`, `peer_remote_test.go`). The remote control tests also passed on 2026-12-24:
+`TestServeControlRemoteSessionRoundTrip` (`serve_control_remote_test.go`),
+`TestRemoteControlRoundTrip` (`internal/sessioncli/peers_control_remote_test.go`),
+`TestDispatchRemoteControlRoutesBeforeOwner` (`internal/peerctl/remote_control_test.go`), and
+`TestRemoteStopPostsCancelOnTheRightHost`, `TestRemotePausePostsFromToPeerPause`,
+`TestRemotePauseErrorsOnAnOlderHost` and `TestRemoteResumePostsToPeerResume`
+(`internal/server/peer_remote_control_test.go`). They use fakes: the remote operations have not been
+run against a real connected SSH or WSL host, and nothing has been sent to or stopped on a real
+remote session (TODO.md).
+
+Not live-tested: `send_message`, the remote tools (including `control_remote_session`) against a real host, and the resolver tools (`resolve_permission`, `answer_question`,
 `dismiss_question`). Their behaviour above comes from the code and the unit tests only. The access
 toggle's Settings switch and a `read_logs` call against a live browser window are not live-tested.
 
@@ -394,6 +476,10 @@ toggle's Settings switch and a `read_logs` call against a live browser window ar
 
 - `internal/mcpcli/serve.go` (`mcpToolSpecs`, `newMCPServer`, `agentStarted`, `callTool`, `liveSession`, `toolsCall`, `mcpAccessError`)
 - `internal/mcpcli/serve_logs.go` (`readLogsToolSpec`, `runReadLogs`)
+- `internal/mcpcli/serve.go` (`runListRemoteSessions`, `runSendRemoteMessage`, `runControlRemoteSession`), `internal/peerctl/client.go` (`ListRemote`, `RemoteListing.SocketFor`, `SendRemote`, `ControlRemote`), `internal/peerctl/protocol.go` (`OpRemoteList`, `OpRemoteQueue`, `OpRemoteStop`, `OpRemotePause`, `OpRemoteResume`, `RemoteControlOp`)
+- `internal/server/peer_remote.go` (`RemoteSessions`, `RemoteQueue`, `pulseRemoteHostRows`, `pulseRemoteSessionSend`)
+- `internal/server/peer_remote_control.go` (`RemoteStop`, `RemotePause`, `RemoteResume`), `internal/server/peer_host.go` (`HandlePeerPause`), route in `internal/server/server.go`
+- `internal/sessioncli/peers.go` (`remoteLsCmd`, `remoteTellCmd`, `peerUsage`)
 - `internal/server/peer_logs.go` (`peerReadLogs`, `readLogsFrontend`, `readLogsBackend`, `readLogFileTail`, `redactLogText`)
 - `internal/server/client_logs.go` (`handleClientLogs`, `clientLogRingStore`, `clientLogs`)
 - `internal/server/handler_mcp_access.go` (`HandleGetMCPAccessConfig`, `HandleSetMCPAccessConfig`), `internal/config/ocodeconfig.go` (`MCPAccessEnabled`, `SaveMCPAccessEnabled`, `MCPAccessOffMessage`)

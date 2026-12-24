@@ -7,6 +7,7 @@ const BASE: CompactConfig = {
   summary_provider: "",
   summary_model: "anthropic/claude-haiku-4-5",
   token_threshold: 0.85,
+  max_input_tokens: 400000,
   keep_recent_turns: 3,
   keep_recent_tokens: 20000,
   min_messages: 8,

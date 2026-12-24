@@ -34,7 +34,7 @@ const tree: DomNode = {
 
 function domState(over: Partial<DomInspectState> = {}): DomInspectState {
   return {
-    mode: "local",
+    mode: "chrome",
     status: "ready",
     error: null,
     root: tree,
@@ -54,7 +54,6 @@ describe("DevConsole DOM tab", () => {
     responseBodies: {},
     perfMetrics: {},
     perfRecording: false,
-    perfAvailable: true,
     onClearConsole: vi.fn(),
     onClearNetwork: vi.fn(),
     onClearPerformance: vi.fn(),

@@ -24,7 +24,7 @@ powers a terminal TUI, a React web UI, and a native desktop app.
 | Area | What you get |
 |------|--------------|
 | 🌍 **Remote projects** | SSH **and** WSL projects with one-click connect, automatic provisioning, and **self-updating remote binaries** — the agent runs on the host while files, git, terminals, and the web UI proxy over the wire. |
-| 🌐 **Embedded browser** | A real browser panel (isolated local iframe **or** your Chrome over CDP) with tabs, address bar, dev console, a **password vault**, and **HTR** browser automation. |
+| 🌐 **Embedded browser** | A real browser panel (headless Chrome over CDP) with tabs, address bar, dev console, a **password vault**, and **HTR** browser automation. |
 | 🔊 **Text-to-speech** | Speak assistant replies with a browser-native or local engine (Kokoro / Piper / Paradee / Melo), with an optional **speech-summary** model that rewrites replies to be listened to, not read. |
 | 🧠 **Project context** | Auto-loads `CLAUDE.md` / `AGENTS.md` / `OCODE.md` / `.cursorrules` / `.opencode/rules`, layered **memory**, and the **OKF knowledge bundle** with a dedicated context model. |
 | 🧩 **Superpowers plugin** | A built-in, customized [Superpowers](https://github.com/u007/superpowers) workflow — brainstorm → plan → TDD → verify — plus 70+ bundled skills. |
@@ -482,15 +482,14 @@ the wire.
 A real browser surface inside the web/desktop UI — not a link that opens your
 external browser.
 
-- **Two modes.** **Local** serves pages in an isolated browse-origin iframe (the
-  right target for private/loopback hosts); **chrome** drives your real Chrome
-  over CDP, with a `capture.js` hook that rewrites asset URLs so SPAs and
-  lazy-loaded chunks load correctly.
+- **Chrome only.** Every tab runs in headless Chrome over CDP and streams to the
+  panel, for local and remote (SSH/WSL) projects. Chrome or Chromium must be
+  installed on the machine that runs the project.
 - **Full chrome.** Tabs, an address bar, a dev console, a screencast viewport,
   and new-tab events for `Cmd/Ctrl+click` / `window.open`. Navigation and title
   events are server-authoritative (a page can't spoof its own URL).
 - **Password vault.** An `internal/vault` credential store with per-surface
-  unlock grants and autofill in both local and Chrome modes, managed from
+  unlock grants and autofill, managed from
   Settings → Passwords.
 - **HTR automation.** Drive Chrome/Firefox tabs — click, fill, type, select,
   extract text, screenshot, accessibility snapshots — through the shared HTR
@@ -837,7 +836,8 @@ Named config overlays (`profiles` in `ocodeconfig.json`) that swap model / provi
     "enabled": true,
     "summary_provider": "anthropic",
     "summary_model": "claude-haiku-4-5",
-    "token_threshold": 0.75,
+    "token_threshold": 0.8,
+    "max_input_tokens": 400000,
     "keep_recent_turns": 3,
     "summary_timeout_seconds": 600,
     "summary_first_token_timeout_seconds": 300,
@@ -933,6 +933,7 @@ ocode adds **first-class permission modes** (`normal`, `yolo`, `locked`, `sandbo
 | Custom summary model | No — uses session model | **Yes** — separate `summary_provider`/`summary_model` |
 | Tool-pair safety | Implicit | **Explicit `safeCut`** — proven symmetry on both sides |
 | Markers | Typed message part | **Sentinel-tagged system message** `[ocode:compaction-summary]` |
+| Auto-compaction trigger | — | **Whichever comes first:** `max_input_tokens` (default 400000) or `token_threshold` (default 80%) of the model input window |
 | Batching | Single pass | **Multi-batch** when middle exceeds `max_summary_input_tokens` |
 | First-token timeout | — | `summary_first_token_timeout_seconds` (default 300s); after the first streamed token, `summary_timeout_seconds` governs idle time |
 | Overall bound | — | Fixed 30-minute maximum per compaction pass; failures leave the transcript unchanged |

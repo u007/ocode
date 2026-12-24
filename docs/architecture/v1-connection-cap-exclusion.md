@@ -3,7 +3,9 @@ type: Decision
 title: V1 Connection Cap Exclusion — Embedded Browser Panel
 description: 'Decision to exclude the per-stateKey concurrent upstream connection cap (32) from v1 embedded browser panel. The exclusion applied at v1 ship; the follow-up implementation has since landed.'
 tags: [architecture, browse, decision, v1, external-mode]
-timestamp: 2026-08-31T07:07:13Z
+timestamp: 2026-12-24T15:49:34Z
+status: deprecated
+deprecated_reason: The per-stateKey connection cap lived in internal/browse/connlimit.go, which was removed 2026-12-24 with the iframe reverse proxy. The exclusion no longer describes any code. Kept as history only.
 ---
 # V1 Connection Cap Exclusion — Embedded Browser Panel
 

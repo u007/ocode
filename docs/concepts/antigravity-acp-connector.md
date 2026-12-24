@@ -10,7 +10,7 @@ tags:
   - provider
   - claude-code
   - subprocess
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-24T13:18:00Z
 ---
 # Antigravity ACP connector (Gemini CLI as a main model)
 
@@ -150,9 +150,9 @@ about 2 ms in the live test. Tests: `TestAntigravityCancelSendsSessionCancelAndR
 
 ## Wiring
 
-- Dispatch: `c.Provider == "antigravity"` in `client.go:932-933`.
-- Key-optional provider: `client.go:4598`. Providers table entry:
-  `client.go:4671` (`{"", "antigravity://local"}`).
+- Dispatch: `c.Provider == "antigravity"` in `client.go:1005`.
+- Key-optional provider: `client.go:4832`. Providers table entry:
+  `client.go:4905` (`{"", "antigravity://local"}`).
 - Picker rows: `internal/tui/picker.go:62` (TUI `/models`) and
   `internal/server/handler.go:2091-2092` and `:2176` (server model list).
 - Gate: `AntigravityMainModelIDs` (`antigravity_client.go:31`) returns nothing unless

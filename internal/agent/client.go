@@ -935,6 +935,7 @@ func (c *GenericClient) ChatWithContext(ctx context.Context, messages []Message,
 	// placeholder, so two genuinely different messages can become textually equal
 	// after it, and collapsing those would silently drop a real user turn.
 	messages = dedupeTrailingUserMessages(messages)
+	messages = c.capImagesForWire(messages)
 
 	// Chokepoint safety net: scan all messages for known-format secrets
 	if c.Redaction != nil && c.Redaction.Enabled && c.Redaction.Registry != nil {
@@ -4708,7 +4709,14 @@ func (c *GenericClient) buildAnthropicMessages(messages []Message) ([]map[string
 	return anthropicMsgs, nil
 }
 
+// buildAnthropicImageContent returns the rebuilt content blocks for a user
+// message that carries images, either attached (m.Images) or referenced by an
+// @path token in m.Content. It returns nil when there is nothing to rebuild, so
+// the caller sends the plain text. On a text-only model every image becomes a
+// text stub (imageStubForTextModel) and no base64 is read or sent, the same as
+// buildOpenAIContentWithImages.
 func (c *GenericClient) buildAnthropicImageContent(m Message) ([]interface{}, error) {
+	vision := c.supportsVision()
 	var content []interface{}
 	if len(m.Images) > 0 {
 		if m.Content != "" {
@@ -4718,6 +4726,13 @@ func (c *GenericClient) buildAnthropicImageContent(m Message) ([]interface{}, er
 			})
 		}
 		for _, img := range m.Images {
+			if !vision {
+				content = append(content, map[string]interface{}{
+					"type": "text",
+					"text": imageStubForTextModel(img.Path),
+				})
+				continue
+			}
 			content = append(content, map[string]interface{}{
 				"type": "image",
 				"source": map[string]interface{}{
@@ -4739,6 +4754,14 @@ func (c *GenericClient) buildAnthropicImageContent(m Message) ([]interface{}, er
 		if strings.HasPrefix(part, "@") {
 			filePath := strings.TrimPrefix(part, "@")
 			if IsImageFile(filePath) {
+				if !vision {
+					// Text-only model: never load or embed the file. The @path
+					// token becomes a stub, and hasImage forces the rebuilt
+					// content so the stub is sent instead of the raw @path.
+					textParts = append(textParts, imageStubForTextModel(filePath))
+					hasImage = true
+					continue
+				}
 				isImage, mimeType, err := DetectImage(filePath)
 				if err != nil || !isImage {
 					textParts = append(textParts, part)

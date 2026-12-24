@@ -8,7 +8,7 @@ tags:
   - oauth
   - security
   - web
-timestamp: 2026-11-22T07:21:22Z
+timestamp: 2026-12-24T13:18:00Z
 ---
 # Web/Desktop "Connectors" settings — TUI `/connect` parity — design
 
@@ -101,9 +101,9 @@ extra `cancel` entry locally; the server does not. The TUI keeps its
 
 ## 3. A new key does NOT reach live agents today — this is a bug to fix
 
-`NewClientWithProfile` (`internal/agent/client.go:4603`) resolves the credential
-**at client construction**: `auth.Get(provider)` at :4685,
-`auth.ResolveKeyForProfile` at :4808/:4828. An agent constructed before a
+`NewClientWithProfile` (`internal/agent/client.go:5007`) resolves the credential
+**at client construction**: `auth.Get(provider)` at :5144,
+`auth.ResolveKeyForProfile` at :5280/:5300. An agent constructed before a
 connector write keeps the old key until it is rebuilt.
 
 There is a next-turn rebuild path — `reconcileProfileAgent`

@@ -81,6 +81,19 @@ describe("OpencodeMcpForm cloud connector", () => {
     expect(screen.getByRole("button", { name: "Disable cloud connector" })).toBeTruthy();
   });
 
+  it("says the relay is retrying, not connected, while it reports an error", async () => {
+    getMCPCloudConfig.mockResolvedValue({
+      ...cloudBase,
+      enabled: true,
+      relay: { ...cloudBase.relay, running: true, last_error: "poll returned HTTP 502" },
+    });
+    render(<OpencodeMcpForm />);
+
+    expect(await screen.findByText("Relay retrying")).toBeTruthy();
+    expect(screen.getByText("— poll returned HTTP 502", { exact: false })).toBeTruthy();
+    expect(screen.queryByText("Relay connected")).toBeNull();
+  });
+
   it("disables enabling until sync login is available", async () => {
     getMCPCloudConfig.mockResolvedValue({ ...cloudBase, available: false });
     render(<OpencodeMcpForm />);

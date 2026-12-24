@@ -483,6 +483,12 @@ func (m *Manager) handleChromeExit(conn *Conn) {
 	}
 	m.browserCancel = nil
 	m.mu.Unlock()
+	// The dropped targets' registrations go too. Released after m.mu is
+	// unlocked: releaseTopLevelHost takes manager.mu itself. A scope partition
+	// keeps its name across a relaunch, so a stale loopback rule would survive it.
+	for _, t := range targets {
+		t.releaseTopLevelHost()
+	}
 }
 
 func (m *Manager) startBrowserHandlersLocked() {
@@ -546,6 +552,7 @@ func (m *Manager) handleTargetCrashed(ch <-chan json.RawMessage, conn *Conn) {
 			delete(m.pending, ev.TargetID)
 			m.mu.Unlock()
 			matched.stopHandlers()
+			matched.releaseTopLevelHost()
 			_ = conn.Call(context.Background(), "", "Target.closeTarget", map[string]string{"targetId": ev.TargetID}, nil)
 			if !matched.sharedContext {
 				_ = conn.Call(context.Background(), "", "Target.disposeBrowserContext", map[string]string{"browserContextId": matched.browserContextID}, nil)
@@ -798,6 +805,14 @@ func (m *Manager) maybeRegisterNewTab(targetID, targetType, url, browserContextI
 	t.startFileChooser()
 
 	m.mu.Lock()
+	if _, still := m.pending[targetID]; !still {
+		// handleTargetDestroyed dropped the pending entry while setup ran: the
+		// page is gone, so the tab is abandoned (its registration released too),
+		// never inserted or announced.
+		m.mu.Unlock()
+		m.abandonTarget(t, targetID)
+		return
+	}
 	m.targets[stateKey] = t
 	delete(m.pending, targetID)
 	if m.idleTimer != nil {

@@ -1818,7 +1818,6 @@ function HomeApp() {
       nonce={previewNonce}
       onConsumeActivation={consumePreviewActivation}
       sessionId={sidePanelKind === "chat" ? activeTabId : null}
-      onNewTab={openBackgroundBrowserTab}
     />
   ) : null;
   // Chat-session-bound dialogs (the permission/question asks, and any future
@@ -2710,7 +2709,6 @@ function HomeApp() {
                             active={isActive}
                             host={hostForProject(projectState.projects, projectPath)}
                             projectPath={projectPath}
-                            onNewTab={openBackgroundBrowserTab}
                           />
                         </div>
                       );

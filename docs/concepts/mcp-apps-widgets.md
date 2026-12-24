@@ -8,7 +8,7 @@ tags:
   - mcp-apps
   - plugins
   - web
-timestamp: 2026-12-03T12:19:16Z
+timestamp: 2026-12-24T13:18:00Z
 ---
 # MCP Apps widgets and plugin MCP servers
 
@@ -118,15 +118,15 @@ message only when the current model supports vision
 
 Which provider builders carry the image, verified in `internal/agent/client.go`:
 
-- **Anthropic** (`buildAnthropicMessages`, `internal/agent/client.go:4377`): the image
+- **Anthropic** (`buildAnthropicMessages`, `internal/agent/client.go:4636`): the image
   is an image block inside the `tool_result`, when the client supports vision.
-- **OpenAI chat completions** (`convertToOpenAIMessages`, `internal/agent/client.go:2901`):
+- **OpenAI chat completions** (`convertToOpenAIMessages`, `internal/agent/client.go:3129`):
   the images are queued and sent in one user message after the run of tool messages.
   That message starts with the preface `Image(s) returned by the preceding read tool
-  call(s):` (`internal/agent/client.go:2920`), which is the read tool's wording and is
+  call(s):` (`internal/agent/client.go:3148`), which is the read tool's wording and is
   used for MCP images too.
-- **OpenAI Responses** (`internal/agent/client.go:3139`) and **Gemini Interactions**
-  (`internal/agent/client.go:1618`): the tool result is text only. An MCP image does not
+- **OpenAI Responses** (`internal/agent/client.go:3398`) and **Gemini Interactions**
+  (`internal/agent/client.go:1901`): the tool result is text only. An MCP image does not
   reach the model on these paths.
 
 Other providers were not checked against this list.

@@ -1,8 +1,6 @@
 package server
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -88,56 +86,5 @@ func TestEnableBrowseWiresPublisher(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no chrome browse_nav event received")
-	}
-}
-
-// TestBrowseNavOnlyForTopDocument pins the Part-07 guard at the routing layer:
-// a chrome hand-off document request emits exactly one nav event (the chrome
-// loading event, status 0); a subresource request with the same session emits
-// none. Uses the chrome hand-off path, so no network or grants beyond the
-// initial redeem.
-func TestBrowseNavOnlyForTopDocument(t *testing.T) {
-	var events []browse.NavEvent
-	bs := browse.New("", nil)
-	bs.SetNavPublisher(func(_ string, ev browse.NavEvent) { events = append(events, ev) })
-
-	grant := bs.MintGrant("tab:x", "")
-
-	// Grant redeem (302, emits nothing) then the document navigation, which
-	// hands off to chrome: exactly one chrome nav event.
-	docReq := httptest.NewRequest("GET", "/b/tab:x/https/example.invalid/?__grant="+grant, nil)
-	docReq.Header.Set("Sec-Fetch-Dest", "document")
-	docW := httptest.NewRecorder()
-	bs.Handler().ServeHTTP(docW, docReq)
-	if docW.Code != 302 {
-		t.Fatalf("grant nav: got %d want 302", docW.Code)
-	}
-	var cookie string
-	for _, c := range docW.Result().Cookies() {
-		if c.Name == "ocode_browse" {
-			cookie = c.Value
-		}
-	}
-	if cookie == "" {
-		t.Fatal("no session cookie after grant redeem")
-	}
-	docReq2 := httptest.NewRequest("GET", "/b/tab:x/https/example.invalid/", nil)
-	docReq2.Header.Set("Sec-Fetch-Dest", "document")
-	docReq2.AddCookie(&http.Cookie{Name: "ocode_browse", Value: cookie})
-	bs.Handler().ServeHTTP(httptest.NewRecorder(), docReq2)
-	if len(events) != 1 {
-		t.Fatalf("chrome hand-off emitted %d nav events, want 1: %+v", len(events), events)
-	}
-	if events[0].Mode != "chrome" || events[0].Status != 0 {
-		t.Fatalf("event = %+v, want chrome loading (status 0)", events[0])
-	}
-
-	// Subresource request with the same cookie: zero additional events.
-	imgReq := httptest.NewRequest("GET", "/b/tab:x/https/example.invalid/pic.png", nil)
-	imgReq.Header.Set("Sec-Fetch-Dest", "image")
-	imgReq.AddCookie(&http.Cookie{Name: "ocode_browse", Value: cookie})
-	bs.Handler().ServeHTTP(httptest.NewRecorder(), imgReq)
-	if len(events) != 1 {
-		t.Fatalf("subresource produced nav events: 1 → %d", len(events))
 	}
 }

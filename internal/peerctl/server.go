@@ -45,6 +45,27 @@ type ToolHost interface {
 	CallTool(ctx context.Context, from, tool string, args json.RawMessage) (string, error)
 }
 
+// RemoteHost is implemented by a Host that lists and messages the sessions of
+// remote hosts it already has connected. Only the server host implements it.
+// The remote ops are separate from the local ones (Sessions, owner) so a slow
+// remote host can never hide or delay a local session.
+//
+// RemoteSessions returns one row per remote session and a note per remote host
+// that has no listing. RemoteQueue delivers markedText (already framed by
+// ExternalMessage) to one remote session, and never dials a host that is not
+// connected.
+//
+// RemoteStop, RemotePause and RemoteResume act on one remote session, as the
+// host's own server does (cancel, peer-pause, peer-resume). from is the
+// requester's validated name. Like RemoteQueue, none of them dials a host.
+type RemoteHost interface {
+	RemoteSessions(ctx context.Context) ([]RemoteSession, []RemoteNote, error)
+	RemoteQueue(ctx context.Context, host, id, markedText string) error
+	RemoteStop(ctx context.Context, host, id, from string) error
+	RemotePause(ctx context.Context, host, id, from string) error
+	RemoteResume(ctx context.Context, host, id, from string) error
+}
+
 const (
 	readDeadline  = 5 * time.Second
 	writeDeadline = 5 * time.Second
@@ -207,7 +228,8 @@ func handleConn(ctx context.Context, conn net.Conn) {
 // host, so every host behaves the same way.
 func dispatch(ctx context.Context, hosts []Host, req Request) Response {
 	fail := func(err error) Response { return Response{Error: err.Error()} }
-	if req.Op != OpList && req.Op != OpInfo && req.Op != OpWait {
+	// A remote listing is a read like list, so it needs no --as name.
+	if req.Op != OpList && req.Op != OpInfo && req.Op != OpWait && req.Op != OpRemoteList {
 		if err := ValidateFrom(req.From); err != nil {
 			return fail(err)
 		}
@@ -216,6 +238,11 @@ func dispatch(ctx context.Context, hosts []Host, req Request) Response {
 	// handled before the session lookup. Only the first ToolHost answers.
 	if req.Op == OpTool {
 		return dispatchTool(ctx, hosts, req)
+	}
+	// Remote ops name no local session either, so they are handled before the
+	// session lookup and never call Sessions() on any host.
+	if isRemoteOp(req.Op) {
+		return dispatchRemote(ctx, hosts, req)
 	}
 	if req.Op != OpList && req.SessionID == "" {
 		return fail(errors.New("session_id is required"))
@@ -325,6 +352,55 @@ func dispatchTool(ctx context.Context, hosts []Host, req Request) Response {
 		return Response{Result: text}
 	}
 	return Response{Error: NoToolHostError}
+}
+
+// dispatchRemote runs one remote op on the first host that implements
+// RemoteHost. A socket with none replies NoRemoteHostError. The From check has
+// already run in dispatch, so every write op here carries a valid requester.
+func dispatchRemote(ctx context.Context, hosts []Host, req Request) Response {
+	var rh RemoteHost
+	for _, h := range hosts {
+		if r, ok := h.(RemoteHost); ok {
+			rh = r
+			break
+		}
+	}
+	if rh == nil {
+		return Response{Error: NoRemoteHostError}
+	}
+	if req.Op == OpRemoteList {
+		ss, notes, err := rh.RemoteSessions(ctx)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{RemoteSessions: ss, RemoteNotes: notes}
+	}
+	if req.Host == "" {
+		return Response{Error: "host is required"}
+	}
+	if req.SessionID == "" {
+		return Response{Error: "session_id is required"}
+	}
+	var err error
+	switch req.Op {
+	case OpRemoteQueue:
+		if strings.TrimSpace(req.Content) == "" {
+			return Response{Error: "content is required"}
+		}
+		err = rh.RemoteQueue(ctx, req.Host, req.SessionID, ExternalMessage(req.From, req.Content))
+	case OpRemoteStop:
+		err = rh.RemoteStop(ctx, req.Host, req.SessionID, req.From)
+	case OpRemotePause:
+		err = rh.RemotePause(ctx, req.Host, req.SessionID, req.From)
+	case OpRemoteResume:
+		err = rh.RemoteResume(ctx, req.Host, req.SessionID, req.From)
+	default:
+		return Response{Error: fmt.Sprintf("unknown op %q", req.Op)}
+	}
+	if err != nil {
+		return Response{Error: err.Error()}
+	}
+	return Response{}
 }
 
 // owner returns the host that lists session id.

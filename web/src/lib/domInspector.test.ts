@@ -3,7 +3,6 @@ import {
   DOM_NODE_LIMIT,
   findNode,
   normalizeChromeTree,
-  normalizeLocalTree,
   pathToNode,
   rowLabel,
   selectorFor,
@@ -64,33 +63,6 @@ describe("normalizeChromeTree", () => {
     });
     expect(tree.truncated).toBe(true);
     expect(tree.nodes).toBeLessThanOrEqual(DOM_NODE_LIMIT);
-  });
-});
-
-describe("normalizeLocalTree", () => {
-  it("re-types a hostile payload instead of trusting it", () => {
-    const tree = normalizeLocalTree({
-      root: {
-        id: "0",
-        tag: "html",
-        attrs: { id: 7 as unknown as string },
-        children: [
-          { id: "0/1", tag: "#text", text: 42 as unknown as string },
-          { id: "", tag: "ignored" },
-          { id: "0/3", tag: "div", children: "not-an-array" as unknown as unknown[] },
-        ],
-      },
-      truncated: "yes" as unknown as boolean,
-    });
-    expect(tree.root.attrs.id).toBe("7");
-    expect(tree.root.children?.map((c) => c.tag)).toEqual(["#text", "div"]);
-    expect(tree.root.children?.[0].text).toBe("42");
-    expect(tree.root.children?.[1].children).toBeUndefined();
-    expect(tree.truncated).toBe(false);
-  });
-
-  it("throws without a root", () => {
-    expect(() => normalizeLocalTree({})).toThrow(/no DOM tree/);
   });
 });
 

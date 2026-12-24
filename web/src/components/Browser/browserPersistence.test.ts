@@ -19,7 +19,7 @@ function surface(overrides: Partial<BrowserTabState>): BrowserTabState {
     url: "https://a.example/",
     status: 200,
     loading: false,
-    mode: "local",
+    mode: "chrome",
     error: null,
     history: ["https://a.example/"],
     historyIndex: 0,

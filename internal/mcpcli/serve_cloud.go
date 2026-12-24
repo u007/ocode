@@ -3,43 +3,50 @@ package mcpcli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"sort"
 	"sync"
 )
 
-// cloudRelayToolNames is the explicit allowlist served over the public cloud
-// connector relay (`internal/mcpcloud`). Ask resolvers are never in it: an
-// external cloud caller must not be able to answer a session's pending
-// permission or question ask (self-escalation rule). Keep this an allowlist,
-// never an exclusion list — a new tool is added here on purpose.
-var cloudRelayToolNames = []string{
-	"list_sessions",
-	"search_sessions",
-	"read_session",
-	"session_info",
-	"send_message",
-	"ask_session",
-	"wait_session",
-	"stop_session",
-	"pending_asks",
-	"open_tabs",
-	"read_logs",
+// cloudRelayScopes is the explicit allowlist served over the public cloud
+// connector relay (`internal/mcpcloud`), each tool mapped to the OAuth scope the
+// hub grants on the poll request. A tool is listed and callable only while its
+// scope is granted. Keep this an allowlist, never an exclusion list: a new tool
+// is added here on purpose. The remote-session tools are local-only and never
+// appear.
+var cloudRelayScopes = map[string]string{
+	"list_sessions":   "ocode:read",
+	"search_sessions": "ocode:read",
+	"read_session":    "ocode:read",
+	"session_info":    "ocode:read",
+	"ask_session":     "ocode:read",
+	"wait_session":    "ocode:read",
+	"pending_asks":    "ocode:read",
+	"open_tabs":       "ocode:read",
+	"read_logs":       "ocode:read",
+	"send_message":    "ocode:control",
+	"stop_session":    "ocode:control",
+	// The ask resolvers still refuse elevation, box start, escape hatch and
+	// login-state asks on the server side (their run functions are unchanged).
+	"resolve_permission": "ocode:approve",
+	"answer_question":    "ocode:approve",
+	"dismiss_question":   "ocode:approve",
 }
 
-func newCloudRelayServer(out io.Writer) *mcpServer {
-	allowed := make(map[string]bool, len(cloudRelayToolNames))
-	for _, name := range cloudRelayToolNames {
-		allowed[name] = true
+// newCloudRelayServer builds a server for one relayed call, listing and
+// accepting only the allowlisted tools whose scope is in scopes. A nil or empty
+// scopes list serves no tools.
+func newCloudRelayServer(out io.Writer, scopes []string, from string) *mcpServer {
+	granted := make(map[string]bool, len(scopes))
+	for _, scope := range scopes {
+		granted[scope] = true
 	}
-	s := &mcpServer{out: out, from: "mcp", tools: map[string]toolSpec{}}
+	s := &mcpServer{out: out, from: from, tools: map[string]toolSpec{}}
 	for _, spec := range mcpToolSpecs() {
-		if !allowed[spec.name] {
-			continue
-		}
-		if spec.resolver {
-			// The allowlist above already omits resolvers; this guard means a
-			// future resolver-tagged tool cannot slip in through a typo.
+		scope, ok := cloudRelayScopes[spec.name]
+		if !ok || !granted[scope] {
 			continue
 		}
 		s.tools[spec.name] = spec
@@ -49,39 +56,70 @@ func newCloudRelayServer(out io.Writer) *mcpServer {
 	return s
 }
 
-// CloudRelay answers JSON-RPC messages for the hub relay in-process. One
-// message at a time (the hub delivers one request per poll), so the shared
-// output buffer is serialized.
+// CloudRelay answers JSON-RPC messages for the hub relay in-process. Calls run
+// concurrently: each gets its own server and output buffer. The client name
+// learned from initialize is kept for later calls.
 type CloudRelay struct {
-	mu  sync.Mutex
-	out bytes.Buffer
-	s   *mcpServer
+	mu   sync.Mutex
+	from string
 }
 
 func NewCloudRelay() *CloudRelay {
-	r := &CloudRelay{}
-	r.s = newCloudRelayServer(&r.out)
-	return r
+	return &CloudRelay{from: "mcp"}
 }
 
-// Handle answers one raw JSON-RPC message. It returns the encoded reply and
-// true when the message needs one; notifications return nil, false.
-func (r *CloudRelay) Handle(ctx context.Context, raw []byte) ([]byte, bool) {
+// Handle answers one raw JSON-RPC message the hub relayed with the given OAuth
+// scopes. It returns the encoded reply and true when the message needs one;
+// notifications return nil, false.
+func (r *CloudRelay) Handle(ctx context.Context, raw []byte, scopes []string) ([]byte, bool) {
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	if req.Method == "tools/call" {
+		if need, ok := cloudRelayScopes[req.Params.Name]; ok && !containsString(scopes, need) {
+			if len(req.ID) == 0 {
+				return nil, false
+			}
+			reply, err := json.Marshal(rpcReply{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{
+				Code: rpcInvalidParams,
+				Message: fmt.Sprintf("tool %s needs the %s permission, which this connector was not granted. "+
+					"Reconnect the ocode connector and tick %s.", req.Params.Name, need, need),
+			}})
+			if err != nil {
+				return nil, false
+			}
+			return reply, true
+		}
+	}
+
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.out.Reset()
-	r.s.handleLine(ctx, raw)
-	reply := bytes.TrimSpace(append([]byte(nil), r.out.Bytes()...))
+	from := r.from
+	r.mu.Unlock()
+	var out bytes.Buffer
+	s := newCloudRelayServer(&out, scopes, from)
+	s.handleLine(ctx, raw)
+	if req.Method == "initialize" {
+		r.mu.Lock()
+		r.from = s.fromName()
+		r.mu.Unlock()
+	}
+	reply := bytes.TrimSpace(out.Bytes())
 	if len(reply) == 0 {
 		return nil, false
 	}
-	return reply, true
+	return append([]byte(nil), reply...), true
 }
 
-// ToolNames returns a sorted copy of the tool names this relay serves.
-func (r *CloudRelay) ToolNames() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := append([]string(nil), r.s.names...)
-	return out
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }

@@ -1,12 +1,11 @@
 /**
- * DOM inspector model shared by Chrome/CDP mode and the local reverse-proxy
- * iframe. Both producers send a tree of `DomNode`s: Chrome's `DOM.getDocument`
- * reply is normalized here, and capture.js sends the same shape directly. The
- * SPA only ever renders node text as text — page content is untrusted.
+ * DOM inspector model for the headless-Chrome (CDP) surface. Chrome's
+ * `DOM.getDocument` reply is normalized here into a tree of `DomNode`s. The SPA
+ * only ever renders node text as text — page content is untrusted.
  */
 
 export interface DomNode {
-  /** Stable within one fetch: Chrome's nodeId, or capture.js's childNodes path. */
+  /** Stable within one fetch: Chrome's nodeId. */
   id: string;
   tag: string;
   attrs: Record<string, string>;
@@ -104,42 +103,6 @@ export function normalizeChromeTree(result: unknown): DomTreeResult {
   return { root, truncated, nodes };
 }
 
-/** Normalize capture.js's tree defensively: it comes from page JavaScript, so
- *  every field is re-typed here rather than trusted. */
-export function normalizeLocalTree(result: unknown): DomTreeResult {
-  const root = asRecord(asRecord(result)?.root);
-  if (!root) throw new Error("page sent no DOM tree");
-  let nodes = 0;
-
-  const walk = (raw: Record<string, unknown>): DomNode | null => {
-    const id = typeof raw.id === "string" ? raw.id : "";
-    if (!id) return null;
-    nodes++;
-    const tag = typeof raw.tag === "string" && raw.tag ? raw.tag : "node";
-    const node: DomNode = { id, tag, attrs: attrsFromWire(raw.attrs) };
-    if (tag === "#text") {
-      node.text = String(raw.text ?? "").trim().slice(0, DOM_TEXT_LIMIT);
-      return node;
-    }
-    const kids = Array.isArray(raw.children) ? raw.children : [];
-    if (nodes >= DOM_NODE_LIMIT) return node;
-    const children: DomNode[] = [];
-    for (const kid of kids) {
-      const rec = asRecord(kid);
-      if (!rec) continue;
-      const child = walk(rec);
-      if (child) children.push(child);
-      if (nodes >= DOM_NODE_LIMIT) break;
-    }
-    if (children.length > 0) node.children = children;
-    return node;
-  };
-
-  const normalizedRoot = walk(root);
-  if (!normalizedRoot) throw new Error("page sent no DOM tree");
-  return { root: normalizedRoot, truncated: result ? asRecord(result)?.truncated === true : false, nodes };
-}
-
 /** Ancestor chain (root first, node last), or null when the id is not in the tree. */
 export function pathToNode(root: DomNode, id: string): DomNode[] | null {
   if (root.id === id) return [root];
@@ -233,9 +196,4 @@ export function rowLabel(node: DomNode): string {
     .map((k) => ` ${k}="${rest[k]}"`)
     .join("");
   return out + extra;
-}
-
-/** The node itself or its nearest ancestor that can be highlighted. */
-export function highlightTarget(node: DomNode | null): DomNode | null {
-  return node && node.tag !== "#text" ? node : null;
 }

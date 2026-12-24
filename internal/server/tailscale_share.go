@@ -3,14 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os/exec"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,10 +91,6 @@ type tailscaleShare struct {
 	browseProc      *exec.Cmd
 	browsePath      string
 
-	// tabPorts is the set of tab-origin listener ports exposed on the tailnet by
-	// exposeTab. stopLocked removes their mounts. Guarded by mu.
-	tabPorts map[int]bool
-
 	// Test seams. Both are nil in production and are only ever set by tests in
 	// this package, so the exposure cannot be faked from outside it. They exist
 	// because the real entry points shell out to the tailscale binary, which a
@@ -118,12 +111,6 @@ type tailscaleShare struct {
 	// shared browse URL (or "" on failure); browseRemoveFn tears the mount down.
 	browseExposeFn func(target string) (url string)
 	browseRemoveFn func()
-
-	// Tab-origin test seams (nil in production). tabExposeFn reports whether
-	// `tailscale serve` exposed target on the HTTPS port; tabRemoveFn tears that
-	// port's mount down.
-	tabExposeFn func(port int, target string) bool
-	tabRemoveFn func(port int)
 }
 
 // setBrowseProxyPort records the local port the browse proxy listener binds,
@@ -358,14 +345,12 @@ func (t *tailscaleShare) stopLocked() bool {
 	t.mu.Lock()
 	had := t.started || t.proc != nil || t.path != ""
 	proc, path := t.proc, t.path
-	tabPorts := t.tabPorts
 	t.proc = nil
 	t.path = ""
 	t.url = ""
 	t.hint = ""
 	t.kind = ""
 	t.started = false
-	t.tabPorts = nil
 	t.mu.Unlock()
 
 	killProc(proc)
@@ -379,15 +364,6 @@ func (t *tailscaleShare) stopLocked() bool {
 	t.mu.Unlock()
 	if browseURL != "" {
 		t.browseRemove()
-	}
-	// Tear down every tab-origin mount, in port order.
-	ports := make([]int, 0, len(tabPorts))
-	for p := range tabPorts {
-		ports = append(ports, p)
-	}
-	sort.Ints(ports)
-	for _, p := range ports {
-		t.removeTabPort(p)
 	}
 	return had
 }
@@ -550,84 +526,6 @@ func (t *tailscaleShare) browseRemove() {
 		return
 	}
 	removeHTTPSPort(browseHTTPSProxyPort)
-}
-
-// exposeTab makes one tab-origin listener reachable from the tailnet. target is
-// the listener's host:port on this machine, and the tailnet port is the same
-// number, so no second port is allocated. It runs `tailscale serve` (never
-// funnel), so the origin stays tailnet-only, and returns the https origin a
-// tailnet client loads.
-//
-// Each tab origin is its own browser origin, so it needs its own HTTPS port.
-// It requires a running share with its browse mount: the origin's host is the
-// one that mount advertises. A port already exposed returns its origin without
-// exposing it again. opMu serializes it against start and stop.
-func (t *tailscaleShare) exposeTab(port int, target string) (string, error) {
-	t.opMu.Lock()
-	defer t.opMu.Unlock()
-
-	t.mu.Lock()
-	browseURL := t.browseURL
-	running := t.started && browseURL != ""
-	recorded := t.tabPorts[port]
-	t.mu.Unlock()
-	if !running {
-		return "", errors.New("tailscale share is not running")
-	}
-	u, err := url.Parse(browseURL)
-	if err != nil {
-		return "", fmt.Errorf("parse browse url %q: %w", browseURL, err)
-	}
-	if u.Hostname() == "" {
-		return "", fmt.Errorf("browse url %q has no host", browseURL)
-	}
-	origin := "https://" + net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
-	if recorded {
-		return origin, nil
-	}
-	var exposed bool
-	if t.tabExposeFn != nil {
-		exposed = t.tabExposeFn(port, target)
-	} else {
-		exposed = serveHTTPSPort(port, "http://"+target) != ""
-	}
-	if !exposed {
-		return "", fmt.Errorf("tailscale could not expose tab origin port %d", port)
-	}
-	t.mu.Lock()
-	if t.tabPorts == nil {
-		t.tabPorts = map[int]bool{}
-	}
-	t.tabPorts[port] = true
-	t.mu.Unlock()
-	return origin, nil
-}
-
-// removeTab tears down the tailnet mount exposeTab made for port. It is a no-op
-// for a port that was not exposed, so a second call does nothing.
-func (t *tailscaleShare) removeTab(port int) {
-	t.opMu.Lock()
-	defer t.opMu.Unlock()
-
-	t.mu.Lock()
-	if !t.tabPorts[port] {
-		t.mu.Unlock()
-		return
-	}
-	delete(t.tabPorts, port)
-	t.mu.Unlock()
-	t.removeTabPort(port)
-}
-
-// removeTabPort removes one tab-origin mount through the seam or the CLI. Its
-// callers hold opMu and have already dropped the port from tabPorts. It never
-// takes opMu itself, so stopLocked can call it.
-func (t *tailscaleShare) removeTabPort(port int) {
-	if t.tabRemoveFn != nil {
-		t.tabRemoveFn(port)
-		return
-	}
-	removeHTTPSPort(port)
 }
 
 // artifactTailscaleShareStatus reports the Mode A artifact exposure without
