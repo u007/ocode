@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -80,6 +82,30 @@ func (h *Handler) HandlePeerResume(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"resumed": h.clearPeerPause(id)})
+}
+
+// HandlePeerPause backs POST /api/sessions/{id}/peer-pause, the remote half of
+// peerHost.Pause: an external agent on another machine pauses a session on this
+// host through the host's own server. The body is {"from": "<name>"}, checked
+// with the same rule the peer socket applies. The socket is local only, so this
+// route is the only way in from another host, and it sits behind the token.
+func (h *Handler) HandlePeerPause(w http.ResponseWriter, r *http.Request, id string) {
+	var body struct {
+		From string `json:"from"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, `body must be JSON {"from": "<name>"}`)
+		return
+	}
+	if err := peerctl.ValidateFrom(body.From); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.pausePeerSession(id, body.From) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paused": true})
 }
 
 // rekeyPeerPause moves a pause to the session's new id (/reset-id).
@@ -241,12 +267,22 @@ func (p peerHost) Stop(id, from string) error {
 }
 
 func (p peerHost) Pause(id, from string) error {
-	if _, err := p.h.sessions.Resolve(id); err != nil {
+	if !p.h.pausePeerSession(id, from) {
 		return fmt.Errorf("session %s not found", id)
 	}
-	p.h.setPeerPause(id, from)
-	p.h.broadcastEvent(SSEEvent{SessionID: id, Event: "peer_pause", Data: map[string]any{"paused": true, "by": from}})
 	return nil
+}
+
+// pausePeerSession pauses a resident session for from and announces it. It
+// reports false when the session is not resident here. The peer socket's Pause
+// and POST /api/sessions/{id}/peer-pause both go through it.
+func (h *Handler) pausePeerSession(id, from string) bool {
+	if _, err := h.sessions.Resolve(id); err != nil {
+		return false
+	}
+	h.setPeerPause(id, from)
+	h.broadcastEvent(SSEEvent{SessionID: id, Event: "peer_pause", Data: map[string]any{"paused": true, "by": from}})
+	return true
 }
 
 func (p peerHost) Resume(id, from string) error {

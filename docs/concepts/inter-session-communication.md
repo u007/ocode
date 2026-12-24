@@ -8,7 +8,7 @@ tags:
   - server
   - api
   - permissions
-timestamp: 2026-12-03T12:44:00Z
+timestamp: 2026-12-24T12:55:15Z
 ---
 # Inter-session communication — shared tools and HTTP surface for agents to inspect and drive other sessions
 
@@ -109,7 +109,8 @@ without loading the whole transcript.
   read tools included. There is no separate comm permission mode.
 - **Remote hosts are refused.** `sessionCommScope` refuses any call that names a `host`,
   for all five tools, with an error that says remote-host sessions are not reachable from a
-  normal session. The Pulse assistant's own `session_send` does reach a remote session
+  normal session. This rule is unchanged. The peer socket's remote operations (below) are a
+  separate path and do not widen this tool set. The Pulse assistant's own `session_send` does reach a remote session
   through the host's message/queue handler ([pulse-assistant.md](pulse-assistant.md),
   "Remote hosts").
 - **Cross-process blindness.** A session held by another `ocode` process is invisible
@@ -146,6 +147,28 @@ process, owned by the same user. It has no HTTP route.
 - **`ocode mcp serve` drives this socket for outside MCP clients.** It is a stdio MCP server
   over the same socket, with no HTTP route, and it hides the resolver tools from an agent
   started by ocode (best effort). See [mcp-serve-peer-control.md](mcp-serve-peer-control.md).
+- **Remote sessions: list, queue, stop, pause and resume.** Five socket operations in
+  `internal/peerctl/protocol.go` act on the sessions of connected SSH/WSL hosts: `remote_list`
+  (`OpRemoteList`) lists them, `remote_queue` (`OpRemoteQueue`) queues a message on one, and
+  `remote_stop`, `remote_pause` and `remote_resume` (`OpRemoteStop`, `OpRemotePause`,
+  `OpRemoteResume`) stop, pause or resume one. The CLI forms are `ocode session ls --remote` (it
+  takes no `--json`, `--all` or `--dir`), `ocode session tell --host <host> --as <name> --yes
+  <session_id> <message...>`, and `ocode session stop|pause|resume --host <host> --as <name> --yes
+  <session_id>`. `tell`, `stop`, `pause` and `resume` need the exact session id, not a prefix. The server side is `RemoteSessions`
+  and `RemoteQueue` (`internal/server/peer_remote.go`), and `RemoteStop`, `RemotePause` and
+  `RemoteResume` (`internal/server/peer_remote_control.go`). Stop posts to the host's cancel route,
+  pause posts to its `peer-pause` route, and resume posts to its `peer-resume` route; a host
+  running an older ocode has no `peer-pause` route, so pause fails with "restart its serve to pause
+  sessions". Only already-connected remote workspaces are used, nothing is dialled, and the host
+  must be a saved project's host. A send posts to the remote session's message endpoint when it is
+  idle and to its queue when it is busy.
+- **Local operations are unchanged.** Without `--host`, `ls`, `info`, `ask`, `wait`, `stop`, `pause`,
+  `resume` and `tell` act only on local sessions, as before. Remote sessions are not merged into their
+  owner path.
+- **Remote writes are not asked for.** `ocode session tell --host` and the `--host` forms of `stop`,
+  `pause` and `resume` are classified the same as their local forms: no peer-control escalation ask,
+  and the normal bash rules apply. Whether a remote write should ask is still an open decision
+  (TODO.md). Ask, info, wait and browser have no remote form.
 - **The peer `ask` allowlist is unchanged.** `PeerAskToolNames` (`read`, `glob`, `grep`,
   `rgrep`, `list`) does not include `browser`; the browser op is a separate path.
 

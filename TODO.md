@@ -1,3 +1,12 @@
+## Open: remote sessions on the peer socket: list, tell, stop, pause and resume (2026-12-24)
+
+- **TODO: run `ocode session ls --remote` and `tell --host` against a real connected SSH host.** Covered by fakes only: the peerctl socket tests (`internal/peerctl/remote_test.go`), the server tests (`internal/server/peer_remote_test.go`), and the CLI and MCP round trips (`internal/sessioncli/peers_remote_test.go`, `internal/mcpcli/serve_remote_test.go`). Nothing was sent to a real remote session.
+- **TODO: remote ask, wait, browser and session_info are not on the peer socket.** Remote stop, pause and resume are built. Each remaining op needs its own op, its own permission path on the remote host, and a decision on the peer pause.
+- **TODO: remote listing drops rows idle over 7 days.** Board scope `all` drops rows older than `pulseAllWindow`, with no note. A host with more than 3 pages of 100 gets a truncation note (`RemoteNote.Partial`). `tell --host` can only reach a session that is listed.
+- **TODO: a socket whose probe fails still gets no note.** A `remote_list` transport failure (dial, send, read, decode) now gives one note with an empty host, naming the socket (`ListRemote`). Still silent: a socket that fails `Discover`'s `list` probe with a non-refused error (refused sockets are removed) is skipped before `ListRemote` runs, and a non-old-server reply error is logged only. Old-server and no-remote-host replies stay silent by design.
+- **TODO: `tell --host` and `send_remote_message` take the exact session id only.** No prefix resolution across remote hosts; a prefix would need its own ambiguity check across every connected host.
+- **TODO: decide whether a remote write should ask.** `ocode session tell --host` and `ocode session tell` are classified identically: `isPermissionEscalation` is false for both, so neither gets the peer-control escalation ask, and both go through the normal bash rules. The remote form now reaches another machine.
+
 ## Open: Chrome-only local browser tabs, live check and login redirect (2026-12-24)
 
 - **TODO: verify in the running app.** Local projects now always render browser tabs in Chrome. Not checked live (the step was denied): open a localhost page in a rebuilt app, confirm a frame paints, input works, a call to a second local port succeeds, and the panel shows "Connected to htrcli" rather than "HTR automation unavailable".

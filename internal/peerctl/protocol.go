@@ -36,7 +36,43 @@ const (
 	// OpTool runs one allowlisted tool of a process's server host. It names no
 	// session, so it works when the target is not live; see ToolHost.
 	OpTool = "tool"
+	// OpRemoteList lists the sessions of remote SSH/WSL hosts that the server
+	// host already has connected. It is separate from OpList on purpose: a slow
+	// remote host must never delay or hide the local sessions. See RemoteHost.
+	OpRemoteList = "remote_list"
+	// OpRemoteQueue queues a message on one remote session, named by Request.Host.
+	OpRemoteQueue = "remote_queue"
+	// OpRemoteStop, OpRemotePause and OpRemoteResume act on one remote session,
+	// named by Request.Host and Request.SessionID. Like OpRemoteQueue they reach the
+	// host through its own server only; see RemoteHost and RemoteControlOp.
+	OpRemoteStop   = "remote_stop"
+	OpRemotePause  = "remote_pause"
+	OpRemoteResume = "remote_resume"
 )
+
+// RemoteControlOp maps a remote control verb (stop, pause, resume) to its op.
+// The CLI and the MCP tool share it, so the verb names cannot drift apart.
+func RemoteControlOp(verb string) (string, bool) {
+	switch verb {
+	case "stop":
+		return OpRemoteStop, true
+	case "pause":
+		return OpRemotePause, true
+	case "resume":
+		return OpRemoteResume, true
+	}
+	return "", false
+}
+
+// isRemoteOp reports whether op names a remote session or listing. Those ops
+// never reach a local session lookup, so they are dispatched before it.
+func isRemoteOp(op string) bool {
+	switch op {
+	case OpRemoteList, OpRemoteQueue, OpRemoteStop, OpRemotePause, OpRemoteResume:
+		return true
+	}
+	return false
+}
 
 // Host kinds reported in SessionInfo.Kind.
 const (
@@ -67,6 +103,8 @@ type Request struct {
 	// arguments, passed through to the host unchanged.
 	Tool     string          `json:"tool,omitempty"`
 	ToolArgs json.RawMessage `json:"tool_args,omitempty"`
+	// Host names the remote host of an OpRemoteQueue call.
+	Host string `json:"host,omitempty"`
 }
 
 // Response is the single reply to a Request. Error is set on failure.
@@ -77,6 +115,34 @@ type Response struct {
 	Answer   string        `json:"answer,omitempty"`
 	// Result is the text a browser action returned (OpBrowser only).
 	Result string `json:"result,omitempty"`
+	// RemoteSessions and RemoteNotes answer OpRemoteList (see RemoteHost).
+	RemoteSessions []RemoteSession `json:"remote_sessions,omitempty"`
+	RemoteNotes    []RemoteNote    `json:"remote_notes,omitempty"`
+}
+
+// RemoteSession is one session of a connected remote host, as its board row
+// reports it. Status is the Pulse status word ("running", "idle",
+// "needs_permission", "needs_question", "error").
+type RemoteSession struct {
+	Host        string `json:"host"`
+	ID          string `json:"id"`
+	Title       string `json:"title,omitempty"`
+	ProjectPath string `json:"project_path"`
+	Status      string `json:"status"`
+	PendingAsk  string `json:"pending_ask,omitempty"`
+	TurnActive  bool   `json:"turn_active"`
+}
+
+// RemoteNote says why a remote host's sessions are missing from a listing,
+// for example that it is not connected in the app. A note with Host "" is about
+// a socket that failed in transport, not about a host.
+type RemoteNote struct {
+	Host   string `json:"host"`
+	Reason string `json:"reason"`
+	// Partial marks a note that sits beside the host's rows, which are listed
+	// but incomplete (for example, the host had more rows than were read). It is
+	// kept even when another socket listed rows for the host.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // SessionInfo describes one live session. List fills the identity and state
@@ -137,6 +203,21 @@ const NoToolHostError = noToolHostPrefix + " no ocode server on this socket expo
 // so the caller may try another socket. Every other error is final.
 func IsNoToolHost(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), noToolHostPrefix)
+}
+
+// noRemoteHostPrefix starts the error a socket returns for OpRemoteList and
+// OpRemoteQueue when none of its hosts implements RemoteHost. ListRemote skips
+// any socket whose reply carries an error, so this text is for the caller of
+// SendRemote, not a signal the listing has to parse.
+const noRemoteHostPrefix = "no_remote_host:"
+
+// NoRemoteHostError is the reply for a remote op this socket cannot serve.
+const NoRemoteHostError = noRemoteHostPrefix + " no ocode server on this socket lists remote sessions"
+
+// IsNoRemoteHost reports whether err is the reply for a socket with no
+// RemoteHost.
+func IsNoRemoteHost(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), noRemoteHostPrefix)
 }
 
 var fromPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)

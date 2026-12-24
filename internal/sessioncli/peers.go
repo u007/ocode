@@ -24,6 +24,12 @@ type peerFlags struct {
 	asJSON  bool
 	dir     string
 	timeout int
+	// remote lists the sessions of connected remote hosts (ls --remote).
+	remote bool
+	// host names the remote host of a tell; hostGiven is set when --host was
+	// passed at all, so an empty value is an error, not a local send.
+	host      string
+	hostGiven bool
 }
 
 func parsePeerFlags(name string, args []string) (peerFlags, []string, error) {
@@ -34,19 +40,30 @@ func parsePeerFlags(name string, args []string) (peerFlags, []string, error) {
 		fs.BoolVar(&f.all, "all", false, "list sessions of every project")
 		fs.BoolVar(&f.asJSON, "json", false, "print JSON")
 		fs.StringVar(&f.dir, "dir", "", "project directory to match (default: current directory)")
+		fs.BoolVar(&f.remote, "remote", false, "list sessions of connected remote hosts instead")
 	case "info":
 	case "wait":
 		fs.IntVar(&f.timeout, "timeout", 0, "seconds to wait (default 180)")
 	case "ask":
 		fs.StringVar(&f.as, "as", "", "your agent name, shown to the session (required)")
 		fs.IntVar(&f.timeout, "timeout", 0, "seconds to wait for the answer (default 180)")
-	default: // tell, stop, pause, resume
+	case "tell":
 		fs.StringVar(&f.as, "as", "", "your agent name, shown to the session (required)")
 		fs.BoolVar(&f.yes, "yes", false, "confirm the write")
+		fs.StringVar(&f.host, "host", "", "send to a session on this connected remote host (ids from `ls --remote`)")
+	default: // stop, pause, resume
+		fs.StringVar(&f.as, "as", "", "your agent name, shown to the session (required)")
+		fs.BoolVar(&f.yes, "yes", false, "confirm the write")
+		fs.StringVar(&f.host, "host", "", "act on a session of this connected remote host (ids from `ls --remote`)")
 	}
 	if err := fs.Parse(args); err != nil {
 		return f, nil, err
 	}
+	fs.Visit(func(fl *flag.Flag) {
+		if fl.Name == "host" {
+			f.hostGiven = true
+		}
+	})
 	return f, fs.Args(), nil
 }
 
@@ -58,7 +75,13 @@ func peerCmd(name string, args []string, out io.Writer) error {
 	ctx := context.Background()
 	if name == "ls" {
 		if len(rest) != 0 {
-			return errors.New("usage: ocode session ls [--all] [--json] [--dir <path>]")
+			return errors.New("usage: ocode session ls [--all] [--json] [--dir <path>] [--remote]")
+		}
+		if f.remote {
+			if f.all || f.asJSON || f.dir != "" {
+				return errors.New("--remote lists every connected remote host and takes no --all, --json or --dir")
+			}
+			return remoteLsCmd(ctx, out)
 		}
 		return lsCmd(ctx, f, out)
 	}
@@ -73,6 +96,15 @@ func peerCmd(name string, args []string, out io.Writer) error {
 		if err := peerctl.ValidateFrom(f.as); err != nil {
 			return fmt.Errorf("--as: %w", err)
 		}
+	}
+	if f.hostGiven {
+		if f.host == "" {
+			return errors.New("--host needs a remote host name, as listed by `ocode session ls --remote`")
+		}
+		if name == "tell" {
+			return remoteTellCmd(ctx, f, rest, out)
+		}
+		return remoteControlCmd(ctx, name, f, rest, out)
 	}
 	sock, s, err := peerctl.Resolve(ctx, rest[0])
 	if err != nil {
@@ -168,10 +200,10 @@ var peerUsage = map[string]string{
 	"info":   "info <session_id>",
 	"wait":   "wait [--timeout <s>] <session_id>",
 	"ask":    "ask --as <name> [--timeout <s>] <session_id> <question...>",
-	"tell":   "tell --as <name> --yes <session_id> <message...>",
-	"stop":   "stop --as <name> --yes <session_id>",
-	"pause":  "pause --as <name> --yes <session_id>",
-	"resume": "resume --as <name> --yes <session_id>",
+	"tell":   "tell [--host <host>] --as <name> --yes <session_id> <message...>",
+	"stop":   "stop [--host <host>] --as <name> --yes <session_id>",
+	"pause":  "pause [--host <host>] --as <name> --yes <session_id>",
+	"resume": "resume [--host <host>] --as <name> --yes <session_id>",
 }
 
 // peerOpFor maps a verb to its op, whether it takes text, and whether it
@@ -274,4 +306,91 @@ func formatSessionLine(s peerctl.SessionInfo) string {
 func isOwnSession(id string) bool {
 	self := os.Getenv("OCODE_SESSION_ID")
 	return self != "" && id == self
+}
+
+// remoteLsCmd lists the sessions of connected remote hosts. The local server
+// process reads them over its own workspace connection; this process never
+// dials a host. A host that is not listed is printed as one line after the
+// sessions, so a missing host is never silent.
+func remoteLsCmd(ctx context.Context, out io.Writer) error {
+	listing, err := peerctl.ListRemote(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range listing.Sessions {
+		fmt.Fprintln(out, formatRemoteSessionLine(s))
+	}
+	for _, n := range listing.Notes {
+		fmt.Fprintln(out, formatRemoteNote(n))
+	}
+	return nil
+}
+
+// formatRemoteNote renders one listing note. A note with no host is about a
+// socket that failed in transport, so it names the app, not a host.
+func formatRemoteNote(n peerctl.RemoteNote) string {
+	switch {
+	case n.Host == "":
+		return "ocode app failed to answer: " + n.Reason
+	case n.Partial:
+		return fmt.Sprintf("remote host %s: %s", n.Host, n.Reason)
+	default:
+		return fmt.Sprintf("remote host %s not listed: %s", n.Host, n.Reason)
+	}
+}
+
+// formatRemoteSessionLine renders one remote session in the ls style: id, state,
+// host (where the local line shows the pid), project path and title.
+func formatRemoteSessionLine(s peerctl.RemoteSession) string {
+	state := s.Status
+	if s.PendingAsk != "" {
+		state = "waiting on user (" + s.PendingAsk + ")"
+	}
+	line := fmt.Sprintf("%s  %s  %s  %s", s.ID, state, s.Host, s.ProjectPath)
+	if s.Title != "" {
+		line += "  " + fmt.Sprintf("%q", s.Title)
+	}
+	return line
+}
+
+// remoteControlCmd runs stop, pause or resume on a remote session, through the one
+// socket that listed it, the same way remoteTellCmd sends. A send is never
+// retried on another socket, and this process never dials a host.
+func remoteControlCmd(ctx context.Context, name string, f peerFlags, rest []string, out io.Writer) error {
+	op, ok := peerctl.RemoteControlOp(name)
+	if !ok {
+		return fmt.Errorf("%s does not take --host", name)
+	}
+	listing, err := peerctl.ListRemote(ctx)
+	if err != nil {
+		return err
+	}
+	sock, err := listing.SocketFor(f.host, rest[0])
+	if err != nil {
+		return err
+	}
+	if err := peerctl.ControlRemote(ctx, sock, op, f.host, rest[0], f.as); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s: %s\n", name, rest[0])
+	return nil
+}
+
+// remoteTellCmd queues a message on a remote session. The session id must be
+// exact: it is matched against the listed rows of that host, and a send is
+// never retried on another socket, so the message is delivered at most once.
+func remoteTellCmd(ctx context.Context, f peerFlags, rest []string, out io.Writer) error {
+	listing, err := peerctl.ListRemote(ctx)
+	if err != nil {
+		return err
+	}
+	sock, err := listing.SocketFor(f.host, rest[0])
+	if err != nil {
+		return err
+	}
+	if err := peerctl.SendRemote(ctx, sock, f.host, rest[0], f.as, strings.Join(rest[1:], " ")); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "tell: %s\n", rest[0])
+	return nil
 }

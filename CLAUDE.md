@@ -738,6 +738,10 @@ Plan and rationale: `PLAN-peer-control/`.
   (`clearPeerPause`). `peer_pause` is a `sessionScopedEvents` entry only: a pause can be set
   on an idle session, so the turn-scoped replay buffer cannot carry it; a reload reads `/state`.
 
+- **Remote sessions are listed, messaged, stopped, paused and resumed through the local server's tunnel.** Ops `remote_list`, `remote_queue`, `remote_stop`, `remote_pause` and `remote_resume` are answered only by the server host (`RemoteHost`, `internal/server/peer_remote.go`, `peer_remote_control.go`). The CLI and MCP processes never dial a remote host. Listings never merge into `OpList` or `Sessions()`, and `owner()` never consults them.
+- A remote host must already be connected in the app; a host that is not connected is a note, never an error. `ocode session ls --remote`, `tell|stop|pause|resume --host` and the MCP tools `list_remote_sessions`, `send_remote_message` and `control_remote_session` are the only remote paths. None is in `cloudRelayScopes`. Remote pause uses `POST /api/sessions/{id}/peer-pause` on the remote host, which an older remote answers with 404.
+- Every other op (`ls`, `info`, `ask`, `wait`, `browser`, the ask resolvers) stays on this machine's sessions (never a remote host).
+
 ## Cloud MCP relay (public HTTPS endpoint for cloud connectors)
 
 `mcp_cloud_enabled` (default off) opts a machine into the outbound relay to kakiit; Settings → MCP

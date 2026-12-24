@@ -538,6 +538,35 @@ func mcpToolSpecs() []toolSpec {
 			run: runSendMessage,
 		},
 		{
+			name:        "list_remote_sessions",
+			description: "List the sessions of remote SSH/WSL hosts that are connected in the ocode app. They are read through the local server's existing tunnel; nothing is dialled. Each has id, host, status, project_path, title, pending_ask and turn_active. A host that is not connected is listed under notes, and so is a host whose list was cut short and an ocode app that failed to answer (no host). Sorted by host then id. Paginated.",
+			schema: objectSchema(map[string]any{
+				"limit":  intSchema("How many to return (1-200, default 50)"),
+				"offset": intSchema("How many to skip, default 0"),
+			}),
+			run: runListRemoteSessions,
+		},
+		{
+			name:        "send_remote_message",
+			description: "Queue a message to a session on a connected remote host, as an external agent. Take host and session_id from list_remote_sessions. It runs as the session's next user turn; it never starts a second concurrent turn.",
+			schema: objectSchema(map[string]any{
+				"host":       stringSchema("Remote host from list_remote_sessions, e.g. user@box"),
+				"session_id": stringSchema("Exact session id from list_remote_sessions (no prefix)"),
+				"content":    stringSchema("The message text"),
+			}, "host", "session_id", "content"),
+			run: runSendRemoteMessage,
+		},
+		{
+			name:        "control_remote_session",
+			description: "Stop, pause or resume a session on a connected remote host, as an external agent. Take host and session_id from list_remote_sessions. stop cancels its running turn. pause holds its queued messages after the current turn until resume, and a human message on that session also resumes it. resume lifts a pause. Nothing is changed on a host that is not connected.",
+			schema: objectSchema(map[string]any{
+				"host":       stringSchema("Remote host from list_remote_sessions, e.g. user@box"),
+				"session_id": stringSchema("Exact session id from list_remote_sessions (no prefix)"),
+				"action":     map[string]any{"type": "string", "enum": []string{"stop", "pause", "resume"}, "description": "stop, pause or resume"},
+			}, "host", "session_id", "action"),
+			run: runControlRemoteSession,
+		},
+		{
 			name:        "ask_session",
 			description: "Ask a live session a read-only side question, answered from its context and the repository. Nothing is changed and nothing is saved to its transcript.",
 			schema: objectSchema(map[string]any{
@@ -726,6 +755,108 @@ func runSendMessage(s *mcpServer, ctx context.Context, args json.RawMessage) (st
 		return "", err
 	}
 	return fmt.Sprintf("queued for session %s", info.ID), nil
+}
+
+// runListRemoteSessions lists the sessions of connected remote hosts through
+// every live socket (peerctl.ListRemote). The notes are not paginated: one per
+// host that is not connected or was cut short, and one per socket that failed in
+// transport, so they stay small.
+func runListRemoteSessions(_ *mcpServer, ctx context.Context, args json.RawMessage) (string, error) {
+	var a peerPage
+	if err := decodeToolArgs(args, &a); err != nil {
+		return "", err
+	}
+	limit, offset, err := a.bounds(listDefaultLimit, listMaxLimit)
+	if err != nil {
+		return "", err
+	}
+	listing, err := peerctl.ListRemote(ctx)
+	if err != nil {
+		return "", err
+	}
+	if listing.Peers == 0 {
+		return "", peerErrNoApp
+	}
+	start, end := pageBounds(len(listing.Sessions), limit, offset)
+	page := append([]peerctl.RemoteSession{}, listing.Sessions[start:end]...)
+	notes := append([]peerctl.RemoteNote{}, listing.Notes...)
+	return jsonText(map[string]any{"sessions": page, "notes": notes, "total": len(listing.Sessions)})
+}
+
+// runSendRemoteMessage queues a message on one remote session through the one
+// socket that listed it. The send is never retried on another socket.
+func runSendRemoteMessage(s *mcpServer, ctx context.Context, args json.RawMessage) (string, error) {
+	var a struct {
+		Host      string `json:"host"`
+		SessionID string `json:"session_id"`
+		Content   string `json:"content"`
+	}
+	if err := decodeToolArgs(args, &a); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(a.Host) == "" {
+		return "", errors.New("host is required")
+	}
+	if strings.TrimSpace(a.SessionID) == "" {
+		return "", errors.New("session_id is required")
+	}
+	if strings.TrimSpace(a.Content) == "" {
+		return "", errors.New("content is required")
+	}
+	listing, err := peerctl.ListRemote(ctx)
+	if err != nil {
+		return "", err
+	}
+	if listing.Peers == 0 {
+		return "", peerErrNoApp
+	}
+	sock, err := listing.SocketFor(a.Host, a.SessionID)
+	if err != nil {
+		return "", err
+	}
+	if err := peerctl.SendRemote(ctx, sock, a.Host, a.SessionID, s.fromName(), a.Content); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("queued for remote session %s on %s", a.SessionID, a.Host), nil
+}
+
+// runControlRemoteSession stops, pauses or resumes one remote session through the
+// one socket that listed it (peerctl.ControlRemote). The action is checked here,
+// because the schema's enum is advisory to the client and not enforced by toolsCall.
+func runControlRemoteSession(s *mcpServer, ctx context.Context, args json.RawMessage) (string, error) {
+	var a struct {
+		Host      string `json:"host"`
+		SessionID string `json:"session_id"`
+		Action    string `json:"action"`
+	}
+	if err := decodeToolArgs(args, &a); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(a.Host) == "" {
+		return "", errors.New("host is required")
+	}
+	if strings.TrimSpace(a.SessionID) == "" {
+		return "", errors.New("session_id is required")
+	}
+	op, ok := peerctl.RemoteControlOp(a.Action)
+	if !ok {
+		return "", errors.New("action must be stop, pause or resume")
+	}
+	listing, err := peerctl.ListRemote(ctx)
+	if err != nil {
+		return "", err
+	}
+	if listing.Peers == 0 {
+		return "", peerErrNoApp
+	}
+	sock, err := listing.SocketFor(a.Host, a.SessionID)
+	if err != nil {
+		return "", err
+	}
+	if err := peerctl.ControlRemote(ctx, sock, op, a.Host, a.SessionID, s.fromName()); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s sent to remote session %s on %s", a.Action, a.SessionID, a.Host), nil
 }
 
 func runAskSession(s *mcpServer, ctx context.Context, args json.RawMessage) (string, error) {
