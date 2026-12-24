@@ -331,22 +331,41 @@ func remoteLsCmd(ctx context.Context, out io.Writer) error {
 func formatRemoteNote(n peerctl.RemoteNote) string {
 	switch {
 	case n.Host == "":
-		return "ocode app failed to answer: " + n.Reason
+		return "ocode app failed to answer: " + printable(n.Reason)
 	case n.Partial:
-		return fmt.Sprintf("remote host %s: %s", n.Host, n.Reason)
+		return fmt.Sprintf("remote host %s: %s", printable(n.Host), printable(n.Reason))
 	default:
-		return fmt.Sprintf("remote host %s not listed: %s", n.Host, n.Reason)
+		return fmt.Sprintf("remote host %s not listed: %s", printable(n.Host), printable(n.Reason))
 	}
 }
 
-// formatRemoteSessionLine renders one remote session in the ls style: id, state,
-// host (where the local line shows the pid), project path and title.
-func formatRemoteSessionLine(s peerctl.RemoteSession) string {
-	state := s.Status
-	if s.PendingAsk != "" {
-		state = "waiting on user (" + s.PendingAsk + ")"
+// printableMax caps a remote-supplied field shown in a terminal line.
+const printableMax = 200
+
+// printable makes a field from a remote host safe for a terminal: control
+// characters (including escape sequences) become '?', and the field is capped.
+func printable(s string) string {
+	r := []rune(s)
+	if len(r) > printableMax {
+		r = append(r[:printableMax], []rune("…")...)
 	}
-	line := fmt.Sprintf("%s  %s  %s  %s", s.ID, state, s.Host, s.ProjectPath)
+	return strings.Map(func(c rune) rune {
+		if c < 0x20 || (c >= 0x7f && c <= 0x9f) {
+			return '?'
+		}
+		return c
+	}, string(r))
+}
+
+// formatRemoteSessionLine renders one remote session in the ls style: id, state,
+// host (where the local line shows the pid), project path and title. Every field
+// comes from a remote host, so each one goes through printable.
+func formatRemoteSessionLine(s peerctl.RemoteSession) string {
+	state := printable(s.Status)
+	if s.PendingAsk != "" {
+		state = "waiting on user (" + printable(s.PendingAsk) + ")"
+	}
+	line := fmt.Sprintf("%s  %s  %s  %s", printable(s.ID), state, printable(s.Host), printable(s.ProjectPath))
 	if s.Title != "" {
 		line += "  " + fmt.Sprintf("%q", s.Title)
 	}
