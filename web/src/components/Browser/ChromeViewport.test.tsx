@@ -987,6 +987,112 @@ describe("ChromeViewport file chooser", () => {
     });
     expect(clickSpy).not.toHaveBeenCalled();
   });
+
+  it("shows a dismissible banner naming the file when an upload is rejected", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockUpload.mockRejectedValueOnce(new Error("413 too large"));
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const input = container.querySelector("[data-testid='cdp-file-input']") as HTMLInputElement;
+    const file = new File(["x"], "report.pdf", { type: "application/pdf" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+      await flushPromises();
+    });
+    const banner = screen.getByTestId("cdp-upload-error");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.textContent).toContain("File upload failed: report.pdf. 413 too large");
+    // The developer console still gets the full detail.
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it("dismiss removes the upload error banner", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockUpload.mockRejectedValueOnce(new Error("boom"));
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const input = container.querySelector("[data-testid='cdp-file-input']") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "a.txt", { type: "text/plain" })], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+      await flushPromises();
+    });
+    expect(screen.getByTestId("cdp-upload-error")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss upload error" }));
+    expect(screen.queryByTestId("cdp-upload-error")).toBeNull();
+    consoleError.mockRestore();
+  });
+
+  it("a new successful file pick clears the banner from an earlier failure", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockUpload.mockRejectedValueOnce(new Error("boom"));
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const input = container.querySelector("[data-testid='cdp-file-input']") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "a.txt", { type: "text/plain" })], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+      await flushPromises();
+    });
+    expect(screen.getByTestId("cdp-upload-error")).toBeTruthy();
+    // The next pick uploads fine (mockUpload's default resolves).
+    Object.defineProperty(input, "files", { value: [new File(["y"], "b.txt", { type: "text/plain" })], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+      await flushPromises();
+    });
+    expect(mockUpload).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("cdp-upload-error")).toBeNull();
+    consoleError.mockRestore();
+  });
+
+  it("navigating clears a shown upload error banner", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockUpload.mockRejectedValueOnce(new Error("boom"));
+    const { container, rerender } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://a.com/" navSeq={0} />,
+    );
+    const input = container.querySelector("[data-testid='cdp-file-input']") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "a.txt", { type: "text/plain" })], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+      await flushPromises();
+    });
+    expect(screen.getByTestId("cdp-upload-error")).toBeTruthy();
+    rerender(<ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://b.com/" navSeq={1} />);
+    expect(screen.queryByTestId("cdp-upload-error")).toBeNull();
+    consoleError.mockRestore();
+  });
+
+  it("a late failure from before a stateKey switch does not show on the new tab", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    let rejectUpload: (err: Error) => void = () => {};
+    mockUpload.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectUpload = reject;
+    }));
+    const { container, rerender } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />,
+    );
+    const input = container.querySelector("[data-testid='cdp-file-input']") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "old.txt", { type: "text/plain" })], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+    });
+    // Switch the panel to another tab while the upload is still in flight.
+    rerender(<ChromeViewport stateKey="tab:other" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />);
+    await act(async () => {
+      rejectUpload(new Error("late"));
+      await flushPromises();
+    });
+    expect(screen.queryByTestId("cdp-upload-error")).toBeNull();
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
 });
 
 describe("ChromeViewport find-in-page", () => {
