@@ -15,9 +15,18 @@ tags:
   - menu
   - tray
   - shell-signals
-timestamp: 2026-09-28T11:44:23Z
+timestamp: 2026-12-24T06:13:03Z
 ---
 # Desktop shell → page signals: no Wails events, use ExecJS + DOM CustomEvent
+
+> **Update 2026-12-24:** Wails v3.1.0 injects the runtime core
+> (`window._wails.invoke`) on every `WebViewDidFinishNavigation`, URL-loaded
+> windows included — the SPA's https window and the print window's
+> `http://127.0.0.1` loopback URL both rely on it for clipboard, save and print
+> acks. What still holds: the full Wails event runtime (`window.wails.Events`,
+> `EmitEvent`) is not loaded, so shell→page signals still use `ExecJS` + a DOM
+> `CustomEvent`. The "never exist" claims below describe the pre-v3.1.0
+> embed.FS `http://` setup.
 
 **Type:** Gotcha  
 **Description:** The desktop webview is served over plain http:// by ocode's embed.FS server, so window._wails / window.EmitEvent / window.wails.Events never exist (structural no-op, not timing) — shell→page signals must use win.ExecJS dispatching a plain DOM CustomEvent, with a React receiver.  

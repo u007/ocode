@@ -319,7 +319,6 @@ describe("scroll offsets", () => {
       url: "https://b.com/",
       history: ["https://a.com/", "https://b.com/"],
       historyIndex: 1,
-      userMode: null,
       pageTitle: "B Site",
       scrollByUrl: { "https://b.com/": 55 },
     });

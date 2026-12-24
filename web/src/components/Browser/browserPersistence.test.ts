@@ -20,7 +20,6 @@ function surface(overrides: Partial<BrowserTabState>): BrowserTabState {
     status: 200,
     loading: false,
     mode: "local",
-    userMode: null,
     error: null,
     history: ["https://a.example/"],
     historyIndex: 0,
@@ -118,7 +117,7 @@ describe("sharedStateFromLocal", () => {
 
 describe("wire mapping", () => {
   it("round-trips the shared state and omits absent optional fields", () => {
-    const local = sharedStateFromLocal(TABS, null, { "tab:b1": surface({ userMode: "chrome" }) }, []);
+    const local = sharedStateFromLocal(TABS, null, { "tab:b1": surface({}) }, []);
     const wire = toWireProject(local, 4);
     expect(wire.revision).toBe(4);
     expect(wire.active_id).toBeUndefined();
@@ -128,7 +127,6 @@ describe("wire mapping", () => {
       url: "https://a.example/",
       history: ["https://a.example/"],
       history_index: 0,
-      user_mode: "chrome",
       page_title: "A Site",
     });
     expect(fromWireProject(wire)).toEqual({ state: local, revision: 4 });
@@ -175,7 +173,6 @@ describe("legacy localStorage migration", () => {
         url: "https://a.example/",
         history: ["https://a.example/"],
         historyIndex: 0,
-        userMode: null,
         pageTitle: "A Site",
         scrollByUrl: { "https://a.example/": 90 },
       },

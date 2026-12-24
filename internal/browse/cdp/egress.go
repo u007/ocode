@@ -47,15 +47,31 @@ type EgressProxy struct {
 	tunnels map[net.Conn]struct{}
 	closed  bool
 
-	// allowed holds canonical "host:port" keys (lowercase, explicit port) of
-	// hosts a target is currently showing as its TOP-LEVEL page, refcounted
-	// across targets. Dials to these bypass the policy dialer's private-IP
-	// guard: the user navigated there on purpose (loopback/LAN dev server in
-	// Chrome mode). Link-local and metadata destinations stay denied even for
-	// these (dialTopLevel). Everything else — including a public page's
-	// subrequests to private ranges — stays policed.
+	// allowed holds, per scope, the canonical "host:port" keys (lowercase,
+	// explicit port) of hosts that scope's targets show as their TOP-LEVEL
+	// page, refcounted. A scope is the browser context a request came from
+	// (tabScope); the proxy learns it from the scoped username (authScope), so
+	// one context's top-level pages never open a dial for another context.
+	// What a registration admits is decided by allowFor: a public host admits
+	// only its own host:port, a loopback host admits any port on a loopback
+	// name, a private literal admits any port on that same literal. Dials to
+	// an admitted host bypass the policy dialer's private-IP guard. Link-local
+	// and metadata destinations stay denied even for these (dialTopLevel).
+	// Everything else, including a public page's subrequests to private
+	// ranges, stays policed.
 	allowMu sync.Mutex
-	allowed map[string]int
+	allowed map[string]map[string]int
+
+	// loopbackReleased records, per scope, when a loopback top-level host was
+	// last released (ReleaseHost). The navigation rule (navigationToLoopback)
+	// admits a return navigation to any loopback port only within
+	// navigationReleaseWindow of that release, so a scope that never showed a
+	// loopback page, or showed one long ago, gets no such exception. Guarded by
+	// allowMu.
+	loopbackReleased map[string]time.Time
+	// clock is the time source for loopbackReleased; nil means time.Now. Tests
+	// inject it.
+	clock func() time.Time
 
 	// resolver looks up top-level host names before they are pinned.
 	// net.DefaultResolver in production; tests inject a fake.
@@ -137,13 +153,14 @@ func NewEgressProxy(dialer *net.Dialer) (*EgressProxy, error) {
 		return nil, fmt.Errorf("egress: listen: %w", err)
 	}
 	p := &EgressProxy{
-		ln:       ln,
-		dialer:   dialer,
-		username: base64.RawURLEncoding.EncodeToString(cred[:9]),
-		password: base64.RawURLEncoding.EncodeToString(cred[9:]),
-		tunnels:  make(map[net.Conn]struct{}),
-		allowed:  make(map[string]int),
-		resolver: net.DefaultResolver,
+		ln:               ln,
+		dialer:           dialer,
+		username:         base64.RawURLEncoding.EncodeToString(cred[:9]),
+		password:         base64.RawURLEncoding.EncodeToString(cred[9:]),
+		tunnels:          make(map[net.Conn]struct{}),
+		allowed:          make(map[string]map[string]int),
+		loopbackReleased: make(map[string]time.Time),
+		resolver:         net.DefaultResolver,
 	}
 	p.dialPinned = newPinnedDial(dialer)
 	p.server = &http.Server{
@@ -164,47 +181,225 @@ func canonHostPort(hostport string, defaultPort int) string {
 	return net.JoinHostPort(strings.ToLower(strings.Trim(h, "[]")), prt)
 }
 
-// AllowHost registers hostport (default port 80 when absent) as a top-level
-// navigation host whose dials bypass the private-IP policy. Refcounted; pair
-// every call with ReleaseHost.
-func (p *EgressProxy) AllowHost(hostport string) {
-	key := canonHostPort(hostport, 80)
-	p.allowMu.Lock()
-	p.allowed[key]++
-	p.allowMu.Unlock()
-}
-
-// ReleaseHost drops one AllowHost reference; the host is policed again once
-// no target holds it.
-func (p *EgressProxy) ReleaseHost(hostport string) {
-	key := canonHostPort(hostport, 80)
-	p.allowMu.Lock()
-	if n := p.allowed[key]; n <= 1 {
-		delete(p.allowed, key)
-	} else {
-		p.allowed[key] = n - 1
+// tabScope is the proxy scope of a tab's browser context: the project partition
+// when it has one (one pooled context per partition, launch mode), else the
+// state key (one context per unpartitioned tab). The prefix keeps a partition
+// name and a state key from ever naming the same scope.
+func tabScope(partition, stateKey string) string {
+	if partition != "" {
+		return "partition:" + partition
 	}
-	p.allowMu.Unlock()
+	return "state:" + stateKey
 }
 
-func (p *EgressProxy) hostAllowed(host string, port int) bool {
-	key := canonHostPort(net.JoinHostPort(host, strconv.Itoa(port)), port)
+// scopeUserSep joins the base proxy username and an encoded scope. Neither the
+// base (base64url) nor base64url itself contains '.', so the first '.' splits.
+const scopeUserSep = "."
+
+// ScopedUser returns the proxy username a browser context in scope answers
+// Fetch.authRequired with. The scope is base64url-encoded, because Basic auth
+// usernames cannot contain ':' and scope strings do. An empty scope returns the
+// base username, which authenticates but never gains an allow rule.
+func (p *EgressProxy) ScopedUser(scope string) string {
+	if scope == "" {
+		return p.username
+	}
+	return p.username + scopeUserSep + base64.RawURLEncoding.EncodeToString([]byte(scope))
+}
+
+// authScope maps a Proxy-Authorization username to its scope. It accepts the
+// base username (scope "") and base + "." + base64url(scope), and only the
+// canonical encoding of a non-empty scope, so each scope has exactly one
+// username. Any other form is refused by handle.
+func (p *EgressProxy) authScope(user string) (string, bool) {
+	if user == p.username {
+		return "", true
+	}
+	enc, ok := strings.CutPrefix(user, p.username+scopeUserSep)
+	if !ok || enc == "" {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil || len(raw) == 0 || base64.RawURLEncoding.EncodeToString(raw) != enc {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// AllowHost registers hostport (default port 80 when absent) as a top-level
+// navigation host of scope. Refcounted; pair every call with ReleaseHost. An
+// empty scope is ignored: only a scoped username can hold a rule.
+func (p *EgressProxy) AllowHost(scope, hostport string) {
+	if scope == "" {
+		return
+	}
+	key := canonHostPort(hostport, 80)
 	p.allowMu.Lock()
 	defer p.allowMu.Unlock()
-	return p.allowed[key] > 0
+	rules := p.allowed[scope]
+	if rules == nil {
+		rules = make(map[string]int)
+		p.allowed[scope] = rules
+	}
+	rules[key]++
 }
 
-// dialFor picks the dial function for one upstream: the policy dialer normally,
-// or dialTopLevel when hostport is a registered top-level navigation host.
-func (p *EgressProxy) dialFor(hostport string, defaultPort int) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	key := canonHostPort(hostport, defaultPort)
+// ReleaseHost drops one AllowHost reference of scope. The host is policed again
+// once no target of that scope holds it, and the scope's rules are dropped with
+// its last reference.
+func (p *EgressProxy) ReleaseHost(scope, hostport string) {
+	if scope == "" {
+		return
+	}
+	key := canonHostPort(hostport, 80)
 	p.allowMu.Lock()
-	ok := p.allowed[key] > 0
+	defer p.allowMu.Unlock()
+	rules := p.allowed[scope]
+	if rules == nil {
+		return
+	}
+	if n := rules[key]; n <= 1 {
+		delete(rules, key)
+	} else {
+		rules[key] = n - 1
+	}
+	if len(rules) == 0 {
+		delete(p.allowed, scope)
+	}
+	// A loopback page leaving the tab starts its return-navigation window.
+	// Only a loopback release is recorded: a public page's release grants
+	// nothing to a loopback return.
+	if host, _, err := net.SplitHostPort(key); err == nil && loopbackName(host) {
+		p.recordLoopbackReleaseLocked(scope)
+	}
+}
+
+// navigationReleaseWindow bounds how long after a loopback page leaves a tab a
+// return navigation to a loopback port is still admitted (navigationToLoopback).
+const navigationReleaseWindow = 10 * time.Minute
+
+// recordLoopbackReleaseLocked stamps scope's loopback release with the current
+// time and drops stamps older than the window. The caller holds allowMu.
+func (p *EgressProxy) recordLoopbackReleaseLocked(scope string) {
+	now := p.timeNow()
+	if p.loopbackReleased == nil {
+		p.loopbackReleased = make(map[string]time.Time)
+	}
+	for s, at := range p.loopbackReleased {
+		if now.Sub(at) >= navigationReleaseWindow {
+			delete(p.loopbackReleased, s)
+		}
+	}
+	p.loopbackReleased[scope] = now
+}
+
+// timeNow is the proxy's clock: the injected one, else time.Now.
+func (p *EgressProxy) timeNow() time.Time {
+	if p.clock != nil {
+		return p.clock()
+	}
+	return time.Now()
+}
+
+// loopbackReleasedWithin reports whether scope released a loopback top-level
+// host less than navigationReleaseWindow ago. A scope that never held one
+// reports false.
+func (p *EgressProxy) loopbackReleasedWithin(scope string) bool {
+	p.allowMu.Lock()
+	at, ok := p.loopbackReleased[scope]
+	now := p.timeNow()
 	p.allowMu.Unlock()
-	if !ok {
+	return ok && now.Sub(at) < navigationReleaseWindow
+}
+
+// allowMode is what a scope's registrations admit for one request.
+type allowMode int
+
+const (
+	// allowNone: no registration covers the request; the policy dialer decides.
+	allowNone allowMode = iota
+	// allowExact: the request's host:port is itself a registered top-level host.
+	allowExact
+	// allowLoopback: a loopback top-level is registered and the request host is
+	// a loopback name (localhost, *.localhost, 127/8, ::1), any port.
+	allowLoopback
+	// allowPrivate: a private (RFC 1918 / ULA) literal top-level is registered
+	// and the request host is that same literal, any port.
+	allowPrivate
+)
+
+// allowFor decides what scope's registrations admit for hostport. The decision
+// reads only the literal host text of the request and of each registration,
+// never a resolved address, so a public name that resolves to loopback or to a
+// LAN address is not matched (DNS rebinding). Metadata and link-local literals
+// are never private or loopback, so no registration admits them.
+func (p *EgressProxy) allowFor(scope, hostport string, defaultPort int) allowMode {
+	if scope == "" {
+		return allowNone
+	}
+	key := canonHostPort(hostport, defaultPort)
+	host, _, err := net.SplitHostPort(key)
+	if err != nil {
+		return allowNone
+	}
+	p.allowMu.Lock()
+	defer p.allowMu.Unlock()
+	rules := p.allowed[scope]
+	if rules[key] > 0 {
+		return allowExact
+	}
+	reqLit, reqIsLit := hostLiteral(normalizeHost(host))
+	for top := range rules {
+		th, _, err := net.SplitHostPort(top)
+		if err != nil {
+			continue
+		}
+		if loopbackName(th) {
+			if loopbackName(host) {
+				return allowLoopback
+			}
+			continue
+		}
+		topLit, ok := hostLiteral(normalizeHost(th))
+		if !ok || !topLit.Unmap().IsPrivate() || !reqIsLit {
+			continue
+		}
+		if reqLit.Unmap() == topLit.Unmap() {
+			return allowPrivate
+		}
+	}
+	return allowNone
+}
+
+// loopbackName reports whether host (canonical, lowercase) is a loopback name:
+// "localhost", "*.localhost", or a loopback IP literal (127/8, ::1, and their
+// IPv4-mapped forms). It never resolves a name.
+func loopbackName(host string) bool {
+	h := normalizeHost(host)
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	a, ok := hostLiteral(h)
+	return ok && a.Unmap().IsLoopback()
+}
+
+// hostAllowed reports whether scope's registrations admit host:port.
+func (p *EgressProxy) hostAllowed(scope, host string, port int) bool {
+	return p.allowFor(scope, net.JoinHostPort(host, strconv.Itoa(port)), port) != allowNone
+}
+
+// dialFor picks the dial function for one upstream of scope: the policy dialer
+// normally, dialLoopback for a loopback wildcard, or dialTopLevel for an exact
+// or private-literal registration.
+func (p *EgressProxy) dialFor(scope, hostport string, defaultPort int) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	switch p.allowFor(scope, hostport, defaultPort) {
+	case allowExact, allowPrivate:
+		return p.dialTopLevel
+	case allowLoopback:
+		return p.dialLoopback
+	default:
 		return p.dialer.DialContext
 	}
-	return p.dialTopLevel
 }
 
 // dialTopLevel dials a registered top-level navigation host. The name is
@@ -213,6 +408,19 @@ func (p *EgressProxy) dialFor(hostport string, defaultPort int) func(ctx context
 // re-resolves the name, so DNS rebinding cannot swap in a different answer.
 // Loopback and LAN stay reachable, as the allow rules always permitted.
 func (p *EgressProxy) dialTopLevel(ctx context.Context, network, hostport string) (net.Conn, error) {
+	return p.dialChecked(ctx, network, hostport, nil)
+}
+
+// dialLoopback dials a request admitted by a loopback top-level registration.
+// It keeps only the loopback addresses the name resolved to, so a loopback name
+// that answers with a LAN or public address cannot reach that address.
+func (p *EgressProxy) dialLoopback(ctx context.Context, network, hostport string) (net.Conn, error) {
+	return p.dialChecked(ctx, network, hostport, netip.Addr.IsLoopback)
+}
+
+// dialChecked resolves hostport's host once, keeps the addresses keep admits
+// (all of them when keep is nil), and dials them as IP literals in order.
+func (p *EgressProxy) dialChecked(ctx context.Context, network, hostport string, keep func(netip.Addr) bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return nil, fmt.Errorf("egress: top-level dial %q: %w", hostport, err)
@@ -220,6 +428,18 @@ func (p *EgressProxy) dialTopLevel(ctx context.Context, network, hostport string
 	addrs, err := p.resolveTopLevel(ctx, host)
 	if err != nil {
 		return nil, err
+	}
+	if keep != nil {
+		kept := make([]netip.Addr, 0, len(addrs))
+		for _, a := range addrs {
+			if keep(a) {
+				kept = append(kept, a)
+			}
+		}
+		if len(kept) == 0 {
+			return nil, fmt.Errorf("%w: %s resolves to no loopback address", ErrBlocked, host)
+		}
+		addrs = kept
 	}
 	var lastErr error
 	for _, a := range addrs {
@@ -283,10 +503,11 @@ func (p *EgressProxy) Addr() string { return p.ln.Addr().String() }
 // Credential returns "username:password" (test-only auth inspection).
 func (p *EgressProxy) Credential() string { return p.username + ":" + p.password }
 
-// UserPass returns the proxy credentials separately, for CDP
+// UserPass returns the base proxy username and the password, for CDP
 // Fetch.authRequired handling: Chrome does not honor userinfo embedded in
 // createBrowserContext's proxyServer, so the manager answers 407 challenges
-// itself with these values.
+// itself. A browser context answers with ScopedUser(scope) and this password.
+// The base username carries no scope, so it never gains an allow rule.
 func (p *EgressProxy) UserPass() (string, string) { return p.username, p.password }
 
 // Close stops the listener and closes all active tunnels.
@@ -314,24 +535,25 @@ func (p *EgressProxy) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, pass, ok := parseProxyAuth(r.Header.Get("Proxy-Authorization"))
-	if !ok || user != p.username || pass != p.password {
+	scope, scopeOK := p.authScope(user)
+	if !ok || !scopeOK || pass != p.password {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="`+proxyRealm+`"`)
 		w.WriteHeader(http.StatusProxyAuthRequired)
 		return
 	}
 	if r.Method == http.MethodConnect {
-		p.handleConnect(w, r)
+		p.handleConnect(w, r, scope)
 		return
 	}
 	// Check for WebSocket upgrade before stripping hop-by-hop headers,
 	// otherwise the Upgrade header would already be gone.
 	isUpgrade := isUpgradeRequest(r)
 	if isUpgrade {
-		p.handleUpgrade(w, r)
+		p.handleUpgrade(w, r, scope)
 		return
 	}
 	stripHopByHop(r.Header)
-	p.handlePlain(w, r)
+	p.handlePlain(w, r, scope)
 }
 
 // parseProxyAuth decodes a Proxy-Authorization: Basic <base64> header.
@@ -375,7 +597,7 @@ func isUpgradeRequest(r *http.Request) bool {
 
 // handlePlain forwards an absolute-URI HTTP request to the upstream, relaying
 // status/headers/body. Dialer policy blocks map to 403; other failures to 502.
-func (p *EgressProxy) handlePlain(w http.ResponseWriter, r *http.Request) {
+func (p *EgressProxy) handlePlain(w http.ResponseWriter, r *http.Request, scope string) {
 	req := r.Clone(r.Context())
 	req.RequestURI = ""
 	req.URL.Scheme = r.URL.Scheme
@@ -383,7 +605,11 @@ func (p *EgressProxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	// Ensure the Host header matches the upstream, not the proxy.
 	req.Host = r.URL.Host
 
-	tr := &http.Transport{DialContext: p.dialFor(req.URL.Host, 80), Proxy: nil, DisableCompression: true}
+	dial := p.dialFor(scope, req.URL.Host, 80)
+	if p.allowFor(scope, req.URL.Host, 80) == allowNone && p.navigationToLoopback(scope, r) {
+		dial = p.dialLoopback
+	}
+	tr := &http.Transport{DialContext: dial, Proxy: nil, DisableCompression: true}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		p.classifyDialErr(w, err)
@@ -393,6 +619,38 @@ func (p *EgressProxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	copyHeader(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// navigationToLoopback reports whether a plain request is a browser top-level
+// document navigation to a loopback name, from a scope that released a loopback
+// page within navigationReleaseWindow. It is the OAuth/login return path: an
+// outside login page sends the tab back to the localhost app, and the allow
+// rule for that app was released when the outside page committed. Any loopback
+// port qualifies, because a callback often lives on a different port than the
+// app page. A scope that never showed a loopback page, or showed one too long
+// ago, gets nothing. The request is admitted per request and leaves no state
+// behind, so a cancelled navigation opens nothing.
+//
+// The three Sec-Fetch/Sec-Purpose headers are set by the browser, and page
+// scripts cannot forge them. CONNECT, upgrades, iframes and fetch never reach
+// this rule. Only a loopback host qualifies, never a LAN literal. The caller
+// must check allowFor first.
+func (p *EgressProxy) navigationToLoopback(scope string, r *http.Request) bool {
+	if scope == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(canonHostPort(r.URL.Host, 80))
+	if err != nil || !loopbackName(host) {
+		return false
+	}
+	if r.Header.Get("Sec-Fetch-Mode") != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document" {
+		return false
+	}
+	// Presence, not value: any Sec-Purpose (prefetch, prerender) disqualifies.
+	if _, ok := r.Header["Sec-Purpose"]; ok {
+		return false
+	}
+	return p.loopbackReleasedWithin(scope)
 }
 
 // classifyDialErr writes the proxy's dial-failure response: 403 for a policy
@@ -420,12 +678,12 @@ func (p *EgressProxy) classifyDialErr(w http.ResponseWriter, err error) {
 
 // handleUpgrade tunnels an Upgrade (WebSocket) request: dial the upstream, relay
 // the request, then byte-pipe both directions once the upstream answers 101.
-func (p *EgressProxy) handleUpgrade(w http.ResponseWriter, r *http.Request) {
+func (p *EgressProxy) handleUpgrade(w http.ResponseWriter, r *http.Request, scope string) {
 	target := r.URL.Host
 	if target == "" {
 		target = r.Host
 	}
-	up, err := p.dialFor(target, 80)(r.Context(), "tcp", target)
+	up, err := p.dialFor(scope, target, 80)(r.Context(), "tcp", target)
 	if err != nil {
 		p.classifyDialErr(w, err)
 		return
@@ -496,9 +754,9 @@ func (p *EgressProxy) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleConnect establishes a CONNECT tunnel to the requested host.
-func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request, scope string) {
 	host := r.Host
-	up, err := p.dialFor(host, 443)(r.Context(), "tcp", host)
+	up, err := p.dialFor(scope, host, 443)(r.Context(), "tcp", host)
 	if err != nil {
 		p.classifyDialErr(w, err)
 		return

@@ -10,7 +10,6 @@ function tab(overrides: Partial<BrowserTabState> = {}): BrowserTabState {
     status: 200,
     loading: false,
     mode: "chrome",
-    userMode: null,
     error: null,
     history: ["https://example.com/"],
     historyIndex: 0,
@@ -138,7 +137,6 @@ describe("DOM inspector invalidation", () => {
       url: "https://example.com/",
       history: ["https://example.com/"],
       historyIndex: 0,
-      userMode: null,
       pageTitle: null,
     });
     expect(dom()?.root).toBe(ROOT);
@@ -147,7 +145,6 @@ describe("DOM inspector invalidation", () => {
       url: "https://example.com/other",
       history: ["https://example.com/", "https://example.com/other"],
       historyIndex: 1,
-      userMode: null,
       pageTitle: null,
     });
     expect(dom()).toBeNull();

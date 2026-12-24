@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -57,17 +59,20 @@ type run struct {
 	id   string
 	root string
 
-	mu        sync.Mutex
-	gen       uint64
-	state     State
-	pid       int
-	binary    string
-	version   string
-	message   string
-	cmd       *exec.Cmd
-	tail      *tailWriter
-	done      chan struct{}
-	killedPID int
+	mu    sync.Mutex
+	gen   uint64
+	state State
+	// initializing stays true until the watcher reports its first snapshot,
+	// unless the project already had a store or velo config at launch.
+	initializing bool
+	pid          int
+	binary       string
+	version      string
+	message      string
+	cmd          *exec.Cmd
+	tail         *tailWriter
+	done         chan struct{}
+	killedPID    int
 }
 
 // NewManager builds a manager. The caller owns shutdown through Shutdown.
@@ -191,6 +196,7 @@ func (m *Manager) runStart(r *run, gen uint64, entry config.VeloProject) error {
 	}
 	r.binary = binary
 	r.version = version
+	r.initializing = !hasSnapshotStore(r.root)
 	r.mu.Unlock()
 
 	// `not a git repo` and `store outside root` are normal, non-fatal helper
@@ -323,6 +329,7 @@ func (m *Manager) stop(ctx context.Context, root string) error {
 	// after a disable; the configured override still comes from config.
 	r.binary = ""
 	r.version = ""
+	r.initializing = false
 	r.pid = 0
 	r.cmd = nil
 	live := cmd != nil && cmd.Process != nil
@@ -410,6 +417,9 @@ type tailWriter struct {
 	lines   []string
 	partial string
 	logf    func(string, ...any)
+	// snapshot records whether a velo "[time] snapshot …" line has been seen,
+	// which marks the watcher's first snapshot (initialisation) as done.
+	snapshot bool
 }
 
 func newTailWriter(limit int, logf func(string, ...any)) *tailWriter {
@@ -436,6 +446,9 @@ func (w *tailWriter) appendLocked(line string) {
 	if strings.TrimSpace(line) == "" {
 		return
 	}
+	if strings.Contains(line, "] snapshot ") {
+		w.snapshot = true
+	}
 	w.lines = append(w.lines, line)
 	if len(w.lines) > w.limit {
 		w.lines = w.lines[len(w.lines)-w.limit:]
@@ -443,6 +456,24 @@ func (w *tailWriter) appendLocked(line string) {
 	if w.logf != nil {
 		w.logf("velo: %s", line)
 	}
+}
+
+// sawSnapshot reports whether a snapshot line has been written by the watcher.
+func (w *tailWriter) sawSnapshot() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.snapshot
+}
+
+// hasSnapshotStore reports whether root already has a velo store snapshot or a
+// velo config (a custom store destination makes the default LAST unreadable).
+// Either means a launch is not the project's first snapshot.
+func hasSnapshotStore(root string) bool {
+	if _, err := os.Stat(filepath.Join(root, ".veloconf.conf")); err == nil {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(root, ".velo", "LAST"))
+	return err == nil
 }
 
 // text returns the retained tail plus any trailing partial line.

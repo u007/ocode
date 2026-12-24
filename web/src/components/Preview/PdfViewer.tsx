@@ -61,7 +61,7 @@ const PDF_PRINT_JPEG_QUALITY = 0.85;
 const PDF_PRINT_SCALE = 2;
 /** Desktop print: most pages rasterized for one print. Every page is held as a
  *  JPEG data URL until the document is built, so this bounds that array. The
- *  8 MiB bridge cap (MAX_PRINT_DOCUMENT_BYTES) is the real output ceiling and
+ *  bridge cap (MAX_PRINT_DOCUMENT_BYTES) is the real output ceiling and
  *  is checked later, after every page is rendered. */
 const PDF_PRINT_DESKTOP_MAX_PAGES = 50;
 /** Desktop print: how long the failed indicator stays on the Print button. */

@@ -101,6 +101,82 @@ func TestValidateUISpecAcceptsBindingsWithoutWrongKinds(t *testing.T) {
 	}
 }
 
+func TestValidateUISpecRejectsTopLevelBindState(t *testing.T) {
+	spec := uiCatalogSpec(`{"root":{"type":"Card","children":["name"]},"name":{"type":"TextField","props":{"$bindState":"/name"}}}`, `{"name":""}`)
+	err := ValidateUISpec(spec)
+	if err == nil {
+		t.Fatal("ValidateUISpec accepted a top-level props.$bindState")
+	}
+	if !strings.Contains(err.Error(), `props.value`) {
+		t.Fatalf("error %q does not direct to props.value", err)
+	}
+
+}
+
+func TestValidateUISpecRejectsTopLevelBindStateOnNonBindable(t *testing.T) {
+	spec := uiCatalogSpec(`{"root":{"type":"Card","children":["heading"]},"heading":{"type":"Heading","props":{"text":"Hi","$bindState":"/x"}}}`, "")
+	err := ValidateUISpec(spec)
+	if err == nil {
+		t.Fatal("ValidateUISpec accepted $bindState on a non-bindable component")
+	}
+}
+
+func TestValidateUISpecRejectsUnboundInputWhenRequired(t *testing.T) {
+	spec := uiCatalogSpec(`{"root":{"type":"Card","children":["name"]},"name":{"type":"TextField","props":{"label":"Name"}}}`, `{"name":""}`)
+	if err := ValidateUISpec(spec, false); err != nil {
+		t.Fatalf("ui_render should accept an unbound input: %v", err)
+	}
+	err := ValidateUISpec(spec, true)
+	if err == nil {
+		t.Fatal("ValidateUISpec accepted an unbound input for ui_ask")
+	}
+	if !strings.Contains(err.Error(), `props.value`) {
+		t.Fatalf("error %q does not direct to props.value", err)
+	}
+
+}
+
+func TestValidateUISpecAcceptsLiteralValueOnBindable(t *testing.T) {
+	spec := uiCatalogSpec(`{"root":{"type":"Card","children":["name"]},"name":{"type":"TextField","props":{"label":"Name","value":"Ada"}}}`, `{"name":""}`)
+	if err := ValidateUISpec(spec, false); err != nil {
+		t.Fatalf("ui_render should accept a literal value on a bindable prop: %v", err)
+	}
+	if err := ValidateUISpec(spec, true); err == nil {
+		t.Fatal("ValidateUISpec accepted a literal value for ui_ask; the answer would be lost")
+	}
+}
+
+func TestValidateUISpecRejectsMalformedBindStatePointer(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"no leading slash", "name"},
+	}
+	for _, tc := range cases {
+		spec := uiCatalogSpec(`{"root":{"type":"Card","children":["name"]},"name":{"type":"TextField","props":{"label":"Name","value":{"$bindState":"`+tc.value+`"}}}}`, `{"name":""}`)
+		err := ValidateUISpec(spec, true)
+		if err == nil {
+			t.Fatalf("case %q: ValidateUISpec accepted malformed $bindState %q", tc.name, tc.value)
+		}
+		if !strings.Contains(err.Error(), `starting with '/'`) {
+			t.Fatalf("case %q: error %q does not mention leading '/'", tc.name, err)
+		}
+	}
+}
+
+func TestUIAskExecuteAcceptsValidExample(t *testing.T) {
+	example := `{"spec":{"root":"card","state":{"name":"","rating":"5"},"elements":{"card":{"type":"Card","children":["name","rating"]},"name":{"type":"TextField","children":[],"props":{"label":"Name","value":{"$bindState":"/name"}}},"rating":{"type":"Select","children":[],"props":{"label":"Rating","value":{"$bindState":"/rating"},"options":[{"value":"5","label":"5 stars"}]}}}},"title":"Feedback","submit_label":"Submit"}`
+	out, err := UIAskTool{}.Execute(json.RawMessage(example))
+	if err != nil {
+		t.Fatalf("UIAskTool.Execute rejected the documented example: %v", err)
+	}
+	if !strings.Contains(out, SentinelQuestionPrompt) {
+		t.Fatalf("output %q does not contain the question sentinel", out)
+	}
+}
+
 func TestResolveUIStatePointerEscapesAndIndexes(t *testing.T) {
 	state := map[string]json.RawMessage{
 		"a/b": json.RawMessage(`["x","y"]`),

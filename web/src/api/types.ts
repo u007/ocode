@@ -1529,7 +1529,6 @@ export interface ServerBrowserSurface {
   url: string;
   history: string[];
   history_index: number;
-  user_mode?: "local" | "chrome";
   page_title?: string;
 }
 
@@ -2404,6 +2403,8 @@ export type VeloState = "disabled" | "starting" | "running" | "external" | "erro
 export interface VeloStatus {
   enabled: boolean;
   state: VeloState;
+  /** True while the watcher is starting or still taking its first snapshot. */
+  initializing?: boolean;
   pid?: number;
   binary?: string;
   version?: string;

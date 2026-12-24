@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs
-description: 'Why client routers (TanStack Router SPA mode, React Router, Vue Router) failed inside the embedded browser with "Expected to find a match below the root match", and how local, remote and tailnet tabs now load on a root-mounted per-tab origin: one loopback listener per (stateKey, scheme, host), a stable persisted port, a per-tab cookie, a reserved route for foreign upstreams, a root-mode request header for remote projects, and one tailnet HTTPS port per tab for non-local clients while the Tailscale share runs. Browse login is pooled per project: grants carry a server-validated project partition ("local:<canonical root>"), and the cookie jar and pooled Chrome context follow it; the per-tab cookie name is unchanged.'
+description: 'Why client routers (TanStack Router SPA mode, React Router, Vue Router) failed inside the embedded browser with "Expected to find a match below the root match", and how iframe tabs (remote and tailnet; local projects render in Chrome since 2026-12-24) load on a root-mounted per-tab origin: one loopback listener per (stateKey, scheme, host), a stable persisted port, a per-tab cookie, a reserved route for foreign upstreams, a root-mode request header for remote projects, and one tailnet HTTPS port per tab for non-local clients while the Tailscale share runs. Browse login is pooled per project: grants carry a server-validated project partition ("local:<canonical root>"), and the cookie jar and pooled Chrome context follow it; the per-tab cookie name is unchanged.'
 resource: internal/browse/tab_origin.go
 tags:
   - browser
@@ -10,7 +10,7 @@ tags:
   - spa
   - routing
   - tailscale
-timestamp: 2026-12-23T08:04:52Z
+timestamp: 2026-12-24T12:00:00Z
 status: active
 ---
 
@@ -30,6 +30,8 @@ Reproduced on a remote SSH project, where the tab sat at
 `/api/remote/<host>/browse/b/tab:…/https/localhost:3510/`.
 
 ## How it works now
+
+**Scope (2026-12-24):** the SPA loads an iframe only for a remote-project tab and for an unknown host. A local project's tab renders in Chrome and never calls `POST /api/browse/tab-origin`, so the "local tabs" and "local client" parts below are no longer reached from the SPA for local projects. The remote-project and tailnet parts still apply. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
 **How it worked:** every top-level iframe loaded
 `browseBase/b/<stateKey>/<scheme>/<host>/<path>` from the single browse base returned
@@ -117,8 +119,8 @@ share) keep prefix mode.
   binding's own path (`selfRouteRedirect`), so `location.pathname` stays the upstream path.
 - Foreign document (top-level, or an iframe, since `isDocumentRequest` counts
   `Sec-Fetch-Dest: iframe`): the tab origin does not serve it. `serveBoundTarget`
-  publishes a nav event (mode `local` for a private host, `chrome` otherwise) and
-  answers 204. The SPA then loads that upstream through its own tab origin. This is a
+  publishes a nav event (mode `local` for a private host, `chrome` otherwise; the SPA
+  no longer uses that mode to pick its surface) and answers 204. The SPA then loads that upstream through its own tab origin. This is a
   handoff, not a redirect: the iframe follows nothing. A 3xx from the binding to a
   foreign document is handed off the same way (`handOffNav`, `local.go`).
 - Foreign subresource: proxied through `handleLocal`, with the foreign target. The
@@ -313,7 +315,7 @@ an error on the tab, and prefix mode is not tried.
   The pool dies only via `Server.RevokePartition`
   (`internal/browse/server.go:675`), which wipes every session in the pool, its jar
   (`ClearJar`, `internal/browse/cookiejar.go:77`) and its pooled Chrome context
-  (`cdp.RevokePartition`, `internal/browse/cdp/manager.go:1175`). It is called on
+  (`cdp.RevokePartition`, `internal/browse/cdp/manager.go:1184`). It is called on
   local project removal (`handleRemoveProject`, `internal/server/server.go:3761`,
   host empty) and by an explicit sign-out; never by an ordinary tab close. For a remote
   binding it also revokes the host's session.
@@ -492,7 +494,8 @@ Not done:
 
 - [Embedded Browser — Chrome Mode Streams Over the Main Origin](browse-stream-via-main-origin.md)
 - [Embedded Browser — Root-Relative Redirect for Dev-Server Module Graphs](browse-root-relative-redirect.md)
-- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - the title channel for local-mode iframes (capture.js) and Chrome mode.
+- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - the title channel for the iframe (capture.js, remote-project tabs) and Chrome mode.
+- [Local-project tabs render in Chrome](browser-local-projects-render-in-chrome.md) - why the iframe path is remote-only.
 - [Web/Desktop Server Project Scoping](web-server-project-scoping.md)
 - [Browser agent tool](browser-agent-tools.md)
 - Plan: `plans/2026-11-02-browse-per-tab-origin/INDEX.md`

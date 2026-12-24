@@ -30,7 +30,6 @@ import { normalizeBrowseURL } from "../../lib/browseURL";
 import {
   browserActions,
   browserStore,
-  type BrowseMode,
   type BrowserTabState,
   type StateKey,
 } from "../../lib/browserStore";
@@ -48,7 +47,6 @@ export interface PersistedBrowserSurface {
   url: string;
   history: string[];
   historyIndex: number;
-  userMode: BrowseMode | null;
   pageTitle: string | null;
 }
 
@@ -142,7 +140,6 @@ interface SurfaceInput {
   url: unknown;
   history: unknown;
   historyIndex: unknown;
-  userMode: unknown;
   pageTitle: unknown;
 }
 
@@ -161,7 +158,6 @@ function normalizeSurface(raw: SurfaceInput): PersistedBrowserSurface | null {
     url,
     history,
     historyIndex: Math.max(0, Math.min(index, history.length - 1)),
-    userMode: raw.userMode === "local" || raw.userMode === "chrome" ? raw.userMode : null,
     pageTitle: cleanOptionalTitle(raw.pageTitle),
   };
 }
@@ -202,7 +198,6 @@ export function toWireProject(p: PersistedProjectBrowsers, revision: number): Se
       url: s.url,
       history: s.history,
       history_index: s.historyIndex,
-      ...(s.userMode ? { user_mode: s.userMode } : {}),
       ...(s.pageTitle ? { page_title: s.pageTitle } : {}),
     };
   }
@@ -234,7 +229,6 @@ export function fromWireProject(wire: ServerProjectBrowsers | undefined): Server
       url: raw.url,
       history: raw.history,
       historyIndex: raw.history_index,
-      userMode: raw.user_mode,
       pageTitle: raw.page_title,
     });
     if (surface) surfaces[t.id] = surface;
@@ -393,7 +387,6 @@ function parseLegacyEntry(entry: unknown): LegacyBrowserState | null {
       url: s.url,
       history: s.history,
       historyIndex: s.historyIndex,
-      userMode: s.userMode,
       pageTitle: s.pageTitle,
     });
     if (surface) surfaces[t.id] = surface;

@@ -10,7 +10,7 @@ tags:
   - chrome
   - titles
   - sse
-timestamp: 2026-12-20T05:33:29Z
+timestamp: 2026-12-24T12:00:00Z
 status: active
 ---
 
@@ -22,9 +22,12 @@ events, never page-reported text (spoofing defence). A page title travels on its
 own channel because it changes without a navigation.
 
 There are two producers, one per rendering mode (`BrowseMode` in
-`web/src/lib/browserStore.ts:115`: `local` = reverse-proxy iframe for private
-hosts, `chrome` = headless-Chrome screencast for public hosts). Both end at the
-same store action, `browserStore.setPageTitle` (`web/src/lib/browserStore.ts:469`).
+`web/src/lib/browserStore.ts:121`: `local` = reverse-proxy iframe, used only for remote
+projects and an unknown host; `chrome` = headless-Chrome screencast, used for every local
+project, localhost and private pages included, see
+[browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)).
+Both end at the same store action, `browserStore.setPageTitle`
+(`web/src/lib/browserStore.ts:471`).
 
 ## Local mode: capture.js MutationObserver
 
@@ -43,7 +46,7 @@ is the browse route, not the upstream page.
 
 SPA side: `useBrowserMessages` handles the message
 (`web/src/components/Browser/useBrowserMessages.ts:126`), which calls the
-`onTitle` callback wired in `BrowserPanel.tsx:372` — ultimately
+`onTitle` callback wired in `BrowserPanel.tsx:404` — ultimately
 `setPageTitle(key, title, url)`. The local path carries the reconstructed
 upstream URL whenever the proxy path parses, so it goes through the stale-event
 guard described below; an unparseable path posts `""`, which the panel turns
@@ -183,11 +186,11 @@ up within `titlePollInterval` (2 s).
 
 ## The stale-event URL guard, and why the poll omits the URL
 
-`setPageTitle` (`web/src/lib/browserStore.ts:469`) applies an event carrying a
+`setPageTitle` (`web/src/lib/browserStore.ts:471`) applies an event carrying a
 URL only when `normalizeBrowseURL(url) === t.url`; otherwise it drops the update
 as stale (closed-tab echo, or a title from before the current navigation) —
 clears included. The contract is documented on `TitleEvent` in
-`web/src/lib/browserStore.ts:96` and `internal/browse/server.go:37`.
+`web/src/lib/browserStore.ts:102` and `internal/browse/server.go:37`.
 
 The poll emits a **URL-less** `TitleEvent` on purpose. It already reads *this
 target's* live document, so it cannot be an event about some other page. Adding a
@@ -248,6 +251,6 @@ the poll's URL-less event would not.
 ## Related
 
 - [Embedded Browser — Chrome Mode Streams Over the Main Origin](browse-stream-via-main-origin.md) - the Chrome screencast transport this title poll rides alongside.
-- [Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs](browse-per-tab-origin.md) - where local-mode iframes are served from.
+- [Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs](browse-per-tab-origin.md) - where the iframe (remote-project tabs) is served from.
 - [Browser DevConsole network capture (local vs CDP)](browser-dev-console-network-capture.md) - the other per-mode telemetry channel.
 - [Browser agent tool](browser-agent-tools.md) - agents reading page titles through the browser tool.

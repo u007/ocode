@@ -629,6 +629,7 @@ function useVeloMenu(project: Project): {
           project.host,
         );
         setVelo(next);
+        window.dispatchEvent(new CustomEvent("ocode:velo-changed"));
         setError(null);
         return true;
       } catch (err) {

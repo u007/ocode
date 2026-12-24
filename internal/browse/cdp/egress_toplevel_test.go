@@ -95,7 +95,7 @@ func newTopLevelProxy(t *testing.T, res *fakeResolver, rec *pinRecorder) *Egress
 func plainGet(t *testing.T, p *EgressProxy, hostport string) (*http.Response, string) {
 	t.Helper()
 	raw := fmt.Sprintf("GET http://%s/ HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\nConnection: close\r\n\r\n",
-		hostport, hostport, proxyAuthHeader(p.Credential()))
+		hostport, hostport, proxyAuthHeader(scopedCred(p, testScope)))
 	return dialProxyRaw(t, p.Addr(), raw)
 }
 
@@ -121,8 +121,8 @@ func TestTopLevelRefusesMetadataAnswers(t *testing.T) {
 		"metadata.google.internal",
 	} {
 		t.Run(name, func(t *testing.T) {
-			p.AllowHost(name + ":80")
-			defer p.ReleaseHost(name + ":80")
+			p.AllowHost(testScope, name+":80")
+			defer p.ReleaseHost(testScope, name+":80")
 			resp, body := plainGet(t, p, name)
 			if resp.StatusCode != http.StatusForbidden {
 				t.Fatalf("status = %d body %q, want 403", resp.StatusCode, body)
@@ -153,8 +153,8 @@ func TestTopLevelRefusesMetadataIPLiteral(t *testing.T) {
 		"[fe80::1]",
 	} {
 		t.Run(literal, func(t *testing.T) {
-			p.AllowHost(literal + ":80")
-			defer p.ReleaseHost(literal + ":80")
+			p.AllowHost(testScope, literal+":80")
+			defer p.ReleaseHost(testScope, literal+":80")
 			if resp, body := plainGet(t, p, literal); resp.StatusCode != http.StatusForbidden {
 				t.Fatalf("status = %d body %q, want 403", resp.StatusCode, body)
 			}
@@ -172,10 +172,10 @@ func TestTopLevelRefusesMetadataConnect(t *testing.T) {
 	})
 	rec := &pinRecorder{refuse: map[string]bool{}}
 	p := newTopLevelProxy(t, res, rec)
-	p.AllowHost("rebind.example:443")
+	p.AllowHost(testScope, "rebind.example:443")
 
 	raw := fmt.Sprintf("CONNECT rebind.example:443 HTTP/1.1\r\nHost: rebind.example:443\r\nProxy-Authorization: %s\r\n\r\n",
-		proxyAuthHeader(p.Credential()))
+		proxyAuthHeader(scopedCred(p, testScope)))
 	resp, body := dialProxyRaw(t, p.Addr(), raw)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d body %q, want 403", resp.StatusCode, body)
@@ -198,7 +198,7 @@ func TestTopLevelPinsCheckedAddress(t *testing.T) {
 	})
 	rec := &pinRecorder{refuse: map[string]bool{}, redirect: upstream.Listener.Addr().String()}
 	p := newTopLevelProxy(t, res, rec)
-	p.AllowHost("public.example:80")
+	p.AllowHost(testScope, "public.example:80")
 
 	resp, body := plainGet(t, p, "public.example")
 	if resp.StatusCode != http.StatusOK || body != "ok" {
@@ -228,7 +228,7 @@ func TestTopLevelFallsThroughCheckedAddresses(t *testing.T) {
 		redirect: upstream.Listener.Addr().String(),
 	}
 	p := newTopLevelProxy(t, res, rec)
-	p.AllowHost("dual.example:80")
+	p.AllowHost(testScope, "dual.example:80")
 
 	resp, body := plainGet(t, p, "dual.example")
 	if resp.StatusCode != http.StatusOK || body != "ok" {
@@ -261,7 +261,7 @@ func TestTopLevelLoopbackPreviewStillWorks(t *testing.T) {
 	})
 	p := newTopLevelProxy(t, res, nil)
 	hostport := "preview.example:" + port
-	p.AllowHost(hostport)
+	p.AllowHost(testScope, hostport)
 
 	resp, body := plainGet(t, p, hostport)
 	if resp.StatusCode != http.StatusOK || body != "ok" {
@@ -293,8 +293,8 @@ func TestTopLevelLANStillAllowed(t *testing.T) {
 
 	for name, ip := range cases {
 		t.Run(name, func(t *testing.T) {
-			p.AllowHost(name + ":80")
-			defer p.ReleaseHost(name + ":80")
+			p.AllowHost(testScope, name+":80")
+			defer p.ReleaseHost(testScope, name+":80")
 			if resp, body := plainGet(t, p, name); resp.StatusCode != http.StatusOK || body != "ok" {
 				t.Fatalf("status = %d body %q, want 200 ok", resp.StatusCode, body)
 			}
@@ -322,7 +322,7 @@ func TestPolicyHostLANStillRefused(t *testing.T) {
 	defer p.Close()
 
 	raw := fmt.Sprintf("CONNECT 192.168.1.10:443 HTTP/1.1\r\nHost: 192.168.1.10:443\r\nProxy-Authorization: %s\r\n\r\n",
-		proxyAuthHeader(p.Credential()))
+		proxyAuthHeader(scopedCred(p, testScope)))
 	resp, body := dialProxyRaw(t, p.Addr(), raw)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d body %q, want 403", resp.StatusCode, body)

@@ -29,8 +29,11 @@ const (
 // `<root>/.velo` store path; LastSnapshot is the trimmed contents of its LAST
 // file when present.
 type Status struct {
-	Enabled      bool
-	State        State
+	Enabled bool
+	State   State
+	// Initializing is true while the watcher is starting or still taking its
+	// first snapshot (a launch has not written a snapshot yet).
+	Initializing bool
 	PID          int
 	Binary       string
 	Version      string
@@ -62,6 +65,10 @@ func (m *Manager) Status(root string) Status {
 		st.Binary = r.binary
 		st.Version = r.version
 		st.Message = r.message
+		if r.initializing && r.tail != nil && r.tail.sawSnapshot() {
+			r.initializing = false
+		}
+		st.Initializing = r.state == StateStarting || (r.state == StateRunning && r.initializing)
 		r.mu.Unlock()
 	} else if entry.Enabled {
 		st.State = StateError

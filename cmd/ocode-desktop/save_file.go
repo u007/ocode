@@ -89,10 +89,10 @@ var (
 	pendingSaves   = map[string]*pendingSave{}
 )
 
-// validSaveID keeps ids to the opaque-token shape crypto.randomUUID produces.
-// An id is not secret, but refusing control characters keeps the log lines
-// built from it sane, and the length cap bounds work per message.
-func validSaveID(id string) bool {
+// validBridgeID keeps session ids to the opaque-token shape crypto.randomUUID
+// produces. An id is not secret, but refusing control characters keeps the
+// log lines built from it sane, and the length cap bounds work per message.
+func validBridgeID(id string) bool {
 	if len(id) == 0 || len(id) > 64 {
 		return false
 	}
@@ -123,7 +123,7 @@ func startPendingSave(message string, origin *application.OriginInfo, appHost, n
 		log.Printf("ocode-desktop: refused save file: no usable file name")
 		return "", 0, false
 	}
-	if !validSaveID(req.ID) {
+	if !validBridgeID(req.ID) {
 		log.Printf("ocode-desktop: refused save file %q: bad session id", name)
 		return "", 0, false
 	}
@@ -174,7 +174,7 @@ func appendSaveChunk(message string, origin *application.OriginInfo, appHost, no
 		log.Printf("ocode-desktop: refused save file chunk: request is not valid JSON: %v", err)
 		return false
 	}
-	if !validSaveID(req.ID) {
+	if !validBridgeID(req.ID) {
 		log.Printf("ocode-desktop: refused save file chunk: bad session id")
 		return false
 	}
@@ -249,7 +249,7 @@ func finishPendingSave(message string, origin *application.OriginInfo, appHost, 
 		log.Printf("ocode-desktop: refused save file end: request is not valid JSON: %v", err)
 		return finishedSave{}, false
 	}
-	if !validSaveID(req.ID) {
+	if !validBridgeID(req.ID) {
 		log.Printf("ocode-desktop: refused save file end: bad session id")
 		return finishedSave{}, false
 	}
@@ -310,23 +310,25 @@ func handleSaveMessage(window application.Window, message string, origin *applic
 	window.ExecJS(script)
 }
 
-// saveAck is the per-message ack the page waits for. Wails runs each page
+// bridgeAck is the per-message ack the page waits for. Wails runs each page
 // message on its own goroutine, so start, chunk and end sent back to back can
 // be handled out of order; the page waiting for each ack keeps them ordered.
-type saveAck struct {
+type bridgeAck struct {
 	ID   string `json:"id"`
 	Step string `json:"step"`
 	Seq  int64  `json:"seq"`
 	OK   bool   `json:"ok"`
 }
 
-// saveAckScript builds the ExecJS that dispatches the ack for one save message.
-// The message is split as ocode:save-file-<step>:<nonce>:<json>; the nonce has
-// no colon, so the JSON body is the fourth field. It returns false when the
-// body carries no session id, so the page waits for a timeout instead.
-func saveAckScript(message string, ok bool) (string, bool) {
+// bridgeAckScript builds the ExecJS that dispatches the ack for one message of
+// a start → chunk* → end transfer on `event`. The message is split as
+// ocode:<transfer>-<step>:<nonce>:<json>; the nonce has no colon, so the JSON
+// body is the fourth field. It returns false when the message is not a step of
+// `stepPrefix` or its body carries no session id, so the page waits for a
+// timeout instead.
+func bridgeAckScript(message, stepPrefix, event string, ok bool) (string, bool) {
 	parts := strings.SplitN(message, ":", 4)
-	if len(parts) != 4 {
+	if len(parts) != 4 || !strings.HasPrefix(parts[1], stepPrefix) {
 		return "", false
 	}
 	var req struct {
@@ -336,11 +338,17 @@ func saveAckScript(message string, ok bool) (string, bool) {
 	if err := json.Unmarshal([]byte(parts[3]), &req); err != nil || req.ID == "" {
 		return "", false
 	}
-	detail, err := json.Marshal(saveAck{ID: req.ID, Step: strings.TrimPrefix(parts[1], "save-file-"), Seq: req.Seq, OK: ok})
+	detail, err := json.Marshal(bridgeAck{ID: req.ID, Step: strings.TrimPrefix(parts[1], stepPrefix), Seq: req.Seq, OK: ok})
 	if err != nil {
 		return "", false
 	}
-	return fmt.Sprintf(`window.dispatchEvent(new CustomEvent("ocode:save-ack",{detail:%s}))`, detail), true
+	return fmt.Sprintf(`window.dispatchEvent(new CustomEvent(%q,{detail:%s}))`, event, detail), true
+}
+
+// saveAckScript builds the ExecJS that dispatches the ack for one save message
+// (see bridgeAckScript).
+func saveAckScript(message string, ok bool) (string, bool) {
+	return bridgeAckScript(message, "save-file-", "ocode:save-ack", ok)
 }
 
 // savePanelMu keeps one save panel open at a time. A multi-file download ends
@@ -434,15 +442,17 @@ func moveTempFile(tmp, dst string) error {
 	return nil
 }
 
-// ensurePendingSaveReaper starts the stale-session reaper. Called once at app
-// start; sessions die by their own end message otherwise. It also sweeps temp
-// files abandoned by a previous process that died mid-transfer.
+// ensurePendingSaveReaper starts the stale-session reaper for save and print
+// transfers. Called once at app start; sessions die by their own end message
+// otherwise. It also sweeps save temp files abandoned by a previous process
+// that died mid-transfer.
 func ensurePendingSaveReaper() {
 	reapAbandonedSaveTempFiles(os.TempDir())
 	ticker := time.NewTicker(time.Minute)
 	crashguard.Go(func() {
 		for now := range ticker.C {
 			reapStalePendingSaves(now)
+			reapStalePendingPrints(now)
 		}
 	})
 }

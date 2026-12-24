@@ -288,14 +288,24 @@ describe("printDocument on the desktop shell", () => {
     return import("./printDocument");
   }
 
-  it("hands the document to the shell with the clipboard nonce", async () => {
+  it("streams the document to the shell with the clipboard nonce and acks", async () => {
     const { printDocument: printDesktop } = await loadWithLocation("/?clip=abc123");
-    const invoke = vi.fn();
+    const invoke = vi.fn((message: string) => {
+      const m = /^ocode:print-document-(start|chunk|end):abc123:(.*)$/s.exec(message);
+      if (!m) return;
+      const body = JSON.parse(m[2]) as { id: string; seq?: number };
+      const detail = { id: body.id, step: m[1], seq: m[1] === "chunk" ? body.seq : 0, ok: true };
+      setTimeout(() => window.dispatchEvent(new CustomEvent("ocode:print-ack", { detail })), 0);
+    });
     (window as unknown as { _wails: unknown })._wails = { invoke };
 
-    printDesktop("<p>doc</p>");
+    await printDesktop("<p>doc</p>");
 
-    expect(invoke).toHaveBeenCalledWith("ocode:print-document:abc123:<p>doc</p>");
+    const steps = invoke.mock.calls.map((c) => /^ocode:print-document-(start|chunk|end):/.exec(c[0] as string)?.[1]);
+    expect(steps).toEqual(["start", "chunk", "end"]);
+    const chunk = JSON.parse(/^ocode:print-document-chunk:abc123:(.*)$/s.exec(invoke.mock.calls[1][0] as string)?.[1] ?? "null");
+    const data = new TextDecoder().decode(Uint8Array.from(atob(chunk.data), (c) => c.charCodeAt(0)));
+    expect(data).toBe("<p>doc</p>");
     expect(document.querySelector("iframe")).toBeNull();
   });
 

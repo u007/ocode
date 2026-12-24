@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getBrowseBase, getBrowseHTRNotice, getBrowseRemoteMode, getBrowseStreamViaMain, mintBrowseGrant, browseSrc, normalizeBrowseURL, bypassBrowseTLS, openBrowseTabOrigin } from "../../api/client";
-import { useBrowserStore, useBrowserActions, isPrivateHost, type StateKey, browserStore } from "../../lib/browserStore";
+import { getBrowseBase, getBrowseHTRNotice, getBrowseRemoteMode, mintBrowseGrant, browseSrc, normalizeBrowseURL, bypassBrowseTLS, openBrowseTabOrigin } from "../../api/client";
+import { useBrowserStore, useBrowserActions, isPrivateHost, type StateKey } from "../../lib/browserStore";
 import { recordURLVisit, clearURLHistory, removeURLHistoryEntry, useURLHistory } from "../../lib/browserHistory";
 import { useLocalBrowserFind } from "./useLocalBrowserFind";
 import { projectTerminalsKey } from "../Terminal/terminalPersistence";
@@ -58,6 +58,13 @@ function isLoopbackHost(hostname: string): boolean {
 export function BrowserPanel({ stateKey, mode, active = true, host, projectPath, onNewTab }: { stateKey: StateKey; mode: "side" | "full"; active?: boolean; host: string | null; projectPath?: string; onNewTab?: (id: string, project?: string) => void }) {
   const s = useBrowserStore(stateKey);
   const actions = useBrowserActions();
+  // Which surface renders the page. A remote project (its host serves the
+  // browse origin itself) always uses the local iframe, which the host's proxy
+  // serves. Every other tab, including a localhost page on this machine, renders
+  // in Chrome (CDP). The stored server `mode` is never consulted: it can be a
+  // stale "local" from an earlier navigation. Users do not choose.
+  // `host === null` (unknown project) keeps the iframe, which loads nothing.
+  const effectiveMode: "local" | "chrome" = !s || host === null || getBrowseRemoteMode(host) ? "local" : "chrome";
   // The owning project's shared URL history key. Empty (no project) disables
   // the address bar's history and the visit recording below.
   const projectKey = projectPath ? projectTerminalsKey(projectPath, host ?? "") : "";
@@ -67,7 +74,11 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
   // The last URL applied from a page-reported same-document hint, skipped by
   // the URL-history recorder below.
   const pageHintURL = useRef<string | null>(null);
-  const [base, setBase] = useState<string | null>(null);
+  // The browse origin read for one host. Tagged with the host it was read for,
+  // so a host switch can never pair the new host with the old origin: `base`
+  // below is null until the config for the CURRENT host has loaded.
+  const [loaded, setLoaded] = useState<{ host: string; base: string } | null>(null);
+  const base = loaded !== null && loaded.host === host ? loaded.base : null;
   const [bypassing, setBypassing] = useState(false);
   const [dismissedLoopbackWarning, setDismissedLoopbackWarning] = useState(false);
   // True once any navigation has completed without error. The full-page
@@ -179,13 +190,14 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
   const refreshDom = useCallback(() => {
     // Chrome mode's socket lives in ChromeViewport: bumping the generation is
     // what tells that component to refetch. Local mode is a direct request.
-    const mode = browserStore.state.byKey[stateKey]?.dom?.mode;
-    if (mode === "chrome") {
+    // Keyed on the rendered surface, so a tree never comes from an iframe that
+    // is not mounted.
+    if (effectiveMode === "chrome") {
       actions.beginDomInspect(stateKey, "chrome");
       return;
     }
     void loadLocalTree();
-  }, [actions, loadLocalTree, stateKey]);
+  }, [actions, effectiveMode, loadLocalTree, stateKey]);
 
   // Local-mode tree-row hover → in-page outline (drawn by capture.js, so it
   // follows nested scroll containers without coordinate maths here).
@@ -217,8 +229,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
   }, []);
 
   useEffect(() => {
-    // Drop the previous origin first: a base from another host must never load.
-    setBase(null);
+    // A base read for another host is never used: `base` is matched on host.
     setPageOrigin(null);
     pageOriginRef.current = null;
     if (host === null) {
@@ -230,7 +241,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
     let stale = false;
     getBrowseBase(host).then((nextBase) => {
       if (stale) return;
-      setBase(nextBase);
+      setLoaded({ host, base: nextBase });
       setHtrNotice(getBrowseHTRNotice(host));
     }).catch((e) => {
       if (stale) return;
@@ -453,38 +464,6 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
 
   const showIframe = !!s && s.panelOpen && !s.collapsed;
 
-  // Surface selection: for private hosts the local proxy is ALWAYS the right
-  // surface unless the user explicitly overrode it via userMode — the CDP
-  // target's nav events otherwise pin mode to "chrome" after the user exits
-  // the override and the panel would stay stuck on the Chrome canvas. For
-  // public hosts the server nav event's mode is authoritative once one has
-  // arrived; before that (mode null) the host predicate decides (the same
-  // rule the Go router uses). In remote-workspace mode there is no CDP/chrome
-  // at all — every host routes through the reverse proxy server-side (see
-  // internal/browse handleBrowse), so the panel always renders "local".
-  const effectiveMode: "local" | "chrome" = (() => {
-    if (!s) return "local";
-    if (host === null || getBrowseRemoteMode(host)) return "local";
-    // An explicit choice wins over the transport heuristic below: a user who
-    // picked "local iframe" on a phone keeps it, even when this device cannot
-    // reach the browse listener.
-    if (s.userMode) return s.userMode;
-    // The SPA is on another device (phone over Tailscale) with no shared origin
-    // it can reach: it cannot load a page, localhost ones included, through the
-    // separate browse listener, so the server's Chrome renders it and streams
-    // frames over the main origin. A reachable Tailscale mount keeps iframe mode.
-    if (getBrowseStreamViaMain(host)) return "chrome";
-    let privateHost = false;
-    try {
-      privateHost = isPrivateHost(new URL(normalizeBrowseURL(s.url)).host);
-    } catch {
-      // Unparseable URL: trust the server navigation mode.
-      return s.mode ?? "chrome";
-    }
-    if (privateHost) return "local";
-    return s.mode ?? "chrome";
-  })();
-
   // Origin of the document the local iframe was last pointed at, as state: the
   // find bar needs it for its postMessage target and reply gate.
   const [pageOrigin, setPageOrigin] = useState<string | null>(null);
@@ -535,7 +514,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
       const origin = host ? await getBrowseBase(host) : base;
       if (generation !== loadGeneration.current) return;
       if (origin !== base) {
-        setBase(origin);
+        setLoaded({ host, base: origin });
         // This load points the iframe at the new base: record it so the re-render
         // the base change causes does not load the same page a second time.
         if (loadedRef.current?.frame === iframe) loadedRef.current.base = origin;
@@ -672,18 +651,17 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
       return "";
     }
   })();
-  // Only private hosts can show the bypass interstitial — local mode is
-  // private by construction; Chrome mode reaches private hosts only via the
-  // dev-server escape hatch and must never offer to bypass a public host
-  // (the server re-validates the host regardless).
+  // The iframe (remote projects only) may offer the bypass for any host it
+  // loads. Chrome offers it only for a private host and must never offer it for
+  // a public one (the server re-validates the host regardless).
   const isTLSBypassable =
     !!s?.error &&
     s.error.includes("TLS certificate") &&
-    (s.mode === "local" || (s.mode === "chrome" && !!bypassHost && isPrivateHost(bypassHost)));
+    (effectiveMode === "local" || (!!bypassHost && isPrivateHost(bypassHost)));
 
+  // Chrome ignores certificate errors on loopback too, so this warning covers both surfaces.
   const isLoopbackHttps = (() => {
     if (!s?.url || s.error || s.status === 0) return false;
-    if (s.mode !== "local") return false;
     try {
       const u = new URL(normalizeBrowseURL(s.url));
       if (u.protocol !== "https:") return false;
@@ -703,10 +681,10 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
       // Guard the race: if the user navigated elsewhere while the bypass
       // POST was in flight, don't reload the stale URL.
       if (s?.url !== urlAtBypass || genAtBypass !== loadGeneration.current) return;
-      if (s?.mode === "chrome") {
+      if (effectiveMode === "chrome") {
         // Chrome now ignores this host's certificate: clear the error and
         // reload through the viewport's socket.
-        if (s.url) actions.navigate(stateKey, s.url);
+        if (s?.url) actions.navigate(stateKey, s.url);
         window.dispatchEvent(new CustomEvent("cdp:send", { detail: { t: "reload", stateKey } }));
         return;
       }
@@ -717,7 +695,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
     } finally {
       setBypassing(false);
     }
-  }, [bypassHost, host, stateKey, s?.url, base, loadInto, actions, s]);
+  }, [bypassHost, effectiveMode, host, stateKey, s?.url, base, loadInto, actions, s]);
 
   if (!s) return null;
 
@@ -747,7 +725,9 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
       <AddressBar
         url={s.url}
         status={s.status}
-        mode={s.mode}
+        // The surface actually rendered. Null until the host's config has loaded,
+        // so a remote tab never shows a "chrome" label it does not use.
+        mode={base !== null ? effectiveMode : null}
         error={s.error ?? ""}
         canBack={s.historyIndex > 0}
         canForward={s.historyIndex < s.history.length - 1}
@@ -829,33 +809,6 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
           {htrTab.browser && <span className="text-neutral-600 dark:text-neutral-400">({htrTab.browser})</span>}
         </div>
       )}
-      {s.userMode !== "chrome" && effectiveMode === "local" && host !== null && !getBrowseRemoteMode(host) && (
-        // The server routes a private-host URL to the local iframe proxy by
-        // default. This lets the user opt into the Chrome CDP viewport instead,
-        // which is the only mode that offers device emulation and network
-        // throttling. Outside remote-workspace mode, where there is no Chrome.
-        <div className="px-3 py-1.5 bg-neutral-50/70 dark:bg-neutral-900/50 border-b border-neutral-200/50 dark:border-neutral-800/50 text-xs flex items-center gap-2" role="status" data-testid="local-mode-banner">
-          <span className="text-neutral-600 dark:text-neutral-400">Rendering in the local iframe.</span>
-          <button
-            onClick={() => actions.setUserMode(stateKey, "chrome")}
-            className="ml-auto rounded bg-neutral-600 hover:bg-neutral-700 text-white px-2 py-0.5 text-xs font-medium"
-          >
-            Render in Chrome
-          </button>
-        </div>
-      )}
-      {s.userMode === "chrome" && (
-        <div className="px-3 py-1.5 bg-sky-50/70 dark:bg-sky-950/50 border-b border-sky-200/50 dark:border-sky-800/50 text-xs flex items-center gap-2" role="status" data-testid="chrome-mode-banner">
-          <span className="text-sky-700 dark:text-sky-300 font-medium">Rendering in real Chrome (CDP)</span>
-          <span className="text-neutral-600 dark:text-neutral-400">— this page loads natively via headless Chrome (remote-host egress in remote workspace mode).</span>
-          <button
-            onClick={() => actions.setUserMode(stateKey, null)}
-            className="ml-auto rounded bg-sky-600 hover:bg-sky-700 text-white px-2 py-0.5 text-xs font-medium"
-          >
-            Exit Chrome mode
-          </button>
-        </div>
-      )}
       {pendingLogin && (effectiveMode === "local" || (effectiveMode === "chrome" && vaultOnThisMachine)) && (
         // Keyed by page and username: a different login gets a fresh banner, so a
         // slow match for the previous login can never reach this one's state.
@@ -892,7 +845,10 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath,
             }}
           />
         )}
-        {showIframe && effectiveMode === "chrome" && host !== null && (
+        {/* Gated on the loaded base, never on effectiveMode alone: a remote project
+            reads as "chrome" until its browse config resolves, and mounting the
+            viewport then would start a Chrome session on the wrong machine. */}
+        {showIframe && effectiveMode === "chrome" && host !== null && base !== null && (
           <ChromeViewport
             stateKey={stateKey}
             browseBase={base}

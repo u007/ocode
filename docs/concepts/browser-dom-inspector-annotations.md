@@ -11,7 +11,7 @@ tags:
   - inspector
   - annotation
   - cdp
-timestamp: 2026-11-24T01:46:51Z
+timestamp: 2026-12-24T12:00:00Z
 ---
 # Embedded browser DOM inspector and annotations (local vs Chrome)
 
@@ -20,6 +20,10 @@ annotation…** in both serving modes. The DOM tree, highlight, picker and
 annotation note all converge on one shape, but the data arrives over two very
 different transports, and the local iframe has to capture its own events because
 a cross-origin frame cannot hand them to the SPA.
+
+Which column applies: every local-project tab renders in Chrome, so the Chrome
+column covers local projects. The "local" (iframe) column applies only to remote-project
+tabs and an unknown host. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
 ## The two surfaces
 

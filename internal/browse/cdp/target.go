@@ -189,8 +189,8 @@ func (t *Target) DescribeNode(ctx context.Context, nodeId int, opts any) (map[st
 }
 
 type Target struct {
-	manager          *Manager
-	stateKey         string
+	manager  *Manager
+	stateKey string
 	// partition is the project login pool this tab's browser context
 	// belongs to ("" = unpartitioned: fresh context per tab).
 	partition        string
@@ -235,9 +235,15 @@ type Target struct {
 	mainFrameID string
 
 	// proxy credentials for Fetch.authRequired (Chrome does not honor userinfo
-	// in Target.createBrowserContext proxyServer).
+	// in Target.createBrowserContext proxyServer). proxyUser is the SCOPED
+	// username (EgressProxy.ScopedUser(scope)) of this tab's browser context,
+	// so the context authenticates as its own scope and nothing else.
 	proxyUser string
 	proxyPass string
+	// scope is this tab's egress scope (tabScope): the partition or state key
+	// its browser context was created for. Fixed at creation. Every
+	// AllowHost/ReleaseHost for this tab is keyed on it.
+	scope string
 
 	// pending requests for correlation: requestID → in-flight details
 	pendingReqs map[string]*pendingReq
@@ -283,8 +289,9 @@ type Target struct {
 	lastURL   string
 
 	// navHost is the canonical host:port of the current top-level page,
-	// registered with the egress proxy (AllowHost) so a user-chosen
-	// loopback/LAN dev server is dialable in Chrome mode. Empty when none.
+	// registered with the egress proxy under this tab's scope (AllowHost) so a
+	// user-chosen loopback/LAN dev server is dialable in Chrome mode, and so
+	// that page's subrequests to its own loopback/LAN host are. Empty when none.
 	navHost string
 
 	// chooser is the intercepted <input type=file> waiting for files (see
@@ -465,9 +472,10 @@ func redactHeaders(h map[string]string) map[string]string {
 }
 
 // setTopLevelHost records rawURL's host as the target's top-level page:
-// swaps the egress AllowHost registration and toggles Chrome's certificate
-// check — ignored only while the page is on a loopback host (self-signed dev
-// certs, parity with local mode's auto-allow), enforced everywhere else.
+// swaps the egress AllowHost registration (under the tab's scope) and toggles
+// Chrome's certificate check — ignored only while the page is on a loopback
+// host (self-signed dev certs, parity with local mode's auto-allow), enforced
+// everywhere else.
 func (t *Target) setTopLevelHost(ctx context.Context, rawURL string) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" {
@@ -494,9 +502,9 @@ func (t *Target) setTopLevelHost(ctx context.Context, rawURL string) {
 	t.manager.mu.Unlock()
 	if proxy != nil {
 		if prev != "" {
-			proxy.ReleaseHost(prev)
+			proxy.ReleaseHost(t.scope, prev)
 		}
-		proxy.AllowHost(hostport)
+		proxy.AllowHost(t.scope, hostport)
 	}
 	if err := t.applyCertPolicy(ctx); err != nil && t.manager.opts.Log != nil {
 		t.manager.opts.Log.Printf("browse cdp: Security.setIgnoreCertificateErrors for %s: %v", hostport, err)
@@ -532,7 +540,7 @@ func (t *Target) releaseTopLevelHost() {
 	proxy := t.manager.proxy
 	t.manager.mu.Unlock()
 	if proxy != nil {
-		proxy.ReleaseHost(prev)
+		proxy.ReleaseHost(t.scope, prev)
 	}
 }
 
@@ -1199,6 +1207,9 @@ func (t *Target) handleException(ch <-chan json.RawMessage) {
 	}
 }
 
+// handleAuthRequired answers a proxy challenge with this tab's SCOPED username
+// (proxyUser), never the base one, so the browser context authenticates as its
+// own scope. Launch mode only: no other path answers Fetch.authRequired.
 func (t *Target) handleAuthRequired(ch <-chan json.RawMessage) {
 	for raw := range ch {
 		var ev struct {
@@ -1207,6 +1218,7 @@ func (t *Target) handleAuthRequired(ch <-chan json.RawMessage) {
 				Source string `json:"source"` // "Server" | "Proxy"
 			} `json:"authChallenge"`
 		}
+		_ = json.Unmarshal(raw, &ev)
 		_ = json.Unmarshal(raw, &ev)
 		if ev.AuthChallenge.Source == "Proxy" && t.proxyUser != "" {
 			_ = t.conn.Call(context.Background(), t.sessionID, "Fetch.continueWithAuth", map[string]any{

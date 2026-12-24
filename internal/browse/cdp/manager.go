@@ -278,7 +278,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		targets:       make(map[string]*Target),
 		pending:       make(map[string]string),
 		partitionCtxs: make(map[string]string),
-		partitionOf:  make(map[string]string),
+		partitionOf:   make(map[string]string),
 	}
 	m.launchFn = m.defaultLaunch
 	return m
@@ -678,6 +678,12 @@ func (m *Manager) maybeRegisterNewTab(targetID, targetType, url, browserContextI
 	if targetType != "page" || targetID == "" || sessionID == "" {
 		return
 	}
+	// Barrier: wait out any attach in flight. Chrome can announce an attach's
+	// target before its createTarget reply, so the pending/targets checks below
+	// can run while the attach has not registered yet. Taking attachMu once
+	// (never held here) lets that attach finish its registration first.
+	m.attachMu.Lock()
+	m.attachMu.Unlock()
 	m.mu.Lock()
 	if _, pending := m.pending[targetID]; pending {
 		m.mu.Unlock()
@@ -994,13 +1000,17 @@ func (m *Manager) attachLockedBody(ctx context.Context, partition, stateKey stri
 
 	// Create new target: need proxyServer URL. Chrome does not honor userinfo
 	// in proxyServer, so the Fetch.authRequired handler (startHandlers) answers
-	// 407 challenges with these credentials.
+	// 407 challenges with the tab's SCOPED username and the shared password.
+	// The scope is the partition (one pooled context) or the state key (one
+	// context per tab), the same identity the browser context is created for.
+	scope := tabScope(partition, stateKey)
 	m.mu.Lock()
 	proxyURL := ""
 	var proxyUser, proxyPass string
 	if m.proxy != nil {
 		proxyURL = m.proxy.ProxyServerURL()
-		proxyUser, proxyPass = m.proxy.UserPass()
+		proxyUser = m.proxy.ScopedUser(scope)
+		_, proxyPass = m.proxy.UserPass()
 	}
 	conn := m.conn
 	m.mu.Unlock()
@@ -1079,6 +1089,7 @@ func (m *Manager) attachLockedBody(ctx context.Context, partition, stateKey stri
 		partition:        partition,
 		proxyUser:        proxyUser,
 		proxyPass:        proxyPass,
+		scope:            scope,
 		browserContextID: bcID,
 		// A shared context is never disposed on tab close: attach mode
 		// puts every tab in it, and a pooled project context holds the

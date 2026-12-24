@@ -668,7 +668,8 @@ func TestEgress_ConnectCloseClosesTunnel(t *testing.T) {
 
 // AllowHost lets a target's top-level navigation host bypass the private-IP
 // policy (user-initiated loopback/LAN dev servers in Chrome mode); Release
-// restores the block. Other hosts stay blocked throughout.
+// restores the block. Other hosts stay blocked throughout. The scoped
+// credential is the one the scope's browser context authenticates with.
 func TestEgress_AllowHostBypassesPolicyThenRelease(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
@@ -682,53 +683,60 @@ func TestEgress_AllowHostBypassesPolicyThenRelease(t *testing.T) {
 	}
 	defer proxy.Close()
 
+	cred := scopedCred(proxy, testScope)
 	get := func() (*http.Response, string) {
 		raw := fmt.Sprintf("GET http://%s/ HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\nConnection: close\r\n\r\n",
-			upURL.Host, upURL.Host, proxyAuthHeader(proxy.Credential()))
+			upURL.Host, upURL.Host, proxyAuthHeader(cred))
 		return dialProxyRaw(t, proxy.Addr(), raw)
 	}
 	if resp, _ := get(); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("before allow: want 403, got %d", resp.StatusCode)
 	}
-	proxy.AllowHost(upURL.Host)
+	proxy.AllowHost(testScope, upURL.Host)
 	if resp, body := get(); resp.StatusCode != http.StatusOK || body != "ok" {
 		t.Fatalf("after allow: want 200 ok, got %d %q", resp.StatusCode, body)
 	}
-	// A different host is still policed.
-	raw := fmt.Sprintf("CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: %s\r\n\r\n",
-		proxyAuthHeader(proxy.Credential()))
+	// A public host is still policed: the loopback top-level admits loopback
+	// names and literals only, so a LAN address stays refused.
+	raw := fmt.Sprintf("CONNECT 192.168.1.10:443 HTTP/1.1\r\nHost: 192.168.1.10:443\r\nProxy-Authorization: %s\r\n\r\n",
+		proxyAuthHeader(cred))
 	if resp, _ := dialProxyRaw(t, proxy.Addr(), raw); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("other host: want 403, got %d", resp.StatusCode)
+		t.Fatalf("LAN host under loopback top-level: want 403, got %d", resp.StatusCode)
 	}
-	proxy.ReleaseHost(upURL.Host)
+	proxy.ReleaseHost(testScope, upURL.Host)
 	if resp, _ := get(); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("after release: want 403, got %d", resp.StatusCode)
 	}
 }
 
 // Host matching is canonical: default ports are filled in and case ignored,
-// since Chrome sends "host" for plain http and "host:443" for CONNECT.
+// since Chrome sends "host" for plain http and "host:443" for CONNECT. A public
+// host admits only its own port; a loopback top-level admits any port on
+// loopback names.
 func TestEgress_AllowHostCanonicalizesPort(t *testing.T) {
 	proxy, err := NewEgressProxy(newRefuseAllDialer())
 	if err != nil {
 		t.Fatalf("NewEgressProxy: %v", err)
 	}
 	defer proxy.Close()
-	proxy.AllowHost("LocalHost:80")
-	if !proxy.hostAllowed("localhost", 80) {
-		t.Fatal("localhost (default 80) should be allowed")
+	proxy.AllowHost(testScope, "Example.COM:443")
+	if !proxy.hostAllowed(testScope, "example.com", 443) {
+		t.Fatal("example.com:443 (canonical) should be allowed")
 	}
-	if proxy.hostAllowed("localhost", 443) {
-		t.Fatal("localhost:443 must not be allowed")
+	if proxy.hostAllowed(testScope, "example.com", 80) {
+		t.Fatal("example.com:80 must not be allowed by a :443 registration")
 	}
-	proxy.AllowHost("example.com:443")
-	proxy.AllowHost("example.com:443") // refcount 2
-	proxy.ReleaseHost("example.com:443")
-	if !proxy.hostAllowed("example.com", 443) {
+	proxy.AllowHost(testScope, "example.com:443") // refcount 2
+	proxy.ReleaseHost(testScope, "example.com:443")
+	if !proxy.hostAllowed(testScope, "example.com", 443) {
 		t.Fatal("still one holder; must stay allowed")
 	}
-	proxy.ReleaseHost("example.com:443")
-	if proxy.hostAllowed("example.com", 443) {
+	proxy.ReleaseHost(testScope, "example.com:443")
+	if proxy.hostAllowed(testScope, "example.com", 443) {
 		t.Fatal("released: must be blocked")
+	}
+	proxy.AllowHost(testScope, "LocalHost:80")
+	if !proxy.hostAllowed(testScope, "localhost", 80) || !proxy.hostAllowed(testScope, "localhost", 443) {
+		t.Fatal("loopback top-level admits any port on localhost")
 	}
 }

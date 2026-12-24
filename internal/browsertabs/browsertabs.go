@@ -67,13 +67,13 @@ type Tab struct {
 	ManualTitle string `json:"manual_title,omitempty"`
 }
 
-// Surface is one tab's navigation state. An empty UserMode or PageTitle means
-// the value is absent (null on the web).
+// Surface is one tab's navigation state. An empty PageTitle means the value is
+// absent (null on the web). A persisted `user_mode` key from an older build is
+// ignored on decode: this store never disallows unknown fields.
 type Surface struct {
 	URL          string   `json:"url"`
 	History      []string `json:"history"`
 	HistoryIndex int      `json:"history_index"`
-	UserMode     string   `json:"user_mode,omitempty"`
 	PageTitle    string   `json:"page_title,omitempty"`
 }
 
@@ -180,11 +180,6 @@ func validateSurface(s Surface) error {
 	}
 	if s.HistoryIndex < 0 || s.HistoryIndex >= len(s.History) {
 		return fmt.Errorf("history_index %d outside history of %d", s.HistoryIndex, len(s.History))
-	}
-	switch s.UserMode {
-	case "", "local", "chrome":
-	default:
-		return fmt.Errorf("user_mode %q is not local or chrome", s.UserMode)
 	}
 	if len(s.PageTitle) > MaxTitleBytes {
 		return fmt.Errorf("page_title exceeds %d bytes", MaxTitleBytes)

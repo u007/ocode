@@ -15,7 +15,7 @@ tags:
   - desktop
   - htr
   - htrcli
-timestamp: 2026-12-21T12:00:00Z
+timestamp: 2026-12-24T12:00:00Z
 ---
 # Browser agent tool
 
@@ -267,23 +267,22 @@ ensure and a panel attach for one key can never both create a target, and the
 panel's sink is never overwritten by a headless path. `TestEnsureHeadlessAndAttachRaceCreatesOneTarget`
 checks this under `-race`.
 
-Headless attach ignores the panel's effective mode. A local-mode (private-host)
-tab can be driven headless, and the panel keeps its iframe. The agent's navigate
-ask is what gates that network access, as it does for bash.
+Headless attach ignores which surface the panel shows. The agent's navigate ask is
+what gates that network access, as it does for bash.
 
 ## Project login pool: the agent shares the tab's Chrome context
 
 The browser tool is bound to the session's project root (`projectKey`,
 `internal/server/browser_tool.go:300`). Before every attach it sets
 `cdp.WithPartition(ctx, browsePartitionKey(projectKey))`
-(`internal/browse/cdp/manager.go:924`, `:296`) on the action context, so
+(`WithPartition`, `internal/browse/cdp/manager.go:928`; the calls are in `internal/server/browser_tool.go`) on the action context, so
 `AgentTarget` and `OpenAgentTab`
 (`internal/browse/server.go:425`, `:517`) attach through
 `EnsureHeadlessPartition` / `OpenHeadlessPartition`
-(`internal/browse/cdp/manager.go:862`, `:885`): agent tabs live in the
+(`internal/browse/cdp/manager.go:865`, `:886`): agent tabs live in the
 project's pooled Chrome context, and every tab of the project shares its
 login cookies until `RevokePartition`
-(`internal/browse/cdp/manager.go:1175`). An existing target keeps its
+(`internal/browse/cdp/manager.go:1184`). An existing target keeps its
 original context; a tab attached without a partition (a panel tab minted
 with a legacy grant) keeps today's per-tab context. The CDP socket path
 joins the same pool: `internal/browse/cdpsocket.go:366` wraps the request
@@ -369,21 +368,29 @@ peer surface is described in [inter-session-communication.md](inter-session-comm
   through the browse egress proxy, whose dialer refuses RFC1918, CGNAT, link-local,
   ULA and unspecified addresses by resolved IP, after DNS. Chrome runs with
   `proxyBypassList` `<-loopback>`, which removes its implicit loopback bypass, so
-  loopback traffic is proxied too. Loopback is allowed only for a registered
-  top-level host (the local-preview path). A LAN subresource therefore fails with a
-  blocked-connection error, while a LAN top-level page is allowed.
+  loopback traffic is proxied too. Loopback is allowed only under a registered
+  top-level host (the local-preview path), and only within that browser context's
+  scope. A LAN subresource therefore fails with a blocked-connection error, while a
+  LAN top-level page is allowed.
 - **Top-level host: resolved once, checked, pinned.** The proxy registers each
-  page's top-level host (`Target.navHost`, `AllowHost`). A dial to a registered host
-  goes through `dialTopLevel`, not the policy dialer: the name is resolved once, every
-  address is checked, and the checked IPs are dialed as literals, so a second
-  resolution cannot change the destination (DNS rebinding). Link-local and metadata
-  addresses are refused (169.254/16, fe80::/10, 100.100.100.200, fd00:ec2::254,
-  `metadata.google.internal`), including after IPv4-mapped unmapping and zone
-  stripping. LAN, CGNAT and ULA stay allowed on this path, so a rebinding public page
-  can still reach a LAN address. Other hosts, including subresources and redirect hops
-  to them, go through the policy dialer; the pinned path applies only to the
-  registered `host:port`. Remaining LAN question and related gaps are tracked in
-  TODO.md.
+  page's top-level host per scope (`Target.navHost`, `AllowHost(scope, host)`; the
+  scope is the project partition, else the tab's state key). A request is admitted
+  by its literal host text: a loopback name admits any port on any loopback name, a
+  private literal admits any port on that same literal, and any other host admits
+  only its exact host:port. An admitted dial goes through `dialTopLevel`
+  (exact and private-literal matches) or `dialLoopback` (loopback names, which keeps
+  only the loopback addresses the name resolved to), not the policy dialer. In both,
+  the name is resolved once, every kept address is checked, and the checked IPs are
+  dialed as literals, so a second resolution cannot change the destination (DNS
+  rebinding). Link-local and metadata addresses are refused (169.254/16, fe80::/10,
+  100.100.100.200, fd00:ec2::254, `metadata.google.internal`), including after
+  IPv4-mapped unmapping and zone stripping. On the exact and private-literal paths LAN,
+  CGNAT and ULA stay allowed, so a rebinding public page can still reach a LAN address
+  there. Other hosts, including subresources and redirect hops to them, go through the
+  policy dialer. Accepted trade-off: while a localhost tab is open, a public page in
+  the same scope can reach a loopback service. The decision and its reasoning are in
+  [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
+  Remaining LAN question and related gaps are tracked in TODO.md.
 - **Egress judging.** `navigate` and `open` are also egress targets for the outbound
   network guard (`extractEgressTargets`, tool `browser`), with the same host and
   loopback rules as `webfetch`. The guard judges each non-loopback target. It escalates

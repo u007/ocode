@@ -1718,7 +1718,7 @@ func TestManager_NavigateLoopbackAllowsHostAndIgnoresCertErrors(t *testing.T) {
 	if got := ignoreCalls(); len(got) != 1 || !got[0] {
 		t.Fatalf("loopback nav: want [true], got %v", got)
 	}
-	if !m.proxy.hostAllowed("localhost", 3510) {
+	if !m.proxy.hostAllowed(tabScope("", "k1"), "localhost", 3510) {
 		t.Fatal("localhost:3510 should be allowed after nav")
 	}
 
@@ -1729,10 +1729,10 @@ func TestManager_NavigateLoopbackAllowsHostAndIgnoresCertErrors(t *testing.T) {
 	if got := ignoreCalls(); len(got) != 2 || got[1] {
 		t.Fatalf("public nav: want [true false], got %v", got)
 	}
-	if m.proxy.hostAllowed("localhost", 3510) {
+	if m.proxy.hostAllowed(tabScope("", "k1"), "localhost", 3510) {
 		t.Fatal("localhost:3510 must be released after leaving it")
 	}
-	if !m.proxy.hostAllowed("example.com", 443) {
+	if !m.proxy.hostAllowed(tabScope("", "k1"), "example.com", 443) {
 		t.Fatal("example.com:443 should be allowed while it is the top-level page")
 	}
 
@@ -1749,7 +1749,7 @@ func TestManager_NavigateLoopbackAllowsHostAndIgnoresCertErrors(t *testing.T) {
 		"frame": map[string]any{"id": mf, "url": "https://127.0.0.1:8443/app"},
 	})
 	time.Sleep(30 * time.Millisecond)
-	if !m.proxy.hostAllowed("127.0.0.1", 8443) || m.proxy.hostAllowed("example.com", 443) {
+	if !m.proxy.hostAllowed(tabScope("", "k1"), "127.0.0.1", 8443) || m.proxy.hostAllowed(tabScope("", "k1"), "example.com", 443) {
 		t.Fatal("frameNavigated must move the allowed host to 127.0.0.1:8443")
 	}
 	if got := ignoreCalls(); len(got) != 3 || !got[2] {
@@ -1757,7 +1757,7 @@ func TestManager_NavigateLoopbackAllowsHostAndIgnoresCertErrors(t *testing.T) {
 	}
 
 	m.Revoke("k1")
-	if m.proxy.hostAllowed("127.0.0.1", 8443) {
+	if m.proxy.hostAllowed(tabScope("", "k1"), "127.0.0.1", 8443) {
 		t.Fatal("Revoke must release the target's host")
 	}
 }

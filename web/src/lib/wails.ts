@@ -71,41 +71,91 @@ export function writeDesktopClipboard(
 }
 
 /**
- * Largest print request sent over the bridge, in UTF-8 bytes of the whole
- * message (prefix, nonce and document). The shell enforces no size limit of its
- * own; this cap is the SPA's guard against an unbounded single bridge string.
+ * Largest print document sent over the bridge, in UTF-8 bytes of the document
+ * itself. The shell enforces the same limit (cmd/ocode-desktop/print.go
+ * printMaxDocumentBytes); keep them equal. The document is streamed in bounded
+ * chunks, so this is a memory bound on the assembled document, not on one
+ * bridge message.
  */
-export const MAX_PRINT_DOCUMENT_BYTES = 8 * 1024 * 1024;
+export const MAX_PRINT_DOCUMENT_BYTES = 512 * 1024 * 1024;
+
+/**
+ * UTF-16 code units sliced per print chunk. A code unit encodes to at most 3
+ * UTF-8 bytes, so a chunk is ≤ 6 MiB decoded and ≤ 8 MiB base64 — the size of
+ * a save chunk message (SAVE_CHUNK_BYTES) the webview's IPC path already carries.
+ */
+const PRINT_CHUNK_CHARS = 2 * 1024 * 1024;
 
 /**
  * Hand a complete HTML document to the desktop shell for printing. The shell
  * renders it in its own native window and runs the native print panel, because
- * WKWebView ignores window.print(). See cmd/ocode-desktop/print.go. Returns
- * false in a plain browser, and when the page was not opened with the
- * clipboard nonce (the shell checks the same nonce for print requests).
+ * WKWebView ignores window.print(). See cmd/ocode-desktop/print.go.
  *
- * Throws when the request exceeds MAX_PRINT_DOCUMENT_BYTES; nothing is sent.
+ * The document is streamed as start → chunk* → end messages over the bridge,
+ * each chunk base64 UTF-8 bytes, and each waits for the shell's ack
+ * (postAckStep) so the messages stay in order and peak bridge memory stays per
+ * chunk. Resolves once the shell has accepted the whole document; the print
+ * window opens and prints asynchronously after that.
  *
- * The bridge has no acknowledgement: invokeWails returns void on the shell side
- * and the shell sends no reply. A `true` result therefore means the message was
- * posted, not that the shell accepted or printed it. A refusal (bad nonce, sender
- * outside the ocode page) is only logged on the Go side.
+ * Throws when the page was not opened with the clipboard nonce (the shell
+ * checks the same nonce), when the bridge goes missing, when the shell refuses
+ * a message or does not ack it in time, or when the document is over
+ * MAX_PRINT_DOCUMENT_BYTES. The length guard rejects an over-long string before
+ * anything is sent; a multibyte document whose UTF-8 bytes exceed the cap is
+ * refused by the shell as chunks arrive and the shell aborts the transfer.
  */
-export function printDesktopDocument(
+export async function printDesktopDocument(
   html: string,
   target: Window = window,
-): boolean {
+): Promise<void> {
   if (!clipboardNonce) {
-    return false;
+    throw new Error("print: desktop bridge unavailable");
   }
-  const message = `ocode:print-document:${clipboardNonce}:${html}`;
-  const bytes = new TextEncoder().encode(message).length;
-  if (bytes > MAX_PRINT_DOCUMENT_BYTES) {
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte, so a string
+  // longer than the byte cap is over it without measuring the encoding.
+  if (html.length > MAX_PRINT_DOCUMENT_BYTES) {
     throw new Error(
-      `print: document is ${bytes} bytes, over the ${MAX_PRINT_DOCUMENT_BYTES}-byte print limit`,
+      `print: document is over the ${MAX_PRINT_DOCUMENT_BYTES}-byte print limit`,
     );
   }
-  return invokeWails(message, target);
+  const id = uuidv4();
+  await postAckStep(
+    PRINT_ACK,
+    `ocode:print-document-start:${clipboardNonce}:${JSON.stringify({ id })}`,
+    { id, step: "start", seq: 0 },
+    "document",
+    target,
+  );
+  let seq = 0;
+  let total = 0;
+  for (let start = 0; start < html.length; ) {
+    let end = Math.min(start + PRINT_CHUNK_CHARS, html.length);
+    // Never split a surrogate pair: each half would encode as U+FFFD and the
+    // printed document would carry the replacement characters.
+    if (end < html.length) {
+      const last = html.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    }
+    const bytes = new TextEncoder().encode(html.slice(start, end));
+    const body = JSON.stringify({ id, seq, data: bytesToBase64(bytes) });
+    await postAckStep(
+      PRINT_ACK,
+      `ocode:print-document-chunk:${clipboardNonce}:${body}`,
+      { id, step: "chunk", seq },
+      "document",
+      target,
+    );
+    total += bytes.length;
+    seq += 1;
+    start = end;
+  }
+  await postAckStep(
+    PRINT_ACK,
+    `ocode:print-document-end:${clipboardNonce}:${JSON.stringify({ id, size: total, chunks: seq })}`,
+    { id, step: "end", seq: 0 },
+    "document",
+    target,
+  );
 }
 
 /**
@@ -154,71 +204,96 @@ export function isDesktopShell(target: Window = window): boolean {
   return Boolean((target as WailsWindow)._wails?.invoke);
 }
 
-/** How long a save waits for the shell's ack of one message. A refusal the shell cannot tie to a session never acks, so this bounds the wait. */
-const SAVE_ACK_TIMEOUT_MS = 60_000;
+/**
+ * One message of a start → chunk* → end bridge transfer: the session id, the
+ * step, and the chunk seq (0 for start and end).
+ */
+type AckKey = { id: string; step: "start" | "chunk" | "end"; seq: number };
 
-/** Identifies one save message: the session id, the step, and the chunk seq (0 for start and end). */
-type SaveAckKey = { id: string; step: "start" | "chunk" | "end"; seq: number };
+/** The ack the shell dispatches after handling one transfer message (cmd/ocode-desktop/bridgeAckScript). */
+type Ack = AckKey & { ok: boolean };
 
-/** The ack the shell dispatches after handling one save message (cmd/ocode-desktop/save_file.go, saveAckScript). */
-type SaveAck = SaveAckKey & { ok: boolean };
+/** A transfer channel: the shell answers each of its messages on `event`, and errors name `label`. */
+type AckChannel = { event: string; label: string };
 
-const saveAckWaiters = new Map<string, (ok: boolean) => void>();
-const saveAckListened = new WeakSet<Window>();
+const SAVE_ACK: AckChannel = { event: "ocode:save-ack", label: "save" };
+const PRINT_ACK: AckChannel = { event: "ocode:print-ack", label: "print" };
 
-function saveAckId(key: SaveAckKey): string {
-  return `${key.id}|${key.step}|${key.seq}`;
+/** How long a transfer waits for the shell's ack of one message. A refusal the shell cannot tie to a session never acks, so this bounds the wait. */
+const ACK_TIMEOUT_MS = 60_000;
+
+const ackWaiters = new Map<string, (ok: boolean) => void>();
+const ackListened = new Map<string, WeakSet<Window>>();
+
+function ackId(channel: AckChannel, key: AckKey): string {
+  return `${channel.label}|${key.id}|${key.step}|${key.seq}`;
 }
 
 /**
- * Post one save message and wait for the shell's ack before the caller sends
- * the next one. Wails runs each page message on its own goroutine, so messages
- * sent back to back can be handled out of order (start, chunk and end from one
- * save would then fail); the ack per message keeps them in order and reports a
- * refusal or a failed write back to the page.
+ * Post one message of a start → chunk* → end transfer and wait for the shell's
+ * ack before the caller sends the next one. Wails runs each page message on its
+ * own goroutine, so messages sent back to back can be handled out of order
+ * (start, chunk and end from one transfer would then fail); the ack per message
+ * keeps them in order and reports a refusal or a failed write back to the page.
  */
-async function postSaveStep(
+async function postAckStep(
+  channel: AckChannel,
   message: string,
-  key: SaveAckKey,
+  key: AckKey,
   name: string,
   target: Window,
 ): Promise<void> {
-  if (!saveAckListened.has(target)) {
-    saveAckListened.add(target);
-    target.addEventListener("ocode:save-ack", (event) => {
-      const ack = (event as CustomEvent<SaveAck>).detail;
-      const id = saveAckId(ack);
-      const settle = saveAckWaiters.get(id);
-      // intentionally not logged: a late ack for a save already timed out
+  let listened = ackListened.get(channel.event);
+  if (listened === undefined) {
+    listened = new WeakSet();
+    ackListened.set(channel.event, listened);
+  }
+  if (!listened.has(target)) {
+    listened.add(target);
+    target.addEventListener(channel.event, (event) => {
+      const ack = (event as CustomEvent<Ack>).detail;
+      const id = ackId(channel, ack);
+      const settle = ackWaiters.get(id);
+      // intentionally not logged: a late ack for a transfer already timed out
       if (!settle) return;
-      saveAckWaiters.delete(id);
+      ackWaiters.delete(id);
       settle(ack.ok);
     });
   }
   if (!invokeWails(message, target)) {
-    throw new Error(`save: ${name} not sent, the desktop bridge is missing`);
+    throw new Error(`${channel.label}: ${name} not sent, the desktop bridge is missing`);
   }
   // The shell acks in a later task, so the waiter is registered before any ack can arrive.
   const ok = await new Promise<boolean>((resolve, reject) => {
-    const id = saveAckId(key);
+    const id = ackId(channel, key);
     const timer = setTimeout(() => {
-      saveAckWaiters.delete(id);
+      ackWaiters.delete(id);
       reject(
         new Error(
-          `save: ${name} got no ${key.step} ack from the desktop shell within ${SAVE_ACK_TIMEOUT_MS} ms`,
+          `${channel.label}: ${name} got no ${key.step} ack from the desktop shell within ${ACK_TIMEOUT_MS} ms`,
         ),
       );
-    }, SAVE_ACK_TIMEOUT_MS);
-    saveAckWaiters.set(id, (acked) => {
+    }, ACK_TIMEOUT_MS);
+    ackWaiters.set(id, (acked) => {
       clearTimeout(timer);
       resolve(acked);
     });
   });
   if (!ok) {
     throw new Error(
-      `save: ${name} refused by the desktop shell at ${key.step}`,
+      `${channel.label}: ${name} refused by the desktop shell at ${key.step}`,
     );
   }
+}
+
+/** Post one save message and wait for the shell's ack (see postAckStep). */
+async function postSaveStep(
+  message: string,
+  key: AckKey,
+  name: string,
+  target: Window,
+): Promise<void> {
+  return postAckStep(SAVE_ACK, message, key, name, target);
 }
 
 /**

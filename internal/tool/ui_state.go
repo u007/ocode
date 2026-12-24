@@ -96,24 +96,43 @@ var uiBindableProps = map[string]struct{ prop, kind string }{
 	"TextField": {prop: "value", kind: "string"},
 }
 
-// checkUIElementBindings rejects a $bindState whose initial state value has the
-// wrong kind for the component it feeds. A state path with no value, or a null
-// one, is allowed: it is the "no initial value" case the answer validator also
-// accepts.
-func checkUIElementBindings(id, typ string, props, state map[string]json.RawMessage) error {
+// checkUIElementBindings validates the $bindState wiring for bindable components.
+// requireBinding (true for ui_ask) rejects a bindable component that carries no
+// $bindState at all, since its answer would be lost. A top-level props.$bindState
+// is always rejected: the binding belongs inside props.<prop>.
+func checkUIElementBindings(id, typ string, props, state map[string]json.RawMessage, requireBinding bool) error {
 	bind, ok := uiBindableProps[typ]
+
+	// A top-level $bindState is the wrong shape: nest it inside props.<prop>.
+	if _, topLevel := props["$bindState"]; topLevel {
+		if ok {
+			return fmt.Errorf("element %q (%s): put $bindState inside props.%s, not at the top level of props", id, typ, bind.prop)
+		}
+		return fmt.Errorf("element %q (%s): $bindState is not supported on this component", id, typ)
+	}
+
 	if !ok {
 		return nil
 	}
-	raw, ok := props[bind.prop]
-	if !ok {
+
+	raw, hasProp := props[bind.prop]
+	if !hasProp {
+		if requireBinding {
+			return fmt.Errorf("element %q (%s): bind %s with props.%s.$bindState so the user's answer is captured", id, typ, bind.prop, bind.prop)
+		}
 		return nil
 	}
 	var b struct {
 		Pointer *string `json:"$bindState"`
 	}
 	if json.Unmarshal(raw, &b) != nil || b.Pointer == nil {
+		if requireBinding {
+			return fmt.Errorf("element %q (%s): put $bindState inside props.%s so the user's answer is captured", id, typ, bind.prop)
+		}
 		return nil
+	}
+	if requireBinding && !strings.HasPrefix(*b.Pointer, "/") {
+		return fmt.Errorf("element %q (%s): $bindState must be a JSON pointer starting with '/', got %q", id, typ, *b.Pointer)
 	}
 	initial, found := ResolveUIStatePointer(state, *b.Pointer)
 	if !found {

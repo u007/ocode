@@ -1,10 +1,10 @@
 ---
 type: Concept
 title: Chrome-mode device emulation
-description: Chrome-mode browser emulates mobile device presets and throttles network from address-bar controls; per-viewer state, letterbox fit, and a local-iframe Render in Chrome entry point.
+description: Chrome-mode device presets and network throttling from address-bar controls; per-viewer state and letterbox fit. Present on every local-project (Chrome) tab, absent on the remote-project iframe.
 resource: web/src/components/Browser/ChromeViewport.tsx
 tags: [browser, chrome-mode, cdp, device-emulation, network-throttling]
-timestamp: 2026-12-23T02:06:41Z
+timestamp: 2026-12-24T12:00:00Z
 status: active
 ---
 
@@ -62,7 +62,7 @@ In device mode the viewport does not send `{t: "resize"}`: the emulated size own
 
 ## Device controls
 
-The preset control lives in `web/src/components/Browser/AddressBar.tsx`, not on the canvas. Its props are `deviceId`, `landscape` and `onDeviceChange(id | null, landscape)`. `BrowserPanel.tsx` passes them only in chrome mode, the same gate as zoom; local mode gets no device controls.
+The preset control lives in `web/src/components/Browser/AddressBar.tsx`, not on the canvas. Its props are `deviceId`, `landscape` and `onDeviceChange(id | null, landscape)`. `BrowserPanel.tsx` passes them only when the surface is Chrome, the same gate as zoom; the remote-project iframe gets no device controls.
 
 * Desktop: an inline select (first option "Responsive") plus, while a preset is active, a size label, a rotate button and a clear button.
 * Mobile (`<= 767px`): the same controls inside the overflow popover.
@@ -81,10 +81,9 @@ With a mobile preset, a left-button mouse press also acts as touch (`actsAsTouch
 
 * Go unit tests: `TestCDP_DevicePresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`); in `internal/browse/cdp/target_agent_test.go`, `TestTargetDevicePresetSurvivesResizeAndZoom`, `TestTargetClearDeviceRestoresDesktop`, `TestTargetDeviceFailureKeepsPreviousPreset`, the re-send guards `TestTargetSetDeviceSamePresetIsNoOp`, `TestTargetSetDeviceNilOnFreshTargetIsNoOp` and `TestTargetSetDeviceNilKeepsTouchEmulation`, and the failed-user-agent retry tests `TestTargetClearDeviceUserAgentFailureRetries` and `TestTargetSetDeviceRetriesFailedUserAgentOnSamePreset`.
 * Real-Chrome gated integration test (`internal/browse/cdp/device_integration_test.go`, `OCODE_CHROME_PATH`): viewport `393x852 @3x`, 5 touch points, iPhone UA, platform, `userAgentData.mobile` true, portrait orientation, resize keeping the preset, landscape swap, full restore on clear.
-* Web: `AddressBar` device-control tests (desktop inline controls, mobile overflow menu, hidden in local mode), `ChromeViewport` right-click and left-click preset tests, and the existing `ChromeViewport` tests (fitCanvas, letterbox click mapping, clear/resume resize, stale id). The Browser directory suite and the `browserStore` tests pass, and `bun check .` is clean.
+* Web: `AddressBar` device-control tests (desktop inline controls, mobile overflow menu, hidden on the iframe), `ChromeViewport` right-click and left-click preset tests, and the existing `ChromeViewport` tests (fitCanvas, letterbox click mapping, clear/resume resize, stale id). The Browser directory suite and the `browserStore` tests pass, and `bun check .` is clean.
 * Known gap: a mobile preset with an empty `UserAgent` whose touch-disable call fails on clear is not retried by a later nil clear, because a nil clear does not check touch emulation.
 * Network throttling: Go `TestTargetSetNetworkConditions` (`internal/browse/cdp/target_agent_test.go`) and `TestCDP_NetworkPresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`) cover set, clear, no-op re-send and retry of `Network.emulateNetworkConditions`; web AddressBar network-control suite (desktop inline, mobile overflow popover, hidden in local mode) and a `ChromeViewport` send/clear test on `[status, networkId]`.
-* Render in Chrome: `BrowserPanel` test offers "Render in Chrome" from the local iframe and sets `userMode` to `chrome`.
 
 ## Network throttling
 
@@ -114,15 +113,13 @@ Per-viewer client state in `web/src/lib/browserStore.ts`: `BrowserTabState.netwo
 
 Throttling covers the page CDP session only; auto-attached child sessions (cross-site iframes, workers) are not throttled. (Also tracked in TODO.md.)
 
-## Entering Chrome mode: "Render in Chrome"
+## Where the controls appear
 
-`web/src/components/Browser/BrowserPanel.tsx`: in local iframe mode (private-host URL, no explicit override) a banner (testid `local-mode-banner`) offers a "Render in Chrome" button that calls `actions.setUserMode(stateKey, "chrome")`. Before this there was no UI to enter chrome mode — only the existing "Exit Chrome mode" banner (`chrome-mode-banner`, `setUserMode(stateKey, null)`). Device emulation and network throttling exist only in chrome mode, which is why the entry point needed to exist.
-
-The choice is sticky per tab (persisted with `user_mode` in the shared browser surface) until exited. Not shown in remote-workspace mode: there is no Chrome there.
+Every local-project tab renders in Chrome, so the device and network controls are on every local tab. The remote-project iframe (and an unknown host) has none, because it has no Chrome. There is no user switch between the two. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
 ### Security note
 
-Chrome mode for a private host is still guarded by Chrome's egress proxy (`setTopLevelHost` / `dialTopLevel` in `internal/browse/cdp/target.go` and `internal/browse/cdp/egress.go`), which resolves, checks and pins addresses; the SPA only picks the renderer.
+A private-host tab in Chrome is still guarded by Chrome's egress proxy (`setTopLevelHost` in `internal/browse/cdp/target.go`, and `dialTopLevel` / `dialLoopback` in `internal/browse/cdp/egress.go`), which resolves, checks and pins addresses. Allow rules are scoped per browser context, so a public page in the same context can reach a loopback service while a localhost tab is open (accepted trade-off, in the decision doc). The SPA only picks the renderer.
 
 ## Related
 

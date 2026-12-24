@@ -7,7 +7,9 @@ import VeloForm from "./VeloForm";
 const DISABLED: VeloStatus = { enabled: false, state: "disabled" };
 const STARTING: VeloStatus = { enabled: true, state: "starting" };
 const RUNNING: VeloStatus = { enabled: true, state: "running", version: "0.3.0" };
+const INITIALIZING: VeloStatus = { enabled: true, state: "running", initializing: true };
 const STARTING_LABEL = "Starting velo… this can take a while";
+const INITIALIZING_LABEL = "Initializing velo… taking the first snapshot";
 const SLOW_LABEL = "Still starting — velo is slow to respond (check the binary path)";
 
 let getVeloStatus: Mock<typeof api.getVeloStatus>;
@@ -37,6 +39,26 @@ afterEach(() => {
 });
 
 describe("VeloForm while the watcher is starting", () => {
+  it("shows the initial-snapshot spinner and polls while initializing", async () => {
+    getVeloStatus.mockResolvedValue(INITIALIZING);
+    render(<VeloForm project="/work/proj" />);
+    await advance(0);
+
+    expect(screen.getByText(INITIALIZING_LABEL)).toBeDefined();
+    expect(screen.queryByText(STARTING_LABEL)).toBeNull();
+
+    await advance(1500);
+    expect(getVeloStatus).toHaveBeenCalledTimes(2);
+
+    getVeloStatus.mockResolvedValue(RUNNING);
+    await advance(1500);
+    expect(getVeloStatus).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(INITIALIZING_LABEL)).toBeNull();
+
+    await advance(15_000);
+    expect(getVeloStatus).toHaveBeenCalledTimes(3);
+  });
+
   it("shows the spinner row, disables Save, and polls every 1.5s until running", async () => {
     getVeloStatus.mockResolvedValue(STARTING);
     render(<VeloForm project="/work/proj" />);

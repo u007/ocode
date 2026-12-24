@@ -41,7 +41,6 @@ const state = await page.evaluate(() => {
   const canvas = q("canvas");
   const address = q("[aria-label='Address']")?.value;
   const status = q("[data-testid^='browser-']")?.getAttribute("data-testid");
-  const banner = q("[data-testid='chrome-mode-banner']")?.textContent;
   const urlBar = document.querySelector("[aria-label='Address']")?.value;
   return {
     address,
@@ -52,7 +51,6 @@ const state = await page.evaluate(() => {
     reconnectingVisible: !!reconnect,
     loadingBarVisible: !!loadingBar,
     errorText: errText ?? null,
-    banner: banner ?? null,
     panelTestId: status,
   };
 });

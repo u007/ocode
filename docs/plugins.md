@@ -7,7 +7,7 @@ tags:
   - extensibility
   - mcp
   - architecture
-timestamp: 2026-12-03T07:50:00Z
+timestamp: 2026-12-24T12:00:00Z
 ---
 # Plugin System
 
@@ -481,5 +481,6 @@ holds the profile, that launch falls back to a throwaway temp profile and
 logs it. Rendered page state is not persisted — the panel re-navigates to
 the saved URL on restore.
 
-Private / loopback hosts never use Chrome mode; they keep the local-mode
-iframe reverse proxy.
+Every local project's tab renders in Chrome, including localhost and private
+hosts. The reverse-proxy iframe is used only for remote projects and an unknown
+host. See `docs/concepts/browser-local-projects-render-in-chrome.md`.

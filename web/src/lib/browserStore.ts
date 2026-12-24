@@ -146,10 +146,6 @@ export interface BrowserTabState {
   status: number; // last HTTP status (0 = loading)
   loading: boolean;
   mode: BrowseMode | null;
-  /** User-forced viewport override (e.g. dev-server pages → Chrome/CDP).
-   *  Server nav events keep updating `mode`; this only biases which surface
-   *  renders until the user exits the override. */
-  userMode: BrowseMode | null;
   error: string | null;
   history: string[];
   historyIndex: number;
@@ -221,7 +217,6 @@ function defaultTab(persistedUrl = ""): BrowserTabState {
     status: 0,
     loading: false,
     mode: null,
-    userMode: null,
     error: null,
     history: persistedUrl ? [persistedUrl] : [],
     historyIndex: persistedUrl ? 0 : -1,
@@ -427,10 +422,6 @@ export const browserActions = {
     mutate(key, (t) => ({ ...t, reader }));
   },
 
-  setUserMode(key: StateKey, mode: BrowseMode | null) {
-    mutate(key, (t) => ({ ...t, userMode: mode }));
-  },
-
   navigate(key: StateKey, url: string) {
     url = normalizeBrowseURL(url);
     mutate(key, (t) => {
@@ -509,7 +500,6 @@ export const browserActions = {
     url: string;
     history: string[];
     historyIndex: number;
-    userMode: BrowseMode | null;
     pageTitle: string | null;
     scrollByUrl: Record<string, number>;
   }) {
@@ -520,7 +510,6 @@ export const browserActions = {
           ...defaultTab(snap.url),
           history: snap.history,
           historyIndex: snap.historyIndex,
-          userMode: snap.userMode,
           pageTitle: snap.pageTitle,
           scrollY: snap.scrollByUrl[snap.url] ?? 0,
           scrollByUrl: snap.scrollByUrl,
@@ -592,7 +581,7 @@ export const browserActions = {
    *  so applying the echo of this client's own save is a no-op. */
   applySharedNavigation(
     key: StateKey,
-    snap: { url: string; history: string[]; historyIndex: number; userMode: BrowseMode | null; pageTitle: string | null },
+    snap: { url: string; history: string[]; historyIndex: number; pageTitle: string | null },
   ) {
     mutate(key, (t) => {
       const sameHistory = t.history.length === snap.history.length && t.history.every((u, i) => u === snap.history[i]);
@@ -600,7 +589,6 @@ export const browserActions = {
         t.url === snap.url &&
         sameHistory &&
         t.historyIndex === snap.historyIndex &&
-        t.userMode === snap.userMode &&
         t.pageTitle === snap.pageTitle
       ) {
         return t;
@@ -610,7 +598,6 @@ export const browserActions = {
         url: snap.url,
         history: snap.history,
         historyIndex: snap.historyIndex,
-        userMode: snap.userMode,
         pageTitle: snap.pageTitle,
       };
       if (t.url !== snap.url) {

@@ -309,8 +309,9 @@ type uiSpecElement struct {
 // UISpecMaxBytes. It also checks the vocabulary: each element's type must be in
 // UICatalogComponents, each event's action in UICatalogActions, and a $bindState
 // on a bindable prop must not point at an initial state value of the wrong kind.
+// requireBinding (true for ui_ask) rejects bindable components with no binding.
 // Anything the catalog cannot express is an error the model can fix.
-func ValidateUISpec(raw json.RawMessage) error {
+func ValidateUISpec(raw json.RawMessage, requireBinding ...bool) error {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return fmt.Errorf("spec is required")
@@ -366,7 +367,8 @@ func ValidateUISpec(raw json.RawMessage) error {
 				return fmt.Errorf("element %q: props must be an object: %w", id, err)
 			}
 		}
-		if err := checkUIElementBindings(id, el.Type, props, state); err != nil {
+		require := len(requireBinding) > 0 && requireBinding[0]
+		if err := checkUIElementBindings(id, el.Type, props, state, require); err != nil {
 			return err
 		}
 		if err := checkUIElementActions(id, el.On); err != nil {
@@ -441,6 +443,7 @@ func uiSpecParameter() map[string]interface{} {
 		"type": "object",
 		"description": "A json-render flat spec: {\"root\": \"<element id>\", \"elements\": {\"<id>\": {\"type\": \"<component>\", \"props\": {...}, \"children\": [\"<id>\"]}}, \"state\": {\"<key>\": <initial value>}}. " +
 			"Components: " + strings.Join(UICatalogComponents, ", ") + ". Actions: " + strings.Join(UICatalogActions, ", ") + ". " +
+			"Bind an input with props.<prop>.$bindState (e.g. props.value.$bindState for TextField/TextArea/Select, props.checked.$bindState for Checkbox); a top-level props.$bindState is rejected. " +
 			"At most 200 elements and 64 KB; children must name existing elements; no cycles.",
 	}
 }
@@ -476,7 +479,7 @@ func (t UIRenderTool) Execute(args json.RawMessage) (string, error) {
 	if err := json.Unmarshal(args, &params); err != nil {
 		return "", err
 	}
-	if err := ValidateUISpec(params.Spec); err != nil {
+	if err := ValidateUISpec(params.Spec, false); err != nil {
 		return "", fmt.Errorf("ui_render: %w", err)
 	}
 	if err := validateUIFields(params.Title, "", ""); err != nil {
@@ -491,12 +494,12 @@ func (t UIRenderTool) Execute(args json.RawMessage) (string, error) {
 type UIAskTool struct{}
 
 func (t UIAskTool) Name() string        { return "ui_ask" }
-func (t UIAskTool) Description() string { return "Ask the user through a model-composed UI form" }
+func (t UIAskTool) Description() string { return "Ask the user through a model-composed UI form." }
 func (t UIAskTool) Parallel() bool      { return false }
 func (t UIAskTool) Definition() map[string]interface{} {
 	return map[string]interface{}{
 		"name":        "ui_ask",
-		"description": "Show an interactive form (a json-render flat spec whose state holds the input values) and wait for the user to submit it. Returns the submitted state. Use ui_render instead when no answer is needed.",
+		"description": "Show an interactive form (a json-render flat spec whose state holds the input values) and wait for the user to submit it. Returns the submitted state. Use ui_render instead when no answer is needed. Example: {\"spec\":{\"root\":\"card\",\"state\":{\"name\":\"\",\"rating\":\"5\"},\"elements\":{\"card\":{\"type\":\"Card\",\"children\":[\"name\",\"rating\"]},\"name\":{\"type\":\"TextField\",\"children\":[],\"props\":{\"label\":\"Name\",\"value\":{\"$bindState\":\"/name\"}}},\"rating\":{\"type\":\"Select\",\"children\":[],\"props\":{\"label\":\"Rating\",\"value\":{\"$bindState\":\"/rating\"},\"options\":[{\"value\":\"5\",\"label\":\"5 stars\"}]}}}},\"title\":\"Feedback\",\"submit_label\":\"Submit\"}. Bind inputs with props.<prop>.$bindState (e.g. props.value.$bindState for TextField/TextArea/Select); a top-level props.$bindState is rejected.",
 		"parameters": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -520,7 +523,7 @@ func (t UIAskTool) Execute(args json.RawMessage) (string, error) {
 	if err := json.Unmarshal(args, &params); err != nil {
 		return "", err
 	}
-	if err := ValidateUISpec(params.Spec); err != nil {
+	if err := ValidateUISpec(params.Spec, true); err != nil {
 		return "", fmt.Errorf("ui_ask: %w", err)
 	}
 	if err := validateUIFields(params.Title, params.Hook, params.SubmitLabel); err != nil {

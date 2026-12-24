@@ -1072,7 +1072,7 @@ describe("browse_nav routing (Part 07/08 contract)", () => {
     browserStore.setState(() => ({
       byKey: {
         "tab:x": {
-          url: "", status: 0, loading: true, mode: null, userMode: null, error: null,
+          url: "", status: 0, loading: true, mode: null, error: null,
           history: [], historyIndex: -1, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: null, scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
@@ -1101,7 +1101,7 @@ describe("browse_title routing", () => {
     browserStore.setState(() => ({
       byKey: {
         "tab:x": {
-          url: "https://done.com/", status: 200, loading: false, mode: "chrome", userMode: null, error: null,
+          url: "https://done.com/", status: 200, loading: false, mode: "chrome", error: null,
           history: ["https://done.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: null, scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
@@ -1145,7 +1145,7 @@ describe("browse_title routing", () => {
     browserStore.setState(() => ({
       byKey: {
         "tab:x": {
-          url: "https://done.com/", status: 200, loading: false, mode: "chrome", userMode: null, error: null,
+          url: "https://done.com/", status: 200, loading: false, mode: "chrome", error: null,
           history: ["https://done.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: null, scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,

@@ -10,7 +10,7 @@ tags:
   - hooks
   - questions
   - web
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-24T05:46:43Z
 ---
 # Generative UI ask (ui_ask / ui_render) and answer hooks
 
@@ -33,7 +33,7 @@ answer them (see Exclusions).
 1. The model calls `ui_ask` with `spec`, and optionally `title`, `hook` and
    `submit_label`. `UIAskTool.Execute` validates the spec and the non-spec
    fields. It returns a `QUESTION_PROMPT:` sentinel row, so the turn pauses the
-   same way a question does (`internal/tool/misc.go:513`-`548`).
+   same way a question does (`internal/tool/misc.go:516`-`551`).
 2. The pending-ask scan reads the row through `parseAskEvent`, which yields a
    `QuestionEvent` whose single element has `kind: "ui"`
    (`internal/server/handler_questions.go:109`-`118`). The web mounts
@@ -79,20 +79,25 @@ the advisor and goal gates) sees one ask family.
   and `uiAnswerResult` (`handler_ui_ask.go:105`), then vetted and budgeted by
   `recordUIAskResult` (`handler_ui_ask.go:128`; see Result recorded for the model).
 - **`ui_render` leaves no sentinel.** It returns the constant
-  `UI rendered in the chat.` (`misc.go:485`). It stays `Parallel()` and never
+  `UI rendered in the chat.` (`misc.go:488`). It stays `Parallel()` and never
   pauses. The web draws the inline card only when the output equals that exact
   string (`web/src/components/Chat/TurnParts.tsx:700`), and reads the spec from
   the call's arguments (`TurnParts.tsx:701`).
 
 Limits the model sees (`misc.go:259`-`266`): 200 elements, 64 KiB of spec, 200
 bytes of title, 64 bytes of `submit_label`, and a hook name of 1-64 characters
-from `a-z 0-9 - _`. `ValidateUISpec` (`misc.go:313`) checks shape and
+from `a-z 0-9 - _`. `ValidateUISpec` (`misc.go:314`) checks shape and
 vocabulary, and each failure is a plain error naming the element and the reason,
 so the model can correct it:
 
 - the element's `type` must be in `UICatalogComponents`;
 - every action named under an element's `on` must be in `UICatalogActions`
   (an event value is one `{"action": ...}` object or a list of them);
+- `ValidateUISpec` takes an optional `requireBinding` (`misc.go:314`):
+  `ui_render` passes `false` (`misc.go:482`) and accepts literal values and
+  unbound inputs; `ui_ask` passes `true` (`misc.go:526`) and requires every
+  bindable input to carry a `$bindState`, since an unbound input's answer would
+  be lost;
 - a `$bindState` on a bindable prop must point at an initial state value of the
   right JSON kind: `Checkbox.checked` a boolean; `Select`, `TextArea` and
   `TextField` `value` a string. A pointer with no initial value, or a null one,
@@ -104,6 +109,30 @@ the web's job (`validateGenUISpec`). The bindable-prop table is `uiBindableProps
 `tool.ResolveUIStatePointer` (`internal/tool/ui_state.go:16`), and the server's
 answer validation uses the same function, so the two cannot disagree on `~0`,
 `~1` or array indexes.
+
+## Spec binding rule ($bindState)
+
+A `$bindState` never sits at the top level of `props`. It is nested inside the
+component's bindable prop:
+
+- `props.value.$bindState` — TextField, TextArea, Select (bound state is a
+  string)
+- `props.checked.$bindState` — Checkbox (bound state is a boolean)
+
+A top-level `props.$bindState` is rejected on every component, bindable or not,
+and the error tells the model which prop to move it into
+(`checkUIElementBindings`, `internal/tool/ui_state.go:103`).
+
+`ui_ask` calls `ValidateUISpec(spec, true)` (`misc.go:526`): a bindable input
+with a missing prop or a literal value is rejected, because the user's answer
+would otherwise be lost. `ui_render` calls `ValidateUISpec(spec, false)`
+(`misc.go:482`), so literal values and unbound inputs are still accepted there
+— nothing is submitted. The rule is also documented in the spec parameter's
+description (`misc.go:441`).
+
+The pointer must name an initial value of the right JSON kind in `state`; a
+missing or `null` initial is allowed (`checkUIElementBindings`,
+`internal/tool/ui_state.go:103`).
 
 ## Interim row, hook placement and turn events
 
@@ -267,7 +296,7 @@ from them.
 
 | Field | Rule (`internal/config/ui_hooks.go`) |
 |---|---|
-| name (key) | `ValidUIHookName`, lines 32-43: 1-64 characters of `a-z 0-9 - _`. The model's `hook` argument uses the same rule (`ValidUIHookName` in `internal/tool/misc.go:416`). |
+| name (key) | `ValidUIHookName`, lines 32-43: 1-64 characters of `a-z 0-9 - _`. The model's `hook` argument uses the same rule (`ValidUIHookName` in `internal/tool/misc.go:421`). |
 | `command` | Required, non-blank (line 58). Run as `bash -c` on Unix (`internal/plugins/command_hook_unix.go:13`-`20`). |
 | `timeout_seconds` | Default **30**, cap **60** (lines 15-18). Omitted or `0` means the default. Negative, or above 60, fails validation (line 61). |
 | `cwd` | Optional. Must be absolute (line 64). Empty runs in the session's **project root** (`in.ProjectRoot`, `handler_ui_ask.go:563`), never the server's process directory. |
@@ -368,7 +397,7 @@ the mode gate `gateToolCall` (`internal/agent/mode.go:181`).
 
 The component and action vocabulary lives in two places. The Go source of truth
 is `UICatalogComponents` and `UICatalogActions` (`internal/tool/misc.go:273`-`274`).
-The model's description is built from them (`misc.go:438`-`445`), so it is
+The model's description is built from them (`misc.go:441`-`449`), so it is
 deterministic and cacheable. `ValidateUISpec` enforces the same two lists on
 every spec, so a name the web would reject is refused before it is recorded.
 
@@ -386,7 +415,7 @@ Read-only views disable inputs (`registry.tsx:4`-`7`).
 | File | Covers |
 |---|---|
 | `internal/tool/ui_tools_test.go` | Spec validation accepts and rejects; static, byte-stable `Definition()`; `ui_ask` emits one kind-ui element; bad hook name; `question` refuses ui fields. |
-| `internal/tool/ui_validate_catalog_test.go` | `ValidateUISpec` rejects an unknown component type, an unknown action (alone and in a list), and a wrong-kind initial for Checkbox, TextField and Select bindings; it accepts unbound paths, null initials and the catalog's actions; `ResolveUIStatePointer` escapes and indexes. |
+| `internal/tool/ui_validate_catalog_test.go` | `ValidateUISpec` rejects an unknown component type, an unknown action (alone or in a list), a top-level `$bindState`, and — when binding is required (ui_ask) — a bindable input with no `$bindState`; wrong-kind initials for Checkbox, TextField and Select bindings are rejected. With binding not required (ui_render) it accepts literal values and unbound inputs; it accepts null initials and the catalog's actions. `ResolveUIStatePointer` escapes and indexes; `TestUIAskExecuteAcceptsValidExample` runs `ui_ask` on the catalog example with `props.value.$bindState` and rating defaulting to `5`. |
 | `internal/tool/drop_ui_tools_test.go` | `DropUITools` removes only the two ui tools, and `TestDropUIToolsLeavesInputUnchanged` checks that the input slice is not written into (the original code filtered in place). |
 | `internal/agent/ui_tools_test.go` | A ui ask counts as pending in the advisor pending-ask scan; ui tools are main-agent-only and in `BtwExcludedTools`. |
 | `internal/agent/ui_ask_result_test.go` | A flagged hook output is withheld and the answers kept; a clean one is delivered; no hook skips the judge; `ui_ask` is not a content-guard source; `TestScanUIAskResultKeepsValidJSONWhenMaskCutsFraming` (a URL with credentials at the end of a string, whose redaction span crosses `"}}`) keeps both answers and hook valid JSON and drops the secret. |

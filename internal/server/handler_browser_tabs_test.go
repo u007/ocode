@@ -78,7 +78,7 @@ func TestHandleBrowserTabsRoundTripAndPublishes(t *testing.T) {
 	if got.ActiveID != "b2" {
 		t.Fatalf("active id = %q, want b2", got.ActiveID)
 	}
-	if s := got.Surfaces["b1"]; s.URL != "https://a.example/" || s.UserMode != "chrome" || s.PageTitle != "A" {
+	if s := got.Surfaces["b1"]; s.URL != "https://a.example/" || s.PageTitle != "A" {
 		t.Fatalf("surface lost in round trip: %+v", s)
 	}
 }

@@ -7,7 +7,7 @@ tags:
   - snapshots
   - permissions
   - remote
-timestamp: 2026-12-18T06:10:00Z
+timestamp: 2026-12-24T06:25:00Z
 ---
 # Velo project snapshots
 
@@ -15,6 +15,10 @@ Velo is a content-addressed directory snapshotter. `velo watch --root R` scans
 `R` and stores changed bytes in `R/.velo`; `status`, `list`, `log`, `show`,
 `diff`, `cat` and `hash` read that history, and `restore` copies a previous
 version back.
+
+ocode never runs `velo init`: `velo watch --root R` creates the store and takes
+the first snapshot itself on start (`velo init` would only add the
+`.veloconf.conf` template).
 
 ocode ships it **off by default**. A project property, not a global switch,
 starts it.
@@ -24,9 +28,16 @@ starts it.
 - Right-click a project in the sidebar → `Enable Velo watch` / `Disable Velo watch`.
   The menu fetches the status once on open; it never polls every project.
 - Settings → Files & Data → `Velo` edits the same entry and shows the live state.
-  While the state is `starting` the form shows a spinner, keeps Save disabled, and
-  re-reads the status every 1.5s until the state leaves `starting` (the only
-  polling; a hint appears after 10s). A `error` message is shown in red.
+  While the state is `starting` or `initializing`, the form shows a spinner and
+  re-reads the status every 1.5s until initialization ends. `initializing` means
+  the watcher is starting or has not yet reported its first snapshot (`GET
+  /api/velo/status` exposes it as `initializing`). Save stays disabled while
+  `starting`; a slow-start hint appears after 10s. A `error` message is shown in
+  red.
+- The chat StatusBar (bottom of the chat session) shows a small spinner and
+  `velo initializing` for the active session's project while its watcher is
+  `starting` or `initializing`. It polls every 1.5s only during initialization
+  and re-reads when a toggle dispatches the `ocode:velo-changed` window event.
 - Enabling starts exactly one supervised `velo watch` for that root. Disabling
   terminates the watcher ocode started. `.velo` and the `.gitignore` line stay:
   disabling never deletes history.
@@ -197,6 +208,10 @@ not restarted in a loop; the next toggle, session open or server restart
 retries. Boot reconcile restores enabled local projects from saved projects and
 persisted session roots; the local server never starts a watcher for a remote
 root. Server shutdown stops every watcher this process started.
+`initializing: true` is an observation flag, not a state: it is set while
+`starting` and while a freshly launched watcher has not yet emitted its first
+snapshot line (a root that already had `.velo/LAST` or `.veloconf.conf` at
+launch starts as `running`, not `initializing`).
 
 ## Limits
 

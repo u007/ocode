@@ -57,14 +57,14 @@ ${PRINT_BOOTSTRAP}
 
 /**
  * Opens the native print dialog for a document built by buildPrintDocument.
- * Resolves once the print request has been handed off: accepted by the desktop
- * bridge, or posted to the loaded browser frame. Rejects when the bridge refuses
- * the document, the frame does not load within PRINT_LOAD_TIMEOUT_MS, or the
- * loaded frame has no window.
+ * Resolves once the shell has accepted the streamed document (desktop), or the
+ * document has been posted to the loaded browser frame. Rejects when the bridge
+ * refuses the document or does not ack the transfer, when the frame does not
+ * load within PRINT_LOAD_TIMEOUT_MS, or when the loaded frame has no window.
  */
 export async function printDocument(html: string): Promise<void> {
   if (isDesktopShell()) {
-    if (!printDesktopDocument(html)) throw new Error("print: desktop bridge unavailable");
+    await printDesktopDocument(html);
     return;
   }
   const frame = document.createElement("iframe");

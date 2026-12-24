@@ -1142,7 +1142,7 @@ describe("ChromeViewport find-in-page", () => {
     browserStore.setState(() => ({
       byKey: {
         "tab:abc": {
-          url: "https://example.com/", status: 200, loading: false, mode: "chrome", userMode: null, error: null,
+          url: "https://example.com/", status: 200, loading: false, mode: "chrome", error: null,
           history: ["https://example.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: "Example", scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,

@@ -8,14 +8,16 @@ tags:
   - browse
   - remote
   - vite
-timestamp: 2026-10-26T00:00:00Z
+timestamp: 2026-12-24T12:00:00Z
 ---
 
 # Root-relative redirect for dev-server module graphs
 
 ## Problem
 
-The embedded browser's local mode is a reverse proxy: a page is served under
+Scope (2026-12-24): a local project's tab now renders in Chrome, which loads these modules itself, so the mount problem below applies to the iframe, which serves remote-project tabs only. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
+
+The embedded browser's local mode (the iframe) is a reverse proxy: a page is served under
 `/b/{stateKey}/{scheme}/{host}/{path}` on the browse origin (`internal/browse/route.go`).
 `rewriteHTML` maps root-relative **attribute** URLs onto that route, but JS bodies
 stream untouched. Vite/TanStack dev servers emit root-absolute **static imports**

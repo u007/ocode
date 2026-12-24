@@ -18,6 +18,7 @@ import (
 type VeloStatus struct {
 	Enabled          bool   `json:"enabled"`
 	State            string `json:"state"`
+	Initializing     bool   `json:"initializing"`
 	PID              int    `json:"pid"`
 	Binary           string `json:"binary"`
 	Version          string `json:"version"`
@@ -207,6 +208,7 @@ func (a veloManagerAdapter) Status(root string) VeloStatus {
 	return VeloStatus{
 		Enabled:          st.Enabled,
 		State:            string(st.State),
+		Initializing:     st.Initializing,
 		PID:              st.PID,
 		Binary:           st.Binary,
 		Version:          st.Version,

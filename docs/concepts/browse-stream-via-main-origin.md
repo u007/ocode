@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Embedded Browser — Chrome Mode Streams Over the Main Origin for Non-Local Clients
-description: Why the embedded browser tab hung on "Connecting to localhost:3510…" for a phone over Tailscale, and how non-local clients get the server's Chrome screencast over the main origin (/api/browse/cdp/{stateKey}) when no Tailscale share with a browse URL is running, instead of the separate browse-proxy listener. With the share running, a tailnet client uses a tailnet tab origin instead (2026-11-17).
+description: 'Chrome screencast socket route for clients that cannot reach the browse listener: the main origin''s /api/browse/cdp when no share browse URL exists. It changes the route only, never the surface.'
 resource: internal/server/server.go
 tags:
   - browser
@@ -10,72 +10,60 @@ tags:
   - cdp
   - tailscale
   - remote
-timestamp: 2026-11-23T10:55:46Z
+timestamp: 2026-12-24T12:00:00Z
 status: active
 ---
 
 # Embedded Browser — Chrome Mode Streams Over the Main Origin for Non-Local Clients
 
-> **Cross-reference (2026-11-02, amended 2026-11-17):** local clients now load their iframe from
-> a root-mounted per-tab origin (`POST /api/browse/tab-origin`). A non-local client gets a tab
-> origin on the Tailscale share's HTTPS host while that share runs with its browse mount; it gets
-> 409 only when no such share runs. The Chrome-mode flow described here is used only for a
-> non-local client with no share browse URL. See [browse-per-tab-origin.md](browse-per-tab-origin.md).
+> **Scope (2026-12-24):** this page covers only how the Chrome screencast socket is
+> reached. Which surface a tab renders in is decided in
+> [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md):
+> a local project's tab is always Chrome, so `stream_via_main` no longer picks the
+> surface. The iframe and its per-tab origins ([browse-per-tab-origin.md](browse-per-tab-origin.md))
+> serve remote-project tabs.
 
 ## Problem
 
-The web SPA's embedded browser loads a page in an iframe served by a separate
-browse-proxy listener (`browseProxyPort`). That origin is deliberately
-cross-origin from the SPA, so proxied pages cannot touch the app.
-
-A client on another device (a phone over Tailscale) cannot always reach that
-listener. It binds `127.0.0.1` or an un-mounted port, and the Tailscale mount
-the server would publish for it (`tailscale serve --https=8444`, from
-`tailscaleShare.browseExpose`) may not exist. The tab for
-`https://localhost:3510/` then sat on "Connecting to localhost:3510…".
+A Chrome tab's screencast socket is served by the browse listener
+(`browseProxyPort`), a separate origin. A client on another device (a phone over
+Tailscale) cannot always reach that listener. It binds `127.0.0.1` or an un-mounted
+port, and the Tailscale mount the server would publish for it
+(`tailscale serve --https=8444`, from `tailscaleShare.browseExpose`) may not exist.
+The tab for `https://localhost:3510/` then sat on "Connecting to localhost:3510…".
 
 Before this change, the fallback base URL for a non-local client was
-`scheme://<request host>:<browseProxyPort>`. That is unreachable when the
-listener is loopback-bound, and it is mixed content when the SPA is HTTPS.
+`scheme://<request host>:<browseProxyPort>`. That is unreachable when the listener is
+loopback-bound, and it is mixed content when the SPA is HTTPS.
 
 ## How it works now
 
-Where it breaks before the change: the panel always loads an iframe from the
-browse base URL, so reachability of the browse listener is a hard requirement.
-
-Current flow:
-
 1. `GET /api/browse/config` returns `stream_via_main` next to `base_url`
-   (`internal/server/server.go`, `browseOriginFor` → `handleBrowseConfig`).
-   It is true only when the client is off-machine AND there is no origin it can
-   reach: the same-site loopback origin is not available (client not local) and
-   no Tailscale share with a browse URL is running. A tailnet client that can
-   reach the shared HTTPS mount gets `false` and keeps iframe mode, which since
-   2026-11-17 loads its tab from a tailnet tab origin (see
-   [browse-per-tab-origin.md](browse-per-tab-origin.md)).
+   (`internal/server/server.go`, `browseOriginFor` → `handleBrowseConfig`). It is true
+   only when the client is off-machine AND there is no shared origin it can reach: the
+   same-site loopback origin is not available (client not local) and no Tailscale share
+   with a browse URL is running. A tailnet client that can reach a share's browse URL
+   gets `false` and connects direct to that URL.
 2. The SPA stores `streamViaMain` per host in `readBrowseOrigin`
    (`web/src/api/client.ts`). `getBrowseStreamViaMain(host)` reads it.
-3. `BrowserPanel.tsx` `effectiveMode` returns `"chrome"` when the flag is set,
-   AFTER the remote-workspace check and AFTER `userMode`, so an explicit
-   "local iframe" choice still wins. A stream client gets Chrome mode even for
-   private or localhost hosts.
-4. `useCdpSocket.ts` mints the one-time grant as before. When the flag is set it
-   opens the screencast socket through `browseCdpWsConnection(stateKey, grant, host)`
-   instead of the browse listener. The same `host` drives the flag, the grant
-   and the socket URL, so panel and socket cannot disagree.
-5. The socket is `GET /api/browse/cdp/{stateKey}` on the main origin, behind
+3. The flag does not choose the surface. `BrowserPanel.tsx` `effectiveMode` renders
+   Chrome for every local project, with or without the flag. The flag only picks the
+   socket route in `useCdpSocket.ts`: `getBrowseStreamViaMain(host) ?
+   browseCdpWsConnection(key, grant, host) : direct`. The same `host` drives the flag,
+   the grant and the socket URL, so panel and socket cannot disagree.
+4. The stream socket is `GET /api/browse/cdp/{stateKey}` on the main origin, behind
    `authMiddleware`, routed to `handleBrowseCDP`. That calls
    `browse.Server.ServeCDP(w, r, terminalUpgradeRespHeader(r))`
-   (`internal/browse/cdpsocket.go`). `handleCDP` is now a thin wrapper over the
-   same `ServeCDP`.
-6. Chrome runs on the host machine, so `https://localhost:3510` is the host's
-   own loopback. An SSH `-L` tunnel there serves it. Chrome-mode navigation
-   already allows loopback and private targets: `Target.setTopLevelHost` calls
-   `EgressProxy.AllowHost`.
+   (`internal/browse/cdpsocket.go`). `handleCDP` is a thin wrapper over the same
+   `ServeCDP`.
+5. Chrome runs on the host machine, so `https://localhost:3510` is the host's own
+   loopback. An SSH `-L` tunnel there serves it. Chrome navigation allows loopback
+   targets through `Target.setTopLevelHost`, which calls `EgressProxy.AllowHost` under
+   the tab's scope. The scope rules are in the decision doc.
 
-The one-time `__grant` redeem and the SPA-origin match inside `ServeCDP` still
-apply. The grant mint records the SPA's own `Origin`, so the main-origin
-WebSocket passes that check.
+The one-time `__grant` redeem and the SPA-origin match inside `ServeCDP` still apply.
+The grant mint records the SPA's own `Origin`, so the main-origin WebSocket passes
+that check.
 
 ## Invariants
 
@@ -90,10 +78,9 @@ WebSocket passes that check.
   changes must keep the query token (`token=`) in the browser path and the
   `ocode.bearer.<token>` subprotocol in remote sessions, matching the terminal
   WebSocket.
-- **Stream clients ignore `userMode`.** A client with `stream_via_main` set always
-  gets Chrome mode, because the iframe path cannot reach the listener from its
-  origin. A non-local client gets that flag only when no Tailscale share with a
-  browse URL is running.
+- **`streamViaMain` never picks the surface.** `effectiveMode` does not read it. A
+  stream client and a direct client render the same Chrome viewport; only the socket
+  route differs. Do not add a surface branch on the flag.
 
 ## Known limitations and open items
 
@@ -107,6 +94,9 @@ WebSocket passes that check.
   `stream_via_main`, so a remote-workspace host reads `false`. Remote-workspace
   mode forces the panel to `"local"` anyway, so this is only a gap if that
   changes.
+- **Tailnet share with a browse mount.** `browseOriginFor` returns that share's
+  browse URL with `streamViaMain` false, so the Chrome socket connects direct to it
+  instead of over the main origin. The tab still renders in Chrome.
 - **One sink per shared tab.** Browser tabs are server-shared, so two devices
   use the same `stateKey`. `ServeCDP` keeps one socket per key and the manager
   keeps one `FrameSink` per target, so a second viewer takes over. The displaced
@@ -115,17 +105,8 @@ WebSocket passes that check.
   silently. A detached panel stops auto-reconnecting and shows **Take over**,
   which calls `reconnect()` and re-attaches (the other viewer is then detached
   in turn).
-- **A tailnet phone's local project leaves the Chrome stream.** Once the Tailscale share
-  has its browse mount (fixed 2026-11-17: the auto-share now starts after `StartBrowse`,
-  see [browse-per-tab-origin.md](browse-per-tab-origin.md#tailnet-clients-one-tailnet-https-port-per-tab)),
-  `browseOriginFor` returns the share's browse URL with `streamViaMain` false. The
-  local project then loads in iframe mode on a tailnet tab origin, not over the
-  `stream_via_main` Chrome screencast. Before the fix, a share without a browse URL gave
-  the phone the stream, which is why a local project worked there and a remote one did not.
-  The stream is now used only when no share with a browse URL is running.
-- **Not yet verified live on a phone.** Coverage is unit and route tests only. The tailnet
-  tab-origin path that replaces the stream for a phone on a share with a browse mount is
-  unverified live too.
+- **Not verified live on a phone.** Coverage is unit and route tests only, including
+  the direct socket route through a share's browse URL.
 
 ## Tests
 
@@ -140,15 +121,17 @@ WebSocket passes that check.
 - `web/src/api/client.browseCdp.test.ts` (token in query locally, subprotocol
   remotely, no token leak, `host` threading, state-key encoding) and the
   detached/reconnect cases in `web/src/components/Browser/useCdpSocket.test.tsx`.
-- `BrowserPanel.test.tsx`: "renders a localhost page in Chrome (streamed) when
-  the client is on another device".
+- `BrowserPanel.test.tsx`: "renders a localhost page in Chrome on a local project,
+  never the iframe" and "a local project renders a localhost page in ChromeViewport,
+  even with s.mode local".
 - `useCdpSocket.test.tsx`: "streams over the main origin, not the browse
   listener, when the client is on another device".
 
 ## Related
 
 - [Browser agent tool](browser-agent-tools.md) - agent-side access to the same Chrome tabs.
-- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - how the tab title is fed in this Chrome mode (a per-target `Target.getTargetInfo` poll) and in local mode.
+- [Local-project tabs render in Chrome](browser-local-projects-render-in-chrome.md) - which surface a tab uses, and the egress scope.
+- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - how the tab title is fed in Chrome mode (a per-target `Target.getTargetInfo` poll) and in local mode.
 - [Embedded Browser — Root-Relative Redirect](browse-root-relative-redirect.md) - the other browse-listener redirect path.
 - [Embedded browser DOM inspector and annotations (local vs Chrome)](browser-dom-inspector-annotations.md) - the right-click inspector and composer annotation, and how the local iframe captures its own events.
 - [Embedded Browser — WebSocket Proxy 404](../gotchas/embedded-browser-websocket-proxy-404.md) - the listener-side WebSocket failure mode this path avoids for stream clients.

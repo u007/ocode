@@ -17,7 +17,6 @@ const state = {
   status: 200,
   loading: false,
   mode: "chrome" as const,
-  userMode: null as "local" | "chrome" | null,
   error: "",
   consoleEvents: [],
   networkEvents: [],
@@ -30,7 +29,7 @@ const actions = {
   pushConsole: vi.fn(), pushNetwork: vi.fn(),
   clearConsole: vi.fn(), clearNetwork: vi.fn(),
   setCollapsed: vi.fn(), close: vi.fn(),
-  setError: vi.fn(), setUserMode: vi.fn(),
+  setError: vi.fn(),
   syncPageURL: vi.fn((_key: string, _url: string, _kind: string): { url: string; idx: number } | null => null),
   beginDomInspect: vi.fn(() => 1),
   setDomTree: vi.fn(),
@@ -50,7 +49,6 @@ vi.mock("../../lib/browserStore", async (importOriginal) => {
 });
 const mockIsRemoteSession = vi.hoisted(() => vi.fn(() => false));
 const mockBrowseRemoteMode = vi.hoisted(() => vi.fn(() => false));
-const mockStreamViaMain = vi.hoisted(() => vi.fn((_host: string) => false));
 const mockGetBrowseBase = vi.hoisted(() => vi.fn(async (_host: string) => "http://127.0.0.1:54321"));
 // Default: this client cannot use a root-mounted origin, so the panel loads in prefix mode.
 const mockOpenTabOrigin = vi.hoisted(() => vi.fn(async (_key: string, _url: string, _host: string): Promise<unknown> => ({ kind: "unavailable" })));
@@ -71,7 +69,6 @@ vi.mock("../../api/client", () => ({
   getBrowseBase: (host: string) => mockGetBrowseBase(host),
   getBrowseHTRNotice: mockHtrNotice,
   getBrowseRemoteMode: mockBrowseRemoteMode,
-  getBrowseStreamViaMain: mockStreamViaMain,
   mintBrowseGrant: mockMintGrant,
   openBrowseTabOrigin: (key: string, url: string, host: string) => mockOpenTabOrigin(key, url, host),
   bypassBrowseTLS: (...args: unknown[]) => (mockBypass as unknown as (...a: unknown[]) => unknown)(...args),
@@ -140,17 +137,18 @@ function resetBrowserFixtures() {
   }));
   mockIsRemoteSession.mockReturnValue(false);
   mockBrowseRemoteMode.mockReturnValue(false);
-  mockStreamViaMain.mockReturnValue(false);
+  mockChrome.props = null;
   state.error = "";
   state.url = "https://example.com/";
   state.status = 200;
   state.loading = false;
   (state as unknown as Record<string, unknown>).mode = "chrome";
-  (state as unknown as Record<string, unknown>).userMode = null;
   (state as unknown as Record<string, unknown>).collapsed = false;
   state.history = ["https://example.com/"];
   state.historyIndex = 0;
 }
+
+const TAB_KEY: StateKey = "tab:abc";
 
 describe("BrowserPanel", () => {
   beforeEach(() => {
@@ -163,8 +161,7 @@ describe("BrowserPanel", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("renders a localhost page in Chrome (streamed) when the client is on another device", async () => {
-    mockStreamViaMain.mockReturnValue(true);
+  it("renders a localhost page in Chrome on a local project, never the iframe", async () => {
     state.url = "https://localhost:3510/";
     (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
@@ -172,8 +169,7 @@ describe("BrowserPanel", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("hands the panel's project host to ChromeViewport when the host streams over the main origin", async () => {
-    mockStreamViaMain.mockImplementation((h: string) => h === "ssh:box");
+  it("hands the panel's project host to ChromeViewport", async () => {
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="ssh:box" />);
     await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
     expect(container.querySelector("[data-testid='chrome-viewport']")?.getAttribute("data-host")).toBe("ssh:box");
@@ -213,21 +209,68 @@ describe("BrowserPanel", () => {
   });
 
   it("local mode mounts the iframe and no chrome viewport", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
     expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
   });
 
-  it("mode null falls back on the url host: public → chrome, private → local", async () => {
+  it("mode null renders a public or a private page in Chrome on a local project", async () => {
     (state as unknown as Record<string, unknown>).mode = null;
-    const pub = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
+    const pub = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
     await waitFor(() => expect(pub.container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
     pub.unmount();
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    const priv = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    await waitFor(() => expect(priv.container.querySelector("iframe")).toBeTruthy());
-    expect(priv.container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+    const priv = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
+    await waitFor(() => expect(priv.container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
+    expect(priv.container.querySelector("iframe")).toBeNull();
+  });
+
+  it("mode null on a remote project renders the iframe", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
+    (state as unknown as Record<string, unknown>).mode = null;
+    (state as unknown as Record<string, unknown>).url = "https://example.com/";
+    const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+  });
+
+  it("a remote project never mounts ChromeViewport, including before its browse config resolves", async () => {
+    // Remote mode reads false until the config loads, as in production. The first
+    // origin read stays pending until the test resolves it.
+    let configLoaded = false;
+    let resolveBase: (base: string) => void = () => {};
+    mockGetBrowseBase.mockImplementationOnce(() => new Promise<string>((resolve) => {
+      resolveBase = (base: string) => {
+        configLoaded = true;
+        resolve(base);
+      };
+    }));
+    mockBrowseRemoteMode.mockImplementation(() => configLoaded);
+    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
+    const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
+    await act(async () => {});
+    expect(mockChrome.props).toBeNull();
+    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+
+    await act(async () => {
+      resolveBase("http://localhost:40263");
+    });
+    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
+    expect(mockChrome.props).toBeNull();
+    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+  });
+
+  it("a host switch never mounts ChromeViewport with the new host before its config loads", async () => {
+    mockGetBrowseBase.mockImplementation((h: string) => (h === "" ? Promise.resolve("http://127.0.0.1:54321") : new Promise<string>(() => {})));
+    const view = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
+    await waitFor(() => expect(mockChrome.props).not.toBeNull());
+    mockChrome.props = null;
+    view.rerender(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
+    await act(async () => {});
+    expect(mockChrome.props).toBeNull();
+    expect(view.container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
   });
 
   it("collapsed mounts neither surface", () => {
@@ -238,6 +281,7 @@ describe("BrowserPanel", () => {
   });
 
   it("mounts the iframe with the grant only on first load", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     // Local mode: the iframe path (chrome mode mounts the viewport instead).
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
@@ -288,9 +332,9 @@ describe("BrowserPanel", () => {
     window.addEventListener("cdp:send", onSend);
     try {
       const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-      // Let the initial (errored) load settle first: a load that starts while
-      // the bypass POST is in flight trips handleBypass's stale-load guard.
-      await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant="));
+      // The Chrome viewport mounts once the host's config loads; wait for it so the
+      // errored page has settled before the bypass POST is in flight.
+      await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
       const btn = container.querySelector('[data-testid="tls-bypass-banner"] button') as HTMLButtonElement;
       expect(btn).toBeTruthy();
       const { fireEvent } = await import("@testing-library/react");
@@ -329,6 +373,7 @@ describe("BrowserPanel", () => {
   });
 
   it("routes console messages only from the browse origin", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     // Local mode registers the capture-script postMessage listener.
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
@@ -366,64 +411,40 @@ describe("BrowserPanel", () => {
     expect(actions.pushConsole).toHaveBeenCalledTimes(1); // right origin, wrong window: dropped
   });
 
-  it("offers Render in Chrome from the local iframe and sets userMode chrome", async () => {
-    state.url = "https://localhost:3510/admin";
+  it("a local project renders a localhost page in ChromeViewport, even with s.mode local", async () => {
     (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).userMode = null;
-    const { getByTestId } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    await waitFor(() => expect(getByTestId("local-mode-banner")).toBeTruthy());
-    fireEvent.click(getByTestId("local-mode-banner").querySelector("button")!);
-    expect(actions.setUserMode).toHaveBeenCalledWith("tab:abc", "chrome");
-  });
-
-  it("shows the chrome-mode banner with an exit when userMode is chrome", async () => {
-    (state as unknown as Record<string, unknown>).userMode = "chrome";
-    const { getByTestId } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    await waitFor(() => expect(getByTestId("chrome-mode-banner")).toBeTruthy());
-    fireEvent.click(getByTestId("chrome-mode-banner").querySelector("button")!);
-    expect(actions.setUserMode).toHaveBeenCalledWith("tab:abc", null);
-  });
-
-  it("userMode chrome forces the chrome viewport even for a private-host URL", async () => {
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).userMode = "chrome";
     state.url = "https://localhost:3510/admin";
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
+    const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
     await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("returns to the local iframe (with src) after exiting Chrome mode, even after CDP nav events set mode=chrome", async () => {
-    // local dev error → Open in Chrome → CDP target emits server nav events
-    // with mode=chrome → user exits the override → the private-host rule must
-    // flip the surface back to the local proxy AND the remounted iframe must
-    // actually get a src (not mount blank).
+  it("a remote project keeps the iframe even when a CDP nav event reported mode chrome", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     state.url = "https://localhost:3510/admin";
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).userMode = null;
-    const tree = () => <BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />;
-    const { container, rerender } = render(tree());
-    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
-
-    // User opens Chrome mode → CDP canvas mounts, iframe unmounts.
-    (state as unknown as Record<string, unknown>).userMode = "chrome";
-    rerender(tree());
-    await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
-    expect(container.querySelector("iframe")).toBeNull();
-
-    // The CDP target announces its navigation with mode=chrome (server event).
     (state as unknown as Record<string, unknown>).mode = "chrome";
-
-    // User exits the override.
-    (state as unknown as Record<string, unknown>).userMode = null;
-    rerender(tree());
-    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
+    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
     expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
-    // The remounted iframe got its src re-issued (not blank).
-    expect((container.querySelector("iframe") as HTMLIFrameElement).src).toContain("/b/tab:abc/");
+  });
+
+  it("shows the Not secure warning for a loopback https page in chrome mode", async () => {
+    state.url = "https://localhost:3510/admin";
+    (state as unknown as Record<string, unknown>).mode = "chrome";
+    render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
+    expect(await screen.findByTestId("loopback-insecure-banner")).toHaveTextContent("Not secure");
+  });
+
+  it("shows the Not secure warning for a loopback https page in the iframe", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
+    state.url = "https://localhost:3510/admin";
+    (state as unknown as Record<string, unknown>).mode = "local";
+    render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
+    expect(await screen.findByTestId("loopback-insecure-banner")).toHaveTextContent("Not secure");
   });
 
   it("shows the indeterminate loading bar + connecting overlay on first load", () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     state.loading = true;
     state.status = 0;
     (state as unknown as Record<string, unknown>).mode = "local";
@@ -486,6 +507,7 @@ describe("BrowserPanel", () => {
   });
 
   it("a slow origin read for a previous host never installs that host's origin", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     let resolveLocal: ((base: string) => void) | null = null;
@@ -503,6 +525,7 @@ describe("BrowserPanel", () => {
   });
 
   it("loads a local tab through its root-mounted origin, with the grant in that URL", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/app/dashboard";
     mockOpenTabOrigin.mockImplementation(async () => ({
@@ -535,6 +558,7 @@ describe("BrowserPanel", () => {
   });
 
   it("surfaces a tab-origin failure as the tab's error and never loads prefix mode", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     mockOpenTabOrigin.mockImplementation(async () => { throw new Error("tab origin: host is not a saved project"); });
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
@@ -544,6 +568,7 @@ describe("BrowserPanel", () => {
   });
 
   it("retries a connecting remote host after Retry-After, then loads the tab", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     mockOpenTabOrigin
       .mockImplementationOnce(async () => ({ kind: "connecting", retryAfterMs: 5 }))
@@ -556,6 +581,7 @@ describe("BrowserPanel", () => {
   });
 
   it("re-reads a remote host's origin for every load", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     mockGetBrowseBase.mockImplementation(async () => "http://localhost:40263");
@@ -567,6 +593,7 @@ describe("BrowserPanel", () => {
   });
 
   it("retries a failed load when the effect runs again for the same index", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     state.url = "http://localhost:3000/a";
     mockOpenTabOrigin
@@ -583,6 +610,7 @@ describe("BrowserPanel", () => {
   });
 
   it("re-loads the page at the same index when the browse base changes", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     state.url = "http://localhost:3000/app";
     mockGetBrowseBase.mockImplementation(async (h: string) => (h === "user@box" ? "http://localhost:40263" : "http://127.0.0.1:54321"));
@@ -598,6 +626,7 @@ describe("BrowserPanel", () => {
   });
 
   it("a page nav hint is applied and the iframe it came from is not reloaded", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     state.url = "http://localhost:3000/app";
     mockOpenTabOrigin.mockImplementation(async () => ({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/app?__grant=G" }));
@@ -625,6 +654,7 @@ describe("BrowserPanel", () => {
   });
 
   it("a nav hint that lands while a load awaits its grant supersedes that load", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     state.url = "http://localhost:3000/a";
     mockOpenTabOrigin.mockImplementationOnce(async () => ({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/a?__grant=GA" }));
@@ -675,6 +705,7 @@ describe("BrowserPanel", () => {
   }
 
   it("local right-click opens the host menu and Inspect requests the DOM tree", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
@@ -712,6 +743,7 @@ describe("BrowserPanel", () => {
   });
 
   it("local Add annotation injects the note and the capture.js screenshot into the chat event", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
@@ -776,6 +808,7 @@ describe("BrowserPanel", () => {
   describe("local annotation popover", () => {
     // Local mode must be set before the panel renders (the mount decides the surface).
     function renderLocal() {
+      mockBrowseRemoteMode.mockReturnValue(true);
       (state as unknown as Record<string, unknown>).mode = "local";
       (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
       return render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
@@ -892,6 +925,7 @@ describe("BrowserPanel login autofill", () => {
   // Renders a local-mode tab on a private host and waits until the iframe has its
   // src, which is when the panel has recorded the page origin.
   async function renderLocal() {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     const view = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
@@ -926,7 +960,7 @@ describe("BrowserPanel login autofill", () => {
 
   it("shows the key button in local and chrome mode on this machine", async () => {
     const chrome = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
-    expect(chrome.getByTestId("chrome-viewport")).toBeInTheDocument();
+    expect(await chrome.findByTestId("chrome-viewport")).toBeInTheDocument();
     expect(chrome.queryByLabelText("Fill saved login")).toBeInTheDocument();
     chrome.unmount();
 
@@ -1074,6 +1108,7 @@ describe("BrowserPanel chrome-mode login autofill", () => {
       password: "pw-7", notes: "", created: "", updated: "",
     }));
     renderChrome("");
+    await screen.findByTestId("chrome-viewport");
     expect(screen.getByTestId("chrome-viewport")).toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText("Fill saved login"));
@@ -1087,6 +1122,7 @@ describe("BrowserPanel chrome-mode login autofill", () => {
   it("the viewport's request-fill opens the picker on this machine", async () => {
     mockVault.match.mockImplementation(async () => ({ items: [] }));
     renderChrome("");
+    await screen.findByTestId("chrome-viewport");
     const onRequestFill = mockChrome.props?.onVaultRequestFill as (() => void) | undefined;
     expect(onRequestFill).toBeTypeOf("function");
     act(() => onRequestFill!());
@@ -1095,6 +1131,7 @@ describe("BrowserPanel chrome-mode login autofill", () => {
 
   it("a login captured in chrome mode shows the save banner for the page it was submitted from", async () => {
     renderChrome("");
+    await screen.findByTestId("chrome-viewport");
     const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
     expect(onCaptured).toBeTypeOf("function");
     act(() => onCaptured!({ username: "alice", password: "pw-1" }));
@@ -1105,6 +1142,7 @@ describe("BrowserPanel chrome-mode login autofill", () => {
 
   it("navigating drops a pending chrome-mode login", async () => {
     renderChrome("");
+    await screen.findByTestId("chrome-viewport");
     const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
     act(() => onCaptured!({ username: "alice", password: "pw-1" }));
     expect(await screen.findByText("Save login?")).toBeInTheDocument();
@@ -1117,7 +1155,7 @@ describe("BrowserPanel chrome-mode login autofill", () => {
   it("a remote host gets no key button, no vault hooks on its viewport, and no fill or banner", async () => {
     renderChrome("remote-box");
     // The chrome viewport still renders; only the vault wiring is absent.
-    expect(screen.getByTestId("chrome-viewport")).toBeInTheDocument();
+    expect(await screen.findByTestId("chrome-viewport")).toBeInTheDocument();
     expect(screen.queryByLabelText("Fill saved login")).toBeNull();
     expect(mockChrome.props?.onVaultCaptured).toBeUndefined();
     expect(mockChrome.props?.onVaultRequestFill).toBeUndefined();
@@ -1163,6 +1201,7 @@ describe("BrowserPanel vault guards", () => {
     const reveal = deferred<unknown>();
     mockVault.reveal.mockImplementation(() => reveal.promise);
     const view = renderChrome();
+    await screen.findByTestId("chrome-viewport");
     fireEvent.click(screen.getByLabelText("Fill saved login"));
     fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
     return { view, reveal };
@@ -1179,6 +1218,7 @@ describe("BrowserPanel vault guards", () => {
   });
 
   it("does not post a login into the iframe when the page navigated away while the reveal was in flight", async () => {
+    mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     mockVault.match.mockImplementation(async () => ({
@@ -1209,9 +1249,10 @@ describe("BrowserPanel vault guards", () => {
     expect(mockChrome.sendVaultFill).not.toHaveBeenCalled();
   });
 
-  it.each(["about:blank", "chrome-error://chromewebdata/"])("hides the key button and opens no picker on %s", (url) => {
+  it.each(["about:blank", "chrome-error://chromewebdata/"])("hides the key button and opens no picker on %s", async (url) => {
     (state as unknown as Record<string, unknown>).url = url;
     renderChrome();
+    await screen.findByTestId("chrome-viewport");
 
     expect(screen.queryByLabelText("Fill saved login")).toBeNull();
     const onRequestFill = mockChrome.props?.onVaultRequestFill as (() => void) | undefined;
@@ -1219,9 +1260,10 @@ describe("BrowserPanel vault guards", () => {
     expect(screen.queryByText("Fill saved login")).toBeNull();
   });
 
-  it("ignores a login captured on a non-http page", () => {
+  it("ignores a login captured on a non-http page", async () => {
     (state as unknown as Record<string, unknown>).url = "about:blank";
     renderChrome();
+    await screen.findByTestId("chrome-viewport");
     const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
     act(() => onCaptured!({ username: "alice", password: "pw-1" }));
 
@@ -1232,6 +1274,7 @@ describe("BrowserPanel vault guards", () => {
     const firstMatch = deferred<{ items: unknown[] }>();
     mockVault.match.mockImplementationOnce(() => firstMatch.promise);
     renderChrome();
+    await screen.findByTestId("chrome-viewport");
     const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
 
     act(() => onCaptured!({ username: "alice", password: "pw-1" }));

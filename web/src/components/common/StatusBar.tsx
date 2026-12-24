@@ -15,7 +15,7 @@ import {
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { Button } from "@/components/ui/button";
 import DirectoryBrowser from "../Layout/DirectoryBrowser";
-import { PanelRight, Mic, MicOff, Activity, ChevronDown, ChevronUp } from "lucide-react";
+import { PanelRight, Mic, MicOff, Activity, ChevronDown, ChevronUp, Loader2 } from "lucide-react";
 import { CopyableValue } from "./CopyValueButton";
 import { useSpeech } from "../../components/Speech/SpeechProvider";
 import {
@@ -230,17 +230,19 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   // re-render this always-mounted status bar.
   const { isStreaming, error, live, tuiStatus, turnActive, lastDispatchedModel } = useChatSelector((s) => getSessionSlice(s, activeTabId));
   const isRunning = isStreaming || turnActive;
+  const [veloInitializing, setVeloInitializing] = useState(false);
+  const [veloStartedAt, setVeloStartedAt] = useState<number | null>(null);
 
   // Live tick for elapsed counters — updates once per second while a turn is
-  // running, otherwise idle. Frozen labels (done at / took) need no tick, and
-  // the session timer is only shown while running (see below) so there is
-  // nothing to tick when idle.
+  // running or Velo is initializing, otherwise idle. Frozen labels (done at /
+  // took) need no tick, and the session timer is only shown while running (see
+  // below) so there is nothing to tick when idle.
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!isRunning) return;
+    if (!isRunning && !veloInitializing) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [isRunning]);
+  }, [isRunning, veloInitializing]);
 
   // Pull every field from the consolidated snapshot when present; fall back to
   // the per-field store state for older TUI builds that don't push "status".
@@ -284,6 +286,50 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
   const workspaceProject = workspaceHost ? (cwd ? savedProjectPath : "") : cwd;
   const workspace = useSessionWorkspace(workspaceProject, workspaceHost);
   const workspaceChip = describeSessionWorkspace(cwd, workspace.worktrees);
+  // Show a small "velo initializing" indicator while the watcher is starting
+  // or taking its first snapshot. Poll only until initialisation ends; re-read
+  // on toggle (ocode:velo-changed) so enabling from Settings or the project
+  // menu updates a mounted status bar immediately.
+  useEffect(() => {
+    if (!workspaceProject) {
+      setVeloInitializing(false);
+      setVeloStartedAt(null);
+      return;
+    }
+    setVeloInitializing(false);
+    setVeloStartedAt(null);
+    let cancelled = false;
+    let gen = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      const mine = ++gen;
+      try {
+        const velo = await api.getVeloStatus(workspaceProject, workspaceHost || undefined);
+        if (cancelled || mine !== gen) return;
+        const active = velo.state === "starting" || velo.initializing === true;
+        setVeloInitializing(active);
+        setVeloStartedAt((prev) => (active ? (prev ?? Date.now()) : null));
+        if (active) timer = setTimeout(read, 1500);
+      } catch {
+        // An older host answers 404; hide the indicator rather than surface it.
+        if (!cancelled && mine === gen) {
+          setVeloInitializing(false);
+          setVeloStartedAt(null);
+        }
+      }
+    };
+    const onChanged = () => {
+      clearTimeout(timer);
+      void read();
+    };
+    window.addEventListener("ocode:velo-changed", onChanged);
+    void read();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener("ocode:velo-changed", onChanged);
+    };
+  }, [workspaceProject, workspaceHost]);
   const ctxCur = snap?.context_current_tokens ?? 0;
   const ctxMax = snap?.context_max_tokens ?? 0;
   // Percentage of the context window in use (null = unknown), so the
@@ -405,11 +451,26 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
       </span>
     ) : null;
 
+  const veloIndicator = veloInitializing ? (
+    <span
+      role="status"
+      className="inline-flex items-center gap-1 text-muted-foreground"
+      title="Velo is initializing (starting its watcher or taking the first snapshot)"
+    >
+      <Loader2 className="h-3 w-3 animate-spin" />
+      <span>velo initializing</span>
+      {veloStartedAt !== null && (
+        <span className="tabular-nums">· {formatDuration(Math.max(0, nowMs - veloStartedAt))}</span>
+      )}
+    </span>
+  ) : null;
+
   if (collapsedNow) {
     return (
       <div className="flex items-center border-t border-border px-4 py-1 text-xs text-muted-foreground">
         <div className="flex items-center gap-3 min-w-0 flex-1 flex-wrap">
           {runningIndicator}
+          {veloIndicator}
           {/* Compact context gauge — the slim row keeps the
               pressure signal visible, not just the expanded rows. */}
           {ctxPct !== null && (
@@ -484,6 +545,7 @@ export default function StatusBar({ onCoworkToggle, onStatusClick }: Props) {
             </span>
           )}
           {runningIndicator}
+          {veloIndicator}
           {/* Last turn took — mirrors TUI's "✓ done at … · took …" */}
           {!isRunning && lastTookLabel && (
             <span className="text-muted-foreground" title={lastEndedLabel ? `Done at ${lastEndedLabel}` : "Last turn duration"}>

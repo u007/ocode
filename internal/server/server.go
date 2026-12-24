@@ -3088,6 +3088,11 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
+		if isCrossSiteFormPost(r) {
+			log.Printf("api: refused cross-site form submission: method=%s path=%q", r.Method, r.URL.Path)
+			http.Error(w, "cross-site form submission refused", http.StatusForbidden)
+			return
+		}
 		origin := r.Header.Get("Origin")
 		if origin != "" && !allowedCORSOrigin(origin) {
 			if r.Method == http.MethodOptions {
@@ -3112,6 +3117,20 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// isCrossSiteFormPost reports whether an /api/ request is a state-changing
+// top-level navigation from another site: a cross-site HTML form post. The
+// browser sets Sec-Fetch-Mode and Sec-Fetch-Site itself, so a page cannot
+// forge them. No ocode client sends a form post to /api/ (the browse upload
+// and the kakiit return are multipart or JSON from script, or a GET redirect),
+// so the refusal costs nothing legitimate.
+func isCrossSiteFormPost(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Site") == "cross-site"
 }
 
 // allowedCORSOrigin is deliberately narrower than a general CORS policy. The

@@ -3,6 +3,12 @@
 Durable changes to the bundle, newest first. This file is not a bundle doc
 (it is skipped by the OKF scanner) and is maintained by hand.
 
+## 2026-12-24
+
+**Velo initialization status** — `velowatch.Status.Initializing` (true while `starting` or before the running watcher's first `] snapshot ` line when no `.velo/LAST` or `.veloconf.conf` existed at launch) is exposed as `initializing` on `GET /api/velo/status`. The web/desktop chat StatusBar shows a `velo initializing` spinner while the active session's project watcher initializes, polling only then and re-reading on the `ocode:velo-changed` toggle event; VeloForm shows and polls the same phase. Documented that ocode never runs `velo init` because `velo watch --root` creates the store and takes the first snapshot itself.
+
+Doc: `docs/concepts/velo-project-snapshots.md`.
+
 ## 2026-12-22
 
 **HTR shared daemon: stable extension identity + profile manifest sync** (commit d15a21e9, HEAD)

@@ -343,9 +343,9 @@ func main() {
 				if text, ok := pageClipboardText(message, origin, dw.host, dw.clipNonce); ok {
 					writePageClipboard(text)
 				}
-				if html, ok := pagePrintHTML(message, origin, dw.host, dw.clipNonce); ok {
-					openPrintWindow(html)
-				}
+				// Print documents stream as start → chunk* → end messages; the
+				// print window opens only after the whole document arrives.
+				handlePrintDocumentMessage(window, message, origin, dw.host, dw.clipNonce)
 				// External links: the SPA is served by ocode's own HTTP server, so
 				// it cannot import the Wails runtime module (see the handshake note
 				// in App.tsx) and asks the shell to open the URL in the system
@@ -361,7 +361,9 @@ func main() {
 				handleSaveMessage(window, message, origin, dw.host, dw.clipNonce)
 			} else if strings.HasPrefix(message, msgClipboardWrite) {
 				log.Printf("ocode-desktop: refused clipboard write: window not ready")
-			} else if strings.HasPrefix(message, msgPrintDocument) {
+			} else if strings.HasPrefix(message, msgPrintDocumentStart) ||
+				strings.HasPrefix(message, msgPrintDocumentChunk) ||
+				strings.HasPrefix(message, msgPrintDocumentEnd) {
 				log.Printf("ocode-desktop: refused print request: window not ready")
 			} else if strings.HasPrefix(message, msgOpenExternal) {
 				log.Printf("ocode-desktop: refused external URL: window not ready")

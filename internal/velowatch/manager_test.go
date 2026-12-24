@@ -319,6 +319,65 @@ func TestManager_StatusReadsLastSnapshot(t *testing.T) {
 	}
 }
 
+func TestManager_StatusInitializingUntilFirstSnapshot(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	stub := writeShellStub(t, `case "$1" in
+  version)
+    printf '%s\n' "velo-stub 9.9"
+    exit 0
+    ;;
+  gitignore)
+    exit 0
+    ;;
+  watch)
+    printf '%s\n' "watching $3"
+    sleep 0.3
+    printf '%s\n' "[14:09:39] snapshot 20261224T060939.205Z: +1 ~0 -0"
+    while :; do sleep 0.2; done
+    ;;
+esac
+exit 0
+`)
+	root := t.TempDir()
+	m := NewManager(Options{})
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	waitState(t, m, root, StateRunning)
+	if !m.Status(root).Initializing {
+		t.Fatal("a fresh watcher must report initializing before its first snapshot line")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for m.Status(root).Initializing {
+		if time.Now().After(deadline) {
+			t.Fatal("watcher stayed initializing after its first snapshot line")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestManager_StatusNotInitializingWhenStoreExists(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".velo"), 0o755); err != nil {
+		t.Fatalf("mkdir .velo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".velo", "LAST"), []byte("20261224T060939.205Z\n"), 0o644); err != nil {
+		t.Fatalf("write LAST: %v", err)
+	}
+	stub := writeWatcherStub(t)
+	m := NewManager(Options{})
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+	if err := m.SetEnabled(context.Background(), root, config.VeloProject{Enabled: true, Binary: stub}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	st := waitState(t, m, root, StateRunning)
+	if st.Initializing {
+		t.Fatal("an existing store must not report initializing")
+	}
+}
+
 // writeGitignoreDelayStub is writeWatcherStub with the `gitignore` branch
 // sleeping for delay seconds, so a test can hold a start in its slow phase.
 func writeGitignoreDelayStub(t *testing.T, delay string) string {

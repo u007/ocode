@@ -21,7 +21,6 @@ func sampleProject(activeID string) ProjectBrowsers {
 				URL:          "https://a.example/",
 				History:      []string{"https://a.example/"},
 				HistoryIndex: 0,
-				UserMode:     "chrome",
 				PageTitle:    "A Site",
 			},
 		},
@@ -51,7 +50,7 @@ func TestApplyBulkRoundTripsStripAndSurfaces(t *testing.T) {
 		t.Fatalf("ActiveID = %q, want b2", got.ActiveID)
 	}
 	surf := got.Surfaces["b1"]
-	if surf.URL != "https://a.example/" || surf.UserMode != "chrome" || surf.PageTitle != "A Site" {
+	if surf.URL != "https://a.example/" || surf.PageTitle != "A Site" {
 		t.Fatalf("surface not preserved: %+v", surf)
 	}
 }
@@ -458,7 +457,6 @@ func TestValidateRejectsMalformedProjects(t *testing.T) {
 		},
 		"history index past end": func(p *ProjectBrowsers) { s := p.Surfaces["b1"]; s.HistoryIndex = 1; p.Surfaces["b1"] = s },
 		"empty history":          func(p *ProjectBrowsers) { s := p.Surfaces["b1"]; s.History = nil; p.Surfaces["b1"] = s },
-		"unknown user mode":      func(p *ProjectBrowsers) { s := p.Surfaces["b1"]; s.UserMode = "tor"; p.Surfaces["b1"] = s },
 		"negative revision":      func(p *ProjectBrowsers) { p.Revision = -1 },
 		"too many tabs": func(p *ProjectBrowsers) {
 			p.Tabs = make([]Tab, MaxTabs+1)

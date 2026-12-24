@@ -10,7 +10,7 @@ tags:
   - terminal
   - cwd
   - browse
-timestamp: 2026-12-22T12:00:00Z
+timestamp: 2026-12-24T12:00:00Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -216,7 +216,7 @@ used when that endpoint answers 409 (a non-local client or a remote-mode server)
   clobber sibling tabs — but the server-side cookie jar
   (`partitionForRequest`, `internal/browse/server.go:614`,
   `ClearJar`, `internal/browse/cookiejar.go:77`) and the pooled Chrome
-  context (`RevokePartition`, `internal/browse/cdp/manager.go:1175`) are
+  context (`RevokePartition`, `internal/browse/cdp/manager.go:1184`) are
   keyed by the partition: every tab of one project shares its login.
   `Server.Revoke` (`:640`, tab close) ends only that surface;
   `Server.RevokePartition` (`:675`) wipes the pool — sessions, jar, pooled
@@ -302,13 +302,15 @@ shared, one attachment slot / `superseded` / **Take over**) lives in
 `GET/PUT /api/browser-tabs` → `internal/browsertabs` (`browser-tabs.json` under
 the global data dir, same cross-process lock, mtime reload and atomic rename as
 `internal/termtabs`). A client that opens the same server (a phone beside the
-desktop app) sees the same browser tabs and URLs, and each client still renders
-its own iframe. What is shared, per project key:
+desktop app) sees the same browser tabs and URLs. A local project's tab renders
+as a Chrome viewport in each client, streamed from the server's Chrome; only a remote
+project's tab uses the iframe.
+What is shared, per project key:
 
 - the strip: each tab's id, title and manual rename, in array order;
 - `active_id`;
-- per tab, the surface: `url`, `history`, `history_index`, `user_mode` and
-  `page_title`.
+- per tab, the surface: `url`, `history`, `history_index` and `page_title`. A
+  `user_mode` key from an older build is ignored on read and dropped on the next save.
 
 Scroll offsets per URL are NOT shared. They live in localStorage
 (`ocode.ui.browser.scroll.v1`, keyed by tab id), so one window scrolling never

@@ -2,9 +2,9 @@
 type: Concept
 title: Preview Print / Save as PDF
 description: "Print for markdown, html, text, json, mermaid, image, excel, docx and pptx previews: the toolbar button prints a document built from the file (binary kinds through the same api their viewer uses, each rendered by its viewer's own parser or renderer), natively on the desktop (the native print panel from a print window over the Wails bridge, macOS via `ocode_printWindow`, elsewhere via Wails `Print()`) or in the browser (a hidden sandboxed iframe that calls window.print()), plus the bridge rules that guard the desktop path. Markdown ```mermaid fences render in place in the viewer and as inline SVG (pre-rendered in the browser) in print."
-resource: web/src/components/Preview/printPreview.tsx; web/src/components/Preview/inlineLocalImages.ts; web/src/components/Preview/HtmlViewer.tsx; web/src/components/Preview/printDocument.ts; web/src/components/Preview/PrintPreviewButton.tsx; web/src/components/Preview/MarkdownViewer.tsx; web/src/components/Preview/localImagePath.ts; web/src/components/Preview/pptxDeck.ts; web/src/components/Preview/univerData.ts; web/src/components/Preview/mermaidQueue.ts; web/src/lib/wails.ts; web/src/lib/previewKind.ts; cmd/ocode-desktop/print.go; cmd/ocode-desktop/main.go
+resource: web/src/components/Preview/printPreview.tsx; web/src/components/Preview/inlineLocalImages.ts; web/src/components/Preview/HtmlViewer.tsx; web/src/components/Preview/printDocument.ts; web/src/components/Preview/PrintPreviewButton.tsx; web/src/components/Preview/MarkdownViewer.tsx; web/src/components/Preview/localImagePath.ts; web/src/components/Preview/pptxDeck.ts; web/src/components/Preview/univerData.ts; web/src/components/Preview/mermaidQueue.ts; web/src/lib/wails.ts; web/src/lib/previewKind.ts; cmd/ocode-desktop/print.go; cmd/ocode-desktop/printdocs.go; cmd/ocode-desktop/main.go
 tags: [web, preview, print, pdf, desktop, wails, security]
-timestamp: 2026-12-23T03:26:47Z
+timestamp: 2026-12-24T06:13:03Z
 status: active
 ---
 # Preview Print / Save as PDF
@@ -315,18 +315,57 @@ covers the Go side.
 
 The steps:
 
-1. `printDesktopDocument` sends `ocode:print-document:<nonce>:<html>` over
-   `_wails.invoke`. The nonce is the per-launch `?clip=` value the shell appends
-   to the window URL.
+1. `printDesktopDocument` streams the document as
+   `ocode:print-document-start:<nonce>:{id}`,
+   `ocode:print-document-chunk:<nonce>:{id,seq,data}` (base64 UTF-8 bytes) and
+   `ocode:print-document-end:<nonce>:{id,size,chunks}` over `_wails.invoke`. The
+   nonce is the per-launch `?clip=` value the shell appends to the window URL.
+   Chunks are ≤ `PRINT_CHUNK_CHARS` (2 MiB) UTF-16 code units, split without
+   breaking a surrogate pair, so one chunk is ≤ 6 MiB decoded and ≤ 8 MiB base64
+   — under the ~11 MB message the save chunks already send over the webview's
+   IPC path. Each message waits for the shell's ack before the next is posted.
 2. The `RawMessageHandler` in `cmd/ocode-desktop/main.go` calls
-   `pagePrintHTML`, which applies `pageBridgePayload` — the same nonce and
-   app-host origin check as the clipboard write.
-3. `openPrintWindow` registers the name (`ocode-print-<n>`) in `printWindows`
-   BEFORE `NewWithOptions` creates the window, because Wails runs each window
-   message on its own goroutine and the ready message can arrive first.
+   `handlePrintDocumentMessage`, whose handlers (`startPendingPrint`,
+   `appendPrintChunk`, `finishPendingPrint`) each apply `pageBridgePayload` — the
+   same nonce and app-host origin check as the clipboard write. Chunks must
+   arrive in `seq` order; a chunk over `maxPrintChunkBytes` (8 MiB decoded), one
+   that pushes the document past `printMaxDocumentBytes` (512 MiB), bad base64,
+   an out-of-order `seq` or a mismatched end aborts the session (buffer dropped).
+   At most `maxPendingPrints` (4) sessions may be in flight;
+   `reapStalePendingPrints` (on the save reaper's ticker) drops one idle past
+   `pendingPrintIdleTimeout` (2 min, above the page's 60 s ack wait). After each
+   message the shell acks the page with
+   `ocode:print-ack` `{id,step,seq,ok}` (`printAckScript` → `bridgeAckScript`),
+   so the page posts the next message only once the shell accepted this one;
+   `printDesktopDocument` rejects on `ok:false`, on no ack within
+   `ACK_TIMEOUT_MS` (60 s), or when the bridge refuses a message.
+3. `openPrintWindow` is called only when the `end` message matches the received
+   byte and chunk counts. It hands the document to `printDocuments`
+   (`cmd/ocode-desktop/printdocs.go`), which serves it once from its own
+   loopback listener (`http://127.0.0.1:<ephemeral>/p/<token>`, 256-bit random
+   token, bound to 127.0.0.1) and returns that URL, then opens the window with
+   `URL:` instead of Wails' `WebviewWindowOptions.HTML`. The HTML option is
+   avoided because Wails v3.1.0 `setHTML` leaks the document's `C.CString` on
+   macOS (`webview_window_darwin.go:1899`) and Windows loads it through WebView2
+   `NavigateToString`, capped at ~2 MB (`webview_window_windows.go:2848`). The
+   response carries `Cache-Control: no-store`, `Referrer-Policy: no-referrer`
+   and `X-Content-Type-Options: nosniff`; the token is consumed by the one GET
+   and is also dropped when the window closes or by `printDocumentTTL` (10 min,
+   cap 4 pending). A failed document serve or closed app makes
+   `openPrintWindow` return an error, so the `end` ack is `ok:false`. Window
+   registration is unchanged: the name (`ocode-print-<n>`) is put in
+   `printWindows` BEFORE `NewWithOptions` creates the window, because Wails runs
+   each window message on its own goroutine and the ready message can arrive
+   first.
 4. The print window's bootstrap polls for the Wails bridge. It checks for
    `window._wails.invoke` every 30 ms, sends `ocode:print-window-ready` once when
-   the bridge appears, and stops after 15 s (`PRINT_BRIDGE_WAIT_MS`).
+   the bridge appears, and stops after 15 s (`PRINT_BRIDGE_WAIT_MS`). The window
+   is loaded from the `http://127.0.0.1:<ephemeral>` URL, a separate origin from
+   the ocode server (different scheme and port): the untrusted document cannot
+   read the app's storage, cookies or authenticated API. Wails v3.1.0 injects
+   the runtime core (`window._wails.invoke`) on every
+   `WebViewDidFinishNavigation`, URL windows included — the SPA's own https
+   window depends on the same injection — so the poll finds it after load.
    `consumePrintWindowReady` (one-shot `CompareAndSwap`) calls the platform print
    path (`printWindow`) via `crashguard.Go` (it is `InvokeSyncWithError` onto the main thread, which
    the raw handler may already be on). The window stays registered until it
@@ -341,16 +380,23 @@ The steps:
 
 > **Gotcha: do not move the ready check back to `load`.** Any single check that
 > runs before `WebViewDidFinishNavigation` misses the bridge on macOS, and the
-> failure is silent. The http:// no-op in
+> failure is silent. The "http:// no-op" note in
 > [desktop-shell-webview-no-wails-events.md](../gotchas/desktop-shell-webview-no-wails-events.md)
-> does not apply here: the print window is created from `HTML` content, not an
-> `http://` URL, so Wails does run the injection for it. The poll fix is covered
-> by `printDocument.test.ts` and the existing print tests only. The macOS panel is
-> still unverified live (see Known gaps).
+> predates Wails v3.1.0's per-navigation injection: the print window's http URL
+> window and the SPA's https URL window both get `window._wails.invoke`, while
+> the full event runtime is still not loaded (shell→page stays ExecJS). The poll
+> fix is covered by `printDocument.test.ts` and the existing print tests only.
+> The macOS panel is still unverified live (see Known gaps).
 
-`printDesktopDocument` still throws over `MAX_PRINT_DOCUMENT_BYTES` (8 MiB,
-UTF-8 bytes of prefix + nonce + document) and the shell still sends no
-acknowledgement, so `true` only means the message was posted.
+`printDesktopDocument` enforces `MAX_PRINT_DOCUMENT_BYTES` (512 MiB of UTF-8
+document bytes) on `html.length` before sending anything (every UTF-16 code
+unit encodes to at least one UTF-8 byte), and the shell enforces the same cap
+byte by byte as chunks arrive (`printMaxDocumentBytes`;
+`TestDesktopPrintCapMatchesWeb` keeps the two equal). The transfer is
+acknowledged per message, so the promise rejects on a refusal (bad nonce, sender
+outside the ocode page, caps) instead of silently posting. Local images are
+inlined as base64 (4/3 of their bytes), so an HTML report with several photos
+passes; the cap bounds the assembled document's memory, not one bridge message.
 
 On macOS, `printWindow` (`cmd/ocode-desktop/native_darwin.go`) calls
 `ocode_printWindow` in `cmd/ocode-desktop/native_darwin.m`, which opens the system
@@ -383,6 +429,13 @@ confined at two boundaries:
   previewed `.html` cannot reach the app origin's DOM, storage or `_wails`
   bridge. It runs scripts and has `allow-modals`, so it can call `window.print()`
   on its own, as it could in any tab.
+- **The desktop print window loads from its own loopback origin.** The assembled
+  document is served once by `printDocuments` on `http://127.0.0.1:<ephemeral>`,
+  a distinct origin from the ocode server (`https://127.0.0.1:<port>`): no API,
+  storage or authenticated cookies are reachable from it, and the one-shot
+  256-bit token is never logged. This replaces the opaque origin that Wails'
+  `HTML` option gave the window while avoiding that option's per-print macOS
+  leak and Windows ~2 MB limit.
 
 The desktop print window's bridge rules apply to the toolbar path:
 
@@ -392,6 +445,11 @@ The desktop print window's bridge rules apply to the toolbar path:
   other message are dropped. The window stays registered until it closes, so a
   printed .html file cannot reach the clipboard, external-URL or quit-guard
   handling.
+- Every print document message is authenticated by `pageBridgePayload` (nonce
+  and app-host origin) before a handler sees it, a refused message still gets an
+  `ok:false` ack so the page fails instead of hanging, and the document text is
+  never logged. The ack is an ExecJS `ocode:print-ack` event dispatched to the
+  sending window only; a message whose body carries no valid id gets no ack.
 - Wails itself honours only that window's own `wails:drag`,
   `wails:resize:` and `wails:runtime:ready` messages. These are handled in
   `webview_window.go` of the Wails module (v3.1.0, per `go.mod`).
@@ -412,7 +470,13 @@ The desktop print window's bridge rules apply to the toolbar path:
   the sanitizing is tested without the real library's output; a
   chart-canvas case checks that the canvas prints as an `<img>`),
   `mermaidQueue.test.ts`, `PrintPreviewButton.test.tsx`,
-  `PdfViewer.print.test.tsx` and `print_test.go`. The print routes are not yet
+  `PdfViewer.print.test.tsx`, `print_test.go` (chunked transfer, validation,
+  caps, acks, reaper, interleaved sessions, full 2 MiB `世` chunk),
+  `printdocs_test.go` (one-shot loopback document URL, refusal, TTL/cap,
+  refused `openPrintWindow`) and the `printDesktopDocument` block in
+  `wails.test.ts` (chunking, surrogate-safe split, 8,388,608-char full chunk,
+  save-channel ack isolation).
+  The print routes are not yet
   checked in WebKit, and the desktop shell is not yet checked in the running app.
   pptx printing was checked in headless Chrome (see [Known gaps](#known-gaps)). Local-image inlining (see
   [Local images](#local-images)) is verified by vitest only, not in Chrome, WebKit
@@ -436,8 +500,6 @@ The desktop print window's bridge rules apply to the toolbar path:
   whatever the app theme, and mermaid's own HTML labels are printed as the
   library draws them. Embedded-fence diagrams in a Markdown file use that same
   light theme. Not checked against a real diagram set.
-- **No Go-side size cap.** `print.go` accepts any length of document. The only
-  bound is the SPA's `MAX_PRINT_DOCUMENT_BYTES` check in `wails.ts`.
 - **`@import` string form not rewritten.** `absolutizeCssUrls` rewrites
   `url(...)` only. A relative `@import "x.css"` in a fetched sheet is left as
   written, so it resolves against the print window's base and does not load.

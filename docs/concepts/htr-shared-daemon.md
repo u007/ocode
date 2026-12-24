@@ -11,7 +11,7 @@ tags:
   - native-host
   - settings
   - lifecycle
-timestamp: 2026-12-23T04:33:05Z
+timestamp: 2026-12-24T12:00:00Z
 ---
 ## Why this exists
 
@@ -168,6 +168,8 @@ A pinned key gives every ocode version one Chrome ID, but it matters only if the
 - Attach mode (`NewAttachManager`, no launch) is not covered: an attached browser never runs `loadHTRExtension`.
 - The extension-traffic proxy path versus per-context egress proxy is unverified.
 - Cross-project tab visibility — one daemon sees and controls every context — is an open accept-or-scope decision tracked in `TODO.md`.
+
+**Browser and surface.** The extension runs only in a Chromium-type browser. Branded Google Chrome restricts unpacked loads, so the preload is unavailable there; launch discovery prefers Chromium, Canary, Edge and Brave (`internal/browse/cdp/launch.go` lines 51-55, `HTRBrowserCompatibilityNotice` at line 181). Since 2026-12-24 every local-project tab renders in Chrome, so this extension reaches those tabs. The reverse-proxy iframe, used for remote-project tabs only, cannot run it. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
 **Limitation (do not overclaim):** badge matching itself is unit-tested; managed tab registration into the daemon's tab list is covered live by `TestLaunchLoadsHTRExtensionIntoCreatedContexts` (`internal/browse/cdp/launch_loadunpacked_gated_test.go`, gated on `OCODE_CHROME_PATH` + `OCODE_HTR_TEST_EXTDIR`): a created-context tab navigates and appears in the daemon tab list with origin "ocode", twice against one persistent profile — both launches passed (2026-12-23).
 

@@ -44,28 +44,33 @@ export default function VeloForm({
   const genRef = useRef(0);
 
   const starting = status?.state === "starting";
+  const initializing = !starting && status?.initializing === true;
+  const loadingStatus = starting || initializing;
   const statusState = status?.state;
 
-  // Polls only while the watcher is starting. Keyed on the state string, not the
-  // status object: every poll returns a new object, and re-running the effect on
-  // each one would restart the slow-start timer and the poll chain.
+  // Polls only while the watcher is starting or taking its first snapshot.
+  // Keyed on the state string and initializing flag, not the status object:
+  // every poll returns a new object, and re-running the effect on each one
+  // would restart the slow-start timer and the poll chain.
   useEffect(() => {
-    if (!project || statusState !== "starting") {
+    if (!project || !loadingStatus) {
       setSlowStart(false);
       return;
     }
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    const slowTimer = setTimeout(() => {
-      if (!cancelled) setSlowStart(true);
-    }, SLOW_START_MS);
+    const slowTimer = starting
+      ? setTimeout(() => {
+          if (!cancelled) setSlowStart(true);
+        }, SLOW_START_MS)
+      : undefined;
     // Chained timeouts, not setInterval: a slow read must not overlap the next one.
     const poll = async () => {
       try {
         const next = await api.getVeloStatus(project, host);
         if (cancelled) return;
         setStatus(next);
-        if (next.state === "starting") {
+        if (next.state === "starting" || next.initializing) {
           pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
         }
       } catch (err) {
@@ -77,10 +82,10 @@ export default function VeloForm({
     pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
-      clearTimeout(slowTimer);
+      if (slowTimer !== undefined) clearTimeout(slowTimer);
       clearTimeout(pollTimer);
     };
-  }, [project, host, statusState]);
+  }, [project, host, statusState, starting, loadingStatus]);
 
   const apply = (next: VeloStatus) => {
     setStatus(next);
@@ -130,6 +135,7 @@ export default function VeloForm({
       const next = await api.setVelo({ project, enabled, binary }, host);
       if (gen !== genRef.current) return;
       apply(next);
+      window.dispatchEvent(new CustomEvent("ocode:velo-changed"));
     } catch (err) {
       if (gen !== genRef.current) return;
       setError(errorMessage(err));
@@ -171,6 +177,12 @@ export default function VeloForm({
                   <span role="status" className="ml-2 inline-flex items-center gap-1.5 text-muted-foreground">
                     <Loader2 className="w-3 h-3 animate-spin" />
                     Starting velo… this can take a while
+                  </span>
+                )}
+                {initializing && (
+                  <span role="status" className="ml-2 inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Initializing velo… taking the first snapshot
                   </span>
                 )}
               </div>
