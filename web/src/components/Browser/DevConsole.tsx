@@ -395,7 +395,9 @@ export function DevConsole(props: DevConsoleProps) {
   };
 
   const onInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    // keyCode 229 is the IME process key; some browsers send the confirming
+    // Enter after compositionend, when isComposing is already false.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "Enter") {
       // Shift+Enter inserts a newline; Ctrl/Cmd+Enter runs too.
       if (e.shiftKey && !(e.metaKey || e.ctrlKey)) return;

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -192,13 +193,16 @@ func (t *Target) originFor(contextID int64) string {
 	return origin
 }
 
-// remoteObject is the subset of Runtime.RemoteObject the console log reads.
+// remoteObject is the subset of Runtime.RemoteObject the console log and the
+// DevConsole prompt read.
 type remoteObject struct {
 	Type                string `json:"type"`
 	Subtype             string `json:"subtype"`
+	ClassName           string `json:"className"`
 	Value               any    `json:"value"`
 	UnserializableValue string `json:"unserializableValue"`
 	Description         string `json:"description"`
+	ObjectID            string `json:"objectId"`
 }
 
 // text renders the object the way a console line shows it. Objects have no
@@ -222,66 +226,187 @@ func (o remoteObject) text() string {
 	}
 }
 
-// consoleEvalText renders one Runtime.evaluate result for the DevConsole
-// prompt. Values arrive by value (returnByValue), so objects print as JSON
-// instead of CDP's "Object" description.
-func consoleEvalText(o remoteObject) string {
+// evalExceptionDetails is the subset of Runtime.ExceptionDetails the prompt
+// reads.
+type evalExceptionDetails struct {
+	Text      string       `json:"text"`
+	Exception remoteObject `json:"exception"`
+}
+
+// consoleEvalScalarText renders the primitive part of an eval result. ok is
+// false when the value is an object reference (returnByValue is off).
+func consoleEvalScalarText(o remoteObject) (string, bool) {
 	switch {
 	case o.UnserializableValue != "":
-		return o.UnserializableValue
+		return o.UnserializableValue, true
 	case o.Type == "undefined":
-		return "undefined"
+		return "undefined", true
 	case o.Subtype == "null":
-		return "null"
+		return "null", true
 	case o.Value != nil:
 		if s, ok := o.Value.(string); ok {
-			return s
+			return s, true
 		}
 		if b, err := json.Marshal(o.Value); err == nil {
-			return string(b)
+			return string(b), true
 		}
-		if o.Description != "" {
-			return o.Description
+		return fmt.Sprint(o.Value), true
+	}
+	return "", false
+}
+
+func consoleEvalExceptionText(d *evalExceptionDetails) string {
+	msg := d.Text
+	if d.Exception.Description != "" {
+		msg = d.Exception.Description
+	} else if s, ok := consoleEvalScalarText(d.Exception); ok {
+		msg = s
+	} else if d.Exception.ClassName != "" {
+		msg = d.Exception.ClassName
+	}
+	if msg == "" {
+		msg = "Uncaught"
+	}
+	return msg
+}
+
+func consoleEvalObjectText(o remoteObject) string {
+	switch {
+	case o.Description != "":
+		return o.Description
+	case o.ClassName != "":
+		return o.ClassName
+	case o.Subtype != "":
+		return o.Subtype
+	default:
+		return o.Type
+	}
+}
+
+// consoleSerializeFn serialises a plain object/array for the prompt. Only
+// ancestor cycles become "[Circular]", so a shared (non-cyclic) reference is
+// still printed in full; a failure (BigInt, a throwing toJSON) returns null
+// and the caller falls back to the RemoteObject description.
+const consoleSerializeFn = `function() {
+	const ancestors = [];
+	try {
+		return JSON.stringify(this, function (key, value) {
+			if (typeof value !== "object" || value === null) return value;
+			while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+				ancestors.pop();
+			}
+			if (ancestors.includes(value)) return "[Circular]";
+			ancestors.push(value);
+			return value;
+		});
+	} catch (err) {
+		return null;
+	}
+}`
+
+func (t *Target) serializeConsoleObject(ctx context.Context, objectID string) (string, bool) {
+	var res struct {
+		Result remoteObject `json:"result"`
+	}
+	err := t.conn.Call(ctx, t.sessionID, "Runtime.callFunctionOn", map[string]any{
+		"objectId":            objectID,
+		"functionDeclaration": consoleSerializeFn,
+		"returnByValue":       true,
+		"silent":              true,
+	}, &res)
+	if err != nil {
+		return "", false
+	}
+	if s, ok := res.Result.Value.(string); ok && s != "" {
+		return s, true
+	}
+	return "", false
+}
+
+// releaseObject drops one RemoteObject handle so long prompt sessions do not
+// accumulate remote objects in the page. Best effort: the tab may be gone.
+func (t *Target) releaseObject(objectID string) {
+	if objectID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = t.conn.Call(ctx, t.sessionID, "Runtime.releaseObject", map[string]any{"objectId": objectID}, nil)
+}
+
+func (t *Target) consoleEvalResultText(ctx context.Context, o remoteObject) string {
+	if s, ok := consoleEvalScalarText(o); ok {
+		return s
+	}
+	// Only plain objects and arrays are JSON-serialised: other classes keep
+	// their CDP description ("Map(1)", "body", "Window"), which is more useful
+	// than "{}" and never walks the whole window graph.
+	if o.ObjectID != "" && (o.ClassName == "Object" || o.ClassName == "Array") && (o.Subtype == "" || o.Subtype == "array") {
+		if s, ok := t.serializeConsoleObject(ctx, o.ObjectID); ok {
+			return s
 		}
 	}
-	return o.text()
+	return consoleEvalObjectText(o)
+}
+
+// truncateConsoleText caps text at consoleTextRunes and appends an ellipsis
+// when cut, so the console row never silently hides the rest.
+func truncateConsoleText(s string) string {
+	cut, truncated := truncateRunes(s, consoleTextRunes)
+	if !truncated {
+		return cut
+	}
+	cut, _ = truncateRunes(s, consoleTextRunes-1)
+	return cut + "…"
 }
 
 // ConsoleEval runs expression in the tab's main world for the DevConsole
-// prompt. isError marks a script exception; a transport failure is err.
-// Text is capped like a console entry.
+// prompt. It uses CDP REPL mode so a recalled script can redeclare let/const
+// and top-level await works; a promise result is awaited explicitly (REPL mode
+// returns the promise object without resolving it). isError marks a script
+// exception; a transport or context failure is err. Text is capped like a
+// console entry, with an ellipsis when cut.
 func (t *Target) ConsoleEval(ctx context.Context, expression string) (text string, isError bool, err error) {
 	var res struct {
-		Result           remoteObject `json:"result"`
-		ExceptionDetails *struct {
-			Text      string       `json:"text"`
-			Exception remoteObject `json:"exception"`
-		} `json:"exceptionDetails"`
+		Result           remoteObject          `json:"result"`
+		ExceptionDetails *evalExceptionDetails `json:"exceptionDetails"`
 	}
 	err = t.conn.Call(ctx, t.sessionID, "Runtime.evaluate", map[string]any{
 		"expression":    expression,
-		"returnByValue": true,
+		"returnByValue": false,
 		"awaitPromise":  true,
 		"userGesture":   true,
+		"replMode":      true,
 	}, &res)
 	if err != nil {
 		return "", true, err
 	}
 	if d := res.ExceptionDetails; d != nil {
-		msg := d.Text
-		if d.Exception.Description != "" {
-			msg = d.Exception.Description
-		} else if d.Exception.Type != "" || d.Exception.Value != nil || d.Exception.UnserializableValue != "" {
-			msg = consoleEvalText(d.Exception)
-		}
-		if msg == "" {
-			msg = "Uncaught"
-		}
-		text, _ = truncateRunes(msg, consoleTextRunes)
-		return text, true, nil
+		t.releaseObject(d.Exception.ObjectID)
+		return truncateConsoleText(consoleEvalExceptionText(d)), true, nil
 	}
-	text, _ = truncateRunes(consoleEvalText(res.Result), consoleTextRunes)
-	return text, false, nil
+	result := res.Result
+	if result.Subtype == "promise" && result.ObjectID != "" {
+		var awaited struct {
+			Result           remoteObject          `json:"result"`
+			ExceptionDetails *evalExceptionDetails `json:"exceptionDetails"`
+		}
+		aerr := t.conn.Call(ctx, t.sessionID, "Runtime.awaitPromise", map[string]any{
+			"promiseObjectId": result.ObjectID,
+			"returnByValue":   false,
+		}, &awaited)
+		t.releaseObject(result.ObjectID)
+		if aerr != nil {
+			return "", true, aerr
+		}
+		if d := awaited.ExceptionDetails; d != nil {
+			t.releaseObject(d.Exception.ObjectID)
+			return truncateConsoleText(consoleEvalExceptionText(d)), true, nil
+		}
+		result = awaited.Result
+	}
+	defer t.releaseObject(result.ObjectID)
+	return truncateConsoleText(t.consoleEvalResultText(ctx, result)), false, nil
 }
 
 // consoleLevel maps a CDP console API type onto the closed level set. Types

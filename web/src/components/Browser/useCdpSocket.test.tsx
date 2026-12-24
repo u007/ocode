@@ -620,4 +620,23 @@ describe("useCdpSocket login autofill", () => {
     act(() => lastApi!.sendVaultCollect());
     expect(ws.sent).toContain(JSON.stringify({ t: "vaultCollect" }));
   });
+
+  it("sendEval writes an eval frame only while the socket is open and never queues it", async () => {
+    render(<Harness stateKey="tab:abc" host="" base="http://127.0.0.1:54321" enabled />);
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
+    const ws = lastSocket();
+    let ok = true;
+    act(() => {
+      ok = lastApi!.sendEval("1 + 1");
+    });
+    expect(ok).toBe(false);
+    act(() => ws.serverOpen());
+    expect(ws.sent.some((m) => typeof m === "string" && m.includes('"eval"'))).toBe(false);
+
+    act(() => {
+      ok = lastApi!.sendEval("1 + 1");
+    });
+    expect(ok).toBe(true);
+    expect(ws.sent).toContain(JSON.stringify({ t: "eval", expression: "1 + 1" }));
+  });
 });

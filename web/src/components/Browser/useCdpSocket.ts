@@ -66,6 +66,9 @@ export interface CdpSocketApi {
   sendVaultFill(username: string, password: string, origin: string): boolean;
   /** Ask the server to read the page's current login (replies through onVaultCaptured). */
   sendVaultCollect(): void;
+  /** Evaluate a DevConsole expression now. Returns false and sends nothing unless the
+   *  socket is open: a queued eval would run later against a different page. */
+  sendEval(expression: string): boolean;
   /** Ask the page for the deepest node at (x,y). Resolves with node info; rejects with timeout/disconnected/error. */
   getNodeAt(x: number, y: number): Promise<NodeResult>;
   /** Describe a node by the backendNodeId returned by getNodeAt. */
@@ -435,6 +438,15 @@ export function useCdpSocket(
     send({ t: "vaultCollect" });
   }, [send]);
 
+  // Never queued: an eval queued across a reconnect would run against whatever
+  // page the next socket attaches to, after the user typed it for this one.
+  const sendEval = useCallback((expression: string): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ t: "eval", expression }));
+    return true;
+  }, []);
+
   const onFrame = useCallback((cb: (bitmap: ImageBitmap, w: number, h: number) => void) => {
     frameCbsRef.current.add(cb);
     return () => {
@@ -550,5 +562,5 @@ export function useCdpSocket(
     [requestCdp],
   );
 
-  return { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured, onVaultRequestFill, sendVaultFill, sendVaultCollect, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds };
+  return { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured, onVaultRequestFill, sendVaultFill, sendVaultCollect, sendEval, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds };
 }

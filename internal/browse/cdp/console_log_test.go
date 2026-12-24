@@ -405,12 +405,13 @@ func TestConsoleEvalRunsInMainWorldAndFormatsValues(t *testing.T) {
 		ReturnByValue bool   `json:"returnByValue"`
 		AwaitPromise  bool   `json:"awaitPromise"`
 		UserGesture   bool   `json:"userGesture"`
+		ReplMode      bool   `json:"replMode"`
 	}
 	if err := json.Unmarshal(last.Params, &params); err != nil {
 		t.Fatalf("decode params: %v", err)
 	}
-	if params.Expression != expr || !params.ReturnByValue || !params.AwaitPromise || !params.UserGesture {
-		t.Fatalf("params = %+v, want multiline expression with by-value/await/gesture flags", params)
+	if params.Expression != expr || params.ReturnByValue || !params.AwaitPromise || !params.UserGesture || !params.ReplMode {
+		t.Fatalf("params = %+v, want multiline expression with replMode and reference/await/gesture flags", params)
 	}
 
 	cases := []struct {
@@ -422,8 +423,11 @@ func TestConsoleEvalRunsInMainWorldAndFormatsValues(t *testing.T) {
 		{"null", map[string]any{"type": "object", "subtype": "null", "value": nil}, "null"},
 		{"undefined", map[string]any{"type": "undefined"}, "undefined"},
 		{"unserializable", map[string]any{"type": "number", "unserializableValue": "NaN"}, "NaN"},
-		{"object", map[string]any{"type": "object", "value": map[string]any{"a": 1}}, `{"a":1}`},
+		{"object-by-value", map[string]any{"type": "object", "value": map[string]any{"a": 1}}, `{"a":1}`},
 		{"description-only", map[string]any{"type": "object", "description": "Array(3)"}, "Array(3)"},
+		{"DOM node", map[string]any{"type": "object", "className": "HTMLBodyElement", "subtype": "node", "description": "body", "objectId": "n1"}, "body"},
+		{"window", map[string]any{"type": "object", "className": "Window", "description": "Window", "objectId": "w1"}, "Window"},
+		{"map", map[string]any{"type": "object", "className": "Map", "subtype": "map", "description": "Map(1)", "objectId": "m1"}, "Map(1)"},
 	}
 	for _, tc := range cases {
 		stub.SetResult("Runtime.evaluate", map[string]any{"result": tc.result})
@@ -431,6 +435,90 @@ func TestConsoleEvalRunsInMainWorldAndFormatsValues(t *testing.T) {
 		if cerr != nil || isErr || got != tc.want {
 			t.Errorf("%s: ConsoleEval = (%q, %v, %v), want (%q, false, nil)", tc.name, got, isErr, cerr, tc.want)
 		}
+	}
+	// A class other than Object/Array keeps its description and is never
+	// walked by the JSON serialiser (walking window would be huge).
+	if n := len(stub.CallsFor("Runtime.callFunctionOn")); n != 0 {
+		t.Fatalf("callFunctionOn calls = %d, want 0 for DOM/window/map results", n)
+	}
+
+	// Plain objects and arrays are serialised with cycle handling through a
+	// real RemoteObject handle, and the handle is released afterwards.
+	stub.SetResult("Runtime.evaluate", map[string]any{"result": map[string]any{
+		"type": "object", "className": "Object", "description": "Object", "objectId": "o1",
+	}})
+	stub.SetResult("Runtime.callFunctionOn", map[string]any{"result": map[string]any{
+		"type": "string", "value": `{"self":"[Circular]"}`,
+	}})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "cyclic")
+	if err != nil || isError || text != `{"self":"[Circular]"}` {
+		t.Fatalf("cyclic object = (%q, %v, %v), want serialized with circular marker", text, isError, err)
+	}
+	serCalls := stub.CallsFor("Runtime.callFunctionOn")
+	if len(serCalls) != 1 {
+		t.Fatalf("callFunctionOn calls = %d, want 1", len(serCalls))
+	}
+	var serParams struct {
+		ObjectID            string `json:"objectId"`
+		FunctionDeclaration string `json:"functionDeclaration"`
+		ReturnByValue       bool   `json:"returnByValue"`
+	}
+	if uerr := json.Unmarshal(serCalls[0].Params, &serParams); uerr != nil {
+		t.Fatalf("decode callFunctionOn params: %v", uerr)
+	}
+	if serParams.ObjectID != "o1" || serParams.FunctionDeclaration == "" || !serParams.ReturnByValue {
+		t.Fatalf("callFunctionOn params = %+v, want objectId o1 with serializer and returnByValue", serParams)
+	}
+	releasedIDs := func() []string {
+		var ids []string
+		for _, c := range stub.CallsFor("Runtime.releaseObject") {
+			var p struct {
+				ObjectID string `json:"objectId"`
+			}
+			_ = json.Unmarshal(c.Params, &p)
+			ids = append(ids, p.ObjectID)
+		}
+		return ids
+	}
+	if ids := releasedIDs(); !strings.Contains(strings.Join(ids, ","), "o1") {
+		t.Fatalf("released objectIds = %v, want o1 released", ids)
+	}
+
+	// A serializer failure (null) falls back to the RemoteObject description.
+	stub.SetResult("Runtime.callFunctionOn", map[string]any{"result": map[string]any{"type": "object", "subtype": "null", "value": nil}})
+	stub.SetResult("Runtime.evaluate", map[string]any{"result": map[string]any{
+		"type": "object", "className": "Array", "subtype": "array", "description": "Array(2)", "objectId": "a1",
+	}})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "[1n]")
+	if err != nil || isError || text != "Array(2)" {
+		t.Fatalf("failed serialization = (%q, %v, %v), want Array(2)", text, isError, err)
+	}
+
+	// A promise result in REPL mode is awaited explicitly via Runtime.awaitPromise
+	// and both the promise and result handles are released.
+	stub.SetResult("Runtime.evaluate", map[string]any{"result": map[string]any{
+		"type": "object", "className": "Promise", "subtype": "promise", "description": "Promise", "objectId": "p1",
+	}})
+	stub.SetResult("Runtime.awaitPromise", map[string]any{"result": map[string]any{"type": "number", "value": 42}})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "Promise.resolve(42)")
+	if err != nil || isError || text != "42" {
+		t.Fatalf("resolved promise = (%q, %v, %v), want 42", text, isError, err)
+	}
+	if ids := releasedIDs(); !strings.Contains(strings.Join(ids, ","), "p1") {
+		t.Fatalf("released objectIds = %v, want promise p1 released", ids)
+	}
+	stub.SetResult("Runtime.awaitPromise", map[string]any{"exceptionDetails": map[string]any{
+		"text": "Uncaught (in promise)",
+		"exception": map[string]any{
+			"type": "object", "subtype": "error", "description": "Error: nope", "objectId": "e1",
+		},
+	}})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "Promise.reject(new Error('nope'))")
+	if err != nil || !isError || text != "Error: nope" {
+		t.Fatalf("rejected promise = (%q, %v, %v), want Error: nope", text, isError, err)
+	}
+	if ids := releasedIDs(); !strings.Contains(strings.Join(ids, ","), "e1") {
+		t.Fatalf("released objectIds = %v, want rejection e1 released", ids)
 	}
 
 	stub.SetResult("Runtime.evaluate", map[string]any{
@@ -462,8 +550,8 @@ func TestConsoleEvalRunsInMainWorldAndFormatsValues(t *testing.T) {
 	long := strings.Repeat("x", consoleTextRunes+50)
 	stub.SetResult("Runtime.evaluate", map[string]any{"result": map[string]any{"type": "string", "value": long}})
 	text, isError, err = tgt.ConsoleEval(context.Background(), "long")
-	if err != nil || isError || utf8.RuneCountInString(text) != consoleTextRunes {
-		t.Fatalf("truncated eval = (%d runes, %v, %v), want %d runes", utf8.RuneCountInString(text), isError, err, consoleTextRunes)
+	if err != nil || isError || utf8.RuneCountInString(text) != consoleTextRunes || !strings.HasSuffix(text, "…") {
+		t.Fatalf("truncated eval = (%d runes, hasEllipsis=%v, %v, %v), want %d runes with an ellipsis", utf8.RuneCountInString(text), strings.HasSuffix(text, "…"), isError, err, consoleTextRunes)
 	}
 
 	stub.SetFailure("Runtime.evaluate", "evaluate boom")

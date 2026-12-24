@@ -568,6 +568,13 @@ describe("DevConsole console prompt", () => {
     expect(onEvaluate).not.toHaveBeenCalled();
   });
 
+  it("ignores the IME confirming Enter (keyCode 229) after composition ends", () => {
+    const { onEvaluate, input } = openConsole();
+    fireEvent.change(input, { target: { value: "abc" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(onEvaluate).not.toHaveBeenCalled();
+  });
+
   it("recalls history with Up/Down and restores the draft", () => {
     const { onEvaluate, input } = openConsole();
     const run = (expr: string) => {

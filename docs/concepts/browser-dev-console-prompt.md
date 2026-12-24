@@ -18,7 +18,7 @@ The embedded browser's DevConsole has a Console tab whose output log is followed
 
 ## Entering and running an expression
 
-- **Enter** runs the expression when the IME composition is not active (`nativeEvent.isComposing` is false).
+- **Enter** runs the expression unless an IME composition is active (`nativeEvent.isComposing` is true) or the browser reports the IME process key (`nativeEvent.keyCode === 229`); some browsers send a confirming Enter after `compositionend`, so that key is ignored too.
 - **Ctrl/Cmd+Enter** also runs it, an alternative for keyboards where the plain Enter binding is awkward.
 - **Shift+Enter** inserts a newline without running, so multiline expressions can be composed.
 - **Blank or whitespace-only input** is ignored, and the Run button is disabled while the textarea is empty.
@@ -40,11 +40,17 @@ History is component state, scoped to one mounted DevConsole, capped at 200 entr
 1. pushes a `> <expression>` console event into `browserActions.pushConsole`, so the echo lands in the same filtered/ring-capped console output; and
 2. dispatches a `window` event `cdp:send` with `{t: "eval", expression, stateKey}`.
 
-`ChromeViewport` forwards `cdp:send` to the per-`stateKey` `__cdp` WebSocket. `CdpClientMessage` in `web/src/components/Browser/cdpProtocol.ts` gained `{ t: "eval"; expression: string }`.
+`BrowserPanel` only dispatches when the Chrome viewport is actually mounted (`showSurface && host !== null && base !== null`); otherwise it pushes an error console row "No browser page is connected — script not run".
 
-On the server (`internal/browse/cdpsocket.go`, `clientMsg.Expression`), the `eval` case asserts the optional `ConsoleEval(context.Context, string) (string, bool, error)` interface on the target, runs it via `crashguard.Go` off the reader loop under a 30 s `consoleEvalTimeout` context, and sends the outcome as an ordinary `{t: "console", level: "log"|"error", args: [text], ts}` message via `entry.trySend`. There is no new server→client message type: `useCdpSocket` already routes `console` messages to `browserActions.pushConsole`, so results share the console ring and level filters. If the target does not implement `ConsoleEval`, the server sends an error console event "Script execution is not available on this tab"; transport errors are reported as error-level console text.
+`ChromeViewport`'s `cdp:send` handler intercepts `t: "eval"` and calls `useCdpSocket.sendEval(expression)`. `sendEval` returns false and sends nothing when the CDP socket is not open — an eval is never queued, because a queued eval could run later against a different page after a reconnect. On false, `ChromeViewport` pushes an error console row "Console is not connected — script not run". Otherwise the eval is forwarded to the per-`stateKey` `__cdp` WebSocket. `CdpClientMessage` in `web/src/components/Browser/cdpProtocol.ts` gained `{ t: "eval"; expression: string }`.
 
-`*cdp.Target.ConsoleEval` (`internal/browse/cdp/console_log.go`) calls `Runtime.evaluate` on the target's main session with `expression`, `returnByValue: true`, `awaitPromise: true`, and `userGesture: true`. Result formatting (`consoleEvalText`): strings print raw, objects/arrays print as compact JSON, `undefined`/`null`/unserializable values (NaN, Infinity, -0) print their names with a description fallback. A script exception sets `isError` and uses `exceptionDetails.exception.description` (or text/value fallback, default "Uncaught"). Text is truncated to `consoleTextRunes` (1000 runes), like console entries. Result text is not executed or interpreted by the SPA; React escapes it.
+On the server (`internal/browse/cdpsocket.go`, `clientMsg.Expression`), the `eval` case asserts the optional `ConsoleEval(context.Context, string) (string, bool, error)` interface on the target, runs it via `crashguard.Go` off the reader loop under the 30 s `consoleEvalTimeout` context (which covers an awaited promise too), and sends the outcome as an ordinary `{t: "console", level: "log"|"error", args: [text], ts}` message via `entry.trySend`. There is no new server→client message type: `useCdpSocket` already routes `console` messages to `browserActions.pushConsole`, so results share the console ring and level filters. If the target does not implement `ConsoleEval`, the server sends an error console event "Script execution is not available on this tab"; transport errors are reported as error-level console text. A synchronous script keeps running in the page after the wait is abandoned, and a never-settling promise is abandoned at the caller's deadline (the context deadline is respected by the CDP call).
+
+`*cdp.Target.ConsoleEval` (`internal/browse/cdp/console_log.go`) calls `Runtime.evaluate` on the target's main session with `expression`, `returnByValue: false`, `replMode: true`, `awaitPromise: true`, and `userGesture: true`. REPL mode lets a recalled script redeclare `let`/`const` without a `SyntaxError` and supports top-level `await`. Because REPL mode returns a Promise object instead of resolving it, a result with `subtype: "promise"` and an `objectId` is awaited explicitly with `Runtime.awaitPromise` (returnByValue false); a rejected promise's `exceptionDetails` is reported as error text. Object handles are released with `Runtime.releaseObject` (best effort, fresh 2s context) for the evaluate result, the awaited result, the exception's remote object, and the promise handle.
+
+Result formatting (`consoleEvalScalarText`, `consoleEvalResultText`, `consoleSerializeFn`): primitives/`undefined`/`null`/unserializable values print as before; plain `className: "Object"` objects and `className: "Array"` (subtype array) are serialized through `Runtime.callFunctionOn` with a `JSON.stringify` replacer that marks cycles as `"[Circular]"` (and returns null on failure, falling back to the CDP description). DOM nodes keep their CDP description (e.g. `body`), Window prints `Window`, Map/Set/Date/Error/RegExp print their CDP description. A class result that is not `Object`/`Array` is never walked by the serializer (walking `window` would be huge).
+
+Text is truncated to `consoleTextRunes` (1000 runes) and the truncated row now appends `…` so the cut is visible (999 runes + ellipsis = 1000). Result text is not executed or interpreted by the SPA; React escapes it.
 
 ## Scope
 
@@ -52,7 +58,14 @@ This is the human-facing embedded browser panel's own console prompt, distinct f
 
 ## Tests
 
-- `web/src/components/Browser/DevConsole.test.tsx` — Enter/Shift+Enter, Ctrl+Enter + Run button + blank ignored, IME, history + draft restore, multiline first/last-line boundaries, selection.
-- `web/src/components/Browser/BrowserPanel.test.tsx` — submitting dispatches `{t:"eval", expression, stateKey}` and echoes `> expression` via `pushConsole`.
+- `web/src/components/Browser/DevConsole.test.tsx` — Enter/Shift+Enter, Ctrl+Enter + Run button + blank ignored, IME (`isComposing` and `keyCode === 229`), history + draft restore, multiline first/last-line boundaries, selection.
+- `web/src/components/Browser/BrowserPanel.test.tsx` — eval dispatch only when the viewport is mounted (`showSurface && host !== null && base !== null`), the no-viewport error row, and the `> expression` echo via `pushConsole`.
+- `web/src/components/Browser/useCdpSocket.test.tsx` — `sendEval` returns false and sends nothing when the CDP socket is not open (never queued).
+- `web/src/components/Browser/ChromeViewport.test.tsx` — eval forwarding to `sendEval`, the "Console is not connected — script not run" error row on a closed socket, and per-`stateKey` isolation.
 - `internal/browse/cdpsocket_test.go` — `TestCDP_EvalRunsScriptAndReportsConsoleEvents`: exact multiline expression forwarded, log result, script error, transport error.
-- `internal/browse/cdp/console_log_test.go` — `TestConsoleEvalRunsInMainWorldAndFormatsValues`: flags/session, value formatting cases, exception description/thrown value, truncation, CDP failure.
+- `internal/browse/cdp/console_log_test.go` — `TestConsoleEvalRunsInMainWorldAndFormatsValues`: replMode/reference evaluate params, object/array serialization, DOM/Window/Map descriptions, promise awaiting + rejection, `releaseObject` calls, serializer fallback, ellipsis truncation.
+- `internal/browse/cdp/console_eval_chrome_test.go` — `TestConsoleEvalRealChrome` (gated on `OCODE_CHROME_PATH`): replay/redeclare, top-level await, promises, circular objects, DOM/Window/Map, thrown values, and the never-settling deadline.
+
+## Known limits
+
+Eval result console rows use the shared 32-slot socket buffer and `trySend` (like all console events), so a result can be dropped under heavy frame pressure or if the socket reconnects mid-eval. Each eval runs in its own goroutine, so rapid submissions can complete out of order — results have no correlation id.

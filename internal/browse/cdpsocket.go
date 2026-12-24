@@ -83,8 +83,9 @@ type clientMsg struct {
 // vaultSocketTimeout bounds one vaultFill or vaultCollect evaluation.
 const vaultSocketTimeout = 5 * time.Second
 
-// consoleEvalTimeout bounds one DevConsole script evaluation. A page promise
-// that never settles is cancelled here; raise if long async evals are needed.
+// consoleEvalTimeout bounds how long the socket waits for one DevConsole
+// evaluation, including an awaited page promise. A synchronous script keeps
+// running in the page after this; a promise that never settles is abandoned.
 const consoleEvalTimeout = 30 * time.Second
 
 // Optional interface: vault autofill in Chrome mode (vault_observer.go). Kept

@@ -168,7 +168,7 @@ export type VaultFillSender = (username: string, password: string, origin: strin
  *  are CSS pixels relative to the canvas rect (Chrome expects CSS px; the
  *  screencast frames are device px and are only used for the backing store). */
 export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active = true, onVaultCaptured, onVaultRequestFill, vaultFillRef, projectPath }: ChromeViewportProps) {
-  const { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured: subscribeVaultCaptured, onVaultRequestFill: subscribeVaultRequestFill, sendVaultFill, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds } = useCdpSocket(stateKey, browseBase, host, true, active, projectPath);
+  const { send, status, error, detached, reconnect, onFrame, onFileChooser, onSelection, onFindResult, onVaultCaptured: subscribeVaultCaptured, onVaultRequestFill: subscribeVaultRequestFill, sendVaultFill, sendEval, getNodeAt, describeNode, getDocument, getBoxModel, pushNodesByBackendIds } = useCdpSocket(stateKey, browseBase, host, true, active, projectPath);
   const surface = useBrowserStore(stateKey);
   const actions = useBrowserActions();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -280,6 +280,18 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
       const detail = (e as CustomEvent).detail;
       if (!detail) return;
       if (detail.stateKey && detail.stateKey !== stateKey) return;
+      // Console evals are never queued: tell the user instead of running
+      // their script later against another page.
+      if (detail.t === "eval") {
+        if (!sendEval(String(detail.expression ?? ""))) {
+          actions.pushConsole(stateKey, {
+            level: "error",
+            text: "Console is not connected — script not run",
+            ts: Date.now(),
+          });
+        }
+        return;
+      }
       // The socket is already per-stateKey; don't leak the routing key onto
       // the wire (clientMsg has no such field).
       const msg = { ...detail };
@@ -288,7 +300,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
     };
     window.addEventListener("cdp:send", handler);
     return () => window.removeEventListener("cdp:send", handler);
-  }, [send, stateKey]);
+  }, [actions, send, sendEval, stateKey]);
 
   // Copy bridge: the page's selection arrives after Cmd/Ctrl+C|X; write it to
   // the host clipboard (still inside the keydown's transient activation).
