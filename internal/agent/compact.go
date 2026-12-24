@@ -1113,15 +1113,26 @@ func shouldCompact(msgs []Message, cfg compactRuntime) (bool, int) {
 		usedTokens = int(float64(usedTokens) * 1.15)
 	}
 
-	threshold := cfg.WindowTokens
-	if threshold <= 0 {
+	limit := compactTriggerLimit(cfg)
+	return usedTokens >= limit, usedTokens
+}
+
+// compactTriggerLimit is the effective auto-compaction ceiling: the smaller of
+// TokenThreshold * model window (100k fallback when the window is unknown) and
+// the absolute MaxInputTokens cap when set. Whichever is reached first fires.
+func compactTriggerLimit(cfg compactRuntime) int {
+	window := cfg.WindowTokens
+	if window <= 0 {
 		// No model window known: fall back to a conservative default so we compact
 		// before hitting real limits. Allows compaction to trigger sooner when window
 		// is unknown.
-		threshold = 100_000
+		window = 100_000
 	}
-	limit := int(float64(threshold) * cfg.TokenThreshold)
-	return usedTokens >= limit, usedTokens
+	limit := int(float64(window) * cfg.TokenThreshold)
+	if cfg.MaxInputTokens > 0 && cfg.MaxInputTokens < limit {
+		limit = cfg.MaxInputTokens
+	}
+	return limit
 }
 
 // contextWithTimeout returns a context that fires after `seconds` seconds.
@@ -1225,6 +1236,7 @@ type compactRuntime struct {
 	SummaryFirstTokenTimeoutSeconds int
 	SummaryMaxRetries               int
 	MaxSummaryInputTokens           int
+	MaxInputTokens                  int
 	WindowTokens                    int
 	// Provider/Model identify the active model so the token estimate can use a
 	// family-appropriate chars-per-token ratio. Empty means "unknown" -> a

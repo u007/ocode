@@ -323,6 +323,66 @@ func TestShouldCompactUsesUsageOverEstimate(t *testing.T) {
 	}
 }
 
+// TestCompactTriggerLimitPicksSmallerOfAbsoluteAndPercentage pins the
+// "whichever is reached first" auto-compaction rule: min(max_input_tokens,
+// token_threshold * model window).
+func TestCompactTriggerLimitPicksSmallerOfAbsoluteAndPercentage(t *testing.T) {
+	cases := []struct {
+		name           string
+		window         int
+		threshold      float64
+		maxInputTokens int
+		want           int
+	}{
+		{"percentage wins on 200k window", 200_000, 0.8, 400_000, 160_000},
+		{"absolute wins on 1m window", 1_000_000, 0.8, 400_000, 400_000},
+		{"no absolute cap", 200_000, 0.8, 0, 160_000},
+		{"unknown window falls back to 100k", 0, 0.8, 400_000, 80_000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := compactRuntime{
+				Enabled:        true,
+				TokenThreshold: tc.threshold,
+				MaxInputTokens: tc.maxInputTokens,
+				WindowTokens:   tc.window,
+				MinMessages:    1,
+			}
+			if got := compactTriggerLimit(rt); got != tc.want {
+				t.Fatalf("compactTriggerLimit = %d, want %d", got, tc.want)
+			}
+			tokens := int64(tc.want - 1)
+			msgs := []Message{
+				{Role: "user", Content: "x"},
+				{Role: "assistant", Content: "y", Usage: &TokenUsage{PromptTokens: &tokens}},
+			}
+			if need, used := shouldCompact(msgs, rt); need {
+				t.Fatalf("should not compact at %d < limit %d (used=%d)", tc.want-1, tc.want, used)
+			}
+			tokens = int64(tc.want)
+			if need, used := shouldCompact(msgs, rt); !need {
+				t.Fatalf("should compact at %d >= limit %d (used=%d)", tc.want, tc.want, used)
+			}
+		})
+	}
+}
+
+func TestResolveCompactRuntimeDefaults(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Ocode.Compact.Enabled = true
+	a := newTestAgent(fakeCompactClient{}, nil, cfg, nil)
+	rt := a.resolveCompactRuntime(false)
+	if rt.TokenThreshold != 0.80 {
+		t.Errorf("default TokenThreshold = %v, want 0.80", rt.TokenThreshold)
+	}
+	if rt.MaxInputTokens != 400000 {
+		t.Errorf("default MaxInputTokens = %d, want 400000", rt.MaxInputTokens)
+	}
+	if got := compactTriggerLimit(rt); got != 80_000 {
+		t.Errorf("default limit with unknown window = %d, want 80000", got)
+	}
+}
+
 func TestShouldCompactDisabled(t *testing.T) {
 	rt := compactRuntime{Enabled: false}
 	msgs := []Message{

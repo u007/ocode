@@ -336,14 +336,18 @@ func cloneMCPMap(m map[string]MCPConfig) map[string]MCPConfig {
 }
 
 type CompactConfig struct {
-	Enabled               bool    `json:"enabled"`
-	SummaryProvider       string  `json:"summary_provider"`
-	SummaryModel          string  `json:"summary_model"`
-	TokenThreshold        float64 `json:"token_threshold"`
-	KeepRecentTurns       int     `json:"keep_recent_turns"`
-	KeepRecentTokens      int     `json:"keep_recent_tokens"`
-	MinMessages           int     `json:"min_messages"`
-	SummaryTimeoutSeconds int     `json:"summary_timeout_seconds"`
+	Enabled         bool    `json:"enabled"`
+	SummaryProvider string  `json:"summary_provider"`
+	SummaryModel    string  `json:"summary_model"`
+	TokenThreshold  float64 `json:"token_threshold"`
+	// MaxInputTokens caps the auto-compaction trigger in absolute tokens; the
+	// effective limit is the smaller of this and TokenThreshold * model window.
+	// <= 0 resolves to the 400000 runtime default.
+	MaxInputTokens        int `json:"max_input_tokens"`
+	KeepRecentTurns       int `json:"keep_recent_turns"`
+	KeepRecentTokens      int `json:"keep_recent_tokens"`
+	MinMessages           int `json:"min_messages"`
+	SummaryTimeoutSeconds int `json:"summary_timeout_seconds"`
 	// SummaryFirstTokenTimeoutSeconds is the initial inactivity allowance for
 	// a compaction batch before its first streamed token. After the first
 	// token, SummaryTimeoutSeconds governs subsequent idle periods. A value
@@ -370,6 +374,7 @@ type CompactConfigPatch struct {
 	SummaryProvider                 *string  `json:"summary_provider"`
 	SummaryModel                    *string  `json:"summary_model"`
 	TokenThreshold                  *float64 `json:"token_threshold"`
+	MaxInputTokens                  *int     `json:"max_input_tokens"`
 	KeepRecentTurns                 *int     `json:"keep_recent_turns"`
 	KeepRecentTokens                *int     `json:"keep_recent_tokens"`
 	MinMessages                     *int     `json:"min_messages"`
@@ -387,6 +392,7 @@ func (p CompactConfigPatch) IsEmpty() bool {
 		p.SummaryProvider == nil &&
 		p.SummaryModel == nil &&
 		p.TokenThreshold == nil &&
+		p.MaxInputTokens == nil &&
 		p.KeepRecentTurns == nil &&
 		p.KeepRecentTokens == nil &&
 		p.MinMessages == nil &&
@@ -410,6 +416,9 @@ func (p CompactConfigPatch) applyTo(dst *CompactConfig) {
 	}
 	if p.TokenThreshold != nil {
 		dst.TokenThreshold = *p.TokenThreshold
+	}
+	if p.MaxInputTokens != nil {
+		dst.MaxInputTokens = *p.MaxInputTokens
 	}
 	if p.KeepRecentTurns != nil {
 		dst.KeepRecentTurns = *p.KeepRecentTurns
@@ -1627,6 +1636,7 @@ type compactConfigFile struct {
 	SummaryProvider                 *string  `json:"summary_provider"`
 	SummaryModel                    *string  `json:"summary_model"`
 	TokenThreshold                  *float64 `json:"token_threshold"`
+	MaxInputTokens                  *int     `json:"max_input_tokens"`
 	KeepRecentTurns                 *int     `json:"keep_recent_turns"`
 	KeepRecentTokens                *int     `json:"keep_recent_tokens"`
 	MinMessages                     *int     `json:"min_messages"`
@@ -1871,7 +1881,8 @@ type ocodeConfigFile struct {
 func defaultCompactConfig() CompactConfig {
 	return CompactConfig{
 		Enabled:                         true,
-		TokenThreshold:                  0.85,
+		TokenThreshold:                  0.80,
+		MaxInputTokens:                  400000,
 		KeepRecentTurns:                 3,
 		MinMessages:                     8,
 		SummaryTimeoutSeconds:           600,
@@ -3177,6 +3188,9 @@ func applyCompactConfig(dst *CompactConfig, src compactConfigFile) {
 	}
 	if src.TokenThreshold != nil {
 		dst.TokenThreshold = *src.TokenThreshold
+	}
+	if src.MaxInputTokens != nil {
+		dst.MaxInputTokens = *src.MaxInputTokens
 	}
 	if src.KeepRecentTurns != nil {
 		dst.KeepRecentTurns = *src.KeepRecentTurns

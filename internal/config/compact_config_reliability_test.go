@@ -9,8 +9,15 @@ import (
 func intPtrForCompactTest(v int) *int { return &v }
 
 func TestDefaultCompactConfigUsesFirstTokenTimeoutDefault(t *testing.T) {
-	if got := defaultCompactConfig().SummaryFirstTokenTimeoutSeconds; got != 300 {
+	def := defaultCompactConfig()
+	if got := def.SummaryFirstTokenTimeoutSeconds; got != 300 {
 		t.Fatalf("default summary_first_token_timeout_seconds = %d, want 300", got)
+	}
+	if got := def.TokenThreshold; got != 0.80 {
+		t.Fatalf("default token_threshold = %v, want 0.80", got)
+	}
+	if got := def.MaxInputTokens; got != 400000 {
+		t.Fatalf("default max_input_tokens = %d, want 400000", got)
 	}
 }
 
@@ -28,6 +35,22 @@ func TestApplyCompactConfigPreservesExplicitFirstTokenTimeoutValues(t *testing.T
 	}
 }
 
+func TestApplyCompactConfigPersistsMaxInputTokensIncludingZero(t *testing.T) {
+	for _, value := range []int{0, 400000} {
+		t.Run(strconv.Itoa(value), func(t *testing.T) {
+			cfg := defaultCompactConfig()
+			file := compactConfigFile{}
+			if err := json.Unmarshal([]byte(`{"max_input_tokens":`+strconv.Itoa(value)+`}`), &file); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			applyCompactConfig(&cfg, file)
+			if cfg.MaxInputTokens != value {
+				t.Fatalf("persisted max_input_tokens = %d, want %d", cfg.MaxInputTokens, value)
+			}
+		})
+	}
+}
+
 // TestCompactConfigPatchApplyToCoversEveryField is exhaustive on purpose.
 // applyTo is the whole merge contract — a field left out of it is silently
 // UNWRITABLE (a Settings form edit or a sidebar toggle would look accepted and
@@ -39,6 +62,7 @@ func TestCompactConfigPatchApplyToCoversEveryField(t *testing.T) {
 		SummaryProvider:                 "base-provider",
 		SummaryModel:                    "base-model",
 		TokenThreshold:                  0.11,
+		MaxInputTokens:                  8,
 		KeepRecentTurns:                 1,
 		KeepRecentTokens:                2,
 		MinMessages:                     3,
@@ -74,6 +98,11 @@ func TestCompactConfigPatchApplyToCoversEveryField(t *testing.T) {
 		{"token_threshold", CompactConfigPatch{TokenThreshold: &bFloat}, func(t *testing.T, g CompactConfig) {
 			if g.TokenThreshold != bFloat {
 				t.Errorf("token_threshold = %v", g.TokenThreshold)
+			}
+		}},
+		{"max_input_tokens", CompactConfigPatch{MaxInputTokens: &bInt}, func(t *testing.T, g CompactConfig) {
+			if g.MaxInputTokens != bInt {
+				t.Errorf("max_input_tokens = %d", g.MaxInputTokens)
 			}
 		}},
 		{"keep_recent_turns", CompactConfigPatch{KeepRecentTurns: &bInt}, func(t *testing.T, g CompactConfig) {
@@ -112,7 +141,7 @@ func TestCompactConfigPatchApplyToCoversEveryField(t *testing.T) {
 			}
 		}},
 	}
-	if len(tests) != 11 {
+	if len(tests) != 12 {
 		t.Fatalf("expected one subtest per CompactConfig field, got %d — add the new one", len(tests))
 	}
 	for _, tt := range tests {

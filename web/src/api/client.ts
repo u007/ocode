@@ -192,6 +192,7 @@ export interface CompactConfig {
   summary_provider: string;
   summary_model: string;
   token_threshold: number;
+  max_input_tokens: number;
   keep_recent_turns: number;
   keep_recent_tokens: number;
   min_messages: number;
