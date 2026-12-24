@@ -482,9 +482,12 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 	}
 
 	// DevConsole evals run one at a time in submission order on this socket:
-	// a later script sees the state an earlier one set, and results match the
-	// order the user ran them. Results use the blocking FIFO send so a frame
-	// burst cannot drop them or overtake console rows the script logged.
+	// a later script sees the state an earlier one set, and eval results match
+	// the order the user ran them. Results use the blocking FIFO send so frame
+	// bursts cannot drop them. Page console rows are a separate best-effort
+	// stream (a lossy CDP subscription and trySend): they may be dropped and
+	// are not ordered relative to the result (the CDP console handler runs in
+	// its own goroutine).
 	crashguard.Go(func() {
 		defer close(evalDone)
 		for {

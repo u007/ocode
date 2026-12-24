@@ -1497,9 +1497,11 @@ func TestCDP_QueuedEvalSkipsAfterNavigation(t *testing.T) {
 	}
 }
 
-// TestCDP_EvalResultFollowsScriptConsoleLogs pins that a console row the
-// script logged is queued before the evalResult on the single FIFO channel, so
-// the result can never overtake its own output.
+// TestCDP_EvalResultFollowsScriptConsoleLogs pins the socket FIFO order once
+// both messages are queued (a synthetic console event enqueued during eval
+// precedes the evalResult). Real page console rows reach the socket through
+// Target.handleConsole's own goroutine and a lossy subscription, so they are
+// best-effort and not guaranteed to precede or even arrive with the result.
 func TestCDP_EvalResultFollowsScriptConsoleLogs(t *testing.T) {
 	s, fake, ts := newBrowseWithFake(t, "http://example.com")
 	grant := s.MintGrant("tab:x", "http://example.com")
