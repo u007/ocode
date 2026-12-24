@@ -1,6 +1,7 @@
 package cdp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -219,6 +220,68 @@ func (o remoteObject) text() string {
 	default:
 		return o.Type // undefined
 	}
+}
+
+// consoleEvalText renders one Runtime.evaluate result for the DevConsole
+// prompt. Values arrive by value (returnByValue), so objects print as JSON
+// instead of CDP's "Object" description.
+func consoleEvalText(o remoteObject) string {
+	switch {
+	case o.UnserializableValue != "":
+		return o.UnserializableValue
+	case o.Type == "undefined":
+		return "undefined"
+	case o.Subtype == "null":
+		return "null"
+	case o.Value != nil:
+		if s, ok := o.Value.(string); ok {
+			return s
+		}
+		if b, err := json.Marshal(o.Value); err == nil {
+			return string(b)
+		}
+		if o.Description != "" {
+			return o.Description
+		}
+	}
+	return o.text()
+}
+
+// ConsoleEval runs expression in the tab's main world for the DevConsole
+// prompt. isError marks a script exception; a transport failure is err.
+// Text is capped like a console entry.
+func (t *Target) ConsoleEval(ctx context.Context, expression string) (text string, isError bool, err error) {
+	var res struct {
+		Result           remoteObject `json:"result"`
+		ExceptionDetails *struct {
+			Text      string       `json:"text"`
+			Exception remoteObject `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	err = t.conn.Call(ctx, t.sessionID, "Runtime.evaluate", map[string]any{
+		"expression":    expression,
+		"returnByValue": true,
+		"awaitPromise":  true,
+		"userGesture":   true,
+	}, &res)
+	if err != nil {
+		return "", true, err
+	}
+	if d := res.ExceptionDetails; d != nil {
+		msg := d.Text
+		if d.Exception.Description != "" {
+			msg = d.Exception.Description
+		} else if d.Exception.Type != "" || d.Exception.Value != nil || d.Exception.UnserializableValue != "" {
+			msg = consoleEvalText(d.Exception)
+		}
+		if msg == "" {
+			msg = "Uncaught"
+		}
+		text, _ = truncateRunes(msg, consoleTextRunes)
+		return text, true, nil
+	}
+	text, _ = truncateRunes(consoleEvalText(res.Result), consoleTextRunes)
+	return text, false, nil
 }
 
 // consoleLevel maps a CDP console API type onto the closed level set. Types

@@ -37,6 +37,7 @@ type clientMsg struct {
 	Key           string  `json:"key,omitempty"`
 	Code          string  `json:"code,omitempty"`
 	Text          string  `json:"text,omitempty"`
+	Expression    string  `json:"expression,omitempty"`
 	AutoRepeat    bool    `json:"autoRepeat,omitempty"`
 	Factor        float64 `json:"factor,omitempty"`
 	Query         string  `json:"query,omitempty"`
@@ -81,6 +82,10 @@ type clientMsg struct {
 
 // vaultSocketTimeout bounds one vaultFill or vaultCollect evaluation.
 const vaultSocketTimeout = 5 * time.Second
+
+// consoleEvalTimeout bounds one DevConsole script evaluation. A page promise
+// that never settles is cancelled here; raise if long async evals are needed.
+const consoleEvalTimeout = 30 * time.Second
 
 // Optional interface: vault autofill in Chrome mode (vault_observer.go). Kept
 // out of chromeTarget so test fakes need not implement it.
@@ -595,6 +600,38 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 			}); ok {
 				text := cm.Text
 				input.push("insertText", func(ctx context.Context) error { return it.InsertText(ctx, text) })
+			}
+		case "eval":
+			// DevConsole prompt: run JavaScript in the page's main world and
+			// report the result as a console event. Runs off the reader loop so
+			// a slow page promise never blocks input or navigation.
+			if et, ok := target.(interface {
+				ConsoleEval(context.Context, string) (string, bool, error)
+			}); ok {
+				expression := cm.Expression
+				crashguard.Go(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), consoleEvalTimeout)
+					defer cancel()
+					text, isError, err := et.ConsoleEval(ctx, expression)
+					if err != nil {
+						text, isError = err.Error(), true
+					}
+					level := "log"
+					if isError {
+						level = "error"
+					}
+					if b, merr := json.Marshal(map[string]any{
+						"t": "console", "level": level, "args": []string{text}, "ts": time.Now().UnixMilli(),
+					}); merr == nil {
+						entry.trySend(wsOut{data: b})
+					}
+				})
+			} else {
+				if b, merr := json.Marshal(map[string]any{
+					"t": "console", "level": "error", "args": []string{"Script execution is not available on this tab"}, "ts": time.Now().UnixMilli(),
+				}); merr == nil {
+					entry.trySend(wsOut{data: b})
+				}
 			}
 		case "vaultFill":
 			// Fill the top frame's login from the SPA's picker choice. It runs on the

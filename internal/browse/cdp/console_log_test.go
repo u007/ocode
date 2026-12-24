@@ -2,6 +2,7 @@ package cdp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -374,5 +375,99 @@ func TestConsoleEntryCarriesExecutionContextOrigin(t *testing.T) {
 	}
 	if entries[2].Origin != "http://localhost:5173" {
 		t.Fatalf("exception origin = %q, want the context's origin", entries[2].Origin)
+	}
+}
+
+// TestConsoleEvalRunsInMainWorldAndFormatsValues pins the DevTools prompt
+// evaluation: expression sent to the tab's main session with await/gesture
+// flags, values formatted for display, and a script exception reported as
+// error text rather than a transport failure.
+func TestConsoleEvalRunsInMainWorldAndFormatsValues(t *testing.T) {
+	tgt, stub := newHeadlessCaptureTarget(t, "tab:console-eval")
+	expr := "const a = 1;\na + 1"
+	stub.SetResult("Runtime.evaluate", map[string]any{
+		"result": map[string]any{"type": "number", "value": 2},
+	})
+	text, isError, err := tgt.ConsoleEval(context.Background(), expr)
+	if err != nil || isError || text != "2" {
+		t.Fatalf("ConsoleEval = (%q, %v, %v), want (2, false, nil)", text, isError, err)
+	}
+	calls := stub.CallsFor("Runtime.evaluate")
+	if len(calls) == 0 {
+		t.Fatal("no Runtime.evaluate call recorded")
+	}
+	last := calls[len(calls)-1]
+	if last.SessionID != tgt.sessionID {
+		t.Fatalf("sessionId = %q, want main session %q", last.SessionID, tgt.sessionID)
+	}
+	var params struct {
+		Expression    string `json:"expression"`
+		ReturnByValue bool   `json:"returnByValue"`
+		AwaitPromise  bool   `json:"awaitPromise"`
+		UserGesture   bool   `json:"userGesture"`
+	}
+	if err := json.Unmarshal(last.Params, &params); err != nil {
+		t.Fatalf("decode params: %v", err)
+	}
+	if params.Expression != expr || !params.ReturnByValue || !params.AwaitPromise || !params.UserGesture {
+		t.Fatalf("params = %+v, want multiline expression with by-value/await/gesture flags", params)
+	}
+
+	cases := []struct {
+		name   string
+		result map[string]any
+		want   string
+	}{
+		{"string", map[string]any{"type": "string", "value": "hi"}, "hi"},
+		{"null", map[string]any{"type": "object", "subtype": "null", "value": nil}, "null"},
+		{"undefined", map[string]any{"type": "undefined"}, "undefined"},
+		{"unserializable", map[string]any{"type": "number", "unserializableValue": "NaN"}, "NaN"},
+		{"object", map[string]any{"type": "object", "value": map[string]any{"a": 1}}, `{"a":1}`},
+		{"description-only", map[string]any{"type": "object", "description": "Array(3)"}, "Array(3)"},
+	}
+	for _, tc := range cases {
+		stub.SetResult("Runtime.evaluate", map[string]any{"result": tc.result})
+		got, isErr, cerr := tgt.ConsoleEval(context.Background(), "x")
+		if cerr != nil || isErr || got != tc.want {
+			t.Errorf("%s: ConsoleEval = (%q, %v, %v), want (%q, false, nil)", tc.name, got, isErr, cerr, tc.want)
+		}
+	}
+
+	stub.SetResult("Runtime.evaluate", map[string]any{
+		"exceptionDetails": map[string]any{
+			"text": "Uncaught",
+			"exception": map[string]any{
+				"type":        "object",
+				"subtype":     "error",
+				"description": "ReferenceError: missing is not defined",
+			},
+		},
+	})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "missing()")
+	if err != nil || !isError || text != "ReferenceError: missing is not defined" {
+		t.Fatalf("exception = (%q, %v, %v), want description with isError", text, isError, err)
+	}
+
+	stub.SetResult("Runtime.evaluate", map[string]any{
+		"exceptionDetails": map[string]any{
+			"text":      "Uncaught",
+			"exception": map[string]any{"type": "string", "value": "oops"},
+		},
+	})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "throw 'oops'")
+	if err != nil || !isError || text != "oops" {
+		t.Fatalf("thrown value = (%q, %v, %v), want (oops, true, nil)", text, isError, err)
+	}
+
+	long := strings.Repeat("x", consoleTextRunes+50)
+	stub.SetResult("Runtime.evaluate", map[string]any{"result": map[string]any{"type": "string", "value": long}})
+	text, isError, err = tgt.ConsoleEval(context.Background(), "long")
+	if err != nil || isError || utf8.RuneCountInString(text) != consoleTextRunes {
+		t.Fatalf("truncated eval = (%d runes, %v, %v), want %d runes", utf8.RuneCountInString(text), isError, err, consoleTextRunes)
+	}
+
+	stub.SetFailure("Runtime.evaluate", "evaluate boom")
+	if _, isError, err = tgt.ConsoleEval(context.Background(), "x"); err == nil || !isError {
+		t.Fatalf("CDP failure = (isError=%v, err=%v), want transport error", isError, err)
 	}
 }

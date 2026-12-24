@@ -41,6 +41,10 @@ type fakeTarget struct {
 	scrollY       float64
 	inserted      []string
 	selection     string
+	evals         []string
+	evalText      string
+	evalIsError   bool
+	evalErr       error
 	zooms         []float64
 	touches       []cdp.TouchEvent
 	devices       []*cdp.DeviceViewport
@@ -154,6 +158,12 @@ func (f *fakeTarget) InsertText(_ context.Context, text string) error {
 	defer f.mu.Unlock()
 	f.inserted = append(f.inserted, text)
 	return nil
+}
+func (f *fakeTarget) ConsoleEval(_ context.Context, expression string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.evals = append(f.evals, expression)
+	return f.evalText, f.evalIsError, f.evalErr
 }
 func (f *fakeTarget) SetZoom(_ context.Context, factor float64) error {
 	f.mu.Lock()
@@ -1226,4 +1236,71 @@ func TestCDP_InputScaledFromCanvasToLayout(t *testing.T) {
 	if p.X != 50 || p.Y != 25 {
 		t.Fatalf("touch point = %+v, want (50,25)", p)
 	}
+}
+
+func TestCDP_EvalRunsScriptAndReportsConsoleEvents(t *testing.T) {
+	s, fake, ts := newBrowseWithFake(t, "http://example.com")
+	grant := s.MintGrant("tab:x", "http://example.com")
+	conn, _, err := (&websocket.Dialer{}).Dial(wsURL(ts, "tab:x", grant), http.Header{"Origin": []string{"http://example.com"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	readJSON := func() map[string]any {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, data, rerr := conn.ReadMessage()
+		if rerr != nil {
+			t.Fatalf("read: %v", rerr)
+		}
+		var m map[string]any
+		if uerr := json.Unmarshal(data, &m); uerr != nil {
+			t.Fatalf("unmarshal %q: %v", data, uerr)
+		}
+		return m
+	}
+	if m := readJSON(); m["t"] != "perfState" {
+		t.Fatalf("initial message = %v, want perfState", m)
+	}
+	target := fake.targetFor("tab:x")
+	if target == nil {
+		t.Fatal("no target")
+	}
+	wantConsole := func(m map[string]any, level, text string) {
+		t.Helper()
+		if m["t"] != "console" || m["level"] != level {
+			t.Fatalf("console event = %v, want level %q", m, level)
+		}
+		args, _ := m["args"].([]any)
+		if len(args) != 1 || args[0] != text {
+			t.Fatalf("console args = %v, want [%q]", m["args"], text)
+		}
+		if _, ok := m["ts"].(float64); !ok {
+			t.Fatalf("console event has no numeric ts: %v", m)
+		}
+	}
+
+	expr := "const a = 1;\na + 1"
+	target.mu.Lock()
+	target.evalText = "2"
+	target.mu.Unlock()
+	payload, _ := json.Marshal(map[string]any{"t": "eval", "expression": expr})
+	_ = conn.WriteMessage(websocket.TextMessage, payload)
+	m := readJSON()
+	wantConsole(m, "log", "2")
+	target.mu.Lock()
+	if len(target.evals) != 1 || target.evals[0] != expr {
+		t.Fatalf("evals = %q, want the exact multiline expression", target.evals)
+	}
+	target.evalText, target.evalIsError = "boom", true
+	target.mu.Unlock()
+
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","expression":"boom()"}`))
+	wantConsole(readJSON(), "error", "boom")
+
+	target.mu.Lock()
+	target.evalText, target.evalIsError, target.evalErr = "", false, errors.New("target gone")
+	target.mu.Unlock()
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"t":"eval","expression":"x"}`))
+	wantConsole(readJSON(), "error", "target gone")
 }

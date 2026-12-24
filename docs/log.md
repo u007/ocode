@@ -5,6 +5,8 @@ Durable changes to the bundle, newest first. This file is not a bundle doc
 
 ## 2026-12-24
 
+**DevConsole console prompt** — documented the new human-facing script prompt in the embedded browser's DevConsole Console tab (`docs/concepts/browser-dev-console-prompt.md`): a multiline textarea (`onEvaluate`) fixed below the output, Enter/Ctrl+Enter to run, Shift+Enter newline, auto-grow to 6 rows, ArrowUp/Down history capped at 200 entries with draft restore, and the `eval` CDP message wired from `BrowserPanel` through `ChromeViewport` to `*cdp.Target.ConsoleEval`. Results share the existing console ring via ordinary `{t:"console"}` messages — no new server→client message type and no permission ask (a human types directly in the tab). Distinct from the agent `browser` tool's `eval` action and the human-only `cdp`/`command` escape hatches.
+
 **Browser read and navigation corrections** — the browse-config read in `docs/concepts/browser-local-projects-render-in-chrome.md` is no longer described as giving up. A 503 (remote host still connecting) is retried without limit; after `REMOTE_STALL_AFTER_MS` a "still connecting" message shows once and clears on a successful read, and a 502 still shows an error. Also documented that the viewport reloads on `navSeq`, not `historyIndex`, which stops at `HISTORY_CAP`.
 
 **Remote-tab upload routing** — corrected the "not verified" note in `docs/concepts/browser-local-projects-render-in-chrome.md`. A Chrome-mode file chooser on a remote-project tab uploads through the host (`uploadBrowseFiles`, `POST /api/remote/{host}/api/browse/upload`). Unit-tested in `ChromeViewport.test.tsx`; not tried against a real remote machine. Also documented that a failed browse-config read is retried by Reload or an address-bar navigation.

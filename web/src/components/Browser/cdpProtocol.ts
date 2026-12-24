@@ -52,6 +52,9 @@ export type CdpClientMessage =
   /** Insert text at the page caret (Input.insertText): host-clipboard paste
    *  and IME composition commits. */
   | { t: "insertText"; text: string }
+  /** DevConsole prompt: evaluate JavaScript in the page's main world. The
+   *  result (or script exception) arrives as a normal `console` message. */
+  | { t: "eval"; expression: string }
   /** Ask for the page's selected text (replies {t:"selection"}) — copy bridge. */
   | { t: "getSelection" }
   /** Find-in-page step on the remote page (replies {t:"findResult"}). The

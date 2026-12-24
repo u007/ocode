@@ -441,6 +441,10 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath 
         perfRecording={s.perfRecording}
         perfAvailable
         onClearConsole={() => actions.clearConsole(stateKey)}
+        onEvaluate={(expression) => {
+          actions.pushConsole(stateKey, { level: "log", text: `> ${expression}`, ts: Date.now() });
+          window.dispatchEvent(new CustomEvent("cdp:send", { detail: { t: "eval", expression, stateKey } }));
+        }}
         onClearNetwork={() => actions.clearNetwork(stateKey)}
         onClearPerformance={() => actions.clearPerformance(stateKey)}
         dom={s.dom}
