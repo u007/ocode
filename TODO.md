@@ -1,3 +1,7 @@
+## Open: @path image references are not in the request image cap (2026-12-24)
+
+- **TODO: count `@path` image references in the request image budget if they ever hit the limit.** `capRequestImages` (`internal/agent/image_budget.go`) caps only the images already attached to a message. Images that `@path` references expand into user text at build time are not counted, so a turn that expands many of them could still pass the provider's 64 MiB request limit.
+
 ## Open: remote sessions on the peer socket: list, tell, stop, pause and resume (2026-12-24)
 
 - **TODO: run `ocode session ls --remote` and `tell --host` against a real connected SSH host.** Covered by fakes only: the peerctl socket tests (`internal/peerctl/remote_test.go`), the server tests (`internal/server/peer_remote_test.go`), and the CLI and MCP round trips (`internal/sessioncli/peers_remote_test.go`, `internal/mcpcli/serve_remote_test.go`). Nothing was sent to a real remote session.
@@ -9,19 +13,21 @@
 
 ## Open: Chrome-only local browser tabs, live check and login redirect (2026-12-24)
 
+- **TODO: finish the docs after the iframe removal.** `docs/index.md` is not regenerated (the okf launcher was denied). `docs/concepts/artifact-publishing.md` still says the browser proxy serves a live dev server and links the deprecated `browse-per-tab-origin.md`. `file.go:NNN` references into `server.go` and `tailscale_share.go` in other docs pages were not re-derived after lines were removed.
 - **TODO: verify in the running app.** Local projects now always render browser tabs in Chrome. Not checked live (the step was denied): open a localhost page in a rebuilt app, confirm a frame paints, input works, a call to a second local port succeeds, and the panel shows "Connected to htrcli" rather than "HTR automation unavailable".
 - **TODO: htrcli does not attach to remote-project tabs.** `StartBrowse` (`internal/server/server.go`) sets `htr.Enabled = false` in remote mode, so the host's Chrome never loads the extension. The host only reaches the client daemon through the `ssh -R` TCP forward.
 - **TODO: remote-project tabs in Chrome mode, not verified live.** No password vault (by design: never send plaintext to a host). File upload now routes through the host, like grant does, but has not been tried against a real remote machine. The no-Chrome error names the host's `browser.chrome_path` without saying which machine. `browse_newtab` ignores the event's host (`web/src/lib/sessionEvents.ts`). The host's `/api/events` relay starts when a tab is first opened, so a `browse_nav` published before it connects is lost and the address bar stays loading until the next navigation.
-- **TODO: remove the unused iframe proxy.** The browser tab no longer renders an iframe: the reverse proxy, tab origins and `capture.js` in `internal/browse`, `openBrowseTabOrigin`/`browseSrc`/`getBrowseRemoteMode` in `web/src/api/client.ts`, and the local-mode leftovers in `browserStore.ts`/`DevConsole.tsx`. Check `Preview` users before deleting.
 - **TODO: sign-in return to localhost is still refused in three cases.** The `http` redirect back is fixed (`navigationToLoopback`, `internal/browse/cdp/egress.go`). Not covered: `https://localhost` callbacks (the proxy sees only `CONNECT`, no `Sec-Fetch` headers); a sign-in link opened in a tab whose project never showed a localhost page (for example one printed by a command-line tool); a login that takes more than 10 minutes.
 - **TODO: ocode's API still accepts cross-site script POSTs.** `isCrossSiteFormPost` (`internal/server/server.go`) refuses only `Sec-Fetch-Mode: navigate`. A website can still send a `no-cors` POST with a text body: `corsMiddleware` passes unknown origins through and `readBodyJSON` never checks the content type. A default `serve` has no auth.
 - **TODO: the production egress dialer refusal answers 502, not 403.** `browse.NewSafeDialer` wraps `errPrivateAddr`, not `cdp.ErrBlocked`, so `classifyDialErr` never sets `X-Ocode-Blocked` for it. Predates this change.
 - **TODO: `RevokePartition` does not close page-opened tabs.** They adopt the context's egress scope but are not recorded in `partitionOf` (`internal/browse/cdp/manager.go`). Predates this change.
 - **TODO: a page-opened tab can be missed during a long attach.** `maybeRegisterNewTab` waits on `attachMu`; the target event subscriptions are lossy while the handler waits.
+- **TODO: a page-opened tab registers its host when the user first clicks it.** A popup (`window.open`, `target="_blank"`) does not activate on its own. Once the user clicks its tab, `ChromeViewport`'s `lastNavSeqRef` starts null, so the SPA navigates the tab on mount. That counts as an explicit user navigation (`Navigate`), so its localhost or LAN host is registered. The same mount also reloads an OAuth popup. Decide whether a first mount should navigate at all.
+- **TODO: within 10 minutes of leaving localhost, a site's popup can regain local access and keep it while open.** `navigationReleaseWindow` is per scope, so a popup in the opener's scope that commits a loopback page inside that window is admitted, and its registration then lasts until the popup closes. Shorten the window or tie it to the tab that released the page.
 
 ## Open: browser URL history and local find docs are pending (2026-12-23)
 
-- **TODO: document per-project URL history and local-mode find in the OKF bundle.** The code is in: `internal/browsertabs` `ProjectBrowsers.URLHistory` (cap 100, deduped, http(s) only; a write that omits `url_history` keeps the stored list, an explicit empty list clears it), synced by `web/src/components/Browser/browserPersistence.ts`, with the address-bar autocomplete and history menu in `AddressBar.tsx`. Local-mode find runs in `internal/browse/capture.js` (message contract `ocode:browse:find` / `find-result` / `find-key`, gated on the SPA origin and the tab's own origin + window) driven by `web/src/components/Browser/useLocalBrowserFind.ts`. Blocked: the `okf:context-writer`/`context` agents are rate-limited (OpenRouter daily limit); a cron job re-dispatches at 2026-12-24 08:05. Do not hand-edit docs/: the context agent is the sole automated writer.
+- **TODO: document per-project URL history in the OKF bundle.** The code is in: `internal/browsertabs` `ProjectBrowsers.URLHistory` (cap 100, deduped, http(s) only; a write that omits `url_history` keeps the stored list, an explicit empty list clears it), synced by `web/src/components/Browser/browserPersistence.ts`, with the address-bar autocomplete and history menu in `AddressBar.tsx`. Blocked: the `okf:context-writer`/`context` agents are rate-limited (OpenRouter daily limit); a cron job re-dispatches at 2026-12-24 08:05. Do not hand-edit docs/: the context agent is the sole automated writer.
 
 ## Open: old web tabs swallow the new 409 permission refusal (2026-12-22)
 
@@ -41,16 +47,11 @@
 
 ## Open: live middle-click verification for per-project browser pools (2026-12-21)
 
-- **TODO: verify middle-click background tabs in a real browser.** Unit tests cover the dispatch (`MarkdownLink` auxclick → `OPEN_BACKGROUND`), the `ocode:browse:newtab` message filter, and Go partition pooling, but no live pass has middle-clicked (a) a chat link, (b) a link inside an iframe/localhost page, and (c) a link inside Chrome mode against a freshly built server+SPA, confirming the new background tab lands signed-in. The installed `~/go/bin/ocode` predates the feature; the check needs a fresh build. Same for the agent joining the pool: sign in with the user browser, then have the agent read a login-walled page in the same project.
+- **TODO: verify middle-click background tabs in a real browser.** Unit tests cover the dispatch (`MarkdownLink` auxclick → `OPEN_BACKGROUND`), the `ocode:browse:newtab` message filter, and Go partition pooling, but no live pass has middle-clicked (a) a chat link, (b) a link inside a localhost page, and (c) a link inside Chrome mode against a freshly built server+SPA, confirming the new background tab lands signed-in. The installed `~/go/bin/ocode` predates the feature; the check needs a fresh build. Same for the agent joining the pool: sign in with the user browser, then have the agent read a login-walled page in the same project.
 
 ## Open: per-project browser sign-out UI (2026-12-21)
 
 - **TODO: add a UI to wipe one project's shared browser login pool.** `Server.RevokePartition` (`internal/browse/server.go`) already wipes a pool's sessions, cookie jar, and pooled Chrome context, and local project removal calls it (`internal/server/server.go` `handleRemoveProject` wrapper). There is no button yet: a user who wants to sign out of a site everywhere in one project (but not other projects) has no control. Add a per-project "sign out of browser" action calling a new endpoint that derives the partition server-side the same way grants do.
-
-## Open: browser capture re-fetch costs bandwidth and connections on a tunnel (2026-12-21)
-
-- **TODO: re-measure the body re-fetch on a remote project before changing it.** `internal/browse/capture.js` re-fetches a script/link resource (`cache: "force-cache"`, up to `REFETCH_MAX_INFLIGHT = 4` at once) to capture its body, but a dev server (Next.js dev) sends chunks `no-store`, so the cache never hits: each re-fetch re-downloads the chunk through the SSH tunnel, and the 4 in-flight jobs can take most of the browser's ~6 connections per origin from the page's own loads. A timed-out re-fetch also holds its slot for the full 5 s. Measure first: page load time with capture on and off on one remote Next.js project, and how often the 5 s deadline fires. Options after measuring: allow 1 re-fetch at a time for tunnelled or remote origins, or skip the re-fetch when the response was `no-store` (the cache cannot hit anyway).
-- **TODO: a re-fetch that hits the 5 s deadline leaves the Network row with no body and no reason.** The panel cannot tell "timed out" from "not captured". Record a distinct marker on the row (e.g. a `bodyNotCaptured: "deadline"` field) so the DevConsole can say why.
 
 ## Open: unsafe extension debugging widens the DevTools-port surface (2026-12-23)
 
@@ -288,7 +289,6 @@ From a `/code-review` of the uncommitted DB env-file and SSH-tunnel `${VAR}` wor
 
 ## Open: Chrome-mode inspector overlay/crop not live-checked at zoom ≠ 1 (2026-11-23)
 
-- Local-mode inspector paths WERE live-checked in a real Chromium (root-mounted page served over HTTP): `inspector-tree` replied with the page tree, the in-page outline drew and cleared, a trusted right-click posted `contextmenu` with the button path, a trusted picker click posted `inspector-picked`, and `inspector-capture` returned a 114×75 PNG of the 82×43 button (16 px padding + outline), visually confirmed. That run also caught and fixed a real bug: replies reuse their request type, so a page opened directly (parent === window) re-asked forever; the listener now ignores payload-bearing messages (pinned in `capture_test.go`).
 - Chrome/CDP mode's **input** half is now live-verified against real headless Chrome: `TestCDP_InputScalingLiveAtZoom` (`internal/browse/live_zoom_test.go`, gated on `OCODE_CHROME_PATH`) lays the page out at 800/1.5, tells the socket zoom 1.5, clicks at canvas (240,180) and asserts the page saw (160,120). What is still NOT verified is the SPA's overlay/crop at zoom ≠ 1 (`ChromeViewport.tsx` hover-zoom and `annotation.test.ts` crop math are unit-tested only). Check with the app at 150% zoom: hover a tree row (outline must sit on the element), pick an element, and add an annotation (crop must frame the element).
 - **Attempted 2026-11-24 and BLOCKED by the environment, not the code.** Built `web/dist` + a fresh binary, served it on `127.0.0.1:8790` with a scratch project and a static page on `:8791`, and opened the browser panel. Chrome mode then needed a public host (`effectiveMode` forced `local` for private hosts; no longer true since 2026-12-24), so I navigated to `http://lvh.me:8791/`. The SPA's CDP socket reached `open` but the canvas never painted a frame — for `lvh.me` **and** for `example.com` — so the failure is chrome-mode rendering in this setup, not the overlay math. The server side was proven healthy: a minted grant on `/b/<key>/__cdp` returned `101 Switching Protocols` and a real JPEG screencast frame. Note the run shared the machine with an existing browse Chrome, and the manager launched branded Google Chrome (`--disable-extensions`, HTR downgrade notice) from a temp profile. Next attempt: stop any other browse Chrome first (or isolate `~/.local/share/opencode/browse`), point `OCODE_CHROME_PATH` at Chromium, and confirm a frame paints before testing the overlay; then hover a tree row, pick an element and add an annotation at 150%.
 
@@ -848,10 +848,10 @@ Open:
 
 ## Open: second-listener browse proxy — manual verification (2026-10-18)
 
-Shipped: the embedded browser + site preview are reachable from remote clients **with origin isolation**. Browse content is served on a **second listener** (browse proxy) on the main server's bind host, so browsed pages are cross-origin with the SPA (origin-scoped storage, no CORS headers for `/api/*`). `StartBrowse` binds the second listener on an ephemeral port and serves `/b/`, `/__ocode_capture.js` (to the loopback browse origin) and `/api/remote/{host}/browse/...` (to the host's tunneled browse origin, prefix stripped, cookie path rewritten). `/api/browse/config` returns an absolute base URL pointing at the second listener's port. The proxy routes skip `authMiddleware` (iframes/WebSockets cannot send `Authorization`) but run through `browseProxyGate`: a request carrying neither a `__grant` nor the `ocode_browse` cookie is rejected (401) before the upstream hop, and the shared per-IP rate limiter applies (5 failures to 1 min lockout). The browse origin's grant/cookie auth (grants minted only via authenticated `POST /api/browse/grant`) remains the security boundary; `handleCDP` rejects ungranted upgrades with 401. HTTPS is automatic when the main server is HTTPS; over Tailscale the phone reaches the second listener via `tailscale serve --https=<proxy_port>`.
+Shipped: the embedded browser and site preview are reachable from remote clients **with origin isolation**. The second listener (browse proxy) serves only the Chrome screencast socket under `/b/`; a client that cannot reach it streams over the main origin (`/api/browse/cdp/{key}`).
 
 Open:
-- **Manual E2E not run.** Verify against a real remote host: open the web UI from a phone, navigate a browser tab, confirm the page loads, links navigate, the browse cookie survives a reload, and (in devtools) the iframe origin is `https://host:<proxy_port>` — distinct from the SPA origin. Also verify the CDP/Chrome WebSocket screencast upgrades through the second listener against real Chrome.
+- **Manual E2E not run.** Open the web UI from a phone against a real remote host, open a browser tab, and confirm the screencast paints, input works and links navigate.
 - **Tailscale share integration not wired.** The second listener binds and serves, but the share flow does not yet create a `tailscale serve --https=<proxy_port>` mount for it. Until it does, the phone falls back to the direct origin (`http://<host>:<port>`) which is only reachable on the LAN. Add the second mount to `internal/server/tailscale_share.go` (mirroring the main mount) and a `browser.proxy_https_port` config key (default 8444).
 - **Multi-instance limitation.** The browse mount is root-level on one HTTPS port, so a second shared instance collides. Document or fix.
 - **`bun check .` needs Bun 1.4.3+.** The project's `typecheck`/`build` scripts call `bun check .`, a builtin added in Bun 1.4.3; the local machine has 1.2.12. Not a code bug — a toolchain version gap. CI installs `bun@1` (latest), which has it; local dev needs an upgrade. Verified with `bun check .` (exit 1, "Script not found 'check'") vs `tsgo --noEmit` (exit 0).
@@ -4667,13 +4667,9 @@ Plan: `docs/superpowers/plans/2026-09-21-persistent-shell-session.md`
   send an explicit rekey from the client.
 
 - **(password-vault) Chrome-mode network log still records typed passwords.**
-  Local mode redacts password-field values from `postData` in `capture.js`
-  (`requestBodyText`), but the CDP network path (`internal/browse/cdp/target.go`
+  The CDP network path (`internal/browse/cdp/target.go`
   `postData` copies) does not know the field values, so a Chrome-mode login POST
   lands verbatim in the DevConsole network rows the agent can read.
-- **(password-vault) Chrome-mode observer duplicates capture.js login logic.**
-  `internal/browse/cdp/vault_observer.go` re-implements detection, icon, fill and
-  capture from `capture.js`; the two can drift. Share one source if it stays simple.
 - **(password-vault) Chrome-mode fill failures are silent.** `vaultFill` has no
   reply, so a failed fill only closes the picker. `vaultCollect` (manual "save
   this login") is wired server- and socket-side but has no UI button.
@@ -4681,17 +4677,13 @@ Plan: `docs/superpowers/plans/2026-09-21-persistent-shell-session.md`
   Synthetic clicks/submits are ignored (`isTrusted`), but a main-world
   `form.requestSubmit()` dispatches a trusted `submit`. Closing it needs a
   `navigator.userActivation` requirement on capture.
-- **(password-vault) Passwords under 4 characters stay in local request bodies.**
-  `redactPasswordValues` in capture.js skips them to avoid garbling bodies; a
-  targeted fix would redact only the form-field value (`name=value` / JSON key)
-  belonging to the password input.
 - **(password-vault) Shadow-root login submitted by Enter is not captured.**
   `submit` is not composed, so only the click path sees a form inside a shadow root.
 - **(password-vault) Agent read masking gaps.** The AX `Snapshot` masks password
   textboxes only, so page text that repeats the password shows in plain text; a
   `fill_form` row whose selector never resolved echoes the agent's own requested
   value; a show-password toggle (type flips to text) unmasks the field.
-- **(password-vault) Save prompt also fires on non-submit buttons.** capture.js
+- **(password-vault) Save prompt also fires on non-submit buttons.** `vault_observer.go`
   treats any `button` click inside a filled login as a submit (for SPA logins
   without a submit event), so a show-password or "forgot password" button can
   raise the save banner.
@@ -7194,10 +7186,6 @@ Open:
 - **Remote sync does not carry Claude plugins:** `internal/remote/sync_home.go` mirrors skills/agents/CLAUDE.md/AGENTS.md/settings, but not `~/.claude/plugins` (large; Claude plugin installs). Remote sessions miss plugin-provided skills and agents.
 - **Root `package.json` + `pnpm-lock.yaml` are probe leftovers and owe their own cleanup:** they are NOT part of the repo build (the real package is `web/`, which is the only place `pnpm` runs), and their deps are the `example-pkg`/`placeholder` fixture strings that also appear in `internal/agent/bash_prefix_candidates_test.go`, `permission_shellvars_test.go`, `internal/agent/testdata/contentguard_eval/cases.yaml` and `internal/server/handler_bash_prefix_choice_test.go`. No Go test writes these files — they came from a manual `pnpm init`/`pnpm add` in the repo root — so whatever probe/escalation test injected them must create them under `t.TempDir()` (or an explicit scratch dir) and remove them afterwards instead of polluting the checkout. Until that lands they stay untracked, so `git status` never comes back clean.
 
-## Open: embedded browser — Vite HMR WebSocket through the proxy (2026-10-26)
-
-- **`internal/browse/rootrelative.go`** — root-relative dev-server module imports are now redirected onto the `/b/` route via the request's Referer, so Vite/TanStack pages render in local mode (local and remote projects). A WebSocket handshake carries no Referer, so Vite's HMR socket at the origin root (`ws://<origin>/?token=…`) still 404s: the page renders, hot reload does not connect and the Vite client logs reconnect attempts. Fix needs a stateKey source other than Referer for upgrade requests (e.g. the browse cookie on a root-mounted origin, or a `/b/{stateKey}/__hmr` rewrite of the Vite client's socket URL). Concept: `docs/concepts/browse-root-relative-redirect.md`.
-
 ## Open: shared browser tabs — line anchors in other docs (2026-10-26)
 
 - **Anchors shifted in seven pages.** The shared browser-tab change inserted lines into `internal/server/handler.go` (+1 after old line 21, +6 after old 209, +5 after old 656, +1 after old 670) and `internal/server/server.go` (+2 after old 756). Only anchors past those points moved. Re-derive each one by printing the real source line, then fix the prose if the line moved:
@@ -7401,55 +7389,6 @@ From the `/review-changes` pass over the uncommitted browser_run + Excel add-in 
 - **The manifest `TaskpaneId` is now the global `Office.AutoShowTaskpaneWithDocument`**; side-loaded manifests must be regenerated (RESUME.md should say so).
 - **Bundle docs for this set are untracked** (`docs/concepts/browser-run-jev-step-loop.md`, the design spec, the plan directory). Committing the code without them leaves the invariants undocumented.
 
-## Browse per-tab origin (plan 02, slice A): deferrals
-
-Done in `internal/browse`: root-mounted `ListenTab` (`tab_origin.go`), the shared `serveBoundTarget`, the per-tab cookie, root-mode branches in `rewrite.go`, `local.go` and `capture.js`, and the reserved `/__ocode/b/{scheme}/{host}/...` foreign route on every tab origin (plan part 03, `tab_origin.go` `parseForeignRoute`). Plan: `docs/plans/2026-11-02-browse-per-tab-origin/`.
-
-- **Foreign document handoff waits on the SPA** (plan part 05). A top-level document on a foreign route, or a foreign iframe, gets a nav event and a 204, and nothing loads it. Mode is `chrome` for a public host and `local` for a private one. The SPA must mint a grant and load that upstream's own tab origin, and must treat the two modes as that same flow. The iframe case is deliberate: a foreign iframe on the tab origin would share its origin with the binding's page, so it is handed off like prefix mode does, but its embed does not render.
-- **Top-level POST to a foreign host loses its body.** The 204 handoff carries no body, so a `<form action>` to a foreign host navigates as a GET after the SPA loads the foreign tab origin. Decide in part 05.
-- **Foreign requests forward the binding's origin as Referer (fixed 2026-11-02).** A foreign upstream receives `scheme://<binding host>/` in place of the page's full Referer (`trimForeignReferer`, `local.go`). An https-to-http downgrade sends none, as strict-origin-when-cross-origin does. Binding-upstream requests still forward the Referer verbatim, as prefix mode does. The `Origin` header on a same-origin or foreign request is now rewritten to the binding's origin too (2026-12-23, `rewriteTabOrigin`, see the plan-04 list); prefix mode still forwards the browse origin.
-- **A link to the tab origin itself is served as the binding (fixed 2026-11-02, Go side).** The rewrite (`mapURL`) still emits `/__ocode/b/http/<tab host>/...` for such a link, because it does not know the tab origin. `tabTarget` now resolves a reserved-route URL that names its own listener (scheme from `r.TLS`, host from `r.Host`) to the binding at that path, so the proxy never dials the listener. A document on that route is 307'd to the binding's own path, so `location.pathname` stays the upstream path. A static self-link therefore costs one redirect. The capture script's `rerouteRoot` is unchanged and still returns absolute own-origin URLs as-is. Not covered: a self-link that writes the default port explicitly (`:443`/`:80`) does not match `Host` and still takes the foreign route (see Default-port mismatch below).
-- **JS navigation to an absolute foreign URL is not rerouted.** The capture bundle wraps fetch, XHR, WebSocket and script/link URLs only. `location.href = "http://other/"` or `window.open` still loads the foreign host directly. Prefix mode has the same gap.
-- **Foreign HTML served as a subresource gets the binding's capture.** `<object>`/`<embed>` content from a foreign host is rewritten and injected with the binding's `rootMode`, so its reported pathname and title are wrong. Top-level and iframe documents never reach this path.
-- **Non-HTML terminal nav (pre-existing, both modes).** `handleLocal` emits a terminal nav for any HTML response, not only documents, so a same-upstream `fetch` of HTML can move the address bar. Foreign targets are exempt; the binding path is not.
-- **Foreign route path is decoded like prefix mode.** `parseForeignRoute` reads the decoded path, so an encoded `%2F` in an upstream path reaches it as `/`. Same as `parseTarget`; fix both together.
-- **TLS bypass not served on tab origins.** `POST /b/{stateKey}/__bypass` exists only on the prefix origin, so the "Continue anyway" interstitial cannot reach a tab listener. Needs a root-mounted route (under the reserved prefix).
-- **Binding is not checked against the session.** The per-tab cookie is keyed by stateKey, so a session minted through one tab listener is accepted by another listener of the same stateKey (different scheme or host). Decide whether the session should record its binding.
-- **Default-port mismatch.** `mapURL` and `capture.js` compare the literal host, so a binding `host:443` against a URL written without the port counts as foreign. It now takes the reserved route and is handed off as a foreign document instead of navigating in the tab. Normalize the port when the wiring lands.
-- **Binding path in chrome mode.** A root-mounted binding with no remote mode and a public host still takes the chrome-mode 204 path, as prefix mode does. Foreign routes always proxy, whatever the mode. Decide in server wiring whether tab listeners may be created for public hosts at all.
-
-## Browse per-tab origin (plan 05, server side): deferrals
-
-Done in `internal/server`: `POST /api/browse/tab-origin` (`browse_tab_origin.go`), the stable port store `<GlobalDataDir>/browse/tab-ports.json` (cross-process lock, merge, cap 512, LRU eviction), and the lifecycle (revoke drops the panel's ports, shutdown drops only live bindings). Plan: `docs/plans/2026-11-02-browse-per-tab-origin/`.
-
-- **Tailnet, phone and stream-via-main clients get 409** (plan part 05 SPA). The SPA owns the choice between prefix mode and Chrome mode, and must not fall back silently.
-- **Default port collapses in the binding.** `https://h:443` and `https://h` share one binding, and `http:80` likewise. The rewrite and capture side still compare the literal host (part 03), so an explicit default-port link is still treated as foreign. See the "Default-port mismatch" item above.
-- **Public upstream hosts get a tab origin.** There is no gate. A top-level document on a public host still takes the chrome-mode 204 path (see "Binding path in chrome mode" above). Decide whether public hosts should get tab origins at all.
-- **Revoke ordering race.** `handleBrowseRevoke` closes the listeners first and then drops the bookkeeping. A tab-origin request for the same panel landing between those two steps can reuse a closing listener. Harmless in practice; fix by holding the manager lock across `browse.Revoke` if it ever matters.
-- **`localTLS` wrap path is untested.** The tests run plain HTTP only, so `NewSniffTLSListener` wrapping and the https origin from `browseProxyScheme` have no test.
-- **Persisted port write on every call.** Every successful tab-origin request rewrites `tab-ports.json` under the lock, so an SPA that polls this endpoint costs one file write per call. Fine for navigation, not for polling.
-- **Session cookie jar is not persisted** (plan part 05, NEW SCOPE, still awaiting confirmation).
-- **Eviction test is slow** (about 3 s): `TestTabOriginStoreEvictsLeastRecentlyUsed` writes 513 entries one at a time. Batch the writes if the suite gets slow.
-
-## Browse per-tab origin, remote forwarding (plan 04): deferrals
-
-Done in `internal/browse` (`tab_remote.go`, `basepath.go` RootModeHeader) and `internal/server` (`browse_tab_remote.go`, `browse_tab_origin.go`, `handler_remote_browse.go` `connectedBrowseTunnel`): a saved remote project gets a forwarding tab origin. The host answers root-mounted when it receives `X-Ocode-Browse-Root-Mode: <scheme>://<host>` (the binding travels in the header because a foreign upstream is forwarded on the same `/b/` path), and answers `X-Ocode-Browse-Root-Mode: 1` on every reply. A reply without the marker is a 502 ("restart the host") and is never relayed.
-
-- **Nav events from a remote host's foreign documents.** A foreign document on a forwarded tab is answered 204 by the host, and the nav event is published on the host's SSE bus, not this machine's. The local SPA sees it only if it reads the host's event stream. Not verified end to end.
-- **One project host per panel is assumed.** `handleRemoteAPI` (browse revoke through `/api/remote/{host}/api/browse/revoke`) and `handleBrowseRevoke` close every binding of the state key, on every host. If a panel can ever span hosts, scope `forgetTabOrigins` by project host.
-- **Grant mint runs after the listener is bound.** If the host refuses the grant, the listener and its persisted port stay until the panel is revoked. Harmless, but the order could be swapped if the bind is cheap to undo.
-- **Capture bundle version skew.** `/__ocode_capture.js` is served by this machine's binary while the bootstrap (`rootMode`, binding) comes from the host. A host on a different ocode version is not checked.
-- **Websocket subprotocol is tested at the browse layer only.** `TestForwardTabWebSocketSubprotocolPassesThrough` covers the 101 path; there is no server-level websocket test through the tab-origin POST.
-- **Public upstream on a remote host.** The host serves it through its external transport. The SSRF-safe path on the host is not covered by a test here.
-- **Root-mode Origin rewrite (2026-12-23).** `rewriteTabOrigin` (`internal/browse/local.go`) maps a same-origin request's `Origin` to the binding's upstream origin in `handleLocal` and in the local `forwardRemoteTab` before the tunnel. Fixes Next 16 dev's `blockCrossSiteDEV` rejecting the `127.0.0.1:<tab port>` origin on `/_next/hmr` (the page then never hydrates in the embedded tab). Live-verified only through a patched standalone `ocode serve` with a local target (`fibers` 122, `/_next/hmr` 101, drawer opens); not yet verified inside a rebuilt `ocode.app` WebKit iframe; the remote forwarding path (`tab_remote.go`) is exercised by unit/WS-upgrade tests only.
-- **Prefix-mode tab origins do not rewrite `Origin`.** Only `t.RootMounted` targets are rewritten. A prefix-mode tab origin is the SPA/browse origin; an upstream Origin guard that rejects non-localhost origins (Next 16 `blockCrossSiteDEV`) would still block `/_next/*` and `/_next/hmr` there. Needs per-upstream origin resolution before widening.
-- **`Sec-Fetch-Site` is not rewritten.** A foreign target through a root-mounted route now receives the binding's origin in `Origin` (when the browser sent one), but the browser's `Sec-Fetch-Site: same-origin` is forwarded unchanged because the browser sees the proxied path as same-origin. An upstream that trusts `Sec-Fetch-Site` for CSRF could misread it; pre-existing gap, decide whether to set `cross-site` for foreign targets.
-- **Prefix proxy 503 change.** `handleRemoteBrowseProxy` now answers 503 with Retry-After while a host is connecting (it was 409). The SPA treats 503 as "connecting" per the remote-connect rules, which is the intent, but the SPA path has not been re-checked.
-- **Test helper duplicated.** `internal/server/browse_tab_remote_repro_test.go` copies the headless-Chrome launcher from `internal/browse/pathname_repro_test.go`. Move it to a shared test helper if a third copy appears.
-- **Tab origin: iframe foreign documents are not handed off.** A `Sec-Fetch-Dest=iframe` request from a root-mounted origin to a foreign upstream is answered by the server's handoff path, so the foreign page does not render in the embedded iframe. Only top-level document redirects (302 to a foreign upstream) hand off through the SPA nav event; verified in headless Chrome (address bar and per-tab iframe move to the new upstream). Fix needs a subresource/iframe route decision in `internal/browse/local.go`.
-- **Tab origin: JS-initiated cross-upstream navigation bypasses the proxy.** `location.href = "http://<other upstream>/..."` inside the page is fetched by the browser directly (capture.js does not hook location assignment); it was observed not to render in the iframe. Pre-existing in prefix mode too. Not changed here.
-- **Tab origin: reload burst after a foreign handoff.** A single 302 handoff to a second upstream produced ~30 upstream GETs within ~2 s, then stopped (count stayed at 30 for 10 s). Cause not established; no prefix-mode baseline was measured. Investigate with the nav event URL (server reports `upstream + Path` without the query, so `?q=` in the SPA URL is dropped and triggers one reload).
-
 ## Open: VS Code themes and icons — deferred items (2026-11-03)
 
 Design spec: `.opencode/plans/2026-11-03-vscode-themes-and-icons-design.md`. These are deliberate non-goals of the first implementation, recorded here so they are not lost.
@@ -7495,18 +7434,6 @@ Now a read-only Univer sheet fed by an ExcelJS/SheetJS -> `IWorkbookData` conver
   (probed 2026-11-04 while fixing the compound-line walk). Fix: treat a `/dev/tcp`/`/dev/udp` redirection
   on ANY fragment as a non-loopback egress target in `bashEgressTargets`, with tests in
   `network_guard_typesafe_test.go` and `content_guard_typesafe_test.go`.
-
-## Embedded browser: local-mode request-body capture is not secret-scanned (2026-11-05)
-
-- **Accepted risk:** `internal/browse/capture.js` now reports a local (reverse-proxy iframe) tab's request body (`postData`, 64 KB cap) and its response body inline, so the Network row can expand. Headers are redacted and bounded exactly like the CDP path (`redactHeaders`: `authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token`, `x-csrf-token`), but a credential placed in the BODY (JSON `{"token": "..."}` or a form field) is shown verbatim — the CDP path behaves the same way, and DevTools does too.
-- **Containment:** the payload only travels page → parent SPA through a `postMessage` gated by exact origin + `event.source` (`browseOrigin.isTrustedBrowseMessage`), i.e. it never leaves the ocode origin. It is display state, not persisted, and bodies are retained for only the newest 20 rows (`NETWORK_BODY_CAP`).
-- **If tightened later:** apply a body-secret scrubber (the content-guard/redaction helpers live in `internal/agent`) to the JS capture path AND to the CDP `PostData`/`GetResponseBody` path together, or the two modes will disagree. Regression `web/src/components/Browser/browseCaptureNetwork.test.ts`.
-
-## Embedded browser: local-mode Network capture gaps (2026-11-05)
-
-- **A fetch that streams past 2 s shows its request twice.** The Resource Timing dedupe record is ended when the response headers arrive, and it expires `WRAP_GRACE_MS` (2 s) later, but the timing entry is queued at response end. A longer stream leaves its entry unmatched, so the request appears as the wrapped row plus an anonymous `-` row. Fix: end the record when the body finishes (the `readCapped` reader or the stream close), not at headers. Regression should start from a fetch whose body resolves after 5 s.
-- **No document row when `load` never fires.** The page's own navigation row is posted only from the finished entry (`loadEventEnd > 0`), so a hung subresource leaves the document out of the panel. Deliberate: a duplicate or a 0 ms row is worse. Revisit if users report a missing document row.
-- **Resource rows carry no headers or bodies.** `<img>`, `<script>` and CSS rows show method `-`, timing and Size only. Capturing them needs CDP or a proxy-side capture; the page's JS cannot read them.
 
 ## Wails v3.1.0 upgrade follow-ups (2026-11-05)
 
@@ -7631,13 +7558,6 @@ Now a read-only Univer sheet fed by an ExcelJS/SheetJS -> `IWorkbookData` conver
 - Draft spec: `artifact-subdomain-design.md` at the ocode repo root. Not approved, no implementation.
 - `web/.env.example` currently documents `VITE_ARTIFACT_HUB_ORIGIN` (single origin), and `web/.env.local` sets `https://hub.mercstudio.com`. After approval, rename the accepted-host rule to a suffix (planned `VITE_ARTIFACT_HUB_SUFFIX=.hub.mercstudio.com`) in the SPA, `.env.example`, and the deployment reminder. Without that change, per-owner hosts are rejected.
 - No tests or builds were run for the draft spec itself.
-
-## Open: BrowserPanel WKWebView compositing hint unproven (2026-11-27)
-
-- `web/src/components/Browser/BrowserPanel.tsx` now gives the local-mode iframe viewport `isolate [transform:translateZ(0)]` to stop a scrolled WKWebView iframe from keeping a stale tiled layer that also swallows clicks outside the panel.
-- No desktop WKWebView repro succeeded here: headless Chrome browse proxy stayed "Connecting…", Safari via safaridriver is not WKWebView. Need a live desktop check: scroll a browser tab several notches, then click outside the panel and confirm hits land on the expected element.
-- If clicks still fail, use `document.elementFromPoint` in Web Inspector to identify the catcher; the hint should then be removed in favour of fixing that element.
-- Same incident, **root cause fixed 2026-12-17** (0.9.62): the browse proxy re-rendered proxied HTML with x/net/html, which escapes `&` in comments, so React 19 hydration markers `<!--&-->` became `<!--&amp;-->` and React looped forever on the first click. Fix: `rewriteHTML` writes comments verbatim (`internal/browse/rewrite.go`). A remote project gets the fix only after its host server is updated and restarted. A reload watchdog was tried and removed. Private `SiteIsolationEnabled` was tested and rejected.
 
 ## Open: Pulse session_new viewer PUT race (2026-11-27)
 
@@ -7927,3 +7847,21 @@ cwd default, result truncation and guard) is in `docs/concepts/generative-ui-ask
 - [x] **macOS per-print C.CString leak — FIXED 2026-12-24.** Wails v3.1.0 `setHTML` (`webview_window_darwin.go:1899`) leaked the whole document per print and Windows `NavigateToString` (`webview_window_windows.go:2848`) refused documents over ~2 MB. `openPrintWindow` no longer passes `WebviewWindowOptions.HTML`: `printDocuments` (`cmd/ocode-desktop/printdocs.go`) serves the assembled document once from its own loopback listener (`http://127.0.0.1:<ephemeral>/p/<256-bit token>`, one route, no-store/no-referrer/nosniff, dropped after one GET, on window close, or by the 10 min TTL, cap 4 pending), and the print window loads that URL. The listener is a separate origin from the ocode server, so the untrusted document cannot reach the app's storage, cookies or authenticated API. `openPrintWindow` now returns an error and a failed serve/open acks `ok:false`. Covered by `cmd/ocode-desktop/printdocs_test.go`.
 - [x] **Print protocol hardening — DONE 2026-12-24.** `pendingPrintIdleTimeout` is 2 min (longer than the page's 60 s ack wait); `pendingPrint.buf` is a `strings.Builder` (no copy on `String()`); `wails.ts` doc comment now distinguishes the upfront `html.length` guard from a mid-stream byte-cap refusal; added tests: interleaved Go sessions, full 2 MiB `世` chunk (6 MiB UTF-8, exactly 8,388,608 base64 chars) accepted by `appendPrintChunk`, the same full chunk through `printDesktopDocument` in `wails.test.ts`, and a save-channel ack with the print session id leaving the print transfer pending.
 - [ ] **Live check still pending:** rebuild the desktop app and print a 20+ MiB document (and one with inlined local images) through the Files tab; the running `bin/ocode.app` embeds the pre-chunk bundle, and the URL-loaded print window has not been exercised in the running app yet.
+
+## Temporary copy-debug diagnostics (2026-12-24)
+
+- [ ] Remove `web/src/copyDebug.ts`, its `installCopyDebug()` call in `web/src/main.tsx` and the `copyDebug` calls in `web/src/components/Terminal/TerminalPanel.tsx` once the first-press Cmd+C failure is root-caused and fixed.
+
+## Kaizen `hy4-flash` sweep — open items (2026-12-24)
+- Live probes (`filetools`, `xlsx`, `pdf`, `docx`, `pptx`, webforms task) were not run; scores are closed-book only.
+- Fix two RoR answer-key errors, then bump `corpus_rev` (confirmed on Rails 8.1.4.1): `ror-controllers-routing-03` says `throw :abort` halts a controller `before_action` (it raises `UncaughtThrowError`); `ror-caching-jobs-04` credits passing an id as avoiding stale data (a passed record is reloaded via GlobalID too).
+- Re-baseline weak spots seen with the skills on, graded as non-target (do not bolt onto current skills): `webforms` hard-dom 1.000 -> 0.808/0.846, `conduct` lifecycle 0.889 -> 0.796 and surgical-changes 0.857 -> 0.833. Single-run watch: `hallucination` existence 0.833, `vbnet` oop 0.79.
+
+## Cloud connector scopes (2026-12-24)
+
+- [ ] Deploy the kakiit hub (ocode scopes), then rebuild/restart ocode and reconnect the connector. End-to-end path untested until then. Hub first: a new app on the old hub serves no tools.
+- [ ] Hub tokens are not bound to the ocode URL (no audience check). A client that explicitly asks for `ocode:*` scopes on the general kakiit connector would get them after consent. Needs a `resource` column (migration).
+- [ ] Relay `Stop()` can wait up to 27 s for an in-flight `wait_session`: `peerctl.Call` honours the deadline, not cancellation.
+
+- [ ] Cloud `ask_session`/`wait_session` are cut off at 27 s (hub waits 30 s), though their defaults are 180 s.
+- [ ] Cloud relay: a re-delivery arriving just after its call finished would run it again (window of a few ms). A short-lived done-ID set closes it.

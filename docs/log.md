@@ -13,6 +13,10 @@ Durable changes to the bundle, newest first. This file is not a bundle doc
 
 Doc: `docs/concepts/velo-project-snapshots.md`.
 
+**Compaction config change** — added `compact.max_input_tokens` (Go `CompactConfig.MaxInputTokens`, JSON `max_input_tokens`, default 400000; non-positive resolves to the default so the absolute ceiling only tightens the trigger when positive), changed `compact.token_threshold` default 0.85 → 0.80 (runtime fallback in `resolveCompactRuntime` too), and the auto-compaction trigger now fires at the smaller of `max_input_tokens` and `token_threshold × ModelWindow` (100k fallback when the window is unknown), implemented as `compactTriggerLimit` in `internal/agent/compact.go` and used by `shouldCompact`, `warnIfNearWindow`, and the COMPACT debug/trigger logs in `internal/agent/agent.go`. `max_summary_input_tokens` is unchanged (per-batch summary input budget) and summary output `max_tokens` stays registry-derived via `ModelMaxOutputTokens` with an 8192 fallback. Verified: `go build ./...` exit 0, `go vet` clean, targeted Compact tests in `internal/config`, `internal/agent`, `internal/server` pass, `bun check` clean, targeted web tests pass. Code anchors in `docs/concepts/compaction-config.md` re-derived by symbol against current source (`agent.go`/`compact.go` shifted).
+
+Doc: `docs/concepts/compaction-config.md`.
+
 ## 2026-12-22
 
 **HTR shared daemon: stable extension identity + profile manifest sync** (commit d15a21e9, HEAD)

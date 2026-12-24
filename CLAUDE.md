@@ -746,16 +746,21 @@ Plan and rationale: `PLAN-peer-control/`.
 
 `mcp_cloud_enabled` (default off) opts a machine into the outbound relay to kakiit; Settings → MCP
 "Cloud connector" shows the device-scoped URL `https://<hub>/api/mcp/ocode/<deviceId>`. kakiit serves
-the public OAuth 2.1 Streamable HTTP endpoint (`mcp:connect` scope, token user must own the device)
+the public OAuth 2.1 Streamable HTTP endpoint (`mcp:connect` plus the `ocode:*` scopes, token user must own the device)
 and queues short-lived JSON-RPC rows; ocode long-polls `/api/ocode/mcp/{poll,reply}` with its sync
 bearer (`internal/mcpcloud`). Nothing listens inbound on the ocode side.
 
-- **The relay tool set is a hard-coded allowlist excluding the ask resolvers**
-  (`resolve_permission`, `answer_question`, `dismiss_question`; `internal/mcpcli/serve_cloud.go`).
-  Never turn it into an exclusion list or add a resolver; `TestCloudRelayToolSetNeverIncludesAskResolvers` pins it.
+- **The relay tool set is a hard-coded allowlist, each tool mapped to one OAuth scope**
+  (`cloudRelayScopes`, `internal/mcpcli/serve_cloud.go`): `ocode:read`, `ocode:control`, `ocode:approve`.
+  The hub sends the token's scopes on each poll reply; no scopes means no tools (fail closed).
+  The ask resolvers are served only under `ocode:approve` (user decision, 2026-12-24), and keep their
+  human-only refusals (elevation, box start, escape hatch, login state). A connection holding that
+  scope can approve commands that run on this machine. Never turn the map into an exclusion list, and
+  never serve a tool without a scope. The hub must not advertise `ocode:*` scopes on its general
+  (non-ocode) MCP metadata.
 - **Every relayed `tools/call` checks `mcp_access_enabled`** through the shared `toolsCall`; the cloud
   toggle is default off, fails closed on unreadable config and is refused on remote-mode servers.
-  Non-resolver act tools only queue/stop turns (no shell or write); a queued turn keeps the session's
+  The `ocode:control` tools only queue/stop turns (no shell or write); a queued turn keeps the session's
   normal permission ask/auto-judge.
 - **A revoked sync token stops the relay**: 401/403 ends the poll loop; sync logout stops it; boot and
   login restart it when enabled. Turning `mcp_access_enabled` off also stops the relay. Hub rows expire
@@ -887,6 +892,10 @@ session's working directory. Details, endpoint params and remote-project routing
   kept on connect and flagged outdated (`EnsureRemoteServer`), upgraded only by an explicit restart (`POST /api/remote/{host}/restart`); a newer one is reused, because
   the local client is the one that is behind (an older client's explicit restart would
   retire it, and two clients on one host would then keep killing each other's server).
+- **A page cannot grant its own tab local access.** The Chrome egress proxy registers a
+  page-started commit's host only when the tab's scope already admits it, or inside the
+  loopback login-return window (`commitAdmitted`, `internal/browse/cdp/egress.go`). Only an
+  explicit navigate registers unconditionally. A refused or abandoned tab releases what it registered.
 - **The open-terminal tab list is server state** (`GET/PUT /api/terminal-tabs`,
   `internal/termtabs`): keys are opaque (never `filepath.Clean`); the PUT is a MERGE
   (emit an explicit empty entry for a project whose last tab closed); closing a tab is a
