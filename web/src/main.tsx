@@ -1,10 +1,12 @@
 import { runDesktopStorageMigration } from "./lib/desktopStorageMigration";
 import { installClientLogCapture, startClientLogSending } from "./lib/clientLogCapture";
+import { installCopyDebug } from "./copyDebug";
 
 // Console and window-error capture for the read_logs peer tool. Installed once,
 // before any app code runs, so startup output is captured too. It loads no app
 // module, so it is safe ahead of the storage migration below.
 installClientLogCapture();
+installCopyDebug();
 
 // Called after the bootstrap module loads, from every path that renders the app.
 // Starts sending the captured console output (the app modules load only now),

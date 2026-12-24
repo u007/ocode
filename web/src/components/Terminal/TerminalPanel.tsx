@@ -24,6 +24,7 @@ import {
   urlAtPoint,
 } from "./terminalLinkProvider";
 import { requestURLOpen } from "../../lib/externalLinks";
+import { copyDebug, traceTerminalSelectionClears } from "../../copyDebug";
 import {
   buildTerminalOptions,
   DEFAULT_TERMINAL_THEME,
@@ -279,11 +280,22 @@ const OSC52_INPUT_WINDOW_MS = 5_000;
  * OSC 52 copy from a remote program arrives.
  */
 export async function writeClipboardText(text: string): Promise<void> {
-  if (isDuplicateCopy(text)) return;
-  if (writeDesktopClipboard(text)) return;
+  if (isDuplicateCopy(text)) {
+    copyDebug("term-write", { len: text.length, path: "duplicate-dropped" });
+    return;
+  }
+  if (writeDesktopClipboard(text)) {
+    copyDebug("term-write", { len: text.length, path: "desktop-bridge" });
+    return;
+  }
   try {
     await navigator.clipboard.writeText(text);
+    copyDebug("term-write", { len: text.length, path: "browser-clipboard-ok" });
   } catch {
+    copyDebug("term-write", {
+      len: text.length,
+      path: "browser-clipboard-rejected",
+    });
     // Capture after the asynchronous rejection: the user may have moved focus
     // since the copy started. Restore that element, not a stale terminal ref.
     const focused = document.activeElement;
@@ -295,7 +307,9 @@ export async function writeClipboardText(text: string): Promise<void> {
     try {
       ta.focus({ preventScroll: true });
       ta.select();
-      if (!document.execCommand("copy")) {
+      const ok = document.execCommand("copy");
+      copyDebug("term-write", { len: text.length, path: "execcommand", ok });
+      if (!ok) {
         console.warn("Terminal clipboard copy was rejected");
       }
     } catch (err) {
@@ -960,6 +974,7 @@ export default function TerminalPanel({
     }
     const term = termRef.current;
     const sel = term?.getSelection() ?? "";
+    copyDebug("term-mouseup-copy", { hasTerm: !!term, len: sel.length });
     if (!term || !sel) return false;
     selectionSnapshotRef.current = sel;
     selectionRangeRef.current = getSelectionRangeAbsolute(term);
@@ -1218,8 +1233,14 @@ export default function TerminalPanel({
     // highlighted, Ctrl+C must reach the pty as SIGINT again. The snapshot
     // only decides WHAT is copied while a selection is still showing.
     const term = termRef.current;
-    if (!term?.hasSelection()) return false;
-    const sel = selectedTextForCopy();
+    const hasSelection = term?.hasSelection() ?? false;
+    const sel = hasSelection ? selectedTextForCopy() : "";
+    copyDebug("term-shortcut-copy", {
+      hasSelection,
+      len: sel.length,
+      snapshotLen: selectionSnapshotRef.current.length,
+    });
+    if (!hasSelection) return false;
     if (!sel) return false;
     void writeClipboardText(sel);
     return true;
@@ -1244,8 +1265,15 @@ export default function TerminalPanel({
       // the event. Without it a copy from the find bar's input (inside this
       // container) or the desktop Edit ▸ Copy role with nothing highlighted
       // would be answered with a stale snapshot.
-      if (!termRef.current?.hasSelection()) return;
-      const sel = selectedTextForCopy();
+      const hasSelection = termRef.current?.hasSelection() ?? false;
+      const sel = hasSelection ? selectedTextForCopy() : "";
+      copyDebug("term-copy-listener", {
+        hasSelection,
+        len: sel.length,
+        defaultPrevented: e.defaultPrevented,
+        hasClipboardData: !!e.clipboardData,
+      });
+      if (!hasSelection) return;
       if (!sel) return;
       // Record this copy EVEN when an element-level handler already
       // answered it (defaultPrevented): the event is one half of a duplicate
@@ -1431,6 +1459,7 @@ export default function TerminalPanel({
         // ocode owns all three (deduped copy, requestURLOpen, terminalMouse.ts), so the
         // built-ins are removed.
         disableBuiltinSelectionCopy(term);
+        traceTerminalSelectionClears(term, "terminal-panel");
         detachDragWordCollapse = disableBuiltinDragWordCollapse(term);
         clearBuiltinLinkProviders(term);
         disableBuiltinMouseReporting(term);
@@ -1649,6 +1678,11 @@ export default function TerminalPanel({
       // and programmatic selections, and the rows under a selection may already
       // hold rewritten content.
       const selectionDisp = term.onSelectionChange(() => {
+        copyDebug("term-selection-change", {
+          id: "terminal-panel",
+          hasSelection: term.hasSelection(),
+          userSelecting: userSelectingRef.current,
+        });
         if (copyDebounceRef.current !== null) {
           clearTimeout(copyDebounceRef.current);
           copyDebounceRef.current = null;
