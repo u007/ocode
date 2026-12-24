@@ -874,7 +874,7 @@ function SortableProjectRow({
             ) : (
               <>
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">{project.name}</span>
+                  <span className="min-w-[5rem] flex-1 truncate text-[13px] font-medium leading-5 text-foreground">{project.name}</span>
                   <span className="ml-auto flex shrink-0 items-center gap-1">
                     <ProjectBadges indicators={indicators} />
                     <SessionDot status={status} />
