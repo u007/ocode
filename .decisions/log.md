@@ -123,3 +123,9 @@
 - Agent browser: user override — the agent JOINS the per-project pool (advisor recommended separate in phase 1; accepted risk: a prompt-injected page could act via browser_run as the signed-in user; content guard filters reads, not actions).
 - Remote projects: host owns jar/session via forwarding origin; never local fallback (fail-closed).
 - Trade-off accepted: within a project, tabs lose protection from each other's cookie tricks (tossing/session fixation); sign-in/out propagates project-wide. Cross-project 403 tossing defence stays.
+
+## 2026-12-24 Embedded browser: other sites may reach local ports while a localhost tab is open
+- Level: security confirmation
+- Options: keep access for other sites in the same project / block it
+- Recommendation: keep, with the risk stated (a page in that project can call services on the machine that renders it, remote host included for remote tabs)
+- Picked: keep (by: user, 2026-12-24)

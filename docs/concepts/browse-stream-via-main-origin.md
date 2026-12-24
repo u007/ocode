@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Embedded Browser — Chrome Mode Streams Over the Main Origin for Non-Local Clients
-description: 'Chrome screencast socket route for clients that cannot reach the browse listener: the main origin''s /api/browse/cdp when no share browse URL exists. It changes the route only, never the surface.'
+description: 'Chrome screencast socket route over the main origin, used by remote-project tabs and by clients that cannot reach the browse listener. It changes the route only, never the surface.'
 resource: internal/server/server.go
 tags:
   - browser
@@ -10,18 +10,18 @@ tags:
   - cdp
   - tailscale
   - remote
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:49Z
 status: active
 ---
 
 # Embedded Browser — Chrome Mode Streams Over the Main Origin for Non-Local Clients
 
 > **Scope (2026-12-24):** this page covers only how the Chrome screencast socket is
-> reached. Which surface a tab renders in is decided in
-> [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md):
-> a local project's tab is always Chrome, so `stream_via_main` no longer picks the
-> surface. The iframe and its per-tab origins ([browse-per-tab-origin.md](browse-per-tab-origin.md))
-> serve remote-project tabs.
+> reached. Every tab, local and remote, renders in Chrome
+> ([browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)),
+> so `stream_via_main` never picks the surface. No tab uses the reverse-proxy iframe
+> any more, so the per-tab origins in [browse-per-tab-origin.md](browse-per-tab-origin.md)
+> are no longer used by the tab.
 
 ## Problem
 
@@ -46,11 +46,17 @@ loopback-bound, and it is mixed content when the SPA is HTTPS.
    gets `false` and connects direct to that URL.
 2. The SPA stores `streamViaMain` per host in `readBrowseOrigin`
    (`web/src/api/client.ts`). `getBrowseStreamViaMain(host)` reads it.
-3. The flag does not choose the surface. `BrowserPanel.tsx` `effectiveMode` renders
-   Chrome for every local project, with or without the flag. The flag only picks the
-   socket route in `useCdpSocket.ts`: `getBrowseStreamViaMain(host) ?
+3. The flag does not choose the surface. `BrowserPanel` mounts `ChromeViewport` for
+   every tab, with or without the flag. The flag only picks the socket route in
+   `useCdpSocket.ts`: `getBrowseStreamViaMain(host) ?
    browseCdpWsConnection(key, grant, host) : direct`. The same `host` drives the flag,
    the grant and the socket URL, so panel and socket cannot disagree.
+   `handleRemoteBrowseConfig` (`internal/server/handler_remote_browse.go`) always
+   returns `stream_via_main: true` for a remote project. Its socket is
+   `/api/browse/cdp/{key}?host=<remote>` on the main origin, proxied through
+   `HandleRemoteProxy` to the host's own `ServeCDP`, where the host's headless Chrome
+   runs. While the remote connect is still running the config answers 503 with
+   `Retry-After`, never 502.
 4. The stream socket is `GET /api/browse/cdp/{stateKey}` on the main origin, behind
    `authMiddleware`, routed to `handleBrowseCDP`. That calls
    `browse.Server.ServeCDP(w, r, terminalUpgradeRespHeader(r))`
@@ -78,7 +84,7 @@ that check.
   changes must keep the query token (`token=`) in the browser path and the
   `ocode.bearer.<token>` subprotocol in remote sessions, matching the terminal
   WebSocket.
-- **`streamViaMain` never picks the surface.** `effectiveMode` does not read it. A
+- **`streamViaMain` never picks the surface.** `BrowserPanel` does not read it. A
   stream client and a direct client render the same Chrome viewport; only the socket
   route differs. Do not add a surface branch on the flag.
 
@@ -89,11 +95,6 @@ that check.
   the desktop webview. It gets the local-origin base and no stream flag. This
   is an existing shortcut (see the comment in `browseProxyBaseURL`). No header
   or listener tells the two apart reliably.
-- **Remote-host config does not emit the flag.** `handleRemoteBrowseConfig`
-  (`internal/server/handler_remote_browse.go`) does not return
-  `stream_via_main`, so a remote-workspace host reads `false`. Remote-workspace
-  mode forces the panel to `"local"` anyway, so this is only a gap if that
-  changes.
 - **Tailnet share with a browse mount.** `browseOriginFor` returns that share's
   browse URL with `streamViaMain` false, so the Chrome socket connects direct to it
   instead of over the main origin. The tab still renders in Chrome.
@@ -107,6 +108,9 @@ that check.
   in turn).
 - **Not verified live on a phone.** Coverage is unit and route tests only, including
   the direct socket route through a share's browse URL.
+- **Remote tabs are not verified in the running app.** Coverage is the Go route tests
+  below and the web tests; the remote Chrome and its screencast have not been driven
+  end to end.
 
 ## Tests
 
@@ -117,6 +121,10 @@ that check.
   `internal/server/server_browse_test.go`.
 - `TestPrepareRemoteCDPRequestStripsHostAndSetsPath` in
   `internal/server/handler_remote_cdp_test.go` (the `?host=` rewrite).
+- `TestRemoteCDPSocketKeepsSPAOriginThroughProxy` in
+  `internal/server/handler_remote_cdp_e2e_test.go` (the remote socket through the proxy
+  keeps the SPA origin), and the `stream_via_main` and 503 cases in
+  `internal/server/handler_remote_browse_test.go`.
 - `TestCDP_SecondSocketDetachesFirst` in `internal/browse/cdpsocket_test.go`.
 - `web/src/api/client.browseCdp.test.ts` (token in query locally, subprotocol
   remotely, no token leak, `host` threading, state-key encoding) and the
@@ -131,7 +139,7 @@ that check.
 
 - [Browser agent tool](browser-agent-tools.md) - agent-side access to the same Chrome tabs.
 - [Local-project tabs render in Chrome](browser-local-projects-render-in-chrome.md) - which surface a tab uses, and the egress scope.
-- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - how the tab title is fed in Chrome mode (a per-target `Target.getTargetInfo` poll) and in local mode.
-- [Embedded Browser — Root-Relative Redirect](browse-root-relative-redirect.md) - the other browse-listener redirect path.
-- [Embedded browser DOM inspector and annotations (local vs Chrome)](browser-dom-inspector-annotations.md) - the right-click inspector and composer annotation, and how the local iframe captures its own events.
+- [Embedded Browser — Tab-Strip Page Titles](browse-tab-titles.md) - how the tab title is fed in Chrome (a per-target `Target.getTargetInfo` poll, and host events for remote tabs).
+- [Embedded Browser — Root-Relative Redirect](browse-root-relative-redirect.md) - the other browse-listener redirect path (no longer used by the tab).
+- [Embedded browser DOM inspector and annotations](browser-dom-inspector-annotations.md) - the right-click inspector and composer annotation in Chrome.
 - [Embedded Browser — WebSocket Proxy 404](../gotchas/embedded-browser-websocket-proxy-404.md) - the listener-side WebSocket failure mode this path avoids for stream clients.

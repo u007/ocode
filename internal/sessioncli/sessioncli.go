@@ -28,7 +28,7 @@ live sessions on this machine (TUI, serve, desktop), over local sockets:
   ocode session info   <session_id>
   ocode session wait   [--timeout <s>] <session_id>
   ocode session ask    --as <name> [--timeout <s>] <session_id> <question...>
-  ocode session tell   --as <name> --yes <session_id> <message...>
+  ocode session tell   [--host <host>] --as <name> --yes <session_id> <message...>
   ocode session stop   --as <name> --yes <session_id>
   ocode session pause  --as <name> --yes <session_id>
   ocode session resume --as <name> --yes <session_id>
@@ -39,6 +39,15 @@ live sessions on this machine (TUI, serve, desktop), over local sockets:
   never enters the transcript; tell queues a user turn marked
   [external-agent:<name>]. Pause holds queued messages, auto-continue and goal
   resumes after the current turn; a human message resumes.
+
+sessions of connected remote hosts (the local server reads them through its
+tunnel; a host must be connected in the app):
+  ocode session ls --remote          list them, with notes for hosts not listed
+  ocode session tell --host <host> --as <name> --yes <session_id> <message...>
+  ocode session stop --host <host> --as <name> --yes <session_id>
+  ocode session pause --host <host> --as <name> --yes <session_id>
+  ocode session resume --host <host> --as <name> --yes <session_id>
+  remote sessions take the exact session_id from ls --remote, not a prefix.
 
 flags for status, send, queue:
   --url <url>      server base URL (default http://localhost:<port>)

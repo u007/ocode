@@ -63,9 +63,9 @@ const mockApi = {
   sendVaultCollect: vi.fn(),
 };
 
-const mockUpload = vi.hoisted(() => vi.fn(async (_key: string, _files: File[]) => {}));
+const mockUpload = vi.hoisted(() => vi.fn(async (_key: string, _host: string, _files: File[]) => {}));
 vi.mock("../../api/client", () => ({
-  uploadBrowseFiles: (key: string, files: File[]) => mockUpload(key, files),
+  uploadBrowseFiles: (key: string, host: string, files: File[]) => mockUpload(key, host, files),
 }));
 
 vi.mock("./useCdpSocket", () => ({
@@ -935,9 +935,26 @@ describe("ChromeViewport file chooser", () => {
     });
     expect(mockUpload).toHaveBeenCalledTimes(1);
     expect(mockUpload.mock.calls[0][0]).toBe("tab:abc");
-    expect(mockUpload.mock.calls[0][1].map((f) => f.name)).toEqual(["a.txt"]);
+    expect(mockUpload.mock.calls[0][1]).toBe("");
+    expect(mockUpload.mock.calls[0][2].map((f) => f.name)).toEqual(["a.txt"]);
     expect(mockApi.send).not.toHaveBeenCalledWith({ t: "fileChooserCancel" });
     clickSpy.mockRestore();
+  });
+
+  it("uploads through the tab's host, so a remote tab's files reach that machine", async () => {
+    const { container } = render(
+      <ChromeViewport stateKey="tab:abc" browseBase="http://b" host="box" url="https://example.com/" navSeq={0} />,
+    );
+    const input = container.querySelector("[data-testid='cdp-file-input']") as HTMLInputElement;
+    const file = new File(["hi"], "remote.txt", { type: "text/plain" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+    });
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    expect(mockUpload.mock.calls[0][0]).toBe("tab:abc");
+    expect(mockUpload.mock.calls[0][1]).toBe("box");
+    expect(mockUpload.mock.calls[0][2].map((f) => f.name)).toEqual(["remote.txt"]);
   });
 
   it("reports a dismissed picker as fileChooserCancel", () => {
@@ -1143,7 +1160,7 @@ describe("ChromeViewport find-in-page", () => {
       byKey: {
         "tab:abc": {
           url: "https://example.com/", status: 200, loading: false, mode: "chrome", error: null,
-          history: ["https://example.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
+          history: ["https://example.com/"], historyIndex: 0, navSeq: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: "Example", scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
           ...surface,

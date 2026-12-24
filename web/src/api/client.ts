@@ -6331,12 +6331,13 @@ export async function openBrowseTabOrigin(
 export async function uploadBrowseFiles(
   stateKey: string,
   files: File[],
+  host: string,
 ): Promise<void> {
   const form = new FormData();
   form.append("state_key", stateKey);
   for (const f of files) form.append("files", f, f.name);
   // No Content-Type: the browser sets the multipart boundary itself.
-  const res = await fetch(apiPath("/api/browse/upload"), {
+  const res = await fetch(apiPath(browseApiPath(host, "upload")), {
     method: "POST",
     headers: authHeaders(),
     body: form,

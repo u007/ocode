@@ -1,7 +1,7 @@
 ---
 type: Concept
-title: Embedded Browser — Tab-Strip Page Titles (local vs Chrome mode)
-description: How the embedded browser's tab-strip title is fed in both rendering modes — local mode's capture.js MutationObserver posting ocode:browse:title to the SPA, and Chrome/CDP mode's immediate Page.loadEventFired probe plus a per-target Target.getTargetInfo poll backstop (Chrome no longer emits targetInfoChanged for a document.title change), the title+URL change gate that re-emits on same-title navigation, TitleEvent, browse.Server.emitTitle and the global browse_title SSE event — plus the stale-event URL guard, why the emitted event omits the URL, the measured load/tick latency, and what to re-check if Chrome starts reporting titles again; and Chrome-mode same-document navigation (pushState/replaceState/hashchange), which preserves the tab title, scroll and history by overwriting only the current history entry instead of resetting the tab as a full load.
+title: Embedded Browser — Tab-Strip Page Titles (Chrome mode)
+description: How the tab-strip title is fed in Chrome CDP mode, which every tab uses. Covers a load-event probe, a getTargetInfo poll, the title+URL change gate, browse_title SSE and the stale-event guard.
 resource: internal/browse/cdp/target.go
 tags:
   - browser
@@ -10,7 +10,7 @@ tags:
   - chrome
   - titles
   - sse
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:55Z
 status: active
 ---
 
@@ -21,39 +21,20 @@ The tab strip shows a page's `document.title` next to its URL. The title is
 events, never page-reported text (spoofing defence). A page title travels on its
 own channel because it changes without a navigation.
 
-There are two producers, one per rendering mode (`BrowseMode` in
-`web/src/lib/browserStore.ts:121`: `local` = reverse-proxy iframe, used only for remote
-projects and an unknown host; `chrome` = headless-Chrome screencast, used for every local
-project, localhost and private pages included, see
-[browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)).
-Both end at the same store action, `browserStore.setPageTitle`
-(`web/src/lib/browserStore.ts:471`).
+Every tab renders in Chrome (see
+[browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)),
+so there is one title producer: the headless Chrome of the tab's host. The Chrome
+events end at the store action `browserStore.setPageTitle`
+(`web/src/lib/browserStore.ts:471`). An empty title is an explicit clear (the page
+removed its `<title>`), so the strip falls back to the manual rename or "New tab"
+(`web/src/components/Layout/UnifiedTabBar.tsx:345`).
 
-## Local mode: capture.js MutationObserver
+## Remote-project tabs
 
-Proxied pages get `internal/browse/capture.js` injected into `<head>`
-(`injectCapture`, `internal/browse/capture.go:44`). Its `watchTitle`
-(`internal/browse/capture.js:934`) reports the title once at
-`DOMContentLoaded`, then observes `document.head` for `childList`,
-`characterData` and `subtree` changes (`:944`). Setting `document.title`
-mutates the existing `<title>` text node, so no setter wrapping is needed.
-
-`reportTitle` (`:927`) dedupes on the last reported title and posts
-`{type: "ocode:browse:title", title, url: originalURL()}` to the SPA origin
-(`:932`). `originalURL` (`:912`) reconstructs the **upstream** URL
-(`scheme://host/path…`) from the proxy path, because `location` inside the iframe
-is the browse route, not the upstream page.
-
-SPA side: `useBrowserMessages` handles the message
-(`web/src/components/Browser/useBrowserMessages.ts:126`), which calls the
-`onTitle` callback wired in `BrowserPanel.tsx:404` — ultimately
-`setPageTitle(key, title, url)`. The local path carries the reconstructed
-upstream URL whenever the proxy path parses, so it goes through the stale-event
-guard described below; an unparseable path posts `""`, which the panel turns
-into `undefined` and the store applies unguarded (like the poll). An empty string
-is an explicit
-clear (the page removed its `<title>`), so the strip falls back to the manual
-rename or "New tab" (`web/src/components/Layout/UnifiedTabBar.tsx:345`).
+A remote tab's Chrome runs on the remote host. Its title is the host's own
+`browse_title` event, relayed to this machine over the global event stream, so it
+takes the same `setPageTitle` path. The reverse-proxy iframe and its `capture.js`
+title observer are no longer used by any tab. They remain in the tree, unconsumed.
 
 ## Chrome mode: load-event probe, with a `Target.getTargetInfo` poll backstop
 
@@ -244,13 +225,11 @@ the poll's URL-less event would not.
 - `internal/browse/emitnav_test.go`
   `TestEmitNavAdapterStampsSameDocumentKind` — `Kind` survives the server
   adapter into the SPA-facing `NavEvent`.
-- Local mode is covered indirectly through `useBrowserMessages` / `browserStore`
-  tests. `internal/browse/capture_test.go` only asserts injected markers and the
-  route-base helpers in `capture.js`; the title observer has no test of its own.
+- Remote-tab title relay is not verified in the running app.
 
 ## Related
 
 - [Embedded Browser — Chrome Mode Streams Over the Main Origin](browse-stream-via-main-origin.md) - the Chrome screencast transport this title poll rides alongside.
-- [Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs](browse-per-tab-origin.md) - where the iframe (remote-project tabs) is served from.
-- [Browser DevConsole network capture (local vs CDP)](browser-dev-console-network-capture.md) - the other per-mode telemetry channel.
+- [Embedded Browser — Per-Tab Root-Mounted Origin for Root-Basepath SPAs](browse-per-tab-origin.md) - the iframe origin, no longer used by any tab.
+- [Browser DevConsole network capture](browser-dev-console-network-capture.md) - the Chrome network telemetry channel.
 - [Browser agent tool](browser-agent-tools.md) - agents reading page titles through the browser tool.

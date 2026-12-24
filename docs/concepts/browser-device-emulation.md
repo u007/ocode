@@ -1,10 +1,10 @@
 ---
 type: Concept
 title: Chrome-mode device emulation
-description: Chrome-mode device presets and network throttling from address-bar controls; per-viewer state and letterbox fit. Present on every local-project (Chrome) tab, absent on the remote-project iframe.
+description: Chrome-mode device presets and network throttling from address-bar controls; per-viewer state and letterbox fit. Present on every tab, since every tab (local and remote) renders in Chrome.
 resource: web/src/components/Browser/ChromeViewport.tsx
 tags: [browser, chrome-mode, cdp, device-emulation, network-throttling]
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:49Z
 status: active
 ---
 
@@ -62,7 +62,7 @@ In device mode the viewport does not send `{t: "resize"}`: the emulated size own
 
 ## Device controls
 
-The preset control lives in `web/src/components/Browser/AddressBar.tsx`, not on the canvas. Its props are `deviceId`, `landscape` and `onDeviceChange(id | null, landscape)`. `BrowserPanel.tsx` passes them only when the surface is Chrome, the same gate as zoom; the remote-project iframe gets no device controls.
+The preset control lives in `web/src/components/Browser/AddressBar.tsx`, not on the canvas. Its props are `deviceId`, `landscape` and `onDeviceChange(id | null, landscape)`. `BrowserPanel.tsx` passes them for every tab. Remote tabs drive the host's Chrome, so the same controls work there.
 
 * Desktop: an inline select (first option "Responsive") plus, while a preset is active, a size label, a rotate button and a clear button.
 * Mobile (`<= 767px`): the same controls inside the overflow popover.
@@ -81,9 +81,9 @@ With a mobile preset, a left-button mouse press also acts as touch (`actsAsTouch
 
 * Go unit tests: `TestCDP_DevicePresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`); in `internal/browse/cdp/target_agent_test.go`, `TestTargetDevicePresetSurvivesResizeAndZoom`, `TestTargetClearDeviceRestoresDesktop`, `TestTargetDeviceFailureKeepsPreviousPreset`, the re-send guards `TestTargetSetDeviceSamePresetIsNoOp`, `TestTargetSetDeviceNilOnFreshTargetIsNoOp` and `TestTargetSetDeviceNilKeepsTouchEmulation`, and the failed-user-agent retry tests `TestTargetClearDeviceUserAgentFailureRetries` and `TestTargetSetDeviceRetriesFailedUserAgentOnSamePreset`.
 * Real-Chrome gated integration test (`internal/browse/cdp/device_integration_test.go`, `OCODE_CHROME_PATH`): viewport `393x852 @3x`, 5 touch points, iPhone UA, platform, `userAgentData.mobile` true, portrait orientation, resize keeping the preset, landscape swap, full restore on clear.
-* Web: `AddressBar` device-control tests (desktop inline controls, mobile overflow menu, hidden on the iframe), `ChromeViewport` right-click and left-click preset tests, and the existing `ChromeViewport` tests (fitCanvas, letterbox click mapping, clear/resume resize, stale id). The Browser directory suite and the `browserStore` tests pass, and `bun check .` is clean.
+* Web: `AddressBar` device-control tests (desktop inline controls, mobile overflow menu), `ChromeViewport` right-click and left-click preset tests, and the existing `ChromeViewport` tests (fitCanvas, letterbox click mapping, clear/resume resize, stale id). The Browser directory suite and the `browserStore` tests pass, and `bun check .` is clean.
 * Known gap: a mobile preset with an empty `UserAgent` whose touch-disable call fails on clear is not retried by a later nil clear, because a nil clear does not check touch emulation.
-* Network throttling: Go `TestTargetSetNetworkConditions` (`internal/browse/cdp/target_agent_test.go`) and `TestCDP_NetworkPresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`) cover set, clear, no-op re-send and retry of `Network.emulateNetworkConditions`; web AddressBar network-control suite (desktop inline, mobile overflow popover, hidden in local mode) and a `ChromeViewport` send/clear test on `[status, networkId]`.
+* Network throttling: Go `TestTargetSetNetworkConditions` (`internal/browse/cdp/target_agent_test.go`) and `TestCDP_NetworkPresetForwardedAndCleared` (`internal/browse/cdpsocket_test.go`) cover set, clear, no-op re-send and retry of `Network.emulateNetworkConditions`; web AddressBar network-control suite (desktop inline, mobile overflow popover) and a `ChromeViewport` send/clear test on `[status, networkId]`.
 
 ## Network throttling
 
@@ -115,7 +115,7 @@ Throttling covers the page CDP session only; auto-attached child sessions (cross
 
 ## Where the controls appear
 
-Every local-project tab renders in Chrome, so the device and network controls are on every local tab. The remote-project iframe (and an unknown host) has none, because it has no Chrome. There is no user switch between the two. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
+Every tab renders in Chrome, so the device and network controls are on every tab, remote projects included (they run on the host's headless Chrome). An unknown host loads nothing and has no controls. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
 ### Security note
 
@@ -124,4 +124,4 @@ A private-host tab in Chrome is still guarded by Chrome's egress proxy (`setTopL
 ## Related
 
 * [Browser agent tool](browser-agent-tools.md) — the single browser tool agents use to drive tabs, including the Chrome/CDP surface.
-* [Embedded browser DOM inspector and annotations (local vs Chrome)](browser-dom-inspector-annotations.md) — element inspector, picker, hover highlight and annotations in both surfaces.
+* [Embedded browser DOM inspector and annotations](browser-dom-inspector-annotations.md) — element inspector, picker, hover highlight and annotations (Chrome).

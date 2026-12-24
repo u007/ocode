@@ -149,6 +149,11 @@ export interface BrowserTabState {
   error: string | null;
   history: string[];
   historyIndex: number;
+  /** Load-request counter: bumped by navigate, back/forward (when they move),
+   *  a shared navigation that changes url or index, and a restore. The viewport
+   *  reloads on this, not on historyIndex, which stops moving at HISTORY_CAP.
+   *  Page- and server-reported URL changes never bump it. In-memory only. */
+  navSeq: number;
   panelOpen: boolean;
   collapsed: boolean;
   /** Reader mode: the preview fills the session area and the chat becomes a
@@ -220,6 +225,7 @@ function defaultTab(persistedUrl = ""): BrowserTabState {
     error: null,
     history: persistedUrl ? [persistedUrl] : [],
     historyIndex: persistedUrl ? 0 : -1,
+    navSeq: 0,
     panelOpen: true,
     collapsed: false,
     reader: false,
@@ -426,7 +432,7 @@ export const browserActions = {
     url = normalizeBrowseURL(url);
     mutate(key, (t) => {
       const pushed = pushHistory(t.history, t.historyIndex, url);
-      return { ...t, url, history: pushed.history, historyIndex: pushed.idx, loading: true, error: null, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
+      return { ...t, url, history: pushed.history, historyIndex: pushed.idx, navSeq: t.navSeq + 1, loading: true, error: null, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
     });
   },
 
@@ -450,7 +456,7 @@ export const browserActions = {
     mutate(key, (t) => {
       if (t.historyIndex <= 0) return t;
       const url = t.history[t.historyIndex - 1];
-      return { ...t, historyIndex: t.historyIndex - 1, url, loading: true, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
+      return { ...t, historyIndex: t.historyIndex - 1, url, navSeq: t.navSeq + 1, loading: true, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
     });
   },
 
@@ -458,7 +464,7 @@ export const browserActions = {
     mutate(key, (t) => {
       if (t.historyIndex >= t.history.length - 1) return t;
       const url = t.history[t.historyIndex + 1];
-      return { ...t, historyIndex: t.historyIndex + 1, url, loading: true, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
+      return { ...t, historyIndex: t.historyIndex + 1, url, navSeq: t.navSeq + 1, loading: true, pageTitle: null, scrollY: t.scrollByUrl[url] ?? 0, dom: null };
     });
   },
 
@@ -508,6 +514,8 @@ export const browserActions = {
         ...s.byKey,
         [key]: {
           ...defaultTab(snap.url),
+          // Past the previous tab's value, so a viewport already mounted for this key reloads.
+          navSeq: (s.byKey[key]?.navSeq ?? 0) + 1,
           history: snap.history,
           historyIndex: snap.historyIndex,
           pageTitle: snap.pageTitle,
@@ -599,6 +607,8 @@ export const browserActions = {
         history: snap.history,
         historyIndex: snap.historyIndex,
         pageTitle: snap.pageTitle,
+        // A url or index move is a load request; a title-only change is not.
+        navSeq: t.url !== snap.url || t.historyIndex !== snap.historyIndex ? t.navSeq + 1 : t.navSeq,
       };
       if (t.url !== snap.url) {
         next.loading = true;
@@ -690,7 +700,7 @@ export const browserActions = {
     mutate(key, (t) => (t.dom === null ? t : { ...t, dom: null }));
   },
 
-  setError(key: StateKey, error: string) {
+  setError(key: StateKey, error: string | null) {
     mutate(key, (t) => ({ ...t, loading: false, error }));
   },
 

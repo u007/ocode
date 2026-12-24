@@ -738,6 +738,10 @@ Plan and rationale: `PLAN-peer-control/`.
   (`clearPeerPause`). `peer_pause` is a `sessionScopedEvents` entry only: a pause can be set
   on an idle session, so the turn-scoped replay buffer cannot carry it; a reload reads `/state`.
 
+- **Remote sessions are listed, messaged, stopped, paused and resumed through the local server's tunnel.** Ops `remote_list`, `remote_queue`, `remote_stop`, `remote_pause` and `remote_resume` are answered only by the server host (`RemoteHost`, `internal/server/peer_remote.go`, `peer_remote_control.go`). The CLI and MCP processes never dial a remote host. Listings never merge into `OpList` or `Sessions()`, and `owner()` never consults them.
+- A remote host must already be connected in the app; a host that is not connected is a note, never an error. `ocode session ls --remote`, `tell|stop|pause|resume --host` and the MCP tools `list_remote_sessions`, `send_remote_message` and `control_remote_session` are the only remote paths. None is in `cloudRelayScopes`. Remote pause uses `POST /api/sessions/{id}/peer-pause` on the remote host, which an older remote answers with 404.
+- Every other op (`ls`, `info`, `ask`, `wait`, `browser`, the ask resolvers) stays on this machine's sessions (never a remote host).
+
 ## Cloud MCP relay (public HTTPS endpoint for cloud connectors)
 
 `mcp_cloud_enabled` (default off) opts a machine into the outbound relay to kakiit; Settings → MCP
@@ -865,12 +869,15 @@ session's working directory. Details, endpoint params and remote-project routing
   `resolveWithinWorkdir`'s containment check pass trivially. Resolve against `h.workDir`.
 - **Remote (SSH/WSL) project chat, sessions, terminals and the embedded browser are
   served by the host's `ocode serve --remote`**; files, git, `!` commands and port
-  forwards stay per-request. A remote project's browser origin is the host's browse
+  forwards stay per-request. The browser tab always renders in Chrome (CDP), never an
+  iframe; a remote tab streams the host's Chrome over `/api/browse/cdp/{key}?host=`,
+  and its nav/title events need the host in `eventBus.setHosts`
+  (`docs/concepts/browser-local-projects-render-in-chrome.md`). A remote project's browser origin is the host's browse
   listener over the workspace browse tunnel (`GET /api/browse/config?host=`; grants,
   revoke and bypass via `/api/remote/{host}/api/browse/*`). Never fall back to this
   machine's browse origin for a remote host: `localhost` there is not the host's. A
   browser surface whose project is not in the list gets `host=null` and loads
-  nothing (`hostForProject`); a remote origin is re-read per load, never cached
+  nothing (`hostForProject`); a remote origin is read on each panel mount, never cached
   (the host's browse port moves on restart); revoke carries the tab's project host.
   Only saved project hosts may be proxied. The remote token never reaches the browser,
   and the proxy must restore the browser's websocket subprotocol on a 101. A remote

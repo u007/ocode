@@ -1,23 +1,23 @@
 ---
 type: Concept
 title: Embedded Browser — Root-Relative Redirect for Dev-Server Module Graphs
-description: 'Why Vite/TanStack dev servers rendered blank (or a notice) in the embedded browser, and the Referer-keyed 307 at the browse-origin root and the desktop browse-proxy root that sends escaped module imports back onto the /b/ route. Covers both local and remote (SSH) projects, why it is a redirect and not a proxy, and the HMR WebSocket gap.'
+description: Why Vite and TanStack dev servers rendered blank in the embedded browser iframe, and the Referer-keyed 307 that sends escaped module imports back onto the /b/ route. No tab uses it since 2026-12-24.
 resource: internal/browse/rootrelative.go
 tags:
   - browser
   - browse
   - remote
   - vite
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:55Z
 ---
 
 # Root-relative redirect for dev-server module graphs
 
 ## Problem
 
-Scope (2026-12-24): a local project's tab now renders in Chrome, which loads these modules itself, so the mount problem below applies to the iframe, which serves remote-project tabs only. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
+**Scope (2026-12-24): no browser tab uses the iframe any more.** Every tab renders in Chrome, which loads these modules itself, so the mount problem below cannot reach a tab. The redirect stays in the tree, but no tab reaches it. See [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md).
 
-The embedded browser's local mode (the iframe) is a reverse proxy: a page is served under
+Until 2026-12-24 the embedded browser's iframe was a reverse proxy: a page is served under
 `/b/{stateKey}/{scheme}/{host}/{path}` on the browse origin (`internal/browse/route.go`).
 `rewriteHTML` maps root-relative **attribute** URLs onto that route, but JS bodies
 stream untouched. Vite/TanStack dev servers emit root-absolute **static imports**
@@ -62,9 +62,9 @@ explains the cause (see Referrer policy). The desktop listener sends the same bo
   host segment cannot contain `/`, so an upstream path containing `/b/` is harmless.
 
 > **Cross-reference (2026-11-02):** a tab loaded on its own root-mounted origin (see
-> [browse-per-tab-origin.md](browse-per-tab-origin.md)) never reaches this redirect. Its root
-> is the upstream, so root-relative imports resolve on the binding. The 307 described here
-> still serves prefix-mode clients (tailnet and phone). Whether the HMR socket connects on a
+> [browse-per-tab-origin.md](browse-per-tab-origin.md)) never reached this redirect. Its root
+> was the upstream, so root-relative imports resolved on the binding. Since 2026-12-24 no tab
+> loads that origin or this redirect (see Scope). Whether the HMR socket connects on a
 > tab origin is unverified.
 
 ## Referrer policy
@@ -88,8 +88,7 @@ When a root-relative request arrives without a usable `/b/` Referer, the browse 
 answers 404 with a plain-text body that names the path. It also logs one line. Both roots
 call `browse.WriteRootRelativeNotFound`, so the body text lives in one place: the browse
 origin's `handleRootRelative` and the desktop listener's `handleBrowseRootRelative`
-(`internal/server/server.go`). The body points at Chrome mode, which remote-workspace
-projects do not have, so there the hint is not actionable.
+(`internal/server/server.go`).
 
 ## Known gap
 

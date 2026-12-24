@@ -145,8 +145,8 @@ export interface ChromeViewportProps {
    * socket remains connected while false so the remote page stays alive, but
    * background surfaces do not paint frames or poll page metrics. */
   active?: boolean;
-  /** User-intent navigation counter (the store's historyIndex): bumped only
-   *  by navigate/back/forward/reload, never by server-reported nav events.
+  /** User-intent navigation counter (the store's navSeq): bumped by navigate,
+   *  back/forward, reload, shared navigation and restore, never by server-reported nav events.
    *  The viewport navigates on THIS, not on `url` — a page rewriting its own
    *  URL via history.pushState/replaceState (map lat/lng/zoom, ?tab=) also
    *  changes the store url, and replaying that as {t:"nav"} would
@@ -478,7 +478,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
       send({ t: "fileChooserCancel" });
       return;
     }
-    uploadBrowseFiles(stateKey, files).catch((err: unknown) => {
+    uploadBrowseFiles(stateKey, host, files).catch((err: unknown) => {
       console.error("cdp: file upload for chooser failed", { stateKey, files: files.map((f) => f.name) }, err);
     });
   };

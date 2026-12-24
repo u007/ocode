@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -35,6 +36,13 @@ func (s *Server) handleRemoteBrowseConfig(w http.ResponseWriter, r *http.Request
 	}
 	ws, err := h.remoteHosts.workspaceForPort(host, project.Path, project.RemotePort)
 	if err != nil {
+		if errors.Is(err, errConnectInProgress) {
+			// Not a failure: the connect is still running in the background. The
+			// SPA retries a 503 (remote-connecting), never a 502 (remote-connect).
+			w.Header().Set("Retry-After", "2")
+			writeError(w, http.StatusServiceUnavailable, "remote connecting")
+			return
+		}
 		log.Printf("remote browse config: connect host %s failed: %v", host, err)
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("remote connect failed: %v", err))
 		return
@@ -57,9 +65,13 @@ func (s *Server) handleRemoteBrowseConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	baseURL := proxyBase + "/api/remote/" + host + "/browse"
+	// stream_via_main: a remote tab is always Chrome (CDP). Its screencast rides
+	// the MAIN origin's /api/browse/cdp/{key}?host=, which proxies to the host's
+	// own ServeCDP through HandleRemoteProxy, never the separate browse listener.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"base_url":    baseURL,
-		"remote_mode": true,
+		"base_url":        baseURL,
+		"remote_mode":     true,
+		"stream_via_main": true,
 	})
 }
 

@@ -23,6 +23,7 @@ function surface(overrides: Partial<BrowserTabState>): BrowserTabState {
     error: null,
     history: ["https://a.example/"],
     historyIndex: 0,
+    navSeq: 0,
     panelOpen: true,
     collapsed: false,
     reader: false,

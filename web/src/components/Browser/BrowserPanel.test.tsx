@@ -1,12 +1,14 @@
 import { render, waitFor, act, fireEvent, screen, within } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ANNOTATION_NO_CHAT_ERROR } from "./annotation";
 import type { StateKey } from "../../lib/browserStore";
 import { __resetHtrSharedForTests } from "../../hooks/useHtrConnection";
 import { normalizeBrowseURL as realNormalizeBrowseURL } from "../../lib/browseURL";
 
 const mockBypass = vi.hoisted(() => vi.fn(async () => {}));
 const mockHtrNotice = vi.hoisted(() => vi.fn(() => ""));
+// The stall bound after which a still-connecting host shows its message. Tests lower
+// it to hit that path without waiting a real minute.
+const stall = vi.hoisted(() => ({ ms: 60_000 }));
 
 const state = {
   url: "https://example.com/",
@@ -47,11 +49,18 @@ vi.mock("../../lib/browserStore", async (importOriginal) => {
     useBrowserActions: () => actions,
   };
 });
+vi.mock("../../hooks/useRemoteHostStatus", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../hooks/useRemoteHostStatus")>();
+  return {
+    ...actual,
+    get REMOTE_STALL_AFTER_MS() {
+      return stall.ms;
+    },
+  };
+});
 const mockIsRemoteSession = vi.hoisted(() => vi.fn(() => false));
 const mockBrowseRemoteMode = vi.hoisted(() => vi.fn(() => false));
 const mockGetBrowseBase = vi.hoisted(() => vi.fn(async (_host: string) => "http://127.0.0.1:54321"));
-// Default: this client cannot use a root-mounted origin, so the panel loads in prefix mode.
-const mockOpenTabOrigin = vi.hoisted(() => vi.fn(async (_key: string, _url: string, _host: string): Promise<unknown> => ({ kind: "unavailable" })));
 const mockGetHtrStatus = vi.hoisted(() => vi.fn(async (_host?: string) => ({ running: false })));
 const mockListHtrTabs = vi.hoisted(() => vi.fn(async (_host?: string) => ({
   tabs: [{ id: 42, url: "https://example.com/", title: "", active: true, browser: "chrome" }],
@@ -70,7 +79,6 @@ vi.mock("../../api/client", () => ({
   getBrowseHTRNotice: mockHtrNotice,
   getBrowseRemoteMode: mockBrowseRemoteMode,
   mintBrowseGrant: mockMintGrant,
-  openBrowseTabOrigin: (key: string, url: string, host: string) => mockOpenTabOrigin(key, url, host),
   bypassBrowseTLS: (...args: unknown[]) => (mockBypass as unknown as (...a: unknown[]) => unknown)(...args),
   // The real normalizer: it throws for about:blank and chrome-error:// like production does.
   normalizeBrowseURL: (u: string) => realNormalizeBrowseURL(u),
@@ -94,9 +102,6 @@ vi.mock("../../api/client", () => ({
       this.status = status;
     }
   },
-  // Reconciled to Part 08's real signature: (base, grant, stateKey, url).
-  browseSrc: (base: string, grant: string | null, key: string, _url: string) =>
-    `${base}/b/${key}/https/example.com/${grant ? "?__grant=" + grant : ""}`,
 }));
 
 import { BrowserPanel } from "./BrowserPanel";
@@ -125,10 +130,10 @@ vi.mock("./ChromeViewport", () => ({
 function resetBrowserFixtures() {
   __resetHtrSharedForTests();
   vi.clearAllMocks();
+  stall.ms = 60_000;
   mockVault.status.mockImplementation(async () => ({ exists: true, unlocked: true }));
   mockVault.match.mockImplementation(async () => ({ items: [] }));
   mockGetBrowseBase.mockImplementation(async () => "http://127.0.0.1:54321");
-  mockOpenTabOrigin.mockImplementation(async () => ({ kind: "unavailable" }));
   mockMintGrant.mockImplementation(async () => "GRANT123");
   mockHtrNotice.mockReturnValue("");
   mockGetHtrStatus.mockImplementation(async () => ({ enabled: true, running: false }));
@@ -208,12 +213,12 @@ describe("BrowserPanel", () => {
     expect(screen.getByTestId("chrome-viewport")).toBeTruthy();
   });
 
-  it("local mode mounts the iframe and no chrome viewport", async () => {
+  it("a remote-mode server still mounts ChromeViewport for a local tab", async () => {
     mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
-    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+    await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
+    expect(container.querySelector("iframe")).toBeNull();
   });
 
   it("mode null renders a public or a private page in Chrome on a local project", async () => {
@@ -227,27 +232,20 @@ describe("BrowserPanel", () => {
     expect(priv.container.querySelector("iframe")).toBeNull();
   });
 
-  it("mode null on a remote project renders the iframe", async () => {
+  it("mode null on a remote project mounts ChromeViewport for that host", async () => {
     mockBrowseRemoteMode.mockReturnValue(true);
     (state as unknown as Record<string, unknown>).mode = null;
     (state as unknown as Record<string, unknown>).url = "https://example.com/";
     const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
-    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
-    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+    await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")?.getAttribute("data-host")).toBe("user@box"));
+    expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("a remote project never mounts ChromeViewport, including before its browse config resolves", async () => {
-    // Remote mode reads false until the config loads, as in production. The first
-    // origin read stays pending until the test resolves it.
-    let configLoaded = false;
+  it("a remote project never mounts ChromeViewport before its browse config resolves", async () => {
     let resolveBase: (base: string) => void = () => {};
     mockGetBrowseBase.mockImplementationOnce(() => new Promise<string>((resolve) => {
-      resolveBase = (base: string) => {
-        configLoaded = true;
-        resolve(base);
-      };
+      resolveBase = resolve;
     }));
-    mockBrowseRemoteMode.mockImplementation(() => configLoaded);
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
     await act(async () => {});
@@ -257,9 +255,8 @@ describe("BrowserPanel", () => {
     await act(async () => {
       resolveBase("http://localhost:40263");
     });
-    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
-    expect(mockChrome.props).toBeNull();
-    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+    await waitFor(() => expect(mockChrome.props?.browseBase).toBe("http://localhost:40263"));
+    expect(mockChrome.props?.host).toBe("user@box");
   });
 
   it("a host switch never mounts ChromeViewport with the new host before its config loads", async () => {
@@ -273,35 +270,16 @@ describe("BrowserPanel", () => {
     expect(view.container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
   });
 
-  it("collapsed mounts neither surface", () => {
+  it("collapsed mounts no surface", () => {
     (state as unknown as Record<string, unknown>).collapsed = true;
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
   });
 
-  it("mounts the iframe with the grant only on first load", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    // Local mode: the iframe path (chrome mode mounts the viewport instead).
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    const iframe = await waitFor(() => container.querySelector("iframe")!);
-    expect(iframe).toBeTruthy();
-    await waitFor(() => expect(iframe.getAttribute("src")).toContain("__grant=GRANT123"));
-    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms allow-same-origin");
-  });
-
-  it("does not mount an iframe when collapsed", () => {
-    state.collapsed = true;
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="side" host="" />);
-    expect(container.querySelector("iframe")).toBeNull();
-  });
-
   it("shows TLS bypass banner when error is TLS certificate", async () => {
     state.error = "TLS certificate not trusted — x509: certificate signed by unknown authority";
     (state as unknown as Record<string, unknown>).url = "https://192.168.0.99:3000/";
-    (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     expect(container.querySelector('[data-testid="tls-bypass-banner"]')).toBeTruthy();
     expect(container.textContent).toContain("Certificate isn’t trusted");
@@ -310,7 +288,6 @@ describe("BrowserPanel", () => {
 
   it("does not show TLS banner for non-TLS errors", async () => {
     state.error = "connection refused";
-    (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     expect(container.querySelector('[data-testid="tls-bypass-banner"]')).toBeNull();
   });
@@ -351,17 +328,15 @@ describe("BrowserPanel", () => {
 
   it("shows TLS banner for IPv6 loopback with TLS error", async () => {
     state.error = "TLS certificate not trusted — x509: unknown authority";
-    (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "https://[::1]:8443/";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     expect(container.querySelector('[data-testid="tls-bypass-banner"]')).toBeTruthy();
     expect(container.textContent).toContain("[::1]:8443");
   });
 
-  it("calls bypassBrowseTLS and reloads on Continue anyway", async () => {
+  it("calls bypassBrowseTLS on Continue anyway for a private host", async () => {
     state.error = "TLS certificate not trusted — x509: unknown authority";
     (state as unknown as Record<string, unknown>).url = "https://192.168.0.99:3000/page";
-    (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     const btn = container.querySelector('[data-testid="tls-bypass-banner"] button') as HTMLButtonElement;
     expect(btn).toBeTruthy();
@@ -372,45 +347,6 @@ describe("BrowserPanel", () => {
     await waitFor(() => expect(mockBypass).toHaveBeenCalledWith("tab:abc", "192.168.0.99:3000", ""));
   });
 
-  it("routes console messages only from the browse origin", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    // Local mode registers the capture-script postMessage listener.
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    // The listener registers once browseBase resolves; the iframe src being
-    // set is the same-effect-batch signal that the message listener is live.
-    await waitFor(() => {
-      const f = container.querySelector("iframe");
-      expect(f?.getAttribute("src")).toContain("__grant=GRANT123");
-    });
-    const frame = container.querySelector("iframe")!.contentWindow;
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", {
-        origin: "http://127.0.0.1:54321",
-        source: frame,
-        data: { type: "ocode:browse:console", stateKey: "tab:abc", level: "log", args: ["hi"], ts: 1 },
-      }));
-    });
-    expect(actions.pushConsole).toHaveBeenCalled();
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", {
-        origin: "https://evil.example",
-        source: frame,
-        data: { type: "ocode:browse:console", stateKey: "tab:abc", level: "log", args: ["x"], ts: 2 },
-      }));
-    });
-    expect(actions.pushConsole).toHaveBeenCalledTimes(1); // foreign origin dropped
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", {
-        origin: "http://127.0.0.1:54321",
-        source: window,
-        data: { type: "ocode:browse:console", stateKey: "tab:abc", level: "log", args: ["y"], ts: 3 },
-      }));
-    });
-    expect(actions.pushConsole).toHaveBeenCalledTimes(1); // right origin, wrong window: dropped
-  });
-
   it("a local project renders a localhost page in ChromeViewport, even with s.mode local", async () => {
     (state as unknown as Record<string, unknown>).mode = "local";
     state.url = "https://localhost:3510/admin";
@@ -419,13 +355,12 @@ describe("BrowserPanel", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("a remote project keeps the iframe even when a CDP nav event reported mode chrome", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
+  it("a remote project mounts ChromeViewport even when a stale stored mode says local", async () => {
     state.url = "https://localhost:3510/admin";
-    (state as unknown as Record<string, unknown>).mode = "chrome";
+    (state as unknown as Record<string, unknown>).mode = "local";
     const { container } = render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
-    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
-    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
+    await waitFor(() => expect(mockChrome.props?.host).toBe("user@box"));
+    expect(container.querySelector("iframe")).toBeNull();
   });
 
   it("shows the Not secure warning for a loopback https page in chrome mode", async () => {
@@ -433,25 +368,6 @@ describe("BrowserPanel", () => {
     (state as unknown as Record<string, unknown>).mode = "chrome";
     render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
     expect(await screen.findByTestId("loopback-insecure-banner")).toHaveTextContent("Not secure");
-  });
-
-  it("shows the Not secure warning for a loopback https page in the iframe", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    state.url = "https://localhost:3510/admin";
-    (state as unknown as Record<string, unknown>).mode = "local";
-    render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
-    expect(await screen.findByTestId("loopback-insecure-banner")).toHaveTextContent("Not secure");
-  });
-
-  it("shows the indeterminate loading bar + connecting overlay on first load", () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    state.loading = true;
-    state.status = 0;
-    (state as unknown as Record<string, unknown>).mode = "local";
-    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    expect(screen.getByTestId("browser-loading-bar")).toBeInTheDocument();
-    expect(screen.getByTestId("browser-loading-overlay")).toBeInTheDocument();
-    expect(screen.getByText(/Connecting to example\.com/i)).toBeInTheDocument();
   });
 
   it("chrome mode shows only the top bar on first load — ChromeViewport owns the centered spinner", () => {
@@ -497,7 +413,7 @@ describe("BrowserPanel", () => {
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host={null} />);
     await waitFor(() => expect(actions.setError).toHaveBeenCalledWith("tab:abc", expect.stringContaining("host is unknown")));
     expect(mockGetBrowseBase).not.toHaveBeenCalled();
-    expect(container.querySelector("iframe")?.getAttribute("src")).toBeFalsy();
+    expect(container.querySelector("[data-testid='chrome-viewport']")).toBeNull();
   });
 
   it("a failed origin read becomes the tab's visible error", async () => {
@@ -507,8 +423,6 @@ describe("BrowserPanel", () => {
   });
 
   it("a slow origin read for a previous host never installs that host's origin", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
     (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
     let resolveLocal: ((base: string) => void) | null = null;
     mockGetBrowseBase.mockImplementation((host: string) => {
@@ -517,571 +431,73 @@ describe("BrowserPanel", () => {
     });
     const view = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
     view.rerender(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
-    const iframe = await waitFor(() => view.container.querySelector("iframe")!);
-    await waitFor(() => expect(iframe.getAttribute("src")).toContain("http://localhost:40263/b/"));
+    await waitFor(() => expect(mockChrome.props?.browseBase).toBe("http://localhost:40263"));
     await act(async () => { resolveLocal!("http://127.0.0.1:1"); });
-    expect(iframe.getAttribute("src")).toContain("http://localhost:40263/b/");
-    expect(iframe.getAttribute("src")).not.toContain("127.0.0.1:1");
+    expect(mockChrome.props?.browseBase).toBe("http://localhost:40263");
+    expect(mockChrome.props?.host).toBe("user@box");
   });
 
-  it("loads a local tab through its root-mounted origin, with the grant in that URL", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/app/dashboard";
-    mockOpenTabOrigin.mockImplementation(async () => ({
-      kind: "tab",
-      origin: "http://localhost:41001",
-      url: "http://localhost:41001/app/dashboard?__grant=TABGRANT",
-    }));
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    const iframe = await waitFor(() => container.querySelector("iframe")!);
-    await waitFor(() => expect(iframe.getAttribute("src")).toBe("http://localhost:41001/app/dashboard?__grant=TABGRANT"));
-    expect(mockOpenTabOrigin).toHaveBeenCalledWith("tab:abc", "http://localhost:3000/app/dashboard", "");
-    expect(mockMintGrant).not.toHaveBeenCalled();
-    // The tab's own origin gates messages; the prefix base no longer does.
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", {
-        origin: "http://127.0.0.1:54321",
-        source: iframe.contentWindow,
-        data: { type: "ocode:browse:console", stateKey: "tab:abc", level: "log", args: ["old"], ts: 1 },
-      }));
-    });
-    expect(actions.pushConsole).not.toHaveBeenCalled();
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", {
-        origin: "http://localhost:41001",
-        source: iframe.contentWindow,
-        data: { type: "ocode:browse:console", stateKey: "tab:abc", level: "log", args: ["tab"], ts: 2 },
-      }));
-    });
-    expect(actions.pushConsole).toHaveBeenCalledTimes(1);
-  });
-
-  it("surfaces a tab-origin failure as the tab's error and never loads prefix mode", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    mockOpenTabOrigin.mockImplementation(async () => { throw new Error("tab origin: host is not a saved project"); });
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
-    await waitFor(() => expect(actions.setError).toHaveBeenCalledWith("tab:abc", "tab origin: host is not a saved project"));
-    expect(mockMintGrant).not.toHaveBeenCalled();
-    expect(container.querySelector("iframe")?.getAttribute("src")).toBeFalsy();
-  });
-
-  it("retries a connecting remote host after Retry-After, then loads the tab", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    mockOpenTabOrigin
-      .mockImplementationOnce(async () => ({ kind: "connecting", retryAfterMs: 5 }))
-      .mockImplementationOnce(async () => ({ kind: "tab", origin: "http://localhost:41002", url: "http://localhost:41002/?__grant=G2" }));
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
-    const iframe = await waitFor(() => container.querySelector("iframe")!);
-    await waitFor(() => expect(iframe.getAttribute("src")).toBe("http://localhost:41002/?__grant=G2"));
-    expect(mockOpenTabOrigin).toHaveBeenCalledTimes(2);
+  it("retries a connecting remote host after its 503, then mounts the viewport", async () => {
+    mockGetBrowseBase
+      .mockImplementationOnce(async () => { throw new Error("browse config: 503"); })
+      .mockImplementationOnce(async () => "http://localhost:40263");
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
+    await waitFor(() => expect(mockChrome.props?.browseBase).toBe("http://localhost:40263"), { timeout: 4000 });
+    expect(mockGetBrowseBase).toHaveBeenCalledTimes(2);
     expect(actions.setError).not.toHaveBeenCalled();
   });
 
-  it("re-reads a remote host's origin for every load", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    mockGetBrowseBase.mockImplementation(async () => "http://localhost:40263");
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
-    const iframe = await waitFor(() => container.querySelector("iframe")!);
-    await waitFor(() => expect(iframe.getAttribute("src")).toContain("__grant=GRANT123"));
-    // One read on mount, one more inside the load itself.
-    expect(mockGetBrowseBase.mock.calls.filter(([h]) => h === "user@box").length).toBeGreaterThanOrEqual(2);
+  it("a remote host still connecting past the stall bound shows the message once and keeps polling", async () => {
+    stall.ms = 0;
+    mockGetBrowseBase.mockImplementation(async () => { throw new Error("browse config: 503"); });
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
+    await waitFor(() => expect(actions.setError).toHaveBeenCalledWith("tab:abc", "Remote host user@box is still connecting."));
+    // Polling continues past the message: a second read is made after CONNECT_RETRY_MS.
+    await waitFor(() => expect(mockGetBrowseBase.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 4000 });
+    expect(actions.setError).toHaveBeenCalledTimes(1);
+    expect(mockChrome.props).toBeNull();
   });
 
-  it("retries a failed load when the effect runs again for the same index", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    state.url = "http://localhost:3000/a";
-    mockOpenTabOrigin
-      .mockImplementationOnce(async () => { throw new Error("tab origin down"); })
-      .mockImplementationOnce(async () => ({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/b?__grant=G" }));
-    const tree = () => <BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />;
-    const { rerender } = render(tree());
-    await waitFor(() => expect(actions.setError).toHaveBeenCalledWith("tab:abc", "tab origin down"));
-    // Same index and origin, new path: the effect runs again and must retry, not skip.
-    state.url = "http://localhost:3000/b";
-    rerender(tree());
-    await waitFor(() => expect(mockOpenTabOrigin).toHaveBeenCalledTimes(2));
-    expect(mockOpenTabOrigin).toHaveBeenLastCalledWith("tab:abc", "http://localhost:3000/b", "");
+  it("the still-connecting message is shown once, then a later successful read clears it and mounts the viewport", async () => {
+    stall.ms = 0;
+    mockGetBrowseBase
+      .mockImplementationOnce(async () => { throw new Error("browse config: 503"); })
+      .mockImplementationOnce(async () => "http://localhost:40263");
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
+    await waitFor(() => expect(mockChrome.props?.browseBase).toBe("http://localhost:40263"), { timeout: 4000 });
+    expect(mockChrome.props?.host).toBe("user@box");
+    expect(mockGetBrowseBase).toHaveBeenCalledTimes(2);
+    expect(actions.setError.mock.calls).toEqual([
+      ["tab:abc", "Remote host user@box is still connecting."],
+      ["tab:abc", null],
+    ]);
   });
 
-  it("re-loads the page at the same index when the browse base changes", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    state.url = "http://localhost:3000/app";
-    mockGetBrowseBase.mockImplementation(async (h: string) => (h === "user@box" ? "http://localhost:40263" : "http://127.0.0.1:54321"));
-    mockOpenTabOrigin.mockImplementation(async () => ({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/app?__grant=G" }));
-    const tree = (host: string) => <BrowserPanel stateKey={"tab:abc" as any} mode="full" host={host} />;
-    const { rerender, container } = render(tree(""));
-    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=G"));
-    expect(mockOpenTabOrigin).toHaveBeenCalledTimes(1);
-    // Same tab, same index, same page origin: only the host (and so the base) changed.
-    rerender(tree("user@box"));
-    await waitFor(() => expect(mockOpenTabOrigin).toHaveBeenCalledTimes(2));
-    expect(mockOpenTabOrigin).toHaveBeenLastCalledWith("tab:abc", "http://localhost:3000/app", "user@box");
+  it("Reload while the still-connecting message is shown does not clear it before the next read", async () => {
+    stall.ms = 0;
+    mockGetBrowseBase
+      .mockImplementationOnce(async () => { throw new Error("browse config: 503"); })
+      .mockImplementationOnce(() => new Promise<string>(() => {}));
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
+    await waitFor(() => expect(actions.setError).toHaveBeenCalledWith("tab:abc", "Remote host user@box is still connecting."));
+    fireEvent.click(screen.getByLabelText("Reload"));
+    await waitFor(() => expect(mockGetBrowseBase).toHaveBeenCalledTimes(2));
+    expect(actions.setError.mock.calls).toEqual([["tab:abc", "Remote host user@box is still connecting."]]);
   });
 
-  it("a page nav hint is applied and the iframe it came from is not reloaded", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    state.url = "http://localhost:3000/app";
-    mockOpenTabOrigin.mockImplementation(async () => ({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/app?__grant=G" }));
-    actions.syncPageURL.mockReturnValueOnce({ url: "http://localhost:3000/app/next", idx: 1 });
-    const tree = () => <BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />;
-    const { container, rerender } = render(tree());
-    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=G"));
-    const iframe = container.querySelector("iframe")!;
-    const post = (data: Record<string, unknown>) => act(() => {
-      window.dispatchEvent(new MessageEvent("message", { origin: "http://localhost:41001", source: iframe.contentWindow, data: { stateKey: "tab:abc", ...data } }));
-    });
-    post({ type: "ocode:browse:nav", url: "http://localhost:3000/app/next", kind: "push", ts: 1 });
-    expect(actions.syncPageURL).toHaveBeenCalledWith("tab:abc", "http://localhost:3000/app/next", "push");
-    // A popstate hint reaches the store as a traverse; an unknown kind is a replace.
-    post({ type: "ocode:browse:nav", url: "http://localhost:3000/app", kind: "traverse", ts: 2 });
-    expect(actions.syncPageURL).toHaveBeenLastCalledWith("tab:abc", "http://localhost:3000/app", "traverse");
-    post({ type: "ocode:browse:nav", url: "http://localhost:3000/app", kind: "bogus", ts: 3 });
-    expect(actions.syncPageURL).toHaveBeenLastCalledWith("tab:abc", "http://localhost:3000/app", "replace");
-    // The store now reflects the page's own URL at the new index: no reload.
-    state.url = "http://localhost:3000/app/next";
-    state.history = ["http://localhost:3000/app", "http://localhost:3000/app/next"];
-    state.historyIndex = 1;
-    rerender(tree());
-    expect(mockOpenTabOrigin).toHaveBeenCalledTimes(1);
-  });
-
-  it("a nav hint that lands while a load awaits its grant supersedes that load", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    state.url = "http://localhost:3000/a";
-    mockOpenTabOrigin.mockImplementationOnce(async () => ({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/a?__grant=GA" }));
-    // The load for /b stays pending until the test releases it.
-    let releaseB: (tab: unknown) => void = () => {};
-    mockOpenTabOrigin.mockImplementationOnce(() => new Promise((resolve) => { releaseB = resolve; }));
-    actions.syncPageURL.mockReturnValueOnce({ url: "http://localhost:3000/c", idx: 2 });
-    const tree = () => <BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />;
-    const { container, rerender } = render(tree());
-    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GA"));
-    const iframe = container.querySelector("iframe")!;
-    // The user navigates to /b. The iframe still shows /a.
-    state.url = "http://localhost:3000/b";
-    state.history = ["http://localhost:3000/a", "http://localhost:3000/b"];
-    state.historyIndex = 1;
-    rerender(tree());
-    await waitFor(() => expect(mockOpenTabOrigin).toHaveBeenCalledTimes(2));
-    // The page the iframe still shows reports a same-origin pushState to /c.
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { origin: "http://localhost:41001", source: iframe.contentWindow, data: { stateKey: "tab:abc", type: "ocode:browse:nav", url: "http://localhost:3000/c", kind: "push", ts: 1 } }));
-    });
-    expect(actions.syncPageURL).toHaveBeenCalledWith("tab:abc", "http://localhost:3000/c", "push");
-    // The store now holds /c at index 2, and the record matches it: no reissue.
-    state.url = "http://localhost:3000/c";
-    state.history = ["http://localhost:3000/a", "http://localhost:3000/b", "http://localhost:3000/c"];
-    state.historyIndex = 2;
-    rerender(tree());
-    expect(mockOpenTabOrigin).toHaveBeenCalledTimes(2);
-    // The superseded /b load now resolves. It must not assign its grant to the iframe.
-    await act(async () => {
-      releaseB({ kind: "tab", origin: "http://localhost:41001", url: "http://localhost:41001/b?__grant=GB" });
-    });
-    expect(iframe.getAttribute("src")).toContain("__grant=GA");
-    expect(iframe.getAttribute("src")).not.toContain("GB");
-  });
-
-  // ── local-mode inspector ────────────────────────────────────────────────
-  function localFrame(container: HTMLElement) {
-    return container.querySelector("iframe") as HTMLIFrameElement;
-  }
-
-  function captureMessage(frame: HTMLIFrameElement, data: Record<string, unknown>) {
-    return new MessageEvent("message", {
-      data: { stateKey: "tab:abc", ...data },
-      origin: "http://127.0.0.1:54321",
-      source: frame.contentWindow,
-    });
-  }
-
-  it("local right-click opens the host menu and Inspect requests the DOM tree", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    const iframe = await waitFor(() => localFrame(container));
-    await waitFor(() => expect(iframe.getAttribute("src")).toContain("__grant=GRANT123"));
-    const post = vi.fn();
-    Object.defineProperty(iframe.contentWindow!, "postMessage", { configurable: true, value: post });
-
-    act(() => {
-      window.dispatchEvent(
-        captureMessage(iframe, { type: "ocode:browse:contextmenu", x: 10, y: 20, path: "0/1/2", label: "button#save" }),
-      );
-    });
-    fireEvent.click(await screen.findByText("Inspect element"));
-
-    const call = post.mock.calls.find((c) => (c[0] as { type: string }).type === "ocode:browse:inspector-tree");
-    expect(call).toBeTruthy();
-    expect(call![0]).toMatchObject({ stateKey: "tab:abc", type: "ocode:browse:inspector-tree" });
-    expect(call![1]).toBe("http://127.0.0.1:54321");
-
-    act(() => {
-      window.dispatchEvent(
-        captureMessage(iframe, {
-          type: "ocode:browse:inspector-tree",
-          requestId: (call![0] as { requestId: string }).requestId,
-          root: { id: "0", tag: "html", attrs: {}, children: [{ id: "0/1", tag: "body", attrs: {}, children: [{ id: "0/1/2", tag: "button", attrs: { id: "save" } }] }] },
-          truncated: false,
-        }),
-      );
-    });
-    await waitFor(() =>
-      expect(actions.setDomTree).toHaveBeenCalledWith("tab:abc", 1, expect.objectContaining({ truncated: false })),
-    );
-    expect(actions.selectDomNode).toHaveBeenCalledWith("tab:abc", "0/1/2");
-  });
-
-  it("local Add annotation injects the note and the capture.js screenshot into the chat event", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    const iframe = await waitFor(() => localFrame(container));
-    await waitFor(() => expect(iframe.getAttribute("src")).toContain("__grant=GRANT123"));
-    const post = vi.fn();
-    Object.defineProperty(iframe.contentWindow!, "postMessage", { configurable: true, value: post });
-
-    act(() => {
-      window.dispatchEvent(
-        captureMessage(iframe, { type: "ocode:browse:contextmenu", x: 10, y: 20, path: "0/1/2", label: "button#save" }),
-      );
-    });
-    fireEvent.click(await screen.findByText("Add annotation…"));
-
-    // The tree is fetched before the popover opens.
-    await waitFor(() => {
-      const call = post.mock.calls.find((c) => (c[0] as { type: string }).type === "ocode:browse:inspector-tree");
-      expect(call).toBeTruthy();
-      act(() => {
-        window.dispatchEvent(
-          captureMessage(iframe, {
-            type: "ocode:browse:inspector-tree",
-            requestId: (call![0] as { requestId: string }).requestId,
-            root: { id: "0", tag: "html", attrs: {}, children: [{ id: "0/1/2", tag: "button", attrs: { id: "save" } }] },
-            truncated: false,
-          }),
-        );
-      });
-    });
-
-    const note = await screen.findByLabelText("Note");
-    fireEvent.change(note, { target: { value: "Fix the label" } });
-
-    const events: CustomEvent[] = [];
-    const onEvent = (e: Event) => events.push(e as CustomEvent);
-    window.addEventListener("ocode:annotation", onEvent);
-    fireEvent.click(screen.getByText("Add"));
-
-    await waitFor(() => {
-      const call = post.mock.calls.find((c) => (c[0] as { type: string }).type === "ocode:browse:inspector-capture");
-      expect(call).toBeTruthy();
-      act(() => {
-        window.dispatchEvent(
-          captureMessage(iframe, {
-            type: "ocode:browse:inspector-capture",
-            requestId: (call![0] as { requestId: string }).requestId,
-            dataUrl: "data:image/png;base64,aGk=",
-          }),
-        );
-      });
-    });
-
-    await waitFor(() => expect(events).toHaveLength(1));
-    window.removeEventListener("ocode:annotation", onEvent);
-    const detail = events[0].detail as { text: string; image: Blob | null };
-    expect(detail.text).toContain("Element: `#save`");
-    expect(detail.text).toContain("Note: Fix the label");
-    expect(detail.image).toBeInstanceOf(Blob);
-  });
-
-  describe("local annotation popover", () => {
-    // Local mode must be set before the panel renders (the mount decides the surface).
-    function renderLocal() {
-      mockBrowseRemoteMode.mockReturnValue(true);
-      (state as unknown as Record<string, unknown>).mode = "local";
-      (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-      return render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
-    }
-
-    // Opens the popover on the iframe's element and answers the tree request.
-    async function openLocalPopover(container: HTMLElement) {
-      const iframe = await waitFor(() => localFrame(container));
-      await waitFor(() => expect(iframe.getAttribute("src")).toContain("__grant=GRANT123"));
-      const post = vi.fn();
-      Object.defineProperty(iframe.contentWindow!, "postMessage", { configurable: true, value: post });
-      act(() => {
-        window.dispatchEvent(
-          captureMessage(iframe, { type: "ocode:browse:contextmenu", x: 10, y: 20, path: "0/1/2", label: "button#save" }),
-        );
-      });
-      fireEvent.click(await screen.findByText("Add annotation…"));
-      await waitFor(() => {
-        const call = post.mock.calls.find((c) => (c[0] as { type: string }).type === "ocode:browse:inspector-tree");
-        expect(call).toBeTruthy();
-        act(() => {
-          window.dispatchEvent(
-            captureMessage(iframe, {
-              type: "ocode:browse:inspector-tree",
-              requestId: (call![0] as { requestId: string }).requestId,
-              root: { id: "0", tag: "html", attrs: {}, children: [{ id: "0/1/2", tag: "button", attrs: { id: "save" } }] },
-              truncated: false,
-            }),
-          );
-        });
-      });
-      return { iframe, post };
-    }
-
-    it("cancelling while the screenshot is pending injects nothing", async () => {
-      const { container } = renderLocal();
-      const { iframe, post } = await openLocalPopover(container);
-      fireEvent.change(await screen.findByLabelText("Note"), { target: { value: "Fix the label" } });
-
-      const events: Event[] = [];
-      const onEvent = (e: Event) => events.push(e);
-      window.addEventListener("ocode:annotation", onEvent);
-      try {
-        fireEvent.click(screen.getByText("Add"));
-        const call = await waitFor(() => {
-          const c = post.mock.calls.find((x) => (x[0] as { type: string }).type === "ocode:browse:inspector-capture");
-          expect(c).toBeTruthy();
-          return c!;
-        });
-
-        fireEvent.click(screen.getByRole("button", { name: "Cancel annotation" }));
-        expect(screen.queryByTestId("annotation-popover")).toBeNull();
-
-        act(() => {
-          window.dispatchEvent(
-            captureMessage(iframe, {
-              type: "ocode:browse:inspector-capture",
-              requestId: (call[0] as { requestId: string }).requestId,
-              dataUrl: "data:image/png;base64,aGk=",
-            }),
-          );
-        });
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 0));
-        });
-        expect(events).toHaveLength(0);
-        expect(screen.queryByTestId("annotation-popover")).toBeNull();
-      } finally {
-        window.removeEventListener("ocode:annotation", onEvent);
-      }
-    });
-
-    it("with no composer to take it, keeps the popover and the note open with an error", async () => {
-      const { container } = renderLocal();
-      await openLocalPopover(container);
-      fireEvent.change(await screen.findByLabelText("Note"), { target: { value: "Fix the label" } });
-      fireEvent.click(screen.getByLabelText(/Attach screenshot/));
-
-      fireEvent.click(screen.getByText("Add"));
-
-      expect(await screen.findByRole("alert")).toHaveTextContent(ANNOTATION_NO_CHAT_ERROR);
-      expect(screen.getByLabelText("Note")).toHaveValue("Fix the label");
-      expect(screen.getByRole("button", { name: "Add" })).toBeEnabled();
-    });
-
-    it("closes the popover once a composer accepts the note", async () => {
-      const { container } = renderLocal();
-      await openLocalPopover(container);
-      fireEvent.change(await screen.findByLabelText("Note"), { target: { value: "Fix the label" } });
-      fireEvent.click(screen.getByLabelText(/Attach screenshot/));
-
-      const onAccept = (e: Event) => {
-        (e as CustomEvent<{ accepted?: boolean }>).detail.accepted = true;
-      };
-      window.addEventListener("ocode:annotation", onAccept);
-      try {
-        fireEvent.click(screen.getByText("Add"));
-        await waitFor(() => expect(screen.queryByTestId("annotation-popover")).toBeNull());
-      } finally {
-        window.removeEventListener("ocode:annotation", onAccept);
-      }
-    });
-  });
-});
-
-describe("BrowserPanel login autofill", () => {
-  const TAB: StateKey = "tab:abc";
-  const PAGE_ORIGIN = "http://127.0.0.1:54321";
-
-  beforeEach(() => {
-    resetBrowserFixtures();
-  });
-
-  // Renders a local-mode tab on a private host and waits until the iframe has its
-  // src, which is when the panel has recorded the page origin.
-  async function renderLocal() {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    const view = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
-    await waitFor(() => expect(view.container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
-    const iframe = view.container.querySelector("iframe")!;
-    return { ...view, iframe };
-  }
-
-  function fromFrame(iframe: HTMLIFrameElement, data: Record<string, unknown>) {
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { origin: PAGE_ORIGIN, source: iframe.contentWindow, data }));
-    });
-  }
-
-  // Fires the iframe's load (jsdom does not load the page) and returns the port the
-  // panel transferred to the page, plus the spy on the frame's postMessage.
-  function loadFrame(iframe: HTMLIFrameElement) {
-    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage").mockImplementation(() => {});
-    fireEvent.load(iframe);
-    // The typed postMessage overload does not describe the transfer list, so the last call is cast.
-    const [, , transfer] = post.mock.calls[post.mock.calls.length - 1] as unknown as [unknown, string, MessagePort[]];
-    return { post, port: transfer[0] };
-  }
-
-  // The page sends on the port it was given; the panel reads it on a later task.
-  async function fromPage(port: MessagePort, data: Record<string, unknown>) {
-    await act(async () => {
-      port.postMessage(data);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-  }
-
-  it("shows the key button in local and chrome mode on this machine", async () => {
-    const chrome = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
-    expect(await chrome.findByTestId("chrome-viewport")).toBeInTheDocument();
-    expect(chrome.queryByLabelText("Fill saved login")).toBeInTheDocument();
-    chrome.unmount();
-
-    await renderLocal();
-    expect(screen.getByLabelText("Fill saved login")).toBeInTheDocument();
-  });
-
-  it("posts a vault-port with a transferred port to the page origin on each iframe load, never '*'", async () => {
-    const { iframe } = await renderLocal();
-    const { post } = loadFrame(iframe);
-    expect(post).toHaveBeenCalledTimes(1);
-    expect(post).toHaveBeenCalledWith({ type: "ocode:browse:vault-port", stateKey: TAB }, PAGE_ORIGIN, [expect.any(MessagePort)]);
-    for (const call of post.mock.calls) expect(call[1]).not.toBe("*");
-  });
-
-  it("ignores a credentials-captured window message from the page, even with the right origin, source and stateKey", async () => {
-    const { iframe } = await renderLocal();
-    loadFrame(iframe);
-    fromFrame(iframe, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-
-    expect(screen.queryByText("Save login?")).toBeNull();
-  });
-
-  it("shows the save banner after a login capture on the private port", async () => {
-    const { iframe } = await renderLocal();
-    const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
-
-    expect(await screen.findByRole("region", { name: "Save login" })).toBeInTheDocument();
-    expect(screen.getByText("Save login?")).toBeInTheDocument();
-    expect(screen.getByText("localhost:3000")).toBeInTheDocument();
-  });
-
-  it("shows no save banner for a capture whose site is not the page the panel shows", async () => {
-    // The page pushState'd to another site's route, so the panel's URL moved on; the
-    // login was submitted on the site the frame was served for (bank.example).
-    const { iframe } = await renderLocal();
-    const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "https://bank.example", username: "alice", password: "pw-1" });
-    expect(screen.queryByText("Save login?")).toBeNull();
-  });
-
-  it("shows no save banner for a capture that names no site", async () => {
-    const { iframe } = await renderLocal();
-    const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, username: "alice", password: "pw-1" });
-    expect(screen.queryByText("Save login?")).toBeNull();
-  });
-
-  it("ignores the port's messages after a second load: the old port is closed", async () => {
-    const { iframe } = await renderLocal();
-    const first = loadFrame(iframe).port;
-    const second = loadFrame(iframe).port;
-    await fromPage(first, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "old", password: "pw-old" });
-    expect(screen.queryByText("Save login?")).toBeNull();
-
-    await fromPage(second, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "new", password: "pw-new" });
-    expect(await screen.findByText("Save login?")).toBeInTheDocument();
-  });
-
-  it("closes the login port on unmount", async () => {
-    // The panel keeps port1; the page holds port2. Spy on the prototype to see the panel's close.
-    const { iframe, unmount } = await renderLocal();
-    loadFrame(iframe);
-    const close = vi.spyOn(MessagePort.prototype, "close");
-    unmount();
-    expect(close).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the host the login was submitted from even after the panel's url moves on", async () => {
-    const { iframe, rerender } = await renderLocal();
-    const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
-    expect(await screen.findByText("Save login?")).toBeInTheDocument();
-
-    // A login submit can navigate the page to another host (SSO redirect).
-    (state as unknown as Record<string, unknown>).url = "http://localhost:4000/";
-    rerender(<BrowserPanel stateKey={TAB} mode="full" host="" />);
-
-    expect(screen.getByText("localhost:3000")).toBeInTheDocument();
-    expect(screen.queryByText("localhost:4000")).toBeNull();
-  });
-
-  it("opens the picker on the key button and fills the page with its origin, never '*'", async () => {
-    mockVault.match.mockImplementation(async () => ({
-      items: [{ id: "7", site: "localhost:3000", url: "http://localhost:3000/", title: "", username: "alice" }],
-    }));
-    mockVault.reveal.mockImplementation(async () => ({
-      id: "7", site: "localhost:3000", url: "http://localhost:3000/", title: "", username: "alice",
-      password: "pw-7", notes: "", created: "", updated: "",
-    }));
-    const { iframe } = await renderLocal();
-    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage");
-
-    fireEvent.click(screen.getByLabelText("Fill saved login"));
-    fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
-
-    await waitFor(() => expect(post).toHaveBeenCalled());
-    expect(post).toHaveBeenCalledWith(
-      { type: "ocode:browse:fill-credentials", stateKey: TAB, username: "alice", password: "pw-7", origin: "http://localhost:3000" },
-      PAGE_ORIGIN,
-    );
-    for (const call of post.mock.calls) expect(call[1]).not.toBe("*");
-  });
-
-  it("opens the picker from a request-fill message from the page", async () => {
-    const { iframe } = await renderLocal();
-    fromFrame(iframe, { type: "ocode:browse:request-fill", stateKey: TAB });
-    expect(await screen.findByText("Fill saved login")).toBeInTheDocument();
-  });
-
-  it("drops a pending login when the user navigates", async () => {
-    const { iframe } = await renderLocal();
-    const { port } = loadFrame(iframe);
-    await fromPage(port, { type: "ocode:browse:credentials-captured", stateKey: TAB, site: "http://localhost:3000", username: "alice", password: "pw-1" });
-    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+  it("Reload starts the origin read again after a failed read, then mounts the viewport", async () => {
+    mockGetBrowseBase
+      .mockImplementationOnce(async () => { throw new Error("browse config: 502"); })
+      .mockImplementationOnce(async () => "http://localhost:40263");
+    render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="user@box" />);
+    await waitFor(() => expect(actions.setError).toHaveBeenCalledWith("tab:abc", "Browse origin unavailable: browse config: 502"));
+    expect(mockChrome.props).toBeNull();
 
     fireEvent.click(screen.getByLabelText("Reload"));
 
-    expect(screen.queryByText("Save login?")).toBeNull();
+    await waitFor(() => expect(mockChrome.props?.browseBase).toBe("http://localhost:40263"));
+    expect(mockGetBrowseBase).toHaveBeenCalledTimes(2);
+    expect(mockChrome.props?.host).toBe("user@box");
   });
 });
 
@@ -1099,7 +515,7 @@ describe("BrowserPanel chrome-mode login autofill", () => {
     return render(<BrowserPanel stateKey={TAB} mode="full" host={host} />);
   }
 
-  it("host '' shows the key button; picking a login types it over the socket and never posts to an iframe", async () => {
+  it("host '' shows the key button; picking a login types it over the socket", async () => {
     mockVault.match.mockImplementation(async () => ({
       items: [{ id: "7", site: "example.com", url: "https://example.com/", title: "", username: "alice" }],
     }));
@@ -1140,6 +556,22 @@ describe("BrowserPanel chrome-mode login autofill", () => {
     expect(within(banner).getByText("example.com")).toBeInTheDocument();
   });
 
+  it("keeps the host the login was submitted from even after the panel's url moves on", async () => {
+    const view = renderChrome("");
+    await screen.findByTestId("chrome-viewport");
+    const onCaptured = mockChrome.props?.onVaultCaptured as ((cred: Login) => void) | undefined;
+    act(() => onCaptured!({ username: "alice", password: "pw-1" }));
+    expect(await screen.findByText("Save login?")).toBeInTheDocument();
+
+    // A login submit can navigate the page to another host (SSO redirect).
+    (state as unknown as Record<string, unknown>).url = "https://sso.example/";
+    view.rerender(<BrowserPanel stateKey={TAB} mode="full" host="" />);
+
+    const banner = screen.getByRole("region", { name: "Save login" });
+    expect(within(banner).getByText("example.com")).toBeInTheDocument();
+    expect(within(banner).queryByText("sso.example")).toBeNull();
+  });
+
   it("navigating drops a pending chrome-mode login", async () => {
     renderChrome("");
     await screen.findByTestId("chrome-viewport");
@@ -1162,6 +594,16 @@ describe("BrowserPanel chrome-mode login autofill", () => {
     expect(mockChrome.props?.vaultFillRef).toBeUndefined();
     expect(mockChrome.sendVaultFill).not.toHaveBeenCalled();
     expect(screen.queryByText("Save login?")).toBeNull();
+  });
+
+  it("a remote tab shows neither the key button nor the save banner", async () => {
+    renderChrome("user@box");
+    await screen.findByTestId("chrome-viewport");
+    expect(screen.queryByLabelText("Fill saved login")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Save login" })).toBeNull();
+    expect(mockChrome.props?.onVaultCaptured).toBeUndefined();
+    expect(mockChrome.props?.onVaultRequestFill).toBeUndefined();
+    expect(mockVault.match).not.toHaveBeenCalled();
   });
 
   it("an unknown host (null) gets no key button and no chrome viewport", () => {
@@ -1215,29 +657,6 @@ describe("BrowserPanel vault guards", () => {
     await act(async () => reveal.resolve(revealed));
 
     expect(mockChrome.sendVaultFill).not.toHaveBeenCalled();
-  });
-
-  it("does not post a login into the iframe when the page navigated away while the reveal was in flight", async () => {
-    mockBrowseRemoteMode.mockReturnValue(true);
-    (state as unknown as Record<string, unknown>).mode = "local";
-    (state as unknown as Record<string, unknown>).url = "http://localhost:3000/";
-    mockVault.match.mockImplementation(async () => ({
-      items: [{ ...saved, site: "localhost:3000", url: "http://localhost:3000/" }],
-    }));
-    const reveal = deferred<unknown>();
-    mockVault.reveal.mockImplementation(() => reveal.promise);
-    const view = render(<BrowserPanel stateKey={TAB} mode="full" host="" />);
-    await waitFor(() => expect(view.container.querySelector("iframe")?.getAttribute("src")).toContain("__grant=GRANT123"));
-    const iframe = view.container.querySelector("iframe")!;
-    const post = vi.spyOn(iframe.contentWindow as Window, "postMessage");
-    fireEvent.click(screen.getByLabelText("Fill saved login"));
-    fireEvent.click(await screen.findByRole("button", { name: /alice/ }));
-
-    (state as unknown as Record<string, unknown>).url = "http://localhost:4000/";
-    view.rerender(<BrowserPanel stateKey={TAB} mode="full" host="" />);
-    await act(async () => reveal.resolve(revealed));
-
-    expect(post).not.toHaveBeenCalled();
   });
 
   it("does not type a login when the picker was cancelled while the reveal was in flight", async () => {

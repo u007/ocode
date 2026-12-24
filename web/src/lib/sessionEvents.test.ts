@@ -1073,7 +1073,7 @@ describe("browse_nav routing (Part 07/08 contract)", () => {
       byKey: {
         "tab:x": {
           url: "", status: 0, loading: true, mode: null, error: null,
-          history: [], historyIndex: -1, panelOpen: true, collapsed: false, reader: false,
+          history: [], historyIndex: -1, navSeq: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: null, scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
         },
@@ -1102,7 +1102,7 @@ describe("browse_title routing", () => {
       byKey: {
         "tab:x": {
           url: "https://done.com/", status: 200, loading: false, mode: "chrome", error: null,
-          history: ["https://done.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
+          history: ["https://done.com/"], historyIndex: 0, navSeq: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: null, scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
         },
@@ -1146,7 +1146,7 @@ describe("browse_title routing", () => {
       byKey: {
         "tab:x": {
           url: "https://done.com/", status: 200, loading: false, mode: "chrome", error: null,
-          history: ["https://done.com/"], historyIndex: 0, panelOpen: true, collapsed: false, reader: false,
+          history: ["https://done.com/"], historyIndex: 0, navSeq: 0, panelOpen: true, collapsed: false, reader: false,
           consoleEvents: [], networkEvents: [], responseBodies: {}, pageTitle: null, scrollY: 0, scrollByUrl: {},
           perfMetrics: {}, perfRecording: true, zoom: 1, deviceId: null, landscape: false, networkId: null,
         },

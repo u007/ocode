@@ -13,6 +13,7 @@ function tab(overrides: Partial<BrowserTabState> = {}): BrowserTabState {
     error: null,
     history: ["https://example.com/"],
     historyIndex: 0,
+    navSeq: 0,
     panelOpen: true,
     collapsed: false,
     reader: false,

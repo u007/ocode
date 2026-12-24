@@ -367,8 +367,11 @@ type pulseHostNote struct {
 
 type pulseRemoteBoardEntry struct {
 	rows []PulseRow
-	err  error
-	at   time.Time
+	// truncated says the host still had a next page after pulseRemoteBoardPages,
+	// so rows is a prefix of its board. It is cached with the rows it describes.
+	truncated bool
+	err       error
+	at        time.Time
 	// ws is the connection the rows were fetched over. A reconnect is a new
 	// workspace, so an entry from the old one (a failure above all) no longer
 	// answers for the host and is refetched.
@@ -379,11 +382,12 @@ type pulseRemoteBoardEntry struct {
 // cache while a fetch for the same host and scope is running waits on done and
 // shares its result, instead of issuing a second request to the host.
 type pulseRemoteFlight struct {
-	ws       remoteHostWorkspace
-	deadline time.Time
-	done     chan struct{}
-	rows     []PulseRow
-	err      error
+	ws        remoteHostWorkspace
+	deadline  time.Time
+	done      chan struct{}
+	rows      []PulseRow
+	truncated bool
+	err       error
 }
 
 // pulseRemoteBoardCache holds each host's last board rows per scope, and the
@@ -413,13 +417,22 @@ func (h *Handler) pulseRemoteHostList() []string {
 }
 
 // pulseRemoteHostRows is one host's board rows, served from the cache while fresh.
-// A miss issues one request per host and scope: a caller that finds a fetch
-// already running over the same connection waits for it, bounded by that fetch's
-// deadline, and shares the result.
+// The Pulse board calls it and does not need the truncation bit; see
+// pulseRemoteHostBoard.
 func (h *Handler) pulseRemoteHostRows(host, scope string) ([]PulseRow, error) {
+	rows, _, err := h.pulseRemoteHostBoard(host, scope)
+	return rows, err
+}
+
+// pulseRemoteHostBoard is pulseRemoteHostRows plus truncated: true when the host
+// has more rows than pulseRemoteBoardPages pages hold. The bit is cached with the
+// rows, so a cache hit reports it as a miss would. A miss issues one request per
+// host and scope: a caller that finds a fetch already running over the same
+// connection waits for it, bounded by that fetch's deadline, and shares the result.
+func (h *Handler) pulseRemoteHostBoard(host, scope string) ([]PulseRow, bool, error) {
 	ws, ok := h.pulseRemoteWorkspace(host)
 	if !ok {
-		return nil, fmt.Errorf("not connected (open one of its projects in the app to connect it)")
+		return nil, false, fmt.Errorf("not connected (open one of its projects in the app to connect it)")
 	}
 	key := host + "\x00" + scope
 	c := &h.pulseRemoteBoard
@@ -431,7 +444,7 @@ func (h *Handler) pulseRemoteHostRows(host, scope string) ([]PulseRow, error) {
 		}
 		if time.Since(e.at) < ttl {
 			c.mu.Unlock()
-			return e.rows, e.err
+			return e.rows, e.truncated, e.err
 		}
 	}
 	if f, ok := c.inflight[key]; ok && f.ws == ws {
@@ -450,34 +463,34 @@ func (h *Handler) pulseRemoteHostRows(host, scope string) ([]PulseRow, error) {
 	}
 	c.mu.Unlock()
 
-	rows, err := h.fetchPulseRemoteRows(ws, host, scope, f.deadline)
+	rows, truncated, err := h.fetchPulseRemoteRows(ws, host, scope, f.deadline)
 
 	c.mu.Lock()
 	if c.m == nil {
 		c.m = make(map[string]pulseRemoteBoardEntry)
 	}
-	c.m[key] = pulseRemoteBoardEntry{rows: rows, err: err, at: time.Now(), ws: ws}
+	c.m[key] = pulseRemoteBoardEntry{rows: rows, truncated: truncated, err: err, at: time.Now(), ws: ws}
 	if !busy {
 		delete(c.inflight, key)
 	}
 	c.mu.Unlock()
 	if !busy {
-		f.rows, f.err = rows, err
+		f.rows, f.truncated, f.err = rows, truncated, err
 		close(f.done)
 	}
-	return rows, err
+	return rows, truncated, err
 }
 
 // awaitPulseRemoteFlight waits for another caller's fetch, bounded by the
 // deadline that fetch was started with.
-func awaitPulseRemoteFlight(host string, f *pulseRemoteFlight) ([]PulseRow, error) {
+func awaitPulseRemoteFlight(host string, f *pulseRemoteFlight) ([]PulseRow, bool, error) {
 	timer := time.NewTimer(time.Until(f.deadline))
 	defer timer.Stop()
 	select {
 	case <-f.done:
-		return f.rows, f.err
+		return f.rows, f.truncated, f.err
 	case <-timer.C:
-		return nil, fmt.Errorf("host %s: board read timed out after %v", host, pulseRemoteBoardTimeout)
+		return nil, false, fmt.Errorf("host %s: board read timed out after %v", host, pulseRemoteBoardTimeout)
 	}
 }
 
@@ -485,14 +498,14 @@ func awaitPulseRemoteFlight(host string, f *pulseRemoteFlight) ([]PulseRow, erro
 // connection. The board waits for this before the model is called, so every page
 // shares one deadline: a host with several slow pages must not add up to a timeout
 // per page. The rows are already built and ordered by the host, so they are tagged
-// with the host and merged, not re-derived.
-func (h *Handler) fetchPulseRemoteRows(ws remoteHostWorkspace, host, scope string, deadline time.Time) ([]PulseRow, error) {
-	var rows []PulseRow
+// with the host and merged, not re-derived. truncated is true only when the last
+// allowed page still named a next cursor: the host has rows this read did not fetch.
+func (h *Handler) fetchPulseRemoteRows(ws remoteHostWorkspace, host, scope string, deadline time.Time) (rows []PulseRow, truncated bool, err error) {
 	cursor := ""
 	for page := 0; page < pulseRemoteBoardPages; page++ {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return nil, fmt.Errorf("host %s: board read timed out after %v", host, pulseRemoteBoardTimeout)
+			return nil, false, fmt.Errorf("host %s: board read timed out after %v", host, pulseRemoteBoardTimeout)
 		}
 		q := url.Values{"scope": {scope}, "limit": {fmt.Sprint(pulseMaxLimit)}}
 		if cursor != "" {
@@ -500,18 +513,19 @@ func (h *Handler) fetchPulseRemoteRows(ws remoteHostWorkspace, host, scope strin
 		}
 		var resp PulsePageResponse
 		if err := pulseRemoteCall(ws, host, http.MethodGet, "/api/pulse", q, remaining, pulseRemoteBodyCap, &resp); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, r := range resp.Items {
 			r.Host = host
 			rows = append(rows, r)
 		}
 		if resp.NextCursor == nil || *resp.NextCursor == "" {
-			break
+			return rows, false, nil
 		}
 		cursor = *resp.NextCursor
 	}
-	return rows, nil
+	// The page cap was reached and the last page still named a next cursor.
+	return rows, true, nil
 }
 
 // pulseBoardRows is the Pulse assistant's board: this server's sessions plus those

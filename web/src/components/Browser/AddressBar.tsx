@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import { EllipsisVertical, History, KeyRound } from "lucide-react";
 import type { BrowseMode } from "../../lib/browserStore";
 import { matchURLHistory } from "../../lib/browserHistory";
-import { FindBar } from "../Preview/FindBar";
-import type { useLocalBrowserFind } from "./useLocalBrowserFind";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { LoadingSpinner } from "./LoadingSpinner";
@@ -46,9 +44,6 @@ export interface AddressBarProps {
   onRemoveHistory?: (url: string) => void;
   /** Clear history. */
   onClearHistory?: () => void;
-  /** Find-in-page for the local-mode page (the shared FindBar). Omitted in
-   *  chrome mode, which has its own find bar inside the viewport. */
-  find?: ReturnType<typeof useLocalBrowserFind>;
 }
 
 /** The preset picker. "Responsive" (no preset) is the first option. */
@@ -134,7 +129,6 @@ export function AddressBar(props: AddressBarProps) {
   const landscape = !!props.landscape;
   const onDeviceChange = props.onDeviceChange;
   const onNetworkChange = props.onNetworkChange;
-  const find = props.find;
   const sizeLabel = device ? deviceSizeLabel(device, landscape) : "";
 
   return (
@@ -415,23 +409,6 @@ export function AddressBar(props: AddressBarProps) {
         </Popover>
       )}
     </div>
-    {find?.active && (
-      // The shared FindBar, the same markup every preview surface uses. It
-      // sits under the address row and drives the page through capture.js.
-      <FindBar
-        query={find.query}
-        onQueryChange={find.setQuery}
-        current={find.current}
-        count={find.count}
-        searching={find.searching}
-        opts={find.opts}
-        onToggleOption={find.toggleOption}
-        onNext={() => find.go(1)}
-        onPrev={() => find.go(-1)}
-        onClose={find.hide}
-        placeholder="Find in page"
-      />
-    )}
   </>
   );
 }

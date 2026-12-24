@@ -10,7 +10,7 @@ tags:
   - terminal
   - cwd
   - browse
-timestamp: 2026-12-24T12:00:00Z
+timestamp: 2026-12-24T11:10:55Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -127,27 +127,20 @@ derived state stay on the host. See `docs/concepts/git-worktrees.md`, "Remote
 projects". The Files tab, the other git endpoints, `!` commands, and port forwards
 keep their existing per-request ssh/wsl.exe paths — they are not proxied.
 
-**Embedded browser.** A remote project's browser tab fetches its origin from the
-host, not from this machine. `GET /api/browse/config?host=<remote>`
+**Embedded browser.** Every tab renders in Chrome, so a remote project's tab is served by the
+host's headless Chrome, not this machine's. `GET /api/browse/config?host=<remote>`
 (`handleRemoteBrowseConfig`, `internal/server/handler_remote_browse.go`) returns
-an **absolute URL on the browse proxy's second listener**
-(`http://<host>:<proxyPort>/api/remote/<host>/browse`) rather than the tunneled
-loopback origin, because the workspace tunnel's local end is loopback-only and a
-remote client (a phone, another browser) cannot dial it. Browse content is served
-on a second listener bound to the main server's host: local projects at `/b/`
-and `/__ocode_capture.js` (reverse proxy to the loopback browse origin), remote
-projects at `/api/remote/{host}/browse/{rest...}` (`handleRemoteBrowseProxy`,
-prefix stripped, `Set-Cookie Path=/b/` rewritten). The second listener is a
-**different port** from the SPA, so browsed pages are cross-origin with the SPA
-(origin-scoped storage, no CORS headers). Grants, revoke and TLS bypass go
-through `/api/remote/{host}/api/browse/*`, so the host's own browse server mints
-and records them, and records the browser's `Origin` for the capture script's
-postMessage target. A `localhost` page in a remote project is therefore a
-`localhost` on the host. Local projects still use this machine's browse origin
-(no `host` param). Since 2026-11-02, a desktop or web client on this machine loads local and
-remote tabs on a per-tab root-mounted origin (`POST /api/browse/tab-origin`, see
-[browse-per-tab-origin.md](browse-per-tab-origin.md)). The prefix URLs above are the fallback,
-used when that endpoint answers 409 (a non-local client or a remote-mode server). Rules that keep this honest:
+`stream_via_main: true`, so the screencast socket is `/api/browse/cdp/{key}?host=<remote>`
+on the main origin, proxied to the host's `ServeCDP`. While the host connects the config
+answers 503 with `Retry-After`. A local tab's socket goes to this machine's browse listener
+(`/b/{key}/__cdp`). Grants for a remote tab still go through `/api/remote/{host}/api/browse/*`,
+so the host's own browse server mints and records them, and a `localhost` page in a remote
+project is therefore a `localhost` on the host. The reverse-proxied page content (`/b/` and
+`/api/remote/{host}/browse/...`) and the per-tab origins (`POST /api/browse/tab-origin`, see
+[browse-per-tab-origin.md](browse-per-tab-origin.md)) are still in the tree, but no tab loads
+them since 2026-12-24 (see [browser-local-projects-render-in-chrome.md](browser-local-projects-render-in-chrome.md)).
+
+Rules that keep this honest:
 
 - **The unauthenticated browse proxy never dials.** `handleRemoteBrowseProxy` sits
   outside `authMiddleware`, so it only reuses a workspace the authenticated
@@ -197,8 +190,7 @@ used when that endpoint answers 409 (a non-local client or a remote-mode server)
 - **Remote origins are re-read per load.** The host's browse listener binds an
   ephemeral port that changes when `ocode serve --remote` restarts, so
   `getBrowseBase(host)` caches only the local origin; a remote one is read on
-  every call (concurrent callers share one request) and `BrowserPanel.loadInto`
-  re-reads it before each navigation. The server-side workspace registry is the
+  every call (concurrent callers share one request). The server-side workspace registry is the
   cache. A failed read is surfaced through `actions.setError`, and a read that
   resolves after the panel's host changed is dropped.
 - **Revoke is addressed by the tab's project host** (`browserActions.close(key,
@@ -206,7 +198,7 @@ used when that endpoint answers 409 (a non-local client or a remote-mode server)
   where the grant was minted: after an SPA reload no such record exists, and a
   revoke sent to this machine would leave the host's session live.
 - **Browse login pools per project.** A tab's grant is minted with
-  `project_path` (`POST /api/browse/grant`, `internal/server/server.go:1873`);
+  `project_path` (`POST /api/browse/grant`, `internal/server/server.go:1260`);
   the server derives the partition `local:<canonical root>` only for an exact
   `allowedProjectRoots()` match after `ExpandHome`+`Clean`
   (`browsePartitionForProject`, `internal/server/browse_tab_origin.go:405`,
@@ -216,12 +208,12 @@ used when that endpoint answers 409 (a non-local client or a remote-mode server)
   clobber sibling tabs — but the server-side cookie jar
   (`partitionForRequest`, `internal/browse/server.go:614`,
   `ClearJar`, `internal/browse/cookiejar.go:77`) and the pooled Chrome
-  context (`RevokePartition`, `internal/browse/cdp/manager.go:1184`) are
+  context (`RevokePartition`, `internal/browse/cdp/manager.go:1233`) are
   keyed by the partition: every tab of one project shares its login.
   `Server.Revoke` (`:640`, tab close) ends only that surface;
   `Server.RevokePartition` (`:675`) wipes the pool — sessions, jar, pooled
   context — on local project removal
-  (`handleRemoveProject`, `internal/server/server.go:3761`, host empty).
+  (`handleRemoveProject`, `internal/server/server.go:3775`, host empty).
   Remote projects pool on their host; this machine never pools a remote
   login.
 
@@ -302,9 +294,9 @@ shared, one attachment slot / `superseded` / **Take over**) lives in
 `GET/PUT /api/browser-tabs` → `internal/browsertabs` (`browser-tabs.json` under
 the global data dir, same cross-process lock, mtime reload and atomic rename as
 `internal/termtabs`). A client that opens the same server (a phone beside the
-desktop app) sees the same browser tabs and URLs. A local project's tab renders
-as a Chrome viewport in each client, streamed from the server's Chrome; only a remote
-project's tab uses the iframe.
+desktop app) sees the same browser tabs and URLs. Every tab renders as a Chrome
+viewport in each client, streamed from the Chrome of the tab's host (this server for a
+local project, the remote host for a remote one).
 What is shared, per project key:
 
 - the strip: each tab's id, title and manual rename, in array order;
@@ -344,8 +336,8 @@ moves another window's page. Rules recorded only here:
   shown, is kept by the next read and sent by the save. A tab in that set that is
   missing from a read was closed by another client, so it is closed here.
 - **Remote navigation uses `applySharedNavigation`, never `restoreSurface`.**
-  `restoreSurface` resets console, network, zoom and status, and it would stop the
-  iframe's live state. Only the shared fields change; a URL change reloads the
+  `restoreSurface` resets console, network, zoom and status, and it would drop a
+  live Chrome tab's state. Only the shared fields change; a URL change reloads the
   surface and scrolls to this client's saved offset.
 - **Switching project flushes the previous project's unsent write** before the new
   project's read, so a tab opened just before a switch survives the switch.
