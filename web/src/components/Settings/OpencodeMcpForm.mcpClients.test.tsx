@@ -97,17 +97,17 @@ describe("OpencodeMcpForm desktop AI app connectors", () => {
     expect(await screen.findByText("Confirm the connector in Claude, then sign in.")).toBeTruthy();
   });
 
-  it("copies the public URL for ChatGPT, opens its settings and shows the steps", async () => {
+  it("copies the public URL for ChatGPT, opens Plugins and shows the steps", async () => {
     render(<OpencodeMcpForm />);
     await screen.findByText(PUBLIC_URL);
 
     fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[1]);
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(PUBLIC_URL));
-    expect(openExternalURL).toHaveBeenCalledWith("https://chatgpt.com/#settings/Connectors");
+    expect(openExternalURL).toHaveBeenCalledWith("https://chatgpt.com/plugins");
     expect(
       await screen.findByText(
-        "MCP address copied. Settings → Apps → Advanced settings → turn on Developer mode, then create a connector, paste the URL and choose OAuth.",
+        "MCP address copied. In ChatGPT Plugins, select the plus button, then Add custom MCP server. Name it ocode, paste the address as the public endpoint, select Create as a plugin, and sign in with your kakiit account.",
       ),
     ).toBeTruthy();
     expect(connectMCPClient).not.toHaveBeenCalled();

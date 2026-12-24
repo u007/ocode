@@ -19,10 +19,10 @@ import (
 	ocodesync "github.com/u007/ocode/internal/sync"
 )
 
-// RequestHandler answers one relayed JSON-RPC message. *mcpcli.CloudRelay
-// satisfies it, serving only the cloud allowlist (no ask resolvers).
+// RequestHandler answers one relayed JSON-RPC message under the OAuth scopes the
+// hub granted on that request. *mcpcli.CloudRelay satisfies it.
 type RequestHandler interface {
-	Handle(ctx context.Context, raw []byte) ([]byte, bool)
+	Handle(ctx context.Context, raw []byte, scopes []string) ([]byte, bool)
 }
 
 // Config wires a Relay. The zero values pick production defaults; tests inject
@@ -65,6 +65,10 @@ type Relay struct {
 	wg         sync.WaitGroup
 	lastError  string
 	lastPollAt *time.Time
+	// inFlight holds the ids of requests being answered. The hub re-delivers a
+	// claimed request after 15 s while it is unexpired, so a poll can return an
+	// id that is still running; that copy is skipped, not run twice.
+	inFlight map[string]bool
 }
 
 var errRelayUnauthorized = errors.New("sync token was rejected (login expired or revoked)")
@@ -87,7 +91,7 @@ func New(cfg Config) *Relay {
 		r.token = ocodesync.LoadToken
 	}
 	if r.http == nil {
-		r.http = &http.Client{}
+		r.http = &http.Client{Transport: newRelayTransport()}
 	}
 	if r.handler == nil {
 		r.handler = mcpcli.NewCloudRelay()
@@ -102,6 +106,21 @@ func New(cfg Config) *Relay {
 		r.retryMax = 30 * time.Second
 	}
 	return r
+}
+
+// newRelayTransport clones the default transport and forces HTTP/1.1. A dead
+// HTTP/2 connection is reused for minutes, while HTTP/1.1 drops the connection
+// when a long poll times out.
+func newRelayTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	if t.TLSClientConfig != nil {
+		// Once the default transport has been used, net/http has added "h2" to
+		// its TLS config, and Clone copies that. Offer only HTTP/1.1.
+		t.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	}
+	return t
 }
 
 func defaultBaseURL() (string, error) {
@@ -134,7 +153,10 @@ func (r *Relay) Start() {
 			r.cancel = nil
 			r.mu.Unlock()
 		}()
-		r.loop(ctx)
+		// Leaving the loop (revoked token, Stop) also cancels the requests still
+		// in flight, so Stop does not wait for them.
+		defer cancel()
+		r.loop(ctx, cancel)
 	})
 }
 
@@ -167,13 +189,7 @@ func (r *Relay) setError(err string) {
 	r.mu.Unlock()
 }
 
-func (r *Relay) clearError() {
-	r.mu.Lock()
-	r.lastError = ""
-	r.mu.Unlock()
-}
-
-func (r *Relay) loop(ctx context.Context) {
+func (r *Relay) loop(ctx context.Context, stop context.CancelFunc) {
 	backoff := r.retryMin
 	for {
 		if ctx.Err() != nil {
@@ -206,7 +222,7 @@ func (r *Relay) loop(ctx context.Context) {
 			}
 			continue
 		}
-		requestID, payload, pollErr := r.poll(ctx, base, token)
+		requestID, payload, scopes, pollErr := r.poll(ctx, base, token)
 		if pollErr != nil {
 			if ctx.Err() != nil {
 				return
@@ -225,33 +241,76 @@ func (r *Relay) loop(ctx context.Context) {
 			continue
 		}
 		backoff = r.retryMin
+		// Checked under mu: a reply that was refused as revoked cancels the run
+		// before it records its error, so this poll must not clear that error.
 		r.mu.Lock()
+		if ctx.Err() != nil {
+			r.mu.Unlock()
+			return
+		}
+		r.lastError = ""
 		now := time.Now()
 		r.lastPollAt = &now
 		r.mu.Unlock()
-		if requestID == "" {
+		if requestID == "" || !r.markInFlight(requestID) {
 			continue
 		}
 
-		reply, hasReply := r.handler.Handle(ctx, payload)
-		if !hasReply {
-			// Defensive: the hub only queues requests with an id.
-			reply = []byte(`{"jsonrpc":"2.0","id":null,"result":{}}`)
+		// Each request runs on its own goroutine, so a long tool call neither
+		// blocks the next poll nor a following approval.
+		r.wg.Add(1)
+		crashguard.Go(func() {
+			defer r.wg.Done()
+			defer r.clearInFlight(requestID)
+			r.answer(ctx, stop, base, token, requestID, payload, scopes)
+		})
+	}
+}
+
+// markInFlight records a request id as being answered. It returns false when
+// that id is already being answered, so the caller must not run it again.
+func (r *Relay) markInFlight(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inFlight == nil {
+		r.inFlight = map[string]bool{}
+	}
+	if r.inFlight[id] {
+		return false
+	}
+	r.inFlight[id] = true
+	return true
+}
+
+func (r *Relay) clearInFlight(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inFlight, id)
+}
+
+// relayRequestTimeout bounds one relayed request. The hub gives up at 30 s, so
+// the handler is cancelled before its reply would arrive late.
+const relayRequestTimeout = 27 * time.Second
+
+// answer handles one relayed request and posts its reply. A rejected sync token
+// stops the run: stop cancels the loop and the requests still in flight.
+func (r *Relay) answer(ctx context.Context, stop context.CancelFunc, base, token, requestID string, payload []byte, scopes []string) {
+	reqCtx, cancel := context.WithTimeout(ctx, relayRequestTimeout)
+	reply, hasReply := r.handler.Handle(reqCtx, payload, scopes)
+	cancel()
+	if !hasReply {
+		// Defensive: the hub only queues requests with an id.
+		reply = []byte(`{"jsonrpc":"2.0","id":null,"result":{}}`)
+	}
+	if err := r.reply(ctx, base, token, requestID, reply); err != nil {
+		if ctx.Err() != nil {
+			return
 		}
-		if err := r.reply(ctx, base, token, requestID, reply); err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if errors.Is(err, errRelayUnauthorized) {
-				log.Printf("mcp cloud relay: %v", err)
-				r.setError(errRelayUnauthorized.Error())
-				return
-			}
-			log.Printf("mcp cloud relay: reply: %v", err)
-			r.setError(err.Error())
-			continue
+		log.Printf("mcp cloud relay: reply: %v", err)
+		if errors.Is(err, errRelayUnauthorized) {
+			stop()
 		}
-		r.clearError()
+		r.setError(err.Error())
 	}
 }
 
@@ -265,45 +324,48 @@ type pollResponse struct {
 	Request *struct {
 		ID      string          `json:"id"`
 		Payload json.RawMessage `json:"payload"`
+		Scopes  []string        `json:"scopes"`
 	} `json:"request"`
 }
 
-func (r *Relay) poll(ctx context.Context, base, token string) (string, []byte, error) {
+// poll returns the next relayed request (empty id when there is none) and the
+// OAuth scopes the hub granted on it.
+func (r *Relay) poll(ctx context.Context, base, token string) (string, []byte, []string, error) {
 	body, err := json.Marshal(pollRequest{
 		DeviceID:    r.device.ID,
 		DeviceName:  r.device.Name,
 		WaitSeconds: r.pollWaitSeconds,
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(r.pollWaitSeconds)*time.Second+15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(base, "/")+"/api/ocode/mcp/poll", bytes.NewReader(body))
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.http.Do(req)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", nil, errRelayUnauthorized
+		return "", nil, nil, errRelayUnauthorized
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("poll returned HTTP %d", resp.StatusCode)
+		return "", nil, nil, fmt.Errorf("poll returned HTTP %d", resp.StatusCode)
 	}
 	var out pollResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
-		return "", nil, fmt.Errorf("decode poll reply: %w", err)
+		return "", nil, nil, fmt.Errorf("decode poll reply: %w", err)
 	}
 	if out.Request == nil || out.Request.ID == "" {
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
-	return out.Request.ID, out.Request.Payload, nil
+	return out.Request.ID, out.Request.Payload, out.Request.Scopes, nil
 }
 
 type replyRequest struct {

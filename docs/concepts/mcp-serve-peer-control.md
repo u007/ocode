@@ -264,7 +264,9 @@ relay vs direct funnel", 2026-12-18).
 The relay is explicit opt-in and device-scoped:
 
 - **kakiit (hub).** `src/server/api/routes/ocode.mcp.ts` serves the sync-bearer routes
-  `POST /poll` (long-poll, 25 s), `POST /reply` and `GET /status` on `/api/ocode/mcp`.
+  `POST /poll` (long-poll, 25 s), `POST /reply` and `GET /status` on `/api/ocode/mcp`. A poll
+  reply is `{request: {id, payload, scopes}}`: `scopes` are the OAuth scopes of the token that
+  made the request, and ocode gates its tools on them (see "Scopes decide the tools" below).
   `src/server/api/routes/mcp-ocode.ts` serves the public stateless Streamable HTTP JSON-RPC
   endpoint at `/api/mcp/ocode/:deviceId` (mounted in `src/server/api/mcp.ts`), protected by
   OAuth 2.1 through `authenticateMcpRequest` with the `mcp:connect` scope; the bearer token's
@@ -272,7 +274,9 @@ The relay is explicit opt-in and device-scoped:
   `202`, returns JSON-RPC error `-32001` when the device is offline, and is rate-limited with the
   existing MCP limiter. Path-scoped protected-resource metadata lives at
   `/.well-known/oauth-protected-resource/api/mcp/ocode/:deviceId` (helpers in
-  `src/server/lib/oauth-metadata.ts`), and `WWW-Authenticate` points there.
+  `src/server/lib/oauth-metadata.ts`), and `WWW-Authenticate` points there. The ocode scopes are
+  advertised only on that device's protected-resource metadata, and the consent page shows them.
+  OAuth with a kakiit staff account was already required.
 - **Device table.** Migration `0334_ocode_mcp_relay.sql` plus snapshot reconcile `0335` create
   `ocode_mcp_device` (unique on `(userId, deviceId)`, explicit `updatedAt`) and
   `ocode_mcp_request` (status `pending`/`claimed`/`done`/`expired`, `expiresAt` index). The
@@ -283,10 +287,12 @@ The relay is explicit opt-in and device-scoped:
 - **ocode.** `mcp_cloud_enabled` in ocodeconfig (default off, fail-closed read, targeted
   `SaveMCPCloudEnabled`); `internal/mcpcloud` runs the long-poll relay loop from the device
   identity file `<OcodeGlobalDataDir>/mcp/cloud-device.json` (mode `0600`), stops on `401`/`403`
-  (revoked sync token) and backs off on transient failures; `internal/mcpcli/serve_cloud.go`
-  serves `CloudRelay.Handle` over a hard-coded 11-tool allowlist that omits
-  `resolve_permission`, `answer_question` and `dismiss_question` (never an exclusion list;
-  `TestCloudRelayToolSetNeverIncludesAskResolvers`); `GET/PUT /api/config/ocode/mcp-cloud`
+  (revoked sync token) and backs off on transient failures. It uses its own HTTP/1.1 transport:
+  the likely cause of repeated poll timeouts was reuse of a dead HTTP/2 connection (an inference
+  from the log pattern, not proven). Each relayed request runs in its own goroutine with a 27 s
+  timeout, and a successful poll clears `last_error`. `internal/mcpcli/serve_cloud.go` serves
+  `CloudRelay.Handle` with the tool set chosen by token scope (`cloudRelayScopes`, below);
+  `GET/PUT /api/config/ocode/mcp-cloud`
   answers `409` when MCP access is off or there is no sync login, and `409` on a
   `serve --remote` host, and shows the target machine plus the device-scoped public URL. Wired
   at boot in `Serve`, on sync login/logout and in `Handler.Shutdown`.
@@ -294,19 +300,42 @@ The relay is explicit opt-in and device-scoped:
   types in `web/src/api/client.ts` and `web/src/api/types.ts`,
   `OpencodeMcpForm.mcpCloud.test.tsx` with 18 passing web tests) that names the target machine
   (`device_name` + `device_id`), shows the device-scoped public URL with a copy button, and
-  enables/disables the connector.
+  enables/disables the connector. While `last_error` is set, the card shows "Relay retrying" and
+  the error.
 
-**What a cloud caller can do.** The allowlist excludes the ask resolvers: a cloud caller must
-never answer a pending permission ask (the self-escalation rule that also keeps `mcp serve`'s
-resolvers hidden from agent-started servers). `send_message` queues a normal session turn, which
-still faces that session's own permission ask and auto-judge; the read and stop tools execute no
-shell and no writes. Every `tools/call` still checks `mcp_access_enabled`.
+**Scopes decide the tools.** `cloudRelayScopes` in `internal/mcpcli/serve_cloud.go` maps each
+relayed tool to the one OAuth scope that unlocks it. A tool whose scope the token lacks is neither
+listed nor callable, and a token with no scopes gets no tools at all:
+
+- `ocode:read`: `list_sessions`, `search_sessions`, `read_session`, `session_info`, `ask_session`,
+  `wait_session`, `pending_asks`, `open_tabs`, `read_logs`.
+- `ocode:control`: `send_message`, `stop_session`.
+- `ocode:approve`: `resolve_permission`, `answer_question`, `dismiss_question`.
+
+The remote-session tools (`list_remote_sessions`, `send_remote_message`, `control_remote_session`) are local-only: they are not
+in the map, so the relay never serves them (`TestCloudRelayExcludesRemoteSessionTools`). The
+server-side refusals still apply to what is served: elevation, box start, the browser escape hatch
+and login state stay refused (see "Refused even when approved over the socket" above).
+
+**What a cloud caller can do.** The relay serves the three ask resolvers, and only under
+`ocode:approve` (user decision, 2026-12-24). A token with `ocode:approve` can answer a pending
+permission or question ask on this machine, so a connection holding that scope can approve commands
+that run here. `send_message` queues a normal session turn, which still faces that session's own
+permission ask and auto-judge; `stop_session` and the read tools execute no shell and no writes.
+Every `tools/call` still checks `mcp_access_enabled`.
 
 **Data and limits.** The hub sees and briefly stores JSON-RPC payloads (short TTL, hard prune
 after a grace period, no payload logging). The toggle defaults off; disabling the cloud connector
-stops polling; sync logout stops it; `mcp_access_enabled` off refuses every `tools/call`.
+stops polling; sync logout stops it; `mcp_access_enabled` off refuses every `tools/call`. The relay
+does not bind a token to an audience; the device check is only that the token's user owns the
+device. `Stop()` may wait up to 27 s for an in-flight `wait_session` to return.
 
-**Honest limits.** Not live-tested against the real ChatGPT/Gemini OAuth connector flow.
+**Go-live order.** Hub deploy first, then ocode rebuild and restart, then reconnect the connector.
+
+**Honest limits.** Not deployed to the production hub, not tested end to end through the hub, and
+not live-tested against the real ChatGPT/Gemini OAuth connector flow. The approve-scope path is
+covered only by unit tests (`TestCloudRelayResolversNeedApproveScope`,
+`TestCloudRelayResolversListedWithApprove`).
 
 This is separate from "Connect desktop AI apps (`mcp-clients`)" above, which provisions local
 stdio `mcp serve` for Claude Desktop, ChatGPT Desktop (Codex surface) and Gemini Desktop. The
@@ -394,6 +423,22 @@ Rejected alternatives:
   socket client.
 - The guards are best effort: a direct socket client bypasses the hidden tool list, and the bash
   ask is a static text check.
+- **Remote listing is partial.** `list_remote_sessions` reads at most 3 pages of 100 per host. A host
+  with more rows shows a partial list, and `notes` carries a `partial: true` entry for it
+  (`listing truncated: ...`). Idle rows older than 7 days are not listed. `send_remote_message` and
+  `control_remote_session` take the exact session id only, with no prefix.
+- **Socket failures are named only in part.** A transport failure of one socket (dial, timeout or
+  decode) gives one note with an empty `host` that names the socket, and its hosts are absent from
+  the list. A reply error from an older ocode, or from a socket with no remote host, is skipped
+  silently, so its hosts are absent with no note (TODO.md).
+- **Remote is list, queue, stop, pause and resume only.** Ask, info, wait and browser are not implemented
+  for remote sessions. Pause needs the host's serve to be new enough to have `peer-pause`. A host
+  must already be connected in the app, and a running ocode process needs a restart to pick up the
+  remote operations.
+- **Remote writes are not asked for.** `ocode session tell --host`, and the `--host` forms of `stop`,
+  `pause` and `resume`, are classified the same as their local forms (no peer-control escalation
+  ask; the normal bash rules apply). `control_remote_session` has no approval step of its own, the
+  same as `send_remote_message`. Whether a remote write should ask is an open decision (TODO.md).
 
 ## Verification
 
@@ -431,27 +476,15 @@ toggle's Settings switch and a `read_logs` call against a live browser window ar
 
 - `internal/mcpcli/serve.go` (`mcpToolSpecs`, `newMCPServer`, `agentStarted`, `callTool`, `liveSession`, `toolsCall`, `mcpAccessError`)
 - `internal/mcpcli/serve_logs.go` (`readLogsToolSpec`, `runReadLogs`)
+- `internal/mcpcli/serve.go` (`runListRemoteSessions`, `runSendRemoteMessage`, `runControlRemoteSession`), `internal/peerctl/client.go` (`ListRemote`, `RemoteListing.SocketFor`, `SendRemote`, `ControlRemote`), `internal/peerctl/protocol.go` (`OpRemoteList`, `OpRemoteQueue`, `OpRemoteStop`, `OpRemotePause`, `OpRemoteResume`, `RemoteControlOp`)
+- `internal/server/peer_remote.go` (`RemoteSessions`, `RemoteQueue`, `pulseRemoteHostRows`, `pulseRemoteSessionSend`)
+- `internal/server/peer_remote_control.go` (`RemoteStop`, `RemotePause`, `RemoteResume`), `internal/server/peer_host.go` (`HandlePeerPause`), route in `internal/server/server.go`
+- `internal/sessioncli/peers.go` (`remoteLsCmd`, `remoteTellCmd`, `peerUsage`)
 - `internal/server/peer_logs.go` (`peerReadLogs`, `readLogsFrontend`, `readLogsBackend`, `readLogFileTail`, `redactLogText`)
 - `internal/server/client_logs.go` (`handleClientLogs`, `clientLogRingStore`, `clientLogs`)
 - `internal/server/handler_mcp_access.go` (`HandleGetMCPAccessConfig`, `HandleSetMCPAccessConfig`), `internal/config/ocodeconfig.go` (`MCPAccessEnabled`, `SaveMCPAccessEnabled`, `MCPAccessOffMessage`)
 - `web/src/lib/clientLogCapture.ts` (`installClientLogCapture`, `startClientLogSending`), `web/src/main.tsx`
 - `web/src/components/Settings/OpencodeMcpForm.tsx` (the access toggle)
-- **Remote listing is partial.** `list_remote_sessions` reads at most 3 pages of 100 per host. A host
-  with more rows shows a partial list, and `notes` carries a `partial: true` entry for it
-  (`listing truncated: ...`). Idle rows older than 7 days are not listed. `send_remote_message` and
-  `control_remote_session` take the exact session id only, with no prefix.
-- **Socket failures are named only in part.** A transport failure of one socket (dial, timeout or
-  decode) gives one note with an empty `host` that names the socket, and its hosts are absent from
-  the list. A reply error from an older ocode, or from a socket with no remote host, is skipped
-  silently, so its hosts are absent with no note (TODO.md).
-- **Remote is list, queue, stop, pause and resume only.** Ask, info, wait and browser are not implemented
-  for remote sessions. Pause needs the host's serve to be new enough to have `peer-pause`. A host
-  must already be connected in the app, and a running ocode process needs a restart to pick up the
-  remote operations.
-- **Remote writes are not asked for.** `ocode session tell --host`, and the `--host` forms of `stop`,
-  `pause` and `resume`, are classified the same as their local forms (no peer-control escalation
-  ask; the normal bash rules apply). `control_remote_session` has no approval step of its own, the
-  same as `send_remote_message`. Whether a remote write should ask is an open decision (TODO.md).
 - `internal/peerctl/protocol.go` (`OpTool`, `NoToolHostError`), `internal/peerctl/server.go` (`ToolHost`, `dispatchTool`)
 - `internal/server/peer_tools.go` (`peerHost.CallTool`, `peerPulseToolNames`, `peerSessionSearch`, `peerOpenTabs`)
 - `internal/server/editor_tabs.go` (`editorTabsStore`, `HandlePutEditorTabs`), route in `internal/server/server.go`
@@ -459,7 +492,3 @@ toggle's Settings switch and a `read_logs` call against a live browser window ar
 - `internal/mcp/client.go` (`ChildEnvVar`, `localServerEnv`), `internal/agent/permissions.go` (`peerControlReach`)
 - `internal/server/pulse_tools_write.go` (`permission_resolve` refusals)
 - Related: [inter-session-communication.md](inter-session-communication.md), [pulse-assistant.md](pulse-assistant.md)
-- `internal/mcpcli/serve.go` (`runListRemoteSessions`, `runSendRemoteMessage`, `runControlRemoteSession`), `internal/peerctl/client.go` (`ListRemote`, `RemoteListing.SocketFor`, `SendRemote`, `ControlRemote`), `internal/peerctl/protocol.go` (`OpRemoteList`, `OpRemoteQueue`, `OpRemoteStop`, `OpRemotePause`, `OpRemoteResume`, `RemoteControlOp`)
-- `internal/server/peer_remote.go` (`RemoteSessions`, `RemoteQueue`, `pulseRemoteHostRows`, `pulseRemoteSessionSend`)
-- `internal/server/peer_remote_control.go` (`RemoteStop`, `RemotePause`, `RemoteResume`), `internal/server/peer_host.go` (`HandlePeerPause`), route in `internal/server/server.go`
-- `internal/sessioncli/peers.go` (`remoteLsCmd`, `remoteTellCmd`, `peerUsage`)

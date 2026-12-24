@@ -20,9 +20,9 @@ describe("mcpConnectorLinks", () => {
     );
   });
 
-  it("opens the ChatGPT connector settings page", () => {
+  it("opens the ChatGPT Plugins page", () => {
     expect(connectorInstallLink("chatgpt", "https://hub.example.com/api/mcp/ocode/dev-1")).toBe(
-      "https://chatgpt.com/#settings/Connectors",
+      "https://chatgpt.com/plugins",
     );
   });
 
