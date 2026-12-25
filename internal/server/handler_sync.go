@@ -38,10 +38,18 @@ type SyncBlobStatus struct {
 
 // SyncStatusResponse is the response for GET /api/sync/status.
 type SyncStatusResponse struct {
-	LoggedIn    bool           `json:"loggedIn"`
-	SyncEnabled bool           `json:"syncEnabled"`
-	Config      SyncBlobStatus `json:"config"`
-	Auth        SyncBlobStatus `json:"auth"`
+	LoggedIn     bool           `json:"loggedIn"`
+	SyncEnabled  bool           `json:"syncEnabled"`
+	Config       SyncBlobStatus `json:"config"`
+	Auth         SyncBlobStatus `json:"auth"`
+	AuthProfiles SyncBlobStatus `json:"authProfiles"`
+}
+
+// syncBlobs is the blob set every sync operation pulls, pushes, and reports.
+var syncBlobs = []ocodesync.BlobType{
+	ocodesync.BlobTypeConfig,
+	ocodesync.BlobTypeAuth,
+	ocodesync.BlobTypeAuthProfiles,
 }
 
 // syncEnabledRequest is the request body for PUT /api/sync/enabled.
@@ -210,7 +218,7 @@ func (h *Handler) HandleSyncLoginStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSyncLoginPoll checks a device code once. On approval it saves the
-// token, pulls both blobs to bootstrap local state, and (re)starts the
+// token, pulls all blobs to bootstrap local state, and (re)starts the
 // background sync watcher.
 func (h *Handler) HandleSyncLoginPoll(w http.ResponseWriter, r *http.Request) {
 	var req SyncLoginPollRequest
@@ -266,6 +274,9 @@ func (h *Handler) HandleSyncStatus(w http.ResponseWriter, r *http.Request) {
 	if v, t, ok := ocodesync.SnapshotInfo(ocodesync.BlobTypeAuth); ok {
 		resp.Auth = SyncBlobStatus{Version: v, SyncedAt: t, Synced: true}
 	}
+	if v, t, ok := ocodesync.SnapshotInfo(ocodesync.BlobTypeAuthProfiles); ok {
+		resp.AuthProfiles = SyncBlobStatus{Version: v, SyncedAt: t, Synced: true}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -277,7 +288,7 @@ func (h *Handler) HandleSyncStatus(w http.ResponseWriter, r *http.Request) {
 // blob yet.
 func syncBlobBoth(client *ocodesync.Client, parent context.Context, blob ocodesync.BlobType) error {
 	// One deadline per blob, so a slow pull of one cannot starve the other.
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, syncBlobTimeout)
 	defer cancel()
 	if err := client.Pull(ctx, blob); err != nil {
 		log.Printf("sync: pull %s failed: %v", blob, err)
@@ -290,12 +301,27 @@ func syncBlobBoth(client *ocodesync.Client, parent context.Context, blob ocodesy
 	return nil
 }
 
-// HandleSyncNow triggers an immediate pull+push of both config and auth
-// blobs, then reports the updated sync status, or answers 502 with the first
-// pull or push error. It backs the manual "Sync now" button and the auto-sync
-// catch-up, so a machine that is "not synced yet" converges on the server
-// without the user re-logging in. A machine that is not logged in answers 409
-// and contacts no server.
+// syncBlobTimeout bounds one startup pull or push of one blob.
+const syncBlobTimeout = 30 * time.Second
+
+func syncBlobPull(client *ocodesync.Client, blob ocodesync.BlobType) error {
+	ctx, cancel := context.WithTimeout(context.Background(), syncBlobTimeout)
+	defer cancel()
+	return client.Pull(ctx, blob)
+}
+
+func syncBlobPushLocal(client *ocodesync.Client, blob ocodesync.BlobType) error {
+	ctx, cancel := context.WithTimeout(context.Background(), syncBlobTimeout)
+	defer cancel()
+	return client.PushLocal(ctx, blob)
+}
+
+// HandleSyncNow triggers an immediate pull+push of every sync blob, then
+// reports the updated sync status, or answers 502 with the first pull or push
+// error. It backs the manual "Sync now" button and the auto-sync catch-up, so
+// a machine that is "not synced yet" converges on the server without the user
+// re-logging in. A machine that is not logged in answers 409 and contacts no
+// server.
 //
 // A concurrent call (double-click, or a poll racing a click) does not start a
 // second overlapping sync: it reports the current status instead. The guard is
@@ -330,11 +356,10 @@ func (h *Handler) HandleSyncNow(w http.ResponseWriter, r *http.Request) {
 
 	client := h.syncClient()
 	var firstErr error
-	if err := syncBlobBoth(client, r.Context(), ocodesync.BlobTypeConfig); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	if err := syncBlobBoth(client, r.Context(), ocodesync.BlobTypeAuth); err != nil && firstErr == nil {
-		firstErr = err
+	for _, blob := range syncBlobs {
+		if err := syncBlobBoth(client, r.Context(), blob); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	if firstErr != nil {
 		writeError(w, http.StatusBadGateway, "sync failed: "+firstErr.Error())
@@ -375,7 +400,7 @@ func (h *Handler) HandleSyncEnabledSetter(w http.ResponseWriter, r *http.Request
 	watcherRunning := h.syncStop != nil
 	h.syncMu.Unlock()
 	if req.Enabled && loggedIn && !watcherRunning {
-		// startSyncWatcher pulls both blobs and can block up to 30s per blob;
+		// startSyncWatcher pulls every blob and can block up to 30s per blob;
 		// run it in the background so the toggle responds without delay.
 		crashguard.Go(func() { h.startSyncWatcher(client) })
 	} else if !req.Enabled {
@@ -423,10 +448,9 @@ func (h *Handler) signOutSync(r *http.Request, token string) error {
 	return nil
 }
 
-// startSyncWatcher pulls both blobs and (re)starts the background
-// watcher. Stops any previously running watcher first so repeated logins
-// (or a login after a prior process-lifetime login) don't double-wire the
-// config/auth save hooks.
+// startSyncWatcher pulls all blobs and (re)starts the background watcher.
+// Stops any previously running watcher first so repeated logins (or a login
+// after a prior process-lifetime login) don't double-wire the save hooks.
 //
 // The client identity is captured BEFORE the (network-bound) Pull so that,
 // after acquiring syncMu, we can verify this client is still the current one.
@@ -435,13 +459,10 @@ func (h *Handler) signOutSync(r *http.Request, token string) error {
 // logout. The identity check makes startSyncWatcher a no-op in that case —
 // the already-detached client's watcher is not resurrected.
 func (h *Handler) startSyncWatcher(client *ocodesync.Client) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := client.Pull(ctx, ocodesync.BlobTypeConfig); err != nil {
-		log.Printf("sync: startup pull config failed: %v", err)
-	}
-	if err := client.Pull(ctx, ocodesync.BlobTypeAuth); err != nil {
-		log.Printf("sync: startup pull auth failed: %v", err)
+	for _, blob := range syncBlobs {
+		if err := syncBlobPull(client, blob); err != nil {
+			log.Printf("sync: startup pull %s failed: %v", blob, err)
+		}
 	}
 
 	// Confirm this client is still current and auto-sync is on before pushing
@@ -456,11 +477,10 @@ func (h *Handler) startSyncWatcher(client *ocodesync.Client) {
 	// Push any local differences the pull didn't cover. This picks up edits
 	// made while sync was off or during the pull itself, so a batch dropped by
 	// stop() is still sent on the next startup/login.
-	if err := client.PushLocal(ctx, ocodesync.BlobTypeConfig); err != nil {
-		log.Printf("sync: startup push config failed: %v", err)
-	}
-	if err := client.PushLocal(ctx, ocodesync.BlobTypeAuth); err != nil {
-		log.Printf("sync: startup push auth failed: %v", err)
+	for _, blob := range syncBlobs {
+		if err := syncBlobPushLocal(client, blob); err != nil {
+			log.Printf("sync: startup push %s failed: %v", blob, err)
+		}
 	}
 
 	// Re-check identity under the lock before installing the watcher: logout

@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"github.com/u007/ocode/internal/auth"
 	"github.com/u007/ocode/internal/config"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,48 @@ func TestPullBootstrapsEmptyLocalFile(t *testing.T) {
 	json.Unmarshal(data, &out)
 	if out["theme"] != "dark" {
 		t.Errorf("expected theme=dark, got %v", out)
+	}
+}
+
+func TestPullAuthProfilesWritesSidecarAndRefreshesCache(t *testing.T) {
+	withTempHome(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ocode/sync/authprofiles" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"version": 1,
+			"blob":    `{"work":{"anthropic":{"type":"api_key","key":"sk-work"}}}`,
+		})
+	}))
+	defer srv.Close()
+
+	if err := SaveToken("tok"); err != nil {
+		t.Fatalf("SaveToken: %v", err)
+	}
+	c := &Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	if err := c.Pull(context.Background(), BlobTypeAuthProfiles); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+
+	localPath, err := localConfigPathFor(BlobTypeAuthProfiles)
+	if err != nil {
+		t.Fatalf("localConfigPathFor: %v", err)
+	}
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		t.Fatalf("expected auth.profiles.json written by Pull: %v", err)
+	}
+	var out map[string]map[string]map[string]string
+	json.Unmarshal(data, &out)
+	if out["work"]["anthropic"]["key"] != "sk-work" {
+		t.Errorf("expected profile key written, got %s", data)
+	}
+
+	cred, ok := auth.GetProfileCredential("work", "anthropic")
+	if !ok || cred.Key != "sk-work" {
+		t.Errorf("expected refreshed profile credential in cache, got ok=%v cred=%+v", ok, cred)
 	}
 }
 

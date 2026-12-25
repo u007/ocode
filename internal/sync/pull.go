@@ -5,12 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-
-	"github.com/u007/ocode/internal/auth"
 )
 
 type pullResponse struct {
@@ -112,11 +109,7 @@ func (c *Client) Pull(ctx context.Context, blob BlobType) error {
 	}
 	mu.Unlock()
 	// Refresh auth in-memory cache after direct disk write.
-	if blob == BlobTypeAuth {
-		if err := auth.LoadStore(); err != nil {
-			log.Printf("sync: failed to refresh auth cache after pulling %s: %v", blob, err)
-		}
-	}
+	refreshAuthCacheAfterWrite(blob, "pulling")
 	// Save the REMOTE blob as the snapshot, not the merged result. The
 	// snapshot is the merge base for the next pull: if it instead held the
 	// merged blob (which folds in local edits), the next pull would treat

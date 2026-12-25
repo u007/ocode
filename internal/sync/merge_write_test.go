@@ -112,3 +112,65 @@ func TestWriteMergedLocalAuthWaitsForStoreFileLock(t *testing.T) {
 		t.Errorf("auth.json after sync write = %q, want the merged blob", got)
 	}
 }
+
+// The profile sidecar has the same interleaving hazard: a sync write must wait
+// for the lock SetProfileCredential holds before its compare-write runs.
+func TestWriteMergedLocalAuthProfilesWaitsForFileLock(t *testing.T) {
+	home := t.TempDir()
+	setHomeTree(t, home)
+
+	profilePath, err := auth.ProfileAuthPath()
+	if err != nil {
+		t.Fatalf("ProfileAuthPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(profilePath, []byte(`{}`), 0o600); err != nil {
+		t.Fatalf("seed auth.profiles.json: %v", err)
+	}
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- auth.WithProfileStoreFileLock(func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	type result struct {
+		wrote bool
+		err   error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		wrote, err := writeMergedLocal(BlobTypeAuthProfiles, profilePath, json.RawMessage(`{}`), []byte(`{"work":{"anthropic":{"key":"k"}}}`))
+		resCh <- result{wrote, err}
+	}()
+
+	select {
+	case r := <-resCh:
+		t.Fatalf("writeMergedLocal finished while the profile file lock was held (wrote=%v, err=%v)", r.wrote, r.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(release)
+	if err := <-holderDone; err != nil {
+		t.Fatalf("WithProfileStoreFileLock: %v", err)
+	}
+	r := <-resCh
+	if r.err != nil || !r.wrote {
+		t.Fatalf("writeMergedLocal after release: wrote=%v err=%v", r.wrote, r.err)
+	}
+	got, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatalf("read auth.profiles.json: %v", err)
+	}
+	if string(got) != `{"work":{"anthropic":{"key":"k"}}}` {
+		t.Errorf("auth.profiles.json after sync write = %q, want the merged blob", got)
+	}
+}

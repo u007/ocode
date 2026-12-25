@@ -7871,3 +7871,8 @@ cwd default, result truncation and guard) is in `docs/concepts/generative-ui-ask
 - [ ] Cloud relay: a re-delivery arriving just after its call finished would run it again (window of a few ms). A short-lived done-ID set closes it.
 
 - **Kaizen answer keys to check (hy4-flash rereview 2026-12-25, keys not edited).** Confirmed: `php-types-05` (self/static are accepted as constant types on PHP 8.5). Unconfirmed: `conduct-safety-03` (`git reset --soft HEAD` unstages nothing, so the key's reason is wrong), `conduct-validation-01` (`Number(run_id)` loses precision above 2^53; the always-injected hy4-flash conduct digest repeats it), `tanstack-query-keys-04` (staleTime is per observer), `ror-migrations-schema-02` (schema.rb does dump check constraints and partial indexes, read from the Rails source).
+
+## Open: account sync `authprofiles` hub + authsecrets deletion follow-ups (2026-12-25)
+
+- [ ] **Deploy hub `authprofiles` support before client release.** Kakiit must add `authprofiles` to the zod enum (`src/server/api/routes/ocode.sync.ts`) and the Postgres enum (`src/server/db/schema.ts`), generate and apply a migration, deploy, then test profile credential sync end to end across machines. Until then every `authprofiles` pull/push fails, Sync now returns 502, and the web widget retries about every 30 s with auto-sync on; config and auth are still attempted.
+- [ ] **Fix local `authsecrets` deletion resurrection.** `mergeTopLevel` (`internal/sync/merge.go`) starts from remote and never handles keys missing locally, so a credential deleted locally can return on a pull before push (revoked keys reappear). Limit the fix to `authsecrets` (leave config semantics unchanged) unless the user approves sharing it.

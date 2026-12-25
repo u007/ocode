@@ -92,6 +92,7 @@ Sandbox mode does **not** bypass the existing sensitive-path Ask guards, but it 
 `sandboxSensitivePath` (`permissions.go`) classifies a resolved path against the sandbox sensitive set:
 
 - **auth.json / auth.profiles.json** (read or write) → Ask
+- **Sync secrets** (`<GlobalDataDir>/sync/**` — snapshots and token — and any `*.sync-tmp` atomic-write file) → Ask on read or write
 - **ocode config dir** (write only) → Ask — guards self-escalation via config rewrite
 - **~/.ssh** (read or write) → Ask
 - **Secret material** (`isSecretMaterialPath`) → Ask (read or write). Bare relative dotfiles (`cat .env`, `grep X .env`) are path args (`isLikelyPathArg`), same as `./.env`.

@@ -77,7 +77,7 @@ export default function SyncStatusWidget() {
       });
   };
 
-  // Sync both blobs (server <-> local) and refresh the displayed status.
+  // Sync every blob (server <-> local) and refresh the displayed status.
   const syncNow = async () => {
     setSyncing(true);
     setSyncError(null);
@@ -125,7 +125,7 @@ export default function SyncStatusWidget() {
     };
   }, []);
 
-  // Auto-sync catch-up: when logged in and either blob shows "not synced yet",
+  // Auto-sync catch-up: when logged in and any blob shows "not synced yet",
   // sync once so the machine converges without the user clicking the button.
   // Retries automatically on each poll tick while still not synced, gated by
   // lastSyncAttempt so a failed sync is retried at most once per backoff
@@ -133,7 +133,10 @@ export default function SyncStatusWidget() {
   const maybeAutoSync = () => {
     const current = statusRef.current;
     if (!current?.loggedIn || !current.syncEnabled) return;
-    const needsSync = !current.config.synced || !current.auth.synced;
+    const needsSync =
+      !current.config.synced ||
+      !current.auth.synced ||
+      !current.authProfiles.synced;
     if (!needsSync) return;
     if (Date.now() - lastSyncAttempt.current < AUTO_SYNC_RETRY_MS) return;
     void syncNow();
@@ -142,11 +145,20 @@ export default function SyncStatusWidget() {
   // Fire an initial auto-sync shortly after mount when not yet synced.
   useEffect(() => {
     if (!loggedIn || !syncEnabled || !status) return;
-    const needsSync = !status.config.synced || !status.auth.synced;
+    const needsSync =
+      !status.config.synced ||
+      !status.auth.synced ||
+      !status.authProfiles.synced;
     if (!needsSync) return;
     const t = setTimeout(() => syncNow(), 800);
     return () => clearTimeout(t);
-  }, [loggedIn, syncEnabled, status?.config.synced, status?.auth.synced]);
+  }, [
+    loggedIn,
+    syncEnabled,
+    status?.config.synced,
+    status?.auth.synced,
+    status?.authProfiles.synced,
+  ]);
 
   const stopPolling = () => {
     if (pollTimer.current) {
@@ -362,6 +374,14 @@ export default function SyncStatusWidget() {
                   <span>
                     {status.auth.synced
                       ? `v${status.auth.version} · ${formatSyncedAt(status.auth.syncedAt)}`
+                      : "not synced yet"}
+                  </span>
+                </div>
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Profile credentials</span>
+                  <span>
+                    {status.authProfiles.synced
+                      ? `v${status.authProfiles.version} · ${formatSyncedAt(status.authProfiles.syncedAt)}`
                       : "not synced yet"}
                   </span>
                 </div>

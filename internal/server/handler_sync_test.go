@@ -32,7 +32,7 @@ func TestSyncStatusLoggedOutByDefault(t *testing.T) {
 	if result.LoggedIn {
 		t.Error("expected loggedIn=false with no stored token")
 	}
-	if result.Config.Synced || result.Auth.Synced {
+	if result.Config.Synced || result.Auth.Synced || result.AuthProfiles.Synced {
 		t.Error("expected no blobs synced yet")
 	}
 }
@@ -74,7 +74,7 @@ func TestSyncLoginPollApprovedSavesTokenAndUpdatesStatus(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/ocode/device/token":
 			json.NewEncoder(w).Encode(map[string]string{"status": "approved", "token": "tok-123"})
-		case "/api/ocode/sync/ocodeconfig", "/api/ocode/sync/authsecrets":
+		case "/api/ocode/sync/ocodeconfig", "/api/ocode/sync/authsecrets", "/api/ocode/sync/authprofiles":
 			json.NewEncoder(w).Encode(map[string]interface{}{"version": 0, "blob": ""})
 		default:
 			t.Fatalf("unexpected path %q", r.URL.Path)
@@ -275,18 +275,19 @@ func TestSyncLogoutClearsTokenAndStopsWatcher(t *testing.T) {
 	}
 }
 
-// TestSyncNowPullsBothBlobs verifies POST /api/sync/sync pulls config and auth
-// from the sync server and reports refreshed (synced) status. A blob is
-// "synced" once its snapshot file exists on disk; Pull writes it when the
-// server has a blob, PushLocal writes it after uploading the local blob.
+// TestSyncNowPullsAllBlobs verifies POST /api/sync/sync pulls config, auth,
+// and auth profiles from the sync server and reports refreshed (synced)
+// status. A blob is "synced" once its snapshot file exists on disk; Pull
+// writes it when the server has a blob, PushLocal writes it after uploading
+// the local blob.
 func TestSyncNowPullsBothBlobs(t *testing.T) {
 	setHomeTree(t, t.TempDir())
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets" || r.URL.Path == "/api/ocode/sync/authprofiles"):
 			json.NewEncoder(w).Encode(map[string]interface{}{"version": 1, "blob": "{}"})
-		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets" || r.URL.Path == "/api/ocode/sync/authprofiles"):
 			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -315,8 +316,8 @@ func TestSyncNowPullsBothBlobs(t *testing.T) {
 	if !result.LoggedIn {
 		t.Error("expected loggedIn=true")
 	}
-	if !result.Config.Synced || !result.Auth.Synced {
-		t.Errorf("expected both blobs synced, got %+v", result)
+	if !result.Config.Synced || !result.Auth.Synced || !result.AuthProfiles.Synced {
+		t.Errorf("expected all blobs synced, got %+v", result)
 	}
 }
 
@@ -337,10 +338,10 @@ func TestSyncNowNeverSyncedReachesSynced(t *testing.T) {
 		}
 		mu.Unlock()
 		switch {
-		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets" || r.URL.Path == "/api/ocode/sync/authprofiles"):
 			// Server has no blob for this user yet.
 			json.NewEncoder(w).Encode(map[string]interface{}{"version": 0, "blob": ""})
-		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets" || r.URL.Path == "/api/ocode/sync/authprofiles"):
 			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -366,14 +367,14 @@ func TestSyncNowNeverSyncedReachesSynced(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !result.Config.Synced || !result.Auth.Synced {
-		t.Errorf("expected both blobs synced after push, got %+v", result)
+	if !result.Config.Synced || !result.Auth.Synced || !result.AuthProfiles.Synced {
+		t.Errorf("expected all blobs synced after push, got %+v", result)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(pulls) != 2 || len(puts) != 2 {
-		t.Errorf("expected 2 pulls and 2 pushes, got pulls=%v puts=%v", pulls, puts)
+	if len(pulls) != 3 || len(puts) != 3 {
+		t.Errorf("expected 3 pulls and 3 pushes, got pulls=%v puts=%v", pulls, puts)
 	}
 }
 
@@ -674,9 +675,9 @@ func TestSyncEnabledSetterLoggedIn(t *testing.T) {
 	var pushes int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets" || r.URL.Path == "/api/ocode/sync/authprofiles"):
 			json.NewEncoder(w).Encode(map[string]interface{}{"version": 1, "blob": "{}"})
-		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets"):
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/ocode/sync/ocodeconfig" || r.URL.Path == "/api/ocode/sync/authsecrets" || r.URL.Path == "/api/ocode/sync/authprofiles"):
 			atomic.AddInt32(&pushes, 1)
 			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 		default:

@@ -2701,6 +2701,40 @@ func TestDecideSandboxAuthProfilesJsonAsks(t *testing.T) {
 	}
 }
 
+// Sync snapshots, the bearer token in the sync dir and atomic-write temp files
+// carry the same credential material as auth.json/auth.profiles.json.
+func TestDecideSandboxSyncSecretsAsk(t *testing.T) {
+	isolateConfigHome(t)
+	dataDir, err := paths.GlobalDataDir()
+	if err != nil {
+		t.Fatalf("GlobalDataDir: %v", err)
+	}
+	targets := []string{
+		filepath.Join(dataDir, "sync", "authsecrets.snapshot.json"),
+		filepath.Join(dataDir, "sync", "authprofiles.snapshot.json"),
+		filepath.Join(dataDir, "sync", "token"),
+		filepath.Join(dataDir, "auth.json.sync-tmp"),
+		filepath.Join(dataDir, "auth.profiles.json.sync-tmp"),
+	}
+
+	pm := NewPermissionManager()
+	pm.SetWorkDir(t.TempDir())
+	pm.SetMode(PermissionModeSandbox)
+
+	for _, target := range targets {
+		for _, cmd := range []string{"cat " + target, "cat > " + target} {
+			args, err := json.Marshal(map[string]string{"command": cmd})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := pm.Decide("bash", args)
+			if dec.Level != PermissionAsk {
+				t.Errorf("sandbox command %q = %s, want Ask (sync secret)", cmd, dec.Level)
+			}
+		}
+	}
+}
+
 // TestDecideSandboxConfigWriteAsks: a write into ocode's global config dir is
 // Ask in sandbox (guards self-granting a permission rule), while a plain
 // sibling write stays auto-allowed.

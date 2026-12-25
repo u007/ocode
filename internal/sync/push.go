@@ -11,8 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/u007/ocode/internal/auth"
 )
 
 // snapshot data persisted on disk alongside the sync token.
@@ -176,11 +174,7 @@ func (c *Client) Push(ctx context.Context, blob BlobType, local json.RawMessage)
 		}
 		mu.Unlock()
 		// Refresh auth in-memory cache after direct disk write.
-		if blob == BlobTypeAuth {
-			if err := auth.LoadStore(); err != nil {
-				log.Printf("sync: failed to refresh auth cache after writing %s: %v", blob, err)
-			}
-		}
+		refreshAuthCacheAfterWrite(blob, "writing")
 		base = json.RawMessage(resp.CurrentBlob)
 		version = resp.CurrentVersion
 		payload = merged

@@ -32,6 +32,7 @@ function status(configSynced: boolean): SyncStatusResponse {
     syncEnabled: true,
     config: { version: 1, syncedAt: "2026-11-23T00:00:00Z", synced: configSynced },
     auth: { version: 1, syncedAt: "2026-11-23T00:00:00Z", synced: true },
+    authProfiles: { version: 1, syncedAt: "2026-11-23T00:00:00Z", synced: true },
   };
 }
 
@@ -79,6 +80,19 @@ describe("SyncStatusWidget", () => {
     // The 60 s tick is past the window: the widget retries.
     await advance(30000);
     expect(mockSyncNow).toHaveBeenCalledTimes(2);
+  });
+
+  it("auto-syncs when only the profile credentials blob is unsynced", async () => {
+    mockGetSyncStatus.mockResolvedValue({
+      ...status(true),
+      authProfiles: { version: 0, syncedAt: "2026-11-23T00:00:00Z", synced: false },
+    });
+    mockSyncNow.mockResolvedValue(status(true));
+    render(<SyncStatusWidget />);
+    await advance(0);
+
+    await advance(800);
+    expect(mockSyncNow).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the status poll running after Log Out", async () => {

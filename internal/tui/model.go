@@ -3319,13 +3319,19 @@ var syncStartWatcher = func(c *syncpkg.Client) func() {
 	return syncpkg.StartWatcher(c)
 }
 
-// syncBootTimeout bounds the boot pull and push calls together, as the server's
+// syncBootTimeout bounds each boot pull and push call, as the server's
 // startSyncWatcher does.
 const syncBootTimeout = 30 * time.Second
 
-// runSyncBoot pulls and pushes both blobs and starts the watcher, even when a
-// step fails: one network error at launch must not disable auto-sync for the
-// session. The failures travel back in the message for the status line.
+func syncCallWithTimeout(fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), syncBootTimeout)
+	defer cancel()
+	return fn(ctx)
+}
+
+// runSyncBoot pulls and pushes every sync blob and starts the watcher, even
+// when a step fails: one network error at launch must not disable auto-sync
+// for the session. The failures travel back in the message for the status line.
 func runSyncBoot(syncURL string, gen uint64) tea.Msg {
 	_, loggedIn, err := syncpkg.LoadToken()
 	if err != nil {
@@ -3343,20 +3349,20 @@ func runSyncBoot(syncURL string, gen uint64) tea.Msg {
 	}
 	resolved, _ := syncpkg.ResolveBaseURLWithSource(syncURL)
 	client := syncpkg.NewClient(resolved)
-	ctx, cancel := context.WithTimeout(context.Background(), syncBootTimeout)
-	defer cancel()
 	steps := []struct {
 		label string
-		run   func() error
+		run   func(context.Context) error
 	}{
-		{"pull config", func() error { return client.Pull(ctx, syncpkg.BlobTypeConfig) }},
-		{"pull auth", func() error { return client.Pull(ctx, syncpkg.BlobTypeAuth) }},
-		{"push config", func() error { return client.PushLocal(ctx, syncpkg.BlobTypeConfig) }},
-		{"push auth", func() error { return client.PushLocal(ctx, syncpkg.BlobTypeAuth) }},
+		{"pull config", func(ctx context.Context) error { return client.Pull(ctx, syncpkg.BlobTypeConfig) }},
+		{"pull auth", func(ctx context.Context) error { return client.Pull(ctx, syncpkg.BlobTypeAuth) }},
+		{"pull auth profiles", func(ctx context.Context) error { return client.Pull(ctx, syncpkg.BlobTypeAuthProfiles) }},
+		{"push config", func(ctx context.Context) error { return client.PushLocal(ctx, syncpkg.BlobTypeConfig) }},
+		{"push auth", func(ctx context.Context) error { return client.PushLocal(ctx, syncpkg.BlobTypeAuth) }},
+		{"push auth profiles", func(ctx context.Context) error { return client.PushLocal(ctx, syncpkg.BlobTypeAuthProfiles) }},
 	}
 	var errs []string
 	for _, s := range steps {
-		if err := s.run(); err != nil {
+		if err := syncCallWithTimeout(s.run); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", s.label, err))
 		}
 	}
@@ -4144,18 +4150,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.clearSyncLoginState()
 				break
 			}
-			// Bootstrap local state.
-			if err := m.syncClient.Pull(context.Background(), syncpkg.BlobTypeConfig); err != nil {
+			// Bootstrap local state. Each call has its own deadline so a stalled
+			// hub cannot freeze the Update loop forever.
+			if err := syncCallWithTimeout(func(ctx context.Context) error {
+				return m.syncClient.Pull(ctx, syncpkg.BlobTypeConfig)
+			}); err != nil {
 				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: pull config failed: %v", err)})
 				m.rerenderTranscriptAndMaybeScroll()
 				m.clearSyncLoginState()
 				break
 			}
-			if err := m.syncClient.Pull(context.Background(), syncpkg.BlobTypeAuth); err != nil {
+			if err := syncCallWithTimeout(func(ctx context.Context) error {
+				return m.syncClient.Pull(ctx, syncpkg.BlobTypeAuth)
+			}); err != nil {
 				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: pull auth failed: %v", err)})
 				m.rerenderTranscriptAndMaybeScroll()
 				m.clearSyncLoginState()
 				break
+			}
+			if err := syncCallWithTimeout(func(ctx context.Context) error {
+				return m.syncClient.Pull(ctx, syncpkg.BlobTypeAuthProfiles)
+			}); err != nil {
+				// Report and continue: an older hub rejects this newer blob, and
+				// that must not block config/auth sync or the watcher.
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: pull auth profiles failed: %v", err)})
+				m.rerenderTranscriptAndMaybeScroll()
 			}
 			// Only start the background watcher if auto-sync is enabled on this machine.
 			enabled, err := syncpkg.LoadSyncEnabled()
@@ -4172,11 +4191,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			// Push local differences the pull didn't cover, then start the watcher.
-			if err := m.syncClient.PushLocal(context.Background(), syncpkg.BlobTypeConfig); err != nil {
+			if err := syncCallWithTimeout(func(ctx context.Context) error {
+				return m.syncClient.PushLocal(ctx, syncpkg.BlobTypeConfig)
+			}); err != nil {
 				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: push config failed: %v", err)})
 			}
-			if err := m.syncClient.PushLocal(context.Background(), syncpkg.BlobTypeAuth); err != nil {
+			if err := syncCallWithTimeout(func(ctx context.Context) error {
+				return m.syncClient.PushLocal(ctx, syncpkg.BlobTypeAuth)
+			}); err != nil {
 				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: push auth failed: %v", err)})
+			}
+			if err := syncCallWithTimeout(func(ctx context.Context) error {
+				return m.syncClient.PushLocal(ctx, syncpkg.BlobTypeAuthProfiles)
+			}); err != nil {
+				m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Sync login: push auth profiles failed: %v", err)})
 			}
 			// A boot resume still running is now stale: bump the generation so its
 			// watcher is stopped when it arrives, not installed over this one.
@@ -4185,7 +4213,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.syncStop != nil {
 				m.syncStop()
 			}
-			m.syncStop = syncpkg.StartWatcher(m.syncClient)
+			m.syncStop = syncStartWatcher(m.syncClient)
 			m.clearSyncLoginState()
 			m.messages = append(m.messages, message{role: roleAssistant, text: "Logged in to sync — encrypted config sync active."})
 			m.rerenderTranscriptAndMaybeScroll()

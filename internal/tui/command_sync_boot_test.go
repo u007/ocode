@@ -75,6 +75,9 @@ func TestSyncBootStartsWatcherDespiteNetworkErrors(t *testing.T) {
 	if !strings.Contains(joined, "pull config") || !strings.Contains(joined, "pull auth") {
 		t.Fatalf("expected pull failures to be reported, got %q", joined)
 	}
+	if !strings.Contains(joined, "pull auth profiles") {
+		t.Fatalf("expected the auth profiles pull failure to be reported, got %q", joined)
+	}
 }
 
 // The status line must say both that sync is active and what failed.

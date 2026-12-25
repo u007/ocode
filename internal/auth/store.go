@@ -342,6 +342,19 @@ func WithStoreFileLock(fn func() error) error {
 	return withAuthFileLock(path, fn)
 }
 
+// WithProfileStoreFileLock runs fn holding the cross-process lock that the
+// profile credential mutators take for auth.profiles.json. internal/sync uses
+// it so its read-compare-write of the profile sidecar is exclusive against
+// those writers. fn must not call into this package's credential store: the
+// lock is not reentrant.
+func WithProfileStoreFileLock(fn func() error) error {
+	path, err := ProfileAuthPath()
+	if err != nil {
+		return fmt.Errorf("resolve profile auth path: %w", err)
+	}
+	return withAuthFileLock(path, fn)
+}
+
 // renameAttempts and renameRetryDelay bound the retry around the final rename.
 // On Windows a reader that holds auth.json open can make the rename fail with a
 // sharing violation for a moment. The same retry runs on every OS, so there is

@@ -28,6 +28,13 @@ func TestSnapshotPathDiffersPerBlobType(t *testing.T) {
 	if configPath == authPath {
 		t.Fatalf("expected distinct paths, got %q for both", configPath)
 	}
+	profilesPath, err := SnapshotPath(BlobTypeAuthProfiles)
+	if err != nil {
+		t.Fatalf("SnapshotPath(authprofiles): %v", err)
+	}
+	if profilesPath == configPath || profilesPath == authPath {
+		t.Fatalf("expected a distinct authprofiles snapshot path, got %q", profilesPath)
+	}
 }
 
 func TestTokenPathIsNonEmpty(t *testing.T) {
@@ -196,6 +203,12 @@ func TestLocalConfigPathForReturnsPaths(t *testing.T) {
 		t.Errorf("auth path: %v", err)
 	} else if authPath == "" {
 		t.Error("expected non-empty auth path")
+	}
+	profilesPath, err := localConfigPathFor(BlobTypeAuthProfiles)
+	if err != nil {
+		t.Errorf("authprofiles path: %v", err)
+	} else if profilesPath == "" {
+		t.Error("expected non-empty authprofiles path")
 	}
 }
 

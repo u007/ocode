@@ -114,8 +114,9 @@ func ResolveBaseURLWithSource(configured string) (string, BaseURLSource) {
 type BlobType string
 
 const (
-	BlobTypeConfig BlobType = "ocodeconfig"
-	BlobTypeAuth   BlobType = "authsecrets"
+	BlobTypeConfig       BlobType = "ocodeconfig"
+	BlobTypeAuth         BlobType = "authsecrets"
+	BlobTypeAuthProfiles BlobType = "authprofiles"
 )
 
 // syncDir returns the ocode sync data directory (~/.local/share/opencode/sync).
@@ -207,11 +208,12 @@ func SaveSyncEnabled(enabled bool) error {
 }
 
 // writeLocalConfigFileAtomic writes a merged blob to a local config file
-// (ocodeconfig.json or auth.json) via write-tmp-then-rename, matching
-// internal/auth.persistLocked's own atomicity. auth.json in particular can
-// be written concurrently by a separate opencode CLI installation sharing
-// the same data directory (see internal/auth's opencodeLegacyAuthPath) — a
-// plain os.WriteFile could leave that file (or ours) reading a torn write.
+// (ocodeconfig.json, auth.json, or auth.profiles.json) via
+// write-tmp-then-rename, matching internal/auth.persistLocked's own
+// atomicity. auth.json in particular can be written concurrently by a
+// separate opencode CLI installation sharing the same data directory (see
+// internal/auth's opencodeLegacyAuthPath) — a plain os.WriteFile could leave
+// that file (or ours) reading a torn write.
 func writeLocalConfigFileAtomic(path string, data []byte) error {
 	tmp := path + ".sync-tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
@@ -228,8 +230,9 @@ func writeLocalConfigFileAtomic(path string, data []byte) error {
 // compare-before-write in writeMergedLocal, which re-reads the file under
 // this lock and aborts instead of overwriting a newer local edit.
 var blobLocks = map[BlobType]*sync.Mutex{
-	BlobTypeConfig: {},
-	BlobTypeAuth:   {},
+	BlobTypeConfig:       {},
+	BlobTypeAuth:         {},
+	BlobTypeAuthProfiles: {},
 }
 
 func blobLock(blob BlobType) *sync.Mutex {
@@ -288,16 +291,42 @@ func writeMergedLocalLocked(localPath string, mergeBase json.RawMessage, merged 
 }
 
 // withLocalFileLock runs fn under the lock internal/auth takes for its own
-// writes of auth.json. Other local files have no such lock and run fn directly.
+// writes of auth.json or auth.profiles.json. Other local files have no such
+// lock and run fn directly.
 func withLocalFileLock(localPath string, fn func() error) error {
 	authPath, err := auth.AuthPath()
 	if err != nil {
 		return fmt.Errorf("resolve auth path: %w", err)
 	}
-	if filepath.Clean(localPath) != filepath.Clean(authPath) {
-		return fn()
+	clean := filepath.Clean(localPath)
+	if clean == filepath.Clean(authPath) {
+		return auth.WithStoreFileLock(fn)
 	}
-	return auth.WithStoreFileLock(fn)
+	profilePath, err := auth.ProfileAuthPath()
+	if err != nil {
+		return fmt.Errorf("resolve profile auth path: %w", err)
+	}
+	if clean == filepath.Clean(profilePath) {
+		return auth.WithProfileStoreFileLock(fn)
+	}
+	return fn()
+}
+
+// refreshAuthCacheAfterWrite refreshes the in-memory store after sync writes a
+// credential file directly to disk.
+func refreshAuthCacheAfterWrite(blob BlobType, action string) {
+	var err error
+	switch blob {
+	case BlobTypeAuth:
+		err = auth.LoadStore()
+	case BlobTypeAuthProfiles:
+		err = auth.ReloadProfileStore()
+	default:
+		return
+	}
+	if err != nil {
+		log.Printf("sync: failed to refresh auth cache after %s %s: %v", action, blob, err)
+	}
 }
 
 // localConfigPathFor returns the path to the actual local config file that
@@ -308,6 +337,8 @@ func localConfigPathFor(blob BlobType) (string, error) {
 		return config.ActiveOcodeConfigPath()
 	case BlobTypeAuth:
 		return auth.AuthPath()
+	case BlobTypeAuthProfiles:
+		return auth.ProfileAuthPath()
 	default:
 		return "", fmt.Errorf("unknown blob type: %s", blob)
 	}

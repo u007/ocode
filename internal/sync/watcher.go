@@ -55,7 +55,11 @@ func StartWatcher(c *Client, opts ...WatcherOption) (stop func()) {
 
 	done := make(chan struct{})
 	go debounceLoop(configCh, done, o.debounce, func() { pushBlobFromDisk(c, BlobTypeConfig) })
-	go debounceLoop(authCh, done, o.debounce, func() { pushBlobFromDisk(c, BlobTypeAuth) })
+	go debounceLoop(authCh, done, o.debounce, func() {
+		// OnCredentialsSaved fires for both auth stores, so push both auth blobs.
+		pushBlobFromDisk(c, BlobTypeAuth)
+		pushBlobFromDisk(c, BlobTypeAuthProfiles)
+	})
 
 	return func() {
 		removeConfig()

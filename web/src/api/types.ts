@@ -1146,6 +1146,7 @@ export interface SyncStatusResponse {
   syncEnabled: boolean;
   config: SyncBlobStatus;
   auth: SyncBlobStatus;
+  authProfiles: SyncBlobStatus;
 }
 
 export interface AgentRun {

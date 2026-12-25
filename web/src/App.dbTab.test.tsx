@@ -149,6 +149,7 @@ beforeEach(() => {
     loggedIn: false,
     config: { version: 0, syncedAt: "2026-01-01T00:00:00Z", synced: false },
     auth: { version: 0, syncedAt: "2026-01-01T00:00:00Z", synced: false },
+    authProfiles: { version: 0, syncedAt: "2026-01-01T00:00:00Z", synced: false },
   });
 });
 

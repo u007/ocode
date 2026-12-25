@@ -4569,8 +4569,15 @@ func sandboxSensitivePathRelaxed(resolved string, write, secretsRelaxed bool) bo
 	// auth.json / auth.profiles.json, wherever they live (always read-or-write).
 	// auth.profiles.json is the ocode-only per-profile credentials sidecar
 	// (internal/auth.ProfileAuthPath) — same sensitivity class as auth.json,
-	// just a different basename.
+	// just a different basename. Sync snapshots, the sync token and atomic
+	// write temp files carry the same secrets, so guard those too.
 	if base := filepath.Base(clean); base == "auth.json" || base == "auth.profiles.json" {
+		return true
+	}
+	if dataDir, err := paths.GlobalDataDir(); err == nil && pathUnderRoot(clean, filepath.Join(dataDir, "sync")) {
+		return true
+	}
+	if strings.HasSuffix(clean, ".sync-tmp") {
 		return true
 	}
 
