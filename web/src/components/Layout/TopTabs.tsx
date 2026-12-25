@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Database, FolderGit2, GitBranch, Paperclip, CalendarClock, MessageSquare, MoreHorizontal, Settings, PanelLeft, Share2 } from "lucide-react";
+import { Database, FolderGit2, GitBranch, Paperclip, CalendarClock, MessageSquare, MoreHorizontal, Settings, PanelLeft, Share2, Smartphone } from "lucide-react";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import SyncStatusWidget from "./SyncStatusWidget";
@@ -40,6 +40,8 @@ const mainTabs = [
   // Published snapshots are project-scoped too, but they are not uploads, so
   // they get their own surface. Kept after DB so DB stays beside Assets.
   { id: "artifacts", label: "Artifacts", icon: Share2 },
+  // Mobile phone mirroring is global (devices are not tied to a project).
+  { id: "mobile", label: "Mobile", icon: Smartphone },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
