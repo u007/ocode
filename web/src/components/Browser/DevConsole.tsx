@@ -18,6 +18,8 @@ export interface DevConsoleProps {
   /** Live-collection state (server-authoritative via `perfState`). */
   perfRecording: boolean;
   onClearConsole: () => void;
+  /** Run JavaScript in the page from the console prompt; the caller echoes it. */
+  onEvaluate?: (expression: string) => void;
   onClearNetwork: () => void;
   onClearPerformance: () => void;
   onTogglePerfRecording: () => void;
@@ -66,6 +68,8 @@ const MAX_HEIGHT_RATIO = 0.6;
 const COPY_FLASH_MS = 1500;
 /** Distance from the tail (CSS px) still counted as "at the bottom". */
 const STICK_THRESHOLD_PX = 8;
+const CONSOLE_HISTORY_CAP = 200;
+const CONSOLE_INPUT_MAX_ROWS = 6;
 
 type CopyState = "idle" | "copied" | "failed";
 
@@ -173,6 +177,12 @@ export function DevConsole(props: DevConsoleProps) {
   // True while the output view follows the tail. Any real upward scroll clears
   // it; returning to (or landing on) the bottom re-arms it.
   const stickRef = useRef(true);
+  const [input, setInput] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [history, setHistory] = useState<string[]>([]);
+  const historyIndexRef = useRef<number | null>(null);
+  const draftRef = useRef("");
+  const caretToEndRef = useRef(false);
 
   const dom = props.dom;
   const domReady = dom?.status === "ready" && !!dom.root;
@@ -282,6 +292,15 @@ export function DevConsole(props: DevConsoleProps) {
     return () => window.clearTimeout(timer);
   }, [domCopy]);
 
+  // History recall replaces the value programmatically: put the caret at the
+  // end where the user was editing, not where the previous value left it.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el || !caretToEndRef.current) return;
+    caretToEndRef.current = false;
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [input]);
+
   const onCopy = () => {
     void copyTextToClipboard(copyLines.join("\n")).then((ok) => setCopyState(ok ? "copied" : "failed"));
   };
@@ -324,6 +343,79 @@ export function DevConsole(props: DevConsoleProps) {
     });
     setBodyTab("headers");
   }, [props.responseBodies, props.onRequestBody]);
+
+  const submitConsole = () => {
+    if (!input.trim()) return;
+    const expression = input;
+    setHistory((prev) => {
+      if (prev[prev.length - 1] === expression) return prev;
+      const next = [...prev, expression];
+      return next.length > CONSOLE_HISTORY_CAP ? next.slice(next.length - CONSOLE_HISTORY_CAP) : next;
+    });
+    historyIndexRef.current = null;
+    draftRef.current = "";
+    setInput("");
+    props.onEvaluate?.(expression);
+    inputRef.current?.focus();
+  };
+
+  const recall = (value: string) => {
+    if (value === input) return;
+    caretToEndRef.current = true;
+    setInput(value);
+  };
+
+  const navigateHistory = (dir: -1 | 1) => {
+    const idx = historyIndexRef.current;
+    if (dir < 0) {
+      if (history.length === 0) return;
+      if (idx === null) {
+        draftRef.current = input;
+        historyIndexRef.current = history.length - 1;
+        recall(history[history.length - 1]);
+      } else if (idx > 0) {
+        historyIndexRef.current = idx - 1;
+        recall(history[idx - 1]);
+      }
+      return;
+    }
+    if (idx === null) return;
+    if (idx < history.length - 1) {
+      historyIndexRef.current = idx + 1;
+      recall(history[idx + 1]);
+    } else {
+      historyIndexRef.current = null;
+      recall(draftRef.current);
+    }
+  };
+
+  const onInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // keyCode 229 is the IME process key; some browsers send the confirming
+    // Enter after compositionend, when isComposing is already false.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter") {
+      // Shift+Enter inserts a newline; Ctrl/Cmd+Enter runs too.
+      if (e.shiftKey && !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      submitConsole();
+      return;
+    }
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    const el = e.currentTarget;
+    if (el.selectionStart !== el.selectionEnd) return;
+    const caret = el.selectionStart;
+    if (e.key === "ArrowUp") {
+      // Only the first line recalls history; deeper lines move the caret.
+      if (history.length === 0 || input.slice(0, caret).includes("\n")) return;
+      e.preventDefault();
+      navigateHistory(-1);
+      return;
+    }
+    if (historyIndexRef.current === null || input.slice(caret).includes("\n")) return;
+    e.preventDefault();
+    navigateHistory(1);
+  };
 
   return (
     <div
@@ -555,7 +647,7 @@ export function DevConsole(props: DevConsoleProps) {
                     {levelBadge[e.level] && (
                       <span className="text-[10px] font-semibold uppercase opacity-70 shrink-0 mt-px select-none">{levelBadge[e.level]}</span>
                     )}
-                    <span className="break-all">{e.text}</span>
+                    <span className="whitespace-pre-wrap break-all">{e.text}</span>
                   </div>
                 ))
               )}
@@ -754,6 +846,36 @@ export function DevConsole(props: DevConsoleProps) {
               )}
             </div>
           )}
+        </div>
+      )}
+      {open && tab === "console" && (
+        <div className="flex items-end gap-1.5 px-2 py-1.5 shrink-0 border-t border-neutral-800 bg-neutral-900 dark:bg-neutral-950">
+          <span aria-hidden className="select-none text-sky-400 leading-5">
+            ›
+          </span>
+          <textarea
+            ref={inputRef}
+            aria-label="Console input"
+            value={input}
+            rows={Math.min(CONSOLE_INPUT_MAX_ROWS, Math.max(1, input.split("\n").length))}
+            onChange={(e) => {
+              setInput(e.target.value);
+              historyIndexRef.current = null;
+            }}
+            onKeyDown={onInputKeyDown}
+            placeholder="Run JavaScript (Enter to run, Shift+Enter for new line)"
+            spellCheck={false}
+            className="flex-1 min-w-0 resize-none bg-transparent text-neutral-100 placeholder:text-neutral-600 focus:outline-none leading-5 max-h-32 overflow-auto"
+          />
+          <button
+            type="button"
+            aria-label="Run script"
+            disabled={!input.trim()}
+            onClick={submitConsole}
+            className="px-2 py-0.5 shrink-0 rounded text-[11px] bg-sky-900/50 text-sky-200 hover:bg-sky-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            Run
+          </button>
         </div>
       )}
     </div>

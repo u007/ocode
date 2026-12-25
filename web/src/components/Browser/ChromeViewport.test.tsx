@@ -61,6 +61,7 @@ const mockApi = {
   },
   sendVaultFill: vi.fn((_username: string, _password: string, _origin: string): boolean => true),
   sendVaultCollect: vi.fn(),
+  sendEval: vi.fn((_expression: string): boolean => true),
 };
 
 const mockUpload = vi.hoisted(() => vi.fn(async (_key: string, _host: string, _files: File[]) => {}));
@@ -1575,5 +1576,34 @@ describe("ChromeViewport login autofill", () => {
     vaultFillRef.current = other;
     first.unmount();
     expect(vaultFillRef.current).toBe(other);
+  });
+
+  it("forwards a console eval through sendEval and reports when the socket is not open", () => {
+    browserActions.open("tab:abc");
+    render(<ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />);
+    mockApi.sendEval.mockReturnValueOnce(true);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("cdp:send", { detail: { t: "eval", expression: "const a = 1;\na + 1", stateKey: "tab:abc" } }));
+    });
+    expect(mockApi.sendEval).toHaveBeenCalledWith("const a = 1;\na + 1");
+    expect(mockApi.send).not.toHaveBeenCalledWith(expect.objectContaining({ t: "eval" }));
+
+    mockApi.sendEval.mockReturnValueOnce(false);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("cdp:send", { detail: { t: "eval", expression: "2 + 2", stateKey: "tab:abc" } }));
+    });
+    const events = browserStore.state.byKey["tab:abc"]?.consoleEvents ?? [];
+    expect(events.some((e) => e.level === "error" && e.text.includes("not connected"))).toBe(true);
+  });
+
+  it("ignores a console eval addressed to another tab", () => {
+    browserActions.open("tab:abc");
+    browserActions.open("tab:other");
+    render(<ChromeViewport stateKey="tab:abc" browseBase="http://b" host="" url="https://example.com/" navSeq={0} />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("cdp:send", { detail: { t: "eval", expression: "1", stateKey: "tab:other" } }));
+    });
+    expect(mockApi.sendEval).not.toHaveBeenCalled();
+    expect(browserStore.state.byKey["tab:other"]?.consoleEvents ?? []).toHaveLength(0);
   });
 });

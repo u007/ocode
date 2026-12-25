@@ -233,6 +233,10 @@ type Target struct {
 
 	// main frame tracking
 	mainFrameID string
+	// mainFrameGen changes on every main-frame document navigation (observed
+	// or requested). DevConsole evals stamp it at submission so a queued
+	// script cannot run on a page the user navigated to afterwards.
+	mainFrameGen uint64
 
 	// proxy credentials for Fetch.authRequired (Chrome does not honor userinfo
 	// in Target.createBrowserContext proxyServer). proxyUser is the SCOPED
@@ -768,6 +772,9 @@ func (t *Target) handleFrameNavigated(ch <-chan json.RawMessage) {
 				t.mainFrameID = ev.Frame.ID
 			}
 			isMainKnown := t.mainFrameID == ev.Frame.ID
+			if isMainKnown {
+				t.mainFrameGen++
+			}
 			t.mu.Unlock()
 			if !isMainKnown {
 				continue
@@ -1411,6 +1418,7 @@ func (t *Target) Navigate(ctx context.Context, url string) error {
 	if !isHTTPSScheme(url) {
 		return ErrBadScheme
 	}
+	t.bumpNavigationGen()
 	t.setTopLevelHost(ctx, url)
 	// Emit "loading" BEFORE the call: Chrome answers Page.navigate only once
 	// the navigation commits, which can be after Network.responseReceived has
@@ -1445,11 +1453,28 @@ func (t *Target) navHistory(ctx context.Context, delta int) error {
 	if targetIdx < 0 || targetIdx >= len(res.Entries) {
 		return nil
 	}
+	t.bumpNavigationGen()
 	return t.conn.Call(ctx, t.sessionID, "Page.navigateToHistoryEntry", map[string]int{"entryId": res.Entries[targetIdx].ID}, nil)
 }
 
 func (t *Target) Reload(ctx context.Context) error {
+	t.bumpNavigationGen()
 	return t.conn.Call(ctx, t.sessionID, "Page.reload", nil, nil)
+}
+
+// NavigationGen returns a counter that changes whenever the top-level document
+// changes (or a navigation is requested). The DevConsole eval queue stamps it
+// at submission so a queued script does not run after the page changed.
+func (t *Target) NavigationGen() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.mainFrameGen
+}
+
+func (t *Target) bumpNavigationGen() {
+	t.mu.Lock()
+	t.mainFrameGen++
+	t.mu.Unlock()
 }
 
 // ScrollY reports the page's current vertical scroll offset in CSS pixels.

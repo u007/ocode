@@ -440,6 +440,18 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath 
         perfMetrics={s.perfMetrics}
         perfRecording={s.perfRecording}
         onClearConsole={() => actions.clearConsole(stateKey)}
+        onEvaluate={(expression) => {
+          actions.pushConsole(stateKey, { level: "log", text: `> ${expression}`, ts: Date.now() });
+          if (!(showSurface && host !== null && base !== null)) {
+            actions.pushConsole(stateKey, {
+              level: "error",
+              text: "No browser page is connected — script not run",
+              ts: Date.now(),
+            });
+            return;
+          }
+          window.dispatchEvent(new CustomEvent("cdp:send", { detail: { t: "eval", expression, stateKey } }));
+        }}
         onClearNetwork={() => actions.clearNetwork(stateKey)}
         onClearPerformance={() => actions.clearPerformance(stateKey)}
         dom={s.dom}

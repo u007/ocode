@@ -502,3 +502,115 @@ describe("DevConsole", () => {
     });
   });
 });
+
+describe("DevConsole console prompt", () => {
+  const base = {
+    consoleEvents: [],
+    networkEvents: [],
+    responseBodies: {},
+    perfMetrics: {},
+    perfRecording: false,
+    perfAvailable: true,
+    onClearConsole: vi.fn(),
+    onClearNetwork: vi.fn(),
+    onClearPerformance: vi.fn(),
+    onTogglePerfRecording: vi.fn(),
+    onRequestBody: vi.fn(),
+  };
+
+  function openConsole(onEvaluate = vi.fn()) {
+    render(<DevConsole {...base} onEvaluate={onEvaluate} />);
+    fireEvent.click(screen.getByLabelText("Expand console"));
+    return { onEvaluate, input: screen.getByLabelText("Console input") as HTMLTextAreaElement };
+  }
+
+  it("runs on Enter, clears the prompt, and keeps Shift+Enter as a newline", () => {
+    const { onEvaluate, input } = openConsole();
+    fireEvent.change(input, { target: { value: "const a = 1;\na + 1" } });
+    expect(input.rows).toBe(2);
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(onEvaluate).not.toHaveBeenCalled();
+    expect(input.value).toBe("const a = 1;\na + 1");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onEvaluate).toHaveBeenCalledWith("const a = 1;\na + 1");
+    expect(input.value).toBe("");
+  });
+
+  it("runs with Ctrl+Enter and the Run button, ignoring blank input", () => {
+    const { onEvaluate, input } = openConsole();
+    const run = screen.getByLabelText("Run script");
+    expect(run).toBeDisabled();
+    fireEvent.change(input, { target: { value: "  " } });
+    expect(run).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onEvaluate).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "1 + 1" } });
+    expect(run).toBeEnabled();
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(onEvaluate).toHaveBeenCalledWith("1 + 1");
+    fireEvent.change(input, { target: { value: "2 + 2" } });
+    fireEvent.click(run);
+    expect(onEvaluate).toHaveBeenLastCalledWith("2 + 2");
+  });
+
+  it("ignores Enter while an IME composition is active", () => {
+    const { onEvaluate, input } = openConsole();
+    fireEvent.change(input, { target: { value: "abc" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onEvaluate).not.toHaveBeenCalled();
+  });
+
+  it("ignores the IME confirming Enter (keyCode 229) after composition ends", () => {
+    const { onEvaluate, input } = openConsole();
+    fireEvent.change(input, { target: { value: "abc" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(onEvaluate).not.toHaveBeenCalled();
+  });
+
+  it("recalls history with Up/Down and restores the draft", () => {
+    const { onEvaluate, input } = openConsole();
+    const run = (expr: string) => {
+      fireEvent.change(input, { target: { value: expr } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+    run("first()");
+    run("second()");
+    fireEvent.change(input, { target: { value: "draft" } });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("second()");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("first()");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("first()");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.value).toBe("second()");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.value).toBe("draft");
+    expect(onEvaluate).toHaveBeenCalledTimes(2);
+  });
+
+  it("only recalls history from the first/last line of multiline input", () => {
+    const { input } = openConsole();
+    fireEvent.change(input, { target: { value: "prev()" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "line1\nline2" } });
+    input.setSelectionRange(7, 7);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("line1\nline2");
+    input.setSelectionRange(2, 2);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("prev()");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.value).toBe("line1\nline2");
+  });
+
+  it("does not recall history while a selection is active", () => {
+    const { input } = openConsole();
+    fireEvent.change(input, { target: { value: "prev()" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "hello" } });
+    input.setSelectionRange(0, 3);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("hello");
+  });
+});

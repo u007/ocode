@@ -37,6 +37,7 @@ type clientMsg struct {
 	Key           string  `json:"key,omitempty"`
 	Code          string  `json:"code,omitempty"`
 	Text          string  `json:"text,omitempty"`
+	Expression    string  `json:"expression,omitempty"`
 	AutoRepeat    bool    `json:"autoRepeat,omitempty"`
 	Factor        float64 `json:"factor,omitempty"`
 	Query         string  `json:"query,omitempty"`
@@ -82,6 +83,27 @@ type clientMsg struct {
 // vaultSocketTimeout bounds one vaultFill or vaultCollect evaluation.
 const vaultSocketTimeout = 5 * time.Second
 
+// consoleEvalTimeout bounds how long the socket waits for one DevConsole
+// evaluation, including an awaited page promise. A synchronous script keeps
+// running in the page after this; a promise that never settles is abandoned.
+const consoleEvalTimeout = 30 * time.Second
+
+// evalRequest is one queued DevConsole evaluation, correlated by requestId and
+// stamped with the main-frame navigation generation at enqueue time.
+type evalRequest struct {
+	requestID  string
+	expression string
+	generation uint64
+}
+
+// marshalEvalResult builds the correlated reply to a DevConsole eval.
+func marshalEvalResult(requestID, level, text string, ts int64) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"t": "evalResult", "requestId": requestID, "level": level, "text": text, "ts": ts,
+	})
+	return b
+}
+
 // Optional interface: vault autofill in Chrome mode (vault_observer.go). Kept
 // out of chromeTarget so test fakes need not implement it.
 type vaultTarget interface {
@@ -90,7 +112,7 @@ type vaultTarget interface {
 }
 
 // cdpSink implements cdp.FrameSink by forwarding to the single writer channel,
-// via entry's closed-guard so a send never races entry.closeSend().
+// via entry's closed-guard so a send never races entry.closeDone().
 type cdpSink struct {
 	entry *cdpSocketEntry
 }
@@ -341,6 +363,7 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 	send := make(chan wsOut, 32)
 	entry := &cdpSocketEntry{
 		send:   send,
+		done:   make(chan struct{}),
 		wsConn: conn,
 		closeFn: func(code int, text string) error {
 			// Used by Revoke to close this connection. WriteControl (unlike
@@ -391,25 +414,59 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 	}
 
 	// Writer goroutine: single writer for this conn (gorilla concurrency rule).
+	type consoleEvalTarget interface {
+		ConsoleEval(context.Context, string) (string, bool, error)
+	}
+	type navigationGenTarget interface {
+		NavigationGen() uint64
+	}
+	evalTarget, hasEval := target.(consoleEvalTarget)
+	navGenTarget, hasNavGen := target.(navigationGenTarget)
+	evalQueue := make(chan evalRequest, 64)
+	// evalCtx is cancelled when the writer exits or the connection tears down,
+	// so an in-flight evaluation stops waiting along with the socket.
+	evalCtx, evalCancel := context.WithCancel(context.Background())
+	evalDone := make(chan struct{})
+
 	doneWriter := make(chan struct{})
+	writeOut := func(msg wsOut) bool {
+		if msg.isClose {
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(msg.closeCode, msg.closeText))
+			return false
+		}
+		if msg.isBinary {
+			_ = conn.WriteMessage(websocket.BinaryMessage, msg.data)
+		} else {
+			_ = conn.WriteMessage(websocket.TextMessage, msg.data)
+		}
+		return true
+	}
 	go func() {
-		defer close(doneWriter)
+		defer func() {
+			evalCancel()
+			entry.closeDone()
+			close(doneWriter)
+		}()
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
-			case msg, ok := <-send:
-				if !ok {
+			case msg := <-send:
+				if !writeOut(msg) {
 					return
 				}
-				if msg.isClose {
-					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(msg.closeCode, msg.closeText))
-					return
-				}
-				if msg.isBinary {
-					_ = conn.WriteMessage(websocket.BinaryMessage, msg.data)
-				} else {
-					_ = conn.WriteMessage(websocket.TextMessage, msg.data)
+			case <-entry.done:
+				// Final flush: messages already queued when teardown asked
+				// the writer to stop still go out before it exits.
+				for {
+					select {
+					case msg := <-send:
+						if !writeOut(msg) {
+							return
+						}
+					default:
+						return
+					}
 				}
 			case <-ticker.C:
 				_ = conn.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(10*time.Second))
@@ -423,6 +480,52 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 	if b, merr := json.Marshal(map[string]any{"t": "perfState", "recording": target.PerfRecording()}); merr == nil {
 		entry.trySend(wsOut{data: b})
 	}
+
+	// DevConsole evals run one at a time in submission order on this socket:
+	// a later script sees the state an earlier one set, and eval results match
+	// the order the user ran them. Results use the blocking FIFO send so frame
+	// bursts cannot drop them. Page console rows are a separate best-effort
+	// stream (a lossy CDP subscription and trySend): they may be dropped and
+	// are not ordered relative to the result (the CDP console handler runs in
+	// its own goroutine).
+	crashguard.Go(func() {
+		defer close(evalDone)
+		for {
+			select {
+			case <-entry.done:
+				return
+			default:
+			}
+			select {
+			case <-entry.done:
+				return
+			case req := <-evalQueue:
+				level, text := "log", ""
+				switch {
+				case hasNavGen && navGenTarget.NavigationGen() != req.generation:
+					// The page changed while this eval waited in the queue:
+					// never run it against the new document.
+					level, text = "error", "Page navigated — script not run"
+				case !hasEval:
+					level, text = "error", "Script execution is not available on this tab"
+				default:
+					ctx, cancel := context.WithTimeout(evalCtx, consoleEvalTimeout)
+					out, isError, err := evalTarget.ConsoleEval(ctx, req.expression)
+					cancel()
+					if err != nil {
+						out, isError = err.Error(), true
+					}
+					text = out
+					if isError {
+						level = "error"
+					}
+				}
+				if !entry.sendBlocking(wsOut{data: marshalEvalResult(req.requestID, level, text, time.Now().UnixMilli())}) {
+					return
+				}
+			}
+		}
+	})
 
 	// User input runs on its own ordered queue so a slow renderer ack never
 	// blocks the reader (and every later click) behind a wheel burst.
@@ -441,11 +544,14 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 			delete(s.cdpSocks, stateKey)
 		}
 		s.cdpMu.Unlock()
-		// Close send to wake writer if it's still waiting. Guarded against a
-		// racing trySend (e.g. from Revoke or a replacement socket) by
-		// entry.mu, so this never closes a channel a sender is mid-send on.
-		entry.closeSend()
-		// Wait for writer to flush (with timeout).
+		// Wake the eval worker and writer (never closes send, so a racing
+		// trySend cannot panic), then let both finish (with timeout).
+		evalCancel()
+		entry.closeDone()
+		select {
+		case <-evalDone:
+		case <-time.After(time.Second):
+		}
 		select {
 		case <-doneWriter:
 		case <-time.After(time.Second):
@@ -595,6 +701,22 @@ func (s *Server) ServeCDP(w http.ResponseWriter, r *http.Request, respHeader htt
 			}); ok {
 				text := cm.Text
 				input.push("insertText", func(ctx context.Context) error { return it.InsertText(ctx, text) })
+			}
+		case "eval":
+			// DevConsole prompt: queue in submission order for the single eval
+			// worker. The reader never blocks; a full queue gets its own error
+			// reply instead of silently dropping the request.
+			req := evalRequest{requestID: cm.RequestID, expression: cm.Expression}
+			if hasNavGen {
+				req.generation = navGenTarget.NavigationGen()
+			}
+			select {
+			case evalQueue <- req:
+			default:
+				reqID := req.requestID
+				crashguard.Go(func() {
+					entry.sendBlocking(wsOut{data: marshalEvalResult(reqID, "error", "Console eval queue is full — script not run", time.Now().UnixMilli())})
+				})
 			}
 		case "vaultFill":
 			// Fill the top frame's login from the SPA's picker choice. It runs on the

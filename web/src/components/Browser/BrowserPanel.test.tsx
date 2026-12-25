@@ -679,4 +679,45 @@ describe("BrowserPanel vault guards", () => {
     await waitFor(() => expect(mockVault.create).toHaveBeenCalledWith(expect.objectContaining({ username: "bob" }), TAB));
     expect(mockVault.update).not.toHaveBeenCalled();
   });
+
+  it("runs a console prompt expression over the CDP socket and echoes it", async () => {
+    const cdpSends: unknown[] = [];
+    const onSend = (e: Event) => cdpSends.push((e as CustomEvent).detail);
+    window.addEventListener("cdp:send", onSend);
+    try {
+      render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="" />);
+      await screen.findByTestId("chrome-viewport");
+      fireEvent.click(screen.getByLabelText("Expand console"));
+      const input = screen.getByLabelText("Console input");
+      fireEvent.change(input, { target: { value: "document.title" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(cdpSends).toEqual([{ t: "eval", expression: "document.title", stateKey: "tab:abc" }]);
+      expect(actions.pushConsole).toHaveBeenCalledWith(
+        "tab:abc",
+        expect.objectContaining({ level: "log", text: "> document.title" }),
+      );
+    } finally {
+      window.removeEventListener("cdp:send", onSend);
+    }
+  });
+
+  it("reports a console eval when no browser page is mounted", () => {
+    const cdpSends: unknown[] = [];
+    const onSend = (e: Event) => cdpSends.push((e as CustomEvent).detail);
+    window.addEventListener("cdp:send", onSend);
+    try {
+      render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host={null} />);
+      fireEvent.click(screen.getByLabelText("Expand console"));
+      const input = screen.getByLabelText("Console input");
+      fireEvent.change(input, { target: { value: "1 + 1" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(cdpSends).toEqual([]);
+      expect(actions.pushConsole).toHaveBeenCalledWith(
+        "tab:abc",
+        expect.objectContaining({ level: "error", text: expect.stringContaining("No browser page is connected") }),
+      );
+    } finally {
+      window.removeEventListener("cdp:send", onSend);
+    }
+  });
 });

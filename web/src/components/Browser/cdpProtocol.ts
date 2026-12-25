@@ -52,6 +52,9 @@ export type CdpClientMessage =
   /** Insert text at the page caret (Input.insertText): host-clipboard paste
    *  and IME composition commits. */
   | { t: "insertText"; text: string }
+  /** DevConsole prompt: evaluate JavaScript in the page's main world. The
+   *  result arrives as a correlated `evalResult` with this requestId. */
+  | { t: "eval"; requestId: string; expression: string }
   /** Ask for the page's selected text (replies {t:"selection"}) — copy bridge. */
   | { t: "getSelection" }
   /** Find-in-page step on the remote page (replies {t:"findResult"}). The
@@ -193,6 +196,9 @@ export type CdpServerMessage =
   /** Reply to a client "find" command. active is 1-based ("3 of 10"), 0 when
    *  nothing matches; total is best-effort and may be 0 when counting fails. */
   | { t: "findResult"; query?: string; found: boolean; active: number; total: number; error?: string }
+  /** Reply to a client "eval" command. requestId matches the submission; level
+   *  is "log" for a value and "error" for a script, transport or queue failure. */
+  | { t: "evalResult"; requestId: string; level: string; text: string; ts?: number }
   /** Another window/device took this shared tab's screencast (the server keeps
    *  one sink per target). NOT fatal: the panel stays and offers "Take over".
    *  The socket closes right after this frame and does not auto-reconnect. */
