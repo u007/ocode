@@ -53,10 +53,10 @@ type mobileSession interface {
 	SessionInfo() (mobile.SessionInfo, bool)
 	Subscribe() (mobileSubscription, error)
 
-	SendTouch(action byte, pointerID int64, x, y int32, pressure float32, actionButton, buttons int32) error
+	SendTouch(action byte, pointerID int64, x, y, screenWidth, screenHeight int32, pressure float32, actionButton, buttons int32) error
 	SendKey(action byte, keycode int32, repeat uint32, metaState uint32) error
 	SendText(text string) error
-	SendScroll(x, y int32, hScroll, vScroll float32, buttons int32) error
+	SendScroll(x, y, screenWidth, screenHeight int32, hScroll, vScroll float32, buttons int32) error
 	BackOrScreenOn(action byte) error
 	ResetVideo() error
 	ExpandNotificationPanel() error
@@ -110,15 +110,15 @@ func (r *realMobileSession) Err() error                              { return r.
 func (r *realMobileSession) Done() <-chan struct{}                   { return r.s.Done() }
 func (r *realMobileSession) Handshake() mobile.Handshake             { return r.s.Handshake() }
 func (r *realMobileSession) SessionInfo() (mobile.SessionInfo, bool) { return r.s.SessionInfo() }
-func (r *realMobileSession) SendTouch(action byte, pointerID int64, x, y int32, pressure float32, actionButton, buttons int32) error {
-	return r.s.SendTouch(action, pointerID, x, y, pressure, actionButton, buttons)
+func (r *realMobileSession) SendTouch(action byte, pointerID int64, x, y, screenWidth, screenHeight int32, pressure float32, actionButton, buttons int32) error {
+	return r.s.SendTouch(action, pointerID, x, y, screenWidth, screenHeight, pressure, actionButton, buttons)
 }
 func (r *realMobileSession) SendKey(action byte, keycode int32, repeat uint32, metaState uint32) error {
 	return r.s.SendKey(action, keycode, repeat, metaState)
 }
 func (r *realMobileSession) SendText(text string) error { return r.s.SendText(text) }
-func (r *realMobileSession) SendScroll(x, y int32, hScroll, vScroll float32, buttons int32) error {
-	return r.s.SendScroll(x, y, hScroll, vScroll, buttons)
+func (r *realMobileSession) SendScroll(x, y, screenWidth, screenHeight int32, hScroll, vScroll float32, buttons int32) error {
+	return r.s.SendScroll(x, y, screenWidth, screenHeight, hScroll, vScroll, buttons)
 }
 func (r *realMobileSession) BackOrScreenOn(action byte) error { return r.s.BackOrScreenOn(action) }
 func (r *realMobileSession) ResetVideo() error                { return r.s.ResetVideo() }
@@ -170,7 +170,7 @@ func (h *Handler) SetMobileOriginsProvider(fn func() []string) {
 // request when authentication is off, and for state-changing calls/WS an exact
 // match against ocode's configured origins.
 func (h *Handler) allowMobileRequest(w http.ResponseWriter, r *http.Request, requireOrigin bool) bool {
-	if !h.terminalAccessAllowed() {
+	if !h.mobileAccessAllowed() {
 		writeError(w, http.StatusForbidden, "mobile mirror requires server authentication or a loopback bind address")
 		return false
 	}
@@ -247,6 +247,13 @@ func (h *Handler) mobileOriginAllowed(r *http.Request) bool {
 // mobileOrigins returns ocode's own origins for the mobile gate: the local
 // listen origin (loopback aliases for wildcard/loopback binds, plus https when
 // local TLS is enabled) and the configured Tailscale HTTPS share origin.
+// mobileAccessAllowed is separate from terminalAccessAllowed: the interactive
+// terminal is Unix-only, but the mirror only needs adb and is available on
+// every platform.
+func (h *Handler) mobileAccessAllowed() bool {
+	return h.terminalAuthConfigured || h.terminalLoopback
+}
+
 func (s *Server) mobileOrigins() []string {
 	var origins []string
 	if host, port, err := net.SplitHostPort(s.addr); err == nil && port != "" {
@@ -893,7 +900,7 @@ func handleMobileTouch(sess mobileSession, data []byte) error {
 		}
 		pressure = v
 	}
-	if err := sess.SendTouch(byte(action), *msg.PointerID, *msg.X, *msg.Y, float32(pressure), 0, 0); err != nil {
+	if err := sess.SendTouch(byte(action), *msg.PointerID, *msg.X, *msg.Y, int32(*msg.ScreenWidth), int32(*msg.ScreenHeight), float32(pressure), 0, 0); err != nil {
 		return mobileControlResult(err)
 	}
 	return nil
@@ -934,7 +941,7 @@ func handleMobileScroll(sess mobileSession, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("invalid scroll message: %v", err)
 	}
-	if err := sess.SendScroll(*msg.X, *msg.Y, float32(*msg.HScroll), float32(*msg.VScroll), int32(buttons)); err != nil {
+	if err := sess.SendScroll(*msg.X, *msg.Y, int32(*msg.ScreenWidth), int32(*msg.ScreenHeight), float32(*msg.HScroll), float32(*msg.VScroll), int32(buttons)); err != nil {
 		return mobileControlResult(err)
 	}
 	return nil

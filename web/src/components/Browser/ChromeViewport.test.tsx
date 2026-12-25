@@ -65,7 +65,7 @@ const mockApi = {
 
 const mockUpload = vi.hoisted(() => vi.fn(async (_key: string, _host: string, _files: File[]) => {}));
 vi.mock("../../api/client", () => ({
-  uploadBrowseFiles: (key: string, host: string, files: File[]) => mockUpload(key, host, files),
+  uploadBrowseFiles: (key: string, files: File[], host: string) => mockUpload(key, host, files),
 }));
 
 vi.mock("./useCdpSocket", () => ({

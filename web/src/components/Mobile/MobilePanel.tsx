@@ -31,7 +31,9 @@ import {
   keyPressMessages,
   buildRotateMessage,
   buildTextMessage,
+  splitTextChunks,
 } from "./control";
+import { ApiError } from "@/api/client";
 
 type SessionStatus = "idle" | "starting" | "connecting" | "streaming" | "disconnected";
 
@@ -229,6 +231,7 @@ export default function MobilePanel() {
         try {
           await stopMobileSession(id);
         } catch (err) {
+          if (err instanceof ApiError && err.status === 404) return;
           console.error(`mobile: stopping session ${id} failed`, err);
           if (mountedRef.current) setSessionError(errorMessage(err));
         }
@@ -424,7 +427,7 @@ export default function MobilePanel() {
   const handleSendText = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!textInput || !controlsEnabled) return;
-    sendControl(buildTextMessage(textInput));
+    for (const chunk of splitTextChunks(textInput)) sendControl(buildTextMessage(chunk));
     setTextInput("");
   };
 

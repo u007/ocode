@@ -43,6 +43,7 @@ export interface StreamDecoderDeps {
 }
 
 const DEFAULT_MAX_DECODE_QUEUE = 30;
+const MAX_PENDING_PACKETS = 120;
 
 type PendingPacket = ParsedMediaPacket & { hasSps?: boolean };
 
@@ -211,7 +212,8 @@ export class StreamDecoder {
     this.chosenKind = chosen.kind;
     this.chosenConfig = chosen.config;
     const createDecoder = this.deps.createDecoder ?? defaultCreateDecoder;
-    const decoder = createDecoder({
+    let decoder!: DecoderLike;
+    decoder = createDecoder({
       output: (frame) => {
         if (this.closed) {
           try {
@@ -225,7 +227,7 @@ export class StreamDecoder {
         this.deps.onFrame(frame);
       },
       error: (err) => {
-        this.reportError(err);
+        this.handleDecoderError(decoder, err);
       },
     });
     this.decoder = decoder;
@@ -254,13 +256,35 @@ export class StreamDecoder {
     return match.config;
   }
 
+  private handleDecoderError(decoder: DecoderLike, err: Error): void {
+    if (this.closed || this.decoder !== decoder) return;
+    this.decoder = null;
+    this.decoderConfigured = false;
+    this.waitingForKey = true;
+    this.resetRequested = false;
+    this.needReconfig = false;
+    try {
+      if (decoder.state !== "closed") decoder.close();
+    } catch (closeErr) {
+      console.debug("mobile: closing failed decoder failed", closeErr);
+    }
+    this.deps.onResetVideo?.();
+    this.reportError(err);
+    this.maybeSetup();
+  }
+
   private feedPacket(packet: PendingPacket): void {
     if (this.closed) return;
     if (!this.decoder || !this.decoderConfigured) {
+      if (this.pending.length >= MAX_PENDING_PACKETS) this.pending.shift();
       this.pending.push(packet);
       return;
     }
     const decoder = this.decoder;
+    if (decoder.state === "closed") {
+      this.handleDecoderError(decoder, new Error("video decoder closed"));
+      return;
+    }
     if (decoder.state !== "configured") return;
     if (this.needReconfig && packet.key) {
       const config = this.rebuildConfigForChosenKind();

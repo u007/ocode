@@ -69,6 +69,9 @@ type fakeOps struct {
 	startErr         error
 	killErr          error
 	autoDial         bool
+	exitBefore       string
+	serverOutput     string
+	serverExitErr    error
 	calls            []string
 	reverseAdds      []reverseCall
 	reverseRemoves   []reverseRemoveCall
@@ -186,12 +189,33 @@ func (f *fakeOps) StartServer(ctx context.Context, serial, deviceJar, scid strin
 	f.recordLocked("StartServer " + serial + " " + scid)
 	startErr := f.startErr
 	autoDial := f.autoDial
+	exitBefore := f.exitBefore
+	serverOutput := f.serverOutput
+	serverExitErr := f.serverExitErr
 	port := f.pendingPort
 	f.mu.Unlock()
 	if startErr != nil {
 		return nil, startErr
 	}
-	proc := &ServerProcess{done: ctx.Done()}
+	procDone := ctx.Done()
+	var exitDone chan struct{}
+	if exitBefore != "" {
+		exitDone = make(chan struct{})
+		procDone = exitDone
+	}
+	proc := &ServerProcess{done: procDone}
+	if serverOutput != "" {
+		out := &syncBuffer{limit: maxServerOutputBytes}
+		_, _ = out.Write([]byte(serverOutput))
+		proc.out = out
+	}
+	if serverExitErr != nil {
+		proc.err = serverExitErr
+	}
+	if exitBefore == "video" {
+		close(exitDone)
+		return proc, nil
+	}
 	if autoDial {
 		crashguard.Go(func() {
 			addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
@@ -200,7 +224,26 @@ func (f *fakeOps) StartServer(ctx context.Context, serial, deviceJar, scid strin
 			if err != nil {
 				return
 			}
+			if exitBefore == "handshake" {
+				control, dialErr := dialer.DialContext(ctx, "tcp", addr)
+				if dialErr != nil {
+					_ = video.Close()
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+				close(exitDone)
+				<-ctx.Done()
+				_ = video.Close()
+				_ = control.Close()
+				return
+			}
 			if err := writeHandshakeAndSession(video); err != nil {
+				_ = video.Close()
+				return
+			}
+			if exitBefore == "control" {
+				close(exitDone)
+				<-ctx.Done()
 				_ = video.Close()
 				return
 			}
@@ -673,10 +716,10 @@ func TestManagerViewerDropAndStopReleasePointers(t *testing.T) {
 			}
 			expectControlType(t, conns.control, ControlTypeResetVideo)
 
-			if err := s.SendTouch(TouchActionDown, 10, 100, 200, 1.0, 0, 0); err != nil {
+			if err := s.SendTouch(TouchActionDown, 10, 100, 200, 1080, 2400, 1.0, 0, 0); err != nil {
 				t.Fatalf("touch down 10: %v", err)
 			}
-			if err := s.SendTouch(TouchActionDown, 11, 300, 400, 0.5, 0, 0); err != nil {
+			if err := s.SendTouch(TouchActionDown, 11, 300, 400, 1080, 2400, 0.5, 0, 0); err != nil {
 				t.Fatalf("touch down 11: %v", err)
 			}
 			// Read the two DOWN frames so the control socket is drained before
@@ -814,10 +857,9 @@ func TestManagerOverflowResyncDropsToKeyframeAndRequestsReset(t *testing.T) {
 
 	// The subscribe reset was consumed above; the overflow must request one reset.
 	expectControlType(t, conns.control, ControlTypeResetVideo)
-	select {
-	case pkt := <-sub.Packets():
-		t.Fatalf("queue not drained on resync, got %+v", pkt)
-	default:
+	info := readPacketWithTimeout(t, sub.Packets())
+	if info.Session == nil || info.Session.Width != 1080 || info.Session.Height != 2400 {
+		t.Fatalf("resync must re-queue the current session size, got %+v", info)
 	}
 
 	// Non-keyframes after the reset are dropped until the next keyframe.
@@ -849,33 +891,33 @@ func TestManagerControlEncodingPointersAndErrors(t *testing.T) {
 	}
 	expectControlType(t, conns.control, ControlTypeResetVideo)
 
-	if err := s.SendTouch(9, 1, 1, 1, 0, 0, 0); err == nil {
+	if err := s.SendTouch(9, 1, 1, 1, 1080, 2400, 0, 0, 0); err == nil {
 		t.Fatal("SendTouch accepted invalid action")
 	}
-	if err := s.SendTouch(TouchActionUp, 99, 1, 1, 0, 0, 0); !errors.Is(err, ErrPointerNotActive) {
+	if err := s.SendTouch(TouchActionUp, 99, 1, 1, 1080, 2400, 0, 0, 0); !errors.Is(err, ErrPointerNotActive) {
 		t.Fatalf("UP unknown pointer error = %v", err)
 	}
-	if err := s.SendTouch(TouchActionDown, 7, 10, 20, 2.0, 0, 0); err == nil {
+	if err := s.SendTouch(TouchActionDown, 7, 10, 20, 1080, 2400, 2.0, 0, 0); err == nil {
 		t.Fatal("SendTouch accepted pressure > 1")
 	}
-	if err := s.SendTouch(TouchActionDown, 7, 10, 20, 1.0, 0, 0); err != nil {
+	if err := s.SendTouch(TouchActionDown, 7, 10, 20, 1080, 2400, 1.0, 0, 0); err != nil {
 		t.Fatalf("DOWN: %v", err)
 	}
-	if err := s.SendTouch(TouchActionDown, 7, 10, 20, 1.0, 0, 0); !errors.Is(err, ErrPointerAlreadyDown) {
+	if err := s.SendTouch(TouchActionDown, 7, 10, 20, 1080, 2400, 1.0, 0, 0); !errors.Is(err, ErrPointerAlreadyDown) {
 		t.Fatalf("duplicate DOWN error = %v", err)
 	}
 	msg := decodeTouch(t, expectControlType(t, conns.control, ControlTypeInjectTouch))
 	if msg.action != TouchActionDown || msg.id != 7 || msg.width != 1080 || msg.height != 2400 || msg.pressure != 0xffff {
 		t.Fatalf("DOWN decoded = %+v", msg)
 	}
-	if err := s.SendTouch(TouchActionMove, 7, 30, 40, 0.5, 0, 0); err != nil {
+	if err := s.SendTouch(TouchActionMove, 7, 30, 40, 1080, 2400, 0.5, 0, 0); err != nil {
 		t.Fatalf("MOVE: %v", err)
 	}
 	move := decodeTouch(t, expectControlType(t, conns.control, ControlTypeInjectTouch))
 	if move.action != TouchActionMove || move.id != 7 || move.x != 30 || move.y != 40 {
 		t.Fatalf("MOVE decoded = %+v", move)
 	}
-	if err := s.SendTouch(TouchActionUp, 7, 30, 40, 0.0, 0, 0); err != nil {
+	if err := s.SendTouch(TouchActionUp, 7, 30, 40, 1080, 2400, 0.0, 0, 0); err != nil {
 		t.Fatalf("UP: %v", err)
 	}
 	up := decodeTouch(t, expectControlType(t, conns.control, ControlTypeInjectTouch))
@@ -897,7 +939,7 @@ func TestManagerControlEncodingPointersAndErrors(t *testing.T) {
 	if string(text[5:]) != "hi" {
 		t.Fatalf("text message = %v", text)
 	}
-	if err := s.SendScroll(100, 200, 16, -8, 0); err != nil {
+	if err := s.SendScroll(100, 200, 1080, 2400, 16, -8, 0); err != nil {
 		t.Fatalf("SendScroll: %v", err)
 	}
 	scroll := expectControlType(t, conns.control, ControlTypeInjectScroll)

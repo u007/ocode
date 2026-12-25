@@ -161,7 +161,7 @@ func (s *fakeMobileSession) record(c mobileCall) error {
 	return s.sendErr
 }
 
-func (s *fakeMobileSession) SendTouch(action byte, pointerID int64, x, y int32, pressure float32, actionButton, buttons int32) error {
+func (s *fakeMobileSession) SendTouch(action byte, pointerID int64, x, y, screenWidth, screenHeight int32, pressure float32, actionButton, buttons int32) error {
 	return s.record(mobileCall{kind: "touch", action: int(action), pointerID: pointerID, x: x, y: y, pressure: pressure, buttons: buttons})
 }
 
@@ -173,7 +173,7 @@ func (s *fakeMobileSession) SendText(text string) error {
 	return s.record(mobileCall{kind: "text", text: text})
 }
 
-func (s *fakeMobileSession) SendScroll(x, y int32, hScroll, vScroll float32, buttons int32) error {
+func (s *fakeMobileSession) SendScroll(x, y, screenWidth, screenHeight int32, hScroll, vScroll float32, buttons int32) error {
 	return s.record(mobileCall{kind: "scroll", x: x, y: y, hScroll: hScroll, vScroll: vScroll, buttons: buttons})
 }
 

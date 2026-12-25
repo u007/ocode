@@ -478,7 +478,7 @@ export function ChromeViewport({ stateKey, browseBase, host, url, navSeq, active
       send({ t: "fileChooserCancel" });
       return;
     }
-    uploadBrowseFiles(stateKey, host, files).catch((err: unknown) => {
+    uploadBrowseFiles(stateKey, files, host).catch((err: unknown) => {
       console.error("cdp: file upload for chooser failed", { stateKey, files: files.map((f) => f.name) }, err);
     });
   };

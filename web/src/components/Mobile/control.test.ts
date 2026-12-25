@@ -12,6 +12,7 @@ import {
   encodeClientMessage,
   keyPressMessages,
   normalizeScrollDelta,
+  splitTextChunks,
 } from "./control";
 
 describe("scroll normalization", () => {
@@ -98,5 +99,23 @@ describe("control message shapes", () => {
     );
     expect(buildRotateMessage()).toEqual({ type: "rotate" });
     expect(buildResetVideoMessage()).toEqual({ type: "reset_video" });
+  });
+
+  it("splits long text into UTF-8-safe chunks within the 300-byte cap", () => {
+    expect(splitTextChunks("")).toEqual([]);
+    expect(splitTextChunks("hello")).toEqual(["hello"]);
+    const text = "a".repeat(299) + "é" + "b";
+    const chunks = splitTextChunks(text);
+    expect(chunks.join("")).toBe(text);
+    for (const chunk of chunks) {
+      expect(new TextEncoder().encode(chunk).length).toBeLessThanOrEqual(300);
+    }
+    expect(chunks).toHaveLength(2);
+    const emoji = "😀".repeat(100);
+    const emojiChunks = splitTextChunks(emoji);
+    expect(emojiChunks.join("")).toBe(emoji);
+    for (const chunk of emojiChunks) {
+      expect(new TextEncoder().encode(chunk).length).toBeLessThanOrEqual(300);
+    }
   });
 });

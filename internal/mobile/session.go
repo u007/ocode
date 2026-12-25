@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 
 	defaultVideoAcceptTimeout   = 25 * time.Second
 	defaultControlAcceptTimeout = 10 * time.Second
+	viewerAttachTimeout         = 15 * time.Second
 	handshakeTimeout            = 15 * time.Second
 	controlWriteTimeout         = 2 * time.Second
 	cleanupTimeout              = 10 * time.Second
@@ -86,6 +88,9 @@ type Manager struct {
 	newScid  func() (string, error)
 	sessions map[string]*Session
 	starting map[string]string // serial -> reserved scid for an in-progress Start
+
+	// viewerAttachTimeout overrides the no-viewer timeout when positive (tests).
+	viewerAttachTimeout time.Duration
 }
 
 // NewManager builds a Manager backed by adb.
@@ -122,6 +127,10 @@ func (m *Manager) Start(ctx context.Context, serial string, opts StartOptions) (
 	if err != nil {
 		return nil, err
 	}
+	viewerTimeout := m.viewerAttachTimeout
+	if viewerTimeout <= 0 {
+		viewerTimeout = viewerAttachTimeout
+	}
 	s := &Session{
 		manager:        m,
 		ops:            m.ops,
@@ -131,6 +140,7 @@ func (m *Manager) Start(ctx context.Context, serial string, opts StartOptions) (
 		state:          SessionStateStarting,
 		done:           make(chan struct{}),
 		activePointers: make(map[int64]pointerState),
+		viewerTimeout:  viewerTimeout,
 	}
 	if err := s.start(ctx, jarBytes); err != nil {
 		s.shutdown(err)
@@ -263,6 +273,8 @@ type Session struct {
 	haveSessionInfo bool
 	configPacket    []byte
 	subscriber      *Subscription
+	viewerTimer     *time.Timer
+	viewerTimeout   time.Duration
 
 	done     chan struct{}
 	stopOnce sync.Once
@@ -382,33 +394,39 @@ func (s *Session) start(ctx context.Context, jarBytes []byte) error {
 	}
 	s.serverProc = proc
 
-	videoConn, err := acceptConn(ctx, listener, defaultVideoAcceptTimeout)
+	videoConn, err := acceptConnOrProcExit(ctx, listener, defaultVideoAcceptTimeout, proc)
 	if err != nil {
 		return fmt.Errorf("%w: accept video socket: %w", ErrServerStart, err)
 	}
 	s.videoConn = videoConn
-	controlConn, err := acceptConn(ctx, listener, defaultControlAcceptTimeout)
+	controlConn, err := acceptConnOrProcExit(ctx, listener, defaultControlAcceptTimeout, proc)
 	if err != nil {
 		return fmt.Errorf("%w: accept control socket: %w", ErrServerStart, err)
 	}
 	s.controlConn = controlConn
 
 	reader := bufio.NewReaderSize(videoConn, 64*1024)
+	stopReadWatch := watchProcReadInterrupt(proc, videoConn)
 	_ = videoConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	handshake, err := ReadHandshake(reader)
 	if err != nil {
-		return fmt.Errorf("%w: read handshake: %w", ErrServerStart, err)
+		stopReadWatch()
+		return serverStartupError(proc, "read handshake", err)
 	}
 	if handshake.CodecID != CodecIDH264 {
+		stopReadWatch()
 		return fmt.Errorf("%w: got codec 0x%08x, want h264 0x%08x", ErrUnexpectedCodec, handshake.CodecID, CodecIDH264)
 	}
 	first, err := ReadPacket(reader)
 	if err != nil {
-		return fmt.Errorf("%w: read initial session packet: %w", ErrServerStart, err)
+		stopReadWatch()
+		return serverStartupError(proc, "read initial session packet", err)
 	}
 	if first.Session == nil {
+		stopReadWatch()
 		return ErrExpectedSessionPacket
 	}
+	stopReadWatch()
 	_ = videoConn.SetReadDeadline(time.Time{})
 
 	s.mu.Lock()
@@ -426,12 +444,92 @@ func (s *Session) start(ctx context.Context, jarBytes []byte) error {
 
 	s.mu.Lock()
 	s.state = SessionStateStreaming
+	s.viewerTimer = time.AfterFunc(s.viewerTimeout, s.expireViewerAttach)
 	s.mu.Unlock()
 
 	crashguard.Go(s.readVideoLoop)
 	crashguard.Go(s.readControlLoop)
 	crashguard.Go(s.watchProcess)
 	return nil
+}
+
+// expireViewerAttach tears down a session that never gets a viewer (for example
+// after a browser reload between Start and the WebSocket attach), so it cannot
+// pin the device forever and block later Starts with 409.
+func (s *Session) expireViewerAttach() {
+	s.mu.Lock()
+	if s.stopping || s.state != SessionStateStreaming || s.subscriber != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.stopping = true
+	s.viewerTimer = nil
+	s.mu.Unlock()
+	_ = s.shutdown(fmt.Errorf("mobile: no viewer connected within %s", s.viewerTimeout))
+}
+
+func acceptConnOrProcExit(ctx context.Context, listener net.Listener, timeout time.Duration, proc *ServerProcess) (net.Conn, error) {
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	acceptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan acceptResult, 1)
+	crashguard.Go(func() {
+		conn, err := acceptConn(acceptCtx, listener, timeout)
+		ch <- acceptResult{conn: conn, err: err}
+	})
+	select {
+	case r := <-ch:
+		return r.conn, r.err
+	case <-proc.Done():
+		cancel()
+		r := <-ch
+		if r.conn != nil {
+			_ = r.conn.Close()
+		}
+		baseErr := proc.Err()
+		if baseErr == nil {
+			baseErr = errors.New("server exited")
+		}
+		out := strings.TrimSpace(proc.Output())
+		if out != "" {
+			return nil, fmt.Errorf("server exited before accepting socket: %v; output: %s", baseErr, out)
+		}
+		return nil, fmt.Errorf("server exited before accepting socket: %w", baseErr)
+	}
+}
+
+// watchProcReadInterrupt makes a blocking video-socket read return promptly when
+// the device server process exits before completing the handshake.
+func watchProcReadInterrupt(proc *ServerProcess, conn net.Conn) func() {
+	stop := make(chan struct{})
+	crashguard.Go(func() {
+		select {
+		case <-proc.Done():
+			_ = conn.SetReadDeadline(time.Now())
+		case <-stop:
+		}
+	})
+	return sync.OnceFunc(func() { close(stop) })
+}
+
+func serverStartupError(proc *ServerProcess, op string, err error) error {
+	select {
+	case <-proc.Done():
+		baseErr := proc.Err()
+		if baseErr == nil {
+			baseErr = errors.New("server exited")
+		}
+		out := strings.TrimSpace(proc.Output())
+		if out != "" {
+			return fmt.Errorf("%w: %s: %v; output: %s", ErrServerStart, op, baseErr, out)
+		}
+		return fmt.Errorf("%w: %s: %w", ErrServerStart, op, baseErr)
+	default:
+		return fmt.Errorf("%w: %s: %w", ErrServerStart, op, err)
+	}
 }
 
 func (s *Session) isStopping() bool {
@@ -598,6 +696,10 @@ func (sub *Subscription) resetForResync() {
 		default:
 			sub.needKeyframe = true
 			sub.needsConfig = true
+			if sub.s.haveSessionInfo {
+				info := sub.s.sessionInfo
+				sub.enqueue(Packet{Session: &info})
+			}
 			return
 		}
 	}
@@ -648,6 +750,10 @@ func (s *Session) Subscribe() (*Subscription, error) {
 		}
 		return nil, err
 	}
+	if s.viewerTimer != nil {
+		s.viewerTimer.Stop()
+		s.viewerTimer = nil
+	}
 	if old := s.subscriber; old != nil && !old.closed {
 		old.closed = true
 		close(old.ch)
@@ -683,6 +789,10 @@ func (s *Session) shutdown(cause error) error {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
 		s.stopping = true
+		if s.viewerTimer != nil {
+			s.viewerTimer.Stop()
+			s.viewerTimer = nil
+		}
 		if cause != nil {
 			s.err = cause
 			s.state = SessionStateFailed
@@ -831,7 +941,7 @@ func (s *Session) writeControlMessage(raw []byte) error {
 	return writeConn(conn, raw)
 }
 
-func (s *Session) sendWithSize(encode func(SessionInfo) ([]byte, error)) error {
+func (s *Session) sendWithSize(screenWidth, screenHeight int32, encode func(SessionInfo) ([]byte, error)) error {
 	s.controlWriteMu.Lock()
 	defer s.controlWriteMu.Unlock()
 	s.mu.Lock()
@@ -850,6 +960,9 @@ func (s *Session) sendWithSize(encode func(SessionInfo) ([]byte, error)) error {
 	}
 	if err := checkScreenSize(info); err != nil {
 		return err
+	}
+	if int32(info.Width) != screenWidth || int32(info.Height) != screenHeight {
+		return nil
 	}
 	raw, err := encode(info)
 	if err != nil {
@@ -858,10 +971,12 @@ func (s *Session) sendWithSize(encode func(SessionInfo) ([]byte, error)) error {
 	return writeConn(conn, raw)
 }
 
-// SendTouch injects one touch event using the current video session size.
-// DOWN/MOVE/UP pointer ids are tracked here so ReleaseAllPointers can lift
-// them on viewer drop or stop.
-func (s *Session) SendTouch(action byte, pointerID int64, x, y int32, pressure float32, actionButton, buttons int32) error {
+// SendTouch injects one touch event. The client's screen size is validated
+// against the current video size; stale DOWN/MOVE events are dropped like
+// scrcpy's PositionMapper, while UP is always sent with the current size.
+// Pointer ids are tracked here so ReleaseAllPointers can lift them on viewer
+// drop or stop.
+func (s *Session) SendTouch(action byte, pointerID int64, x, y, screenWidth, screenHeight int32, pressure float32, actionButton, buttons int32) error {
 	s.controlWriteMu.Lock()
 	defer s.controlWriteMu.Unlock()
 	s.mu.Lock()
@@ -871,7 +986,7 @@ func (s *Session) SendTouch(action byte, pointerID int64, x, y int32, pressure f
 	}
 	conn := s.controlConn
 	info, haveInfo := s.sessionInfo, s.haveSessionInfo
-	_, active := s.activePointers[pointerID]
+	state, active := s.activePointers[pointerID]
 	s.mu.Unlock()
 	if conn == nil {
 		return ErrControlNotReady
@@ -881,6 +996,10 @@ func (s *Session) SendTouch(action byte, pointerID int64, x, y int32, pressure f
 	}
 	if err := checkScreenSize(info); err != nil {
 		return err
+	}
+	stale := int32(info.Width) != screenWidth || int32(info.Height) != screenHeight
+	if (action == TouchActionDown || action == TouchActionMove) && stale {
+		return nil
 	}
 	switch action {
 	case TouchActionDown:
@@ -891,6 +1010,9 @@ func (s *Session) SendTouch(action byte, pointerID int64, x, y int32, pressure f
 		if !active {
 			return fmt.Errorf("%w: pointer %d", ErrPointerNotActive, pointerID)
 		}
+	}
+	if action == TouchActionUp && stale {
+		x, y = state.x, state.y
 	}
 	pos := Position{X: x, Y: y, ScreenWidth: uint16(info.Width), ScreenHeight: uint16(info.Height)}
 	raw, err := EncodeInjectTouch(action, pointerID, pos, pressure, actionButton, buttons)
@@ -972,9 +1094,9 @@ func (s *Session) SendText(text string) error {
 }
 
 // SendScroll injects a scroll event at screen coordinates using the current
-// video session size.
-func (s *Session) SendScroll(x, y int32, hScroll, vScroll float32, buttons int32) error {
-	return s.sendWithSize(func(info SessionInfo) ([]byte, error) {
+// video session size. Scrolls carrying a stale screen size are dropped.
+func (s *Session) SendScroll(x, y, screenWidth, screenHeight int32, hScroll, vScroll float32, buttons int32) error {
+	return s.sendWithSize(screenWidth, screenHeight, func(info SessionInfo) ([]byte, error) {
 		pos := Position{X: x, Y: y, ScreenWidth: uint16(info.Width), ScreenHeight: uint16(info.Height)}
 		return EncodeInjectScroll(pos, hScroll, vScroll, buttons)
 	})

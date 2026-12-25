@@ -160,6 +160,29 @@ export function buildTextMessage(text: string): MobileTextMessage {
   return { type: "text", text };
 }
 
+export const MOBILE_TEXT_MAX_BYTES = 300;
+
+/** Split text into UTF-8 chunks that each fit the server's 300-byte inject cap. */
+export function splitTextChunks(text: string, maxBytes = MOBILE_TEXT_MAX_BYTES): string[] {
+  if (!text) return [];
+  const encoder = new TextEncoder();
+  const chunks: string[] = [];
+  let current = "";
+  let bytes = 0;
+  for (const rune of text) {
+    const size = encoder.encode(rune).length;
+    if (bytes + size > maxBytes && current) {
+      chunks.push(current);
+      current = "";
+      bytes = 0;
+    }
+    current += rune;
+    bytes += size;
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
 export function buildBackOrScreenOnMessage(action: 0 | 1): MobileBackOrScreenOnMessage {
   return { type: "back_or_screen_on", action };
 }

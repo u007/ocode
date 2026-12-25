@@ -251,6 +251,38 @@ describe("StreamDecoder", () => {
     expect(Array.from(fake.chunks[0].data)).toEqual(Array.from(inlineKey));
   });
 
+  it("rebuilds the decoder after an error and waits for the next keyframe", async () => {
+    const { decoder, decoders, errors, resetVideo } = makeDecoder();
+    decoder.setVideoMeta({ codec: "h264", width: 1080, height: 2400 });
+    decoder.handleBinary(encodeMediaPacket({ isConfig: true, payload: annexB(SPS, PPS) }));
+    await flushAsync();
+    const first = decoders[0];
+    first.init.error(new DOMException("decoder boom", "EncodingError"));
+    await flushAsync();
+    expect(first.closed).toBe(true);
+    expect(resetVideo).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(1);
+    expect(decoders).toHaveLength(2);
+    decoder.handleBinary(encodeMediaPacket({ pts: 3, payload: annexB(DELTA) }));
+    expect(decoders[1].chunks).toHaveLength(0);
+    decoder.handleBinary(encodeMediaPacket({ pts: 4, key: true, payload: annexB(IDR) }));
+    expect(decoders[1].chunks).toHaveLength(1);
+    expect(decoders[1].chunks[0].type).toBe("key");
+  });
+
+  it("caps pending packets before the decoder is configured", async () => {
+    const { decoder, decoders } = makeDecoder();
+    decoder.setVideoMeta({ codec: "h264", width: 1080, height: 2400 });
+    for (let i = 0; i < 200; i++) {
+      decoder.handleBinary(encodeMediaPacket({ pts: i, payload: annexB(DELTA) }));
+    }
+    decoder.handleBinary(encodeMediaPacket({ isConfig: true, payload: annexB(SPS, PPS) }));
+    await flushAsync();
+    expect(decoders).toHaveLength(1);
+    expect(decoders[0].chunks.length).toBeGreaterThan(0);
+    expect(decoders[0].chunks.length).toBeLessThanOrEqual(120);
+  });
+
   it("close() closes the decoder and ignores later packets", async () => {
     const { decoder, decoders } = makeDecoder();
     decoder.setVideoMeta({ codec: "h264", width: 1080, height: 2400 });
