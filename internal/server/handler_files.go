@@ -71,7 +71,16 @@ func (h *Handler) HandleFileTree(w http.ResponseWriter, r *http.Request) {
 	// ?path=) always means "the server's own project", so it anchors to
 	// workDir directly without needing a match.
 	matchedRoot := h.workDir
-	if r.URL.Query().Get("path") != "" {
+	if browse := r.URL.Query().Get("root"); browse != "" {
+		// The UI names the folder it is browsing: node paths come back relative
+		// to it, at any depth, so a nested expand keeps the same anchor.
+		anchor, errMsg := fileTreeBrowseRoot(browse, root)
+		if errMsg != "" {
+			writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+		matchedRoot = anchor
+	} else if r.URL.Query().Get("path") != "" {
 		if h.workDir == "" {
 			writeError(w, http.StatusBadRequest, "server has no working directory configured; explicit path not allowed")
 			return
@@ -883,7 +892,35 @@ func (h *Handler) fileTreeRootForEditor(root string) (string, bool) {
 	if best != "" && (!ok || (containedLexical(root, best) && containedIn(best, dir))) {
 		return best, true
 	}
-	return dir, ok
+	if ok {
+		return dir, true
+	}
+	// The UI browses the whole machine (user decision, 2026-12-25): any other
+	// absolute path anchors to itself, as a registered project root would.
+	if filepath.IsAbs(root) {
+		return filepath.Clean(root), true
+	}
+	return "", false
+}
+
+// fileTreeBrowseRoot validates the root= query parameter of GET /api/files/tree:
+// the folder the UI is browsing, which the returned node paths are relative to.
+// It must be an absolute existing directory with no ".." component, and the
+// requested path must be that folder or sit inside it. It returns the anchor and
+// a client-facing error message (empty on success).
+func fileTreeBrowseRoot(browse, path string) (string, string) {
+	if containsDotDot(browse) || !filepath.IsAbs(browse) {
+		return "", "root must be an absolute path without '..'"
+	}
+	info, err := os.Stat(browse)
+	if err != nil || !info.IsDir() {
+		return "", "root is not an existing directory"
+	}
+	anchor := filepath.Clean(browse)
+	if !containedLexical(path, anchor) && !containedIn(path, anchor) {
+		return "", "path is outside root"
+	}
+	return anchor, ""
 }
 
 // fileTreeRootFor reports whether root may be browsed by HandleFileTree —
@@ -1023,120 +1060,87 @@ func containsDotDot(p string) bool {
 	return false
 }
 
-// filePathScope selects which root set a file request is confined to.
+// resolveEditorFilePath applies the file-content rules to a path the UI file
+// browser requests and returns the absolute path to read. The second return is
+// a client-facing error message, empty on success.
 //
-// The surfaces differ deliberately: the DB browser keeps its OWN unconditional
-// allowed-roots check (resolveDBPath → pathWithinAllowedRoots, which does NOT
-// include editor grants), while the editor/preview surfaces additionally honour
-// the user's explicit grants. Both share the traversal rule and the
-// project_root anchoring below.
-type filePathScope int
-
-const (
-	// scopeProjectRoots confines a request to the server's project roots plus
-	// the configured extra allowed paths. An absolute path with no
-	// project_root is returned verbatim for the caller to check against its
-	// OWN stricter root set (the DB browser's unconditional allowed-roots
-	// check). This is the historical behaviour of resolveProjectFilePath.
-	scopeProjectRoots filePathScope = iota
-	// scopeEditorRoots confines a request to the project roots, the extra
-	// allowed paths, AND the user's explicit editor grants. An absolute path
-	// with no project_root must land inside one of them.
-	scopeEditorRoots
-)
-
-// resolveProjectFilePath applies the file-content containment rules to a
-// requested path and returns the absolute path to read. The second return is a
-// client-facing error message, empty on success.
+// The UI file browser has full access to the machine it browses (user decision,
+// 2026-12-25). An absolute path is served with NO grant, whether it sits under
+// the active project or not. The AI agent's boundary (allowedProjectRoots and
+// ExtraAllowedPaths, enforced by the agent's permission layer) is unaffected.
 //
 // The rules, in order:
 //
-//  1. A raw path carrying a ".." component is ALWAYS rejected. The check runs
-//     on the UNJOINED request value, before Join/Clean: "link/../escape"
-//     otherwise collapses and hides the ".." that the OS resolves AFTER
-//     following "link".
-//  2. A relative path resolves against project_root when one is given, else
-//     against the anchored workDir (never os.Getwd() — a Finder-launched
-//     desktop .app starts with cwd "/").
-//  3. An ABSOLUTE path must be contained in one of the roots the scope
-//     allows. Containment is resolved OR lexical — the Files tab browses
-//     symlinked folders inside the project, so a linked path must stay
-//     readable.
-//
-// The named project_root may be an allowed project root OR an editor GRANT
-// (handler_file_grants.go): the web passes a granted directory back as
-// project_root so every later read of that file stays anchored to it.
-//
-// scope selects the root set for step 3 — see filePathScope.
-func (h *Handler) resolveProjectFilePath(projectRoot, path string) (string, string) {
-	return h.resolveProjectFilePathScoped(scopeProjectRoots, projectRoot, path)
-}
-
-// resolveEditorFilePath is resolveProjectFilePath with the EDITOR scope: the
-// project roots, the extra allowed paths, and the user's explicit grants.
-//
-// The editor scope closes an LFI-shaped hole: before it, an absolute path with
-// NO project_root was returned verbatim with NO containment check on the read
-// endpoints (/api/files/content and /api/files/raw). The web always sent a
-// project_root, so it never hit that path — but the endpoint was reachable.
+//  1. A raw path carrying a ".." component is ALWAYS rejected. The check runs on
+//     the UNJOINED request value, before Join/Clean: "link/../escape" otherwise
+//     collapses and hides the ".." that the OS resolves AFTER following "link".
+//  2. A chat link spells a home file as "~/…", which only this server can expand
+//     (it owns $HOME).
+//  3. project_root, when given, must name a directory the server can see (see
+//     fileRootFor).
+//  4. An ABSOLUTE path is returned as is. A RELATIVE path resolves against
+//     project_root, or the anchored workDir when none is given, and must stay
+//     inside that root. Containment is resolved OR lexical: the Files tab browses
+//     symlinked folders, so a linked path must stay readable.
 func (h *Handler) resolveEditorFilePath(projectRoot, path string) (string, string) {
-	return h.resolveProjectFilePathScoped(scopeEditorRoots, projectRoot, path)
-}
-
-func (h *Handler) resolveProjectFilePathScoped(scope filePathScope, projectRoot, path string) (string, string) {
 	if containsDotDot(path) {
 		return "", "path is outside the project root"
 	}
-	// A chat link spells a home file as "~/…", which only this server can
-	// expand (it owns $HOME). The expanded path still goes through the
-	// containment checks below, so "~" never widens what may be read.
 	expanded, err := projects.ExpandHome(path)
 	if err != nil {
 		return "", "cannot expand home directory: " + err.Error()
 	}
 	path = expanded
 	if projectRoot != "" {
-		root, ok := h.fileContentRootFor(projectRoot)
-		if !ok {
-			// The named root is not an allowed project root. It may still be
-			// a directory the user granted to the editor (the web passes the
-			// granted root back as project_root so every later read of that
-			// file is anchored to it).
-			var isGrant bool
-			root, isGrant = h.grantedRootFor(projectRoot)
-			if !isGrant {
-				return "", "project_root is not an allowed project root"
-			}
+		root, errMsg := h.fileRootFor(projectRoot)
+		if errMsg != "" {
+			return "", errMsg
 		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(root, path)
+		if filepath.IsAbs(path) {
+			return path, ""
 		}
-		// Read access follows symlinks inside the project (the Files tab
-		// shows linked folders as navigable). containedIn alone would
-		// reject link/child when link points outside the root, so accept
-		// either resolved or lexical containment. Writes stay strict.
+		path = filepath.Join(root, path)
 		if !containedIn(path, root) && !containedLexical(path, root) {
 			return "", "path is outside the project root"
 		}
 		return path, ""
 	}
-	// No project_root: the path must still land inside a root this server
-	// may touch. A relative path resolves against the anchored workDir.
-	if !filepath.IsAbs(path) {
-		if h.workDir != "" {
-			path = filepath.Join(h.workDir, path)
-		}
-		return path, ""
-	}
-	if scope == scopeEditorRoots && !h.pathWithinAnyFileRoot(path) {
-		return "", "path is outside the project root"
+	// No project_root: a relative path resolves against the anchored workDir
+	// (never os.Getwd(): a Finder-launched desktop .app starts with cwd "/").
+	if !filepath.IsAbs(path) && h.workDir != "" {
+		path = filepath.Join(h.workDir, path)
 	}
 	return path, ""
 }
 
+// fileRootFor resolves a project_root the UI names to the directory a file
+// request is anchored to. It returns the client-facing error message, empty on
+// success.
+//
+// Any of these is accepted: an allowed project root or extra allowed path (its
+// symlink-resolved form), an editor grant, or any other existing absolute
+// directory (the UI browses the whole machine; see resolveEditorFilePath). A
+// relative value or one with a ".." component is refused.
+func (h *Handler) fileRootFor(projectRoot string) (string, string) {
+	if root, ok := h.fileContentRootFor(projectRoot); ok {
+		return root, ""
+	}
+	if root, ok := h.grantedRootFor(projectRoot); ok {
+		return root, ""
+	}
+	if !filepath.IsAbs(projectRoot) || containsDotDot(projectRoot) {
+		return "", "project_root is not an allowed project root"
+	}
+	info, err := os.Stat(projectRoot)
+	if err != nil || !info.IsDir() {
+		return "", "project_root is not an existing directory"
+	}
+	return filepath.Clean(projectRoot), ""
+}
+
 // grantedRootFor reports whether root is one of the editor's explicit grants
-// and returns its canonical form. It is the ONLY way a request may name a
-// directory outside every project root.
+// and returns its canonical form. A grant is a folder the UI added to its root
+// list; the UI can now also reach any absolute path without one.
 func (h *Handler) grantedRootFor(root string) (string, bool) {
 	canonical, ok := canonicalGrantRoot(root)
 	if !ok {
@@ -1167,32 +1171,37 @@ func (h *Handler) fileAccessRoots() []string {
 	return roots
 }
 
-// writeScopeRoot resolves the single directory a WRITE is confined to.
+// writeScopeRoot resolves the single directory a WRITE is confined to. It
+// returns a client-facing error message (empty on success).
 //
-// It returns a client-facing error message (empty on success). The rules:
+//   - project_root given: that directory (see fileRootFor). An absolute path
+//     OUTSIDE it is scoped to its own parent directory instead, so the UI can
+//     save any file it opens.
+//   - absolute path, no project_root: the most specific known root that
+//     contains it (project root, extra allowed path, or grant). With none, the
+//     path's parent directory.
+//   - relative path, no project_root: the server workDir (legacy).
 //
-//   - project_root given → it must be an allowed project root or an editor
-//     GRANT; that directory is the scope.
-//   - absolute path, no project_root → the scope is the most specific root
-//     that contains the path (project root, extra allowed path, or grant).
-//     Without this the write would have no root to be confined to at all.
-//   - relative path, no project_root → the server workDir (legacy).
-//
-// The most-specific rule matters when roots nest: a file under
-// /Users/x/www/ocode must be scoped by /Users/x/www/ocode, not by a broader
-// /Users/x/www that may also be granted — the narrower scope is the one the
-// user actually pointed at.
+// A ".." component is refused on the raw value. Writes stay strict after this:
+// the caller checks containment against the symlink-RESOLVED target.
 func (h *Handler) writeScopeRoot(projectRoot, path string) (string, string) {
+	if containsDotDot(path) {
+		return "", "path is outside the project root"
+	}
 	if projectRoot != "" {
-		if root, ok := h.fileContentRootFor(projectRoot); ok {
-			return root, ""
+		root, errMsg := h.fileRootFor(projectRoot)
+		if errMsg != "" {
+			return "", errMsg
 		}
-		if root, ok := h.grantedRootFor(projectRoot); ok {
-			return root, ""
+		if filepath.IsAbs(path) && !containedIn(path, root) && !containedLexical(path, root) {
+			return filepath.Dir(path), ""
 		}
-		return "", "project_root is not an allowed project root"
+		return root, ""
 	}
 	if filepath.IsAbs(path) {
+		// The most specific root wins when roots nest: a file under
+		// /Users/x/www/ocode is scoped by that project, not by a broader
+		// /Users/x/www that may also be granted.
 		best := ""
 		for _, root := range h.fileAccessRoots() {
 			if root == "" {
@@ -1210,7 +1219,7 @@ func (h *Handler) writeScopeRoot(projectRoot, path string) (string, string) {
 			}
 		}
 		if best == "" {
-			return "", "path is outside the project root"
+			return filepath.Dir(path), ""
 		}
 		return best, ""
 	}
@@ -1221,10 +1230,10 @@ func (h *Handler) writeScopeRoot(projectRoot, path string) (string, string) {
 	return root, ""
 }
 
-// pathWithinAnyFileRoot reports whether an absolute path lies inside one of
-// the roots the file surfaces may touch. Containment is checked resolved OR
-// lexical, matching the read semantics above (the Files tab browses symlinked
-// folders that point outside the project).
+// pathWithinAnyFileRoot reports whether an absolute path lies inside one of the
+// project, extra-path or grant roots (fileAccessRoots). No UI endpoint gates on it
+// any more (user decision, 2026-12-25: the UI reads any absolute path). It stays
+// as the editor-root reference that TestFileGrant_DoesNotWidenAgentScope pins.
 func (h *Handler) pathWithinAnyFileRoot(path string) bool {
 	for _, root := range h.fileAccessRoots() {
 		if root == "" {
@@ -1436,7 +1445,7 @@ func (h *Handler) HandleFileAccess(w http.ResponseWriter, r *http.Request) {
 	// Remote project (?host=): containment on the remote host, no bytes read.
 	if host := hostParam(r); host != "" {
 		root := r.URL.Query().Get("project_root")
-		rw, err := h.remoteWorkForFileRead(host, root)
+		rw, err := h.remoteFileReadWork(host, root, path)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -1463,9 +1472,10 @@ func (h *Handler) HandleFileAccess(w http.ResponseWriter, r *http.Request) {
 const remoteStatTimeout = 5 * time.Second
 
 // fileStatResponse is the HandleFileStat body. Path is set whenever Exists is
-// true: the repo-relative spelling of the entry, byte-identical to the
-// FileNode.Path that /api/files/tree returns for it, so the picker can dedupe a
-// direct hit against tree rows and open the same path the tree would.
+// true: the spelling of the entry under the requested root, byte-identical to
+// the FileNode.Path that /api/files/tree returns for it, so the picker can dedupe
+// a direct hit against tree rows and open the same path the tree would. An entry
+// outside that root has no relative spelling, so its absolute path is reported.
 type fileStatResponse struct {
 	Exists bool   `json:"exists"`
 	IsDir  bool   `json:"is_dir"`
@@ -1485,7 +1495,7 @@ func (h *Handler) HandleFileStat(w http.ResponseWriter, r *http.Request) {
 	}
 	root := r.URL.Query().Get("project_root")
 	if host := hostParam(r); host != "" {
-		rw, err := h.remoteWorkForFileRead(host, root)
+		rw, err := h.remoteFileReadWork(host, root, path)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -1499,10 +1509,14 @@ func (h *Handler) HandleFileStat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, fileStatResponse{})
 			return
 		}
-		rel, err := remoteReadRelCheck(rw.Path, abs)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "remote stat: "+err.Error())
-			return
+		// Spelled under the root when the entry sits in it. Otherwise (and with no
+		// root) the absolute path is reported, which the content endpoints accept
+		// (user decision, 2026-12-25).
+		rel := abs
+		if root != "" {
+			if inRoot, rerr := remoteReadRelCheck(rw.Path, abs); rerr == nil {
+				rel = inRoot
+			}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), remoteStatTimeout)
 		defer cancel()
@@ -1554,10 +1568,10 @@ func (h *Handler) HandleFileStat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		// The containment check accepts a symlink-resolved match, so an absolute
-		// spelling through an alias (/var vs /private/var) can resolve outside
-		// the lexical root. It has no in-root spelling, so it is not reported.
-		writeJSON(w, http.StatusOK, fileStatResponse{})
+		// Outside the browsed root there is no relative spelling. The UI reads any
+		// absolute path (user decision, 2026-12-25), so the absolute spelling is
+		// reported: the picker can open it, and the content endpoints accept it.
+		writeJSON(w, http.StatusOK, fileStatResponse{Exists: true, IsDir: info.IsDir(), Path: filepath.Clean(resolved)})
 		return
 	}
 	writeJSON(w, http.StatusOK, fileStatResponse{Exists: true, IsDir: info.IsDir(), Path: rel})

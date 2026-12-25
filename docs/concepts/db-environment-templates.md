@@ -8,7 +8,7 @@ tags:
   - sqlite
   - env
   - dotenv
-timestamp: 2026-12-09T05:17:09Z
+timestamp: 2026-12-24T18:33:49Z
 resource: internal/envfile/envfile.go; internal/dbconnect/expand.go; internal/config/db_connections.go; internal/server/dbconnect_env.go; internal/server/handler_dbconnect.go; internal/server/handler_db.go; web/src/components/Layout/DBPanel.tsx
 ---
 # DB Environment Templates
@@ -296,23 +296,11 @@ but the resolved URL is a credential and stays on the server (`handler_dbconnect
 
 ## SQLite file paths (`internal/server/handler_db.go`)
 
-`resolveDBPath` (`handler_db.go:91`) applies **both** checks to every DB endpoint:
-first `dbExpandPath` (environment expansion), then `resolveProjectFilePath`
-(file-content containment). The expansion is the **first** gate (`handler_db.go:83`
-"The reference is expanded HERE, before the path is resolved"): `dbExpandPath`
-(`handler_db.go:191`) calls `dbconnect.IsTemplate(path)`; if
-it is not a template the original path is returned; if it is, `dbconnect.ExpandEnv`
-resolves it (`handler_db.go:196`). An unresolved braced reference produces an error
-message naming the variable; an unreadable `.env` produces
-`cannot read the project's env files: …` instead (`handler_db.go:202`). A bare
-reference never makes a path a template, so
-`$DB_FILE.db` is taken literally; write `${DB_FILE}.db` to expand it.
-The expanded value goes through the **same** containment and allowed-roots checks as
-a literal path: it is never trusted, only checked (`handler_db.go:89` "The expanded
-value is never trusted, only checked"). An expanded path pointing outside the
-project is refused exactly as a literal one (`handler_db.go:119` `pathWithinAllowedRoots`).
+`resolveDBPath` (`handler_db.go:86`) runs on every DB endpoint: first `dbExpandPath` (environment expansion), then `resolveEditorFilePath` (the file editor's resolver: `..` refused, any absolute path accepted). The expansion is the **first** gate: `dbExpandPath` (`handler_db.go:176`) calls `dbconnect.IsTemplate(path)` (`internal/dbconnect/expand.go:151`); if it is not a template the original path is returned; if it is, `dbconnect.ExpandEnv` (`expand.go:37`) resolves it. An unresolved braced reference produces an error message naming the variable. A bare reference never makes a path a template, so `$DB_FILE.db` is taken literally; write `${DB_FILE}.db` to expand it.
 
-**Known gap.** `dbExpandPath` still resolves through `dbEnvLookup` (`handler_db.go:195`), so a SQLite path reads the server's process environment. The path comes from the request, not from `db.json`, so the repo-defined-connection rule above does not cover it. The gap is open.
+The expanded value goes through the same resolver as a literal path. Since 2026-12-25 the SQLite browser has no allowed-roots check, so an expanded path outside the project is read like a literal one (see [UI file access](../concepts/file-editor-grants.md)).
+
+**Known gap.** `dbExpandPath` still resolves through `dbEnvLookup` (`internal/server/dbconnect_env.go:36`), so a SQLite path reads the server's process environment. The path comes from the request, not from `db.json`, so the repo-defined-connection rule above does not cover it. The gap is open.
 
 `resolveDBPath` (`handler_db.go:103`) resolves symlinks (`filepath.EvalSymlinks`): a
 symlink inside a root pointing at a file outside it must not pass containment

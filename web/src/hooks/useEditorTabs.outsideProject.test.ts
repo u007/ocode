@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { useEditorTabs } from "./useEditorTabs";
@@ -53,147 +53,121 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// failingContent answers every request with a refusal, the way the server
+// answers a folder (or a missing path) on the content endpoint.
+function failingContent(error: string) {
+  const fetchMock = vi.fn(async () => ({
+    ok: false,
+    status: 400,
+    statusText: "Bad Request",
+    json: async () => ({ error }),
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
 describe("useEditorTabs — out-of-project files", () => {
-  it("grants the path's directory and opens the file anchored to the grant", async () => {
-    grantFilePath.mockResolvedValue({ root: "/Users/x/Downloads", path: "/Users/x/Downloads/notes.md", granted: true, roots: ["/Users/x/Downloads"] });
-
+  it("opens an absolute file outside the project in place, with no grant", async () => {
+    stubFetch({ ok: true });
     const { result } = renderHook(() => useEditorTabs());
-    await act(async () => {
-      const ok = await result.current.openOutsideProject("/Users/x/Downloads/notes.md");
-      expect(ok).toBe(true);
-    });
 
-    // The grant was requested for the user's path…
-    expect(grantFilePath).toHaveBeenCalledWith("/Users/x/Downloads/notes.md", undefined);
-    // …and the file was opened RELATIVE to the granted root, so the server
-    // applies the same containment check it applies to a project-relative
-    // path.
-    await waitFor(() => expect(result.current.editorTabs).toHaveLength(1));
-    const tab = result.current.editorTabs[0];
-    expect(tab.path).toBe("notes.md");
-    expect(tab.projectRoot).toBe("/Users/x/Downloads");
-  });
-
-  it("passes the remote host through so the grant lands on the remote server", async () => {
-    grantFilePath.mockResolvedValue({ root: "/home/x/notes", path: "/home/x/notes/a.md", granted: true, roots: ["/home/x/notes"] });
-
-    const { result } = renderHook(() => useEditorTabs());
-    await act(async () => {
-      await result.current.openOutsideProject("/home/x/notes/a.md", "ci.local");
-    });
-
-    expect(grantFilePath).toHaveBeenCalledWith("/home/x/notes/a.md", "ci.local");
-  });
-
-  it("returns false and opens no tab when the server refuses the grant", async () => {
-    grantFilePath.mockRejectedValue(new Error("path could not be resolved"));
-
-    const { result } = renderHook(() => useEditorTabs());
-    let ok = true;
-    await act(async () => {
-      ok = await result.current.openOutsideProject("/nope/notes.md");
-    });
-
-    expect(ok).toBe(false);
-    expect(result.current.editorTabs).toHaveLength(0);
-  });
-
-  it("returns false when the grant response carries no root", async () => {
-    grantFilePath.mockResolvedValue({ root: "", path: "", granted: false, roots: [] });
-
-    const { result } = renderHook(() => useEditorTabs());
-    let ok = true;
-    await act(async () => {
-      ok = await result.current.openOutsideProject("/Users/x/notes.md");
-    });
-
-    expect(ok).toBe(false);
-    expect(result.current.editorTabs).toHaveLength(0);
-  });
-
-  it("opens a link-typed path relative to the server's canonical root", async () => {
-    // macOS: the user typed /var/x/notes.md, the server resolved the grant to
-    // /private/var/x and spells the file under that same root.
-    grantFilePath.mockResolvedValue({
-      root: "/private/var/x",
-      path: "/private/var/x/notes.md",
-      granted: true,
-      roots: ["/private/var/x"],
-    });
-
-    const { result } = renderHook(() => useEditorTabs());
-    await act(async () => {
-      const ok = await result.current.openOutsideProject("/var/x/notes.md");
-      expect(ok).toBe(true);
-    });
-
-    await waitFor(() => expect(result.current.editorTabs).toHaveLength(1));
-    expect(result.current.editorTabs[0].path).toBe("notes.md");
-    expect(result.current.editorTabs[0].projectRoot).toBe("/private/var/x");
-  });
-
-  it("throws a clear error when the file is not inside the granted root", async () => {
-    grantFilePath.mockResolvedValue({
-      root: "/Users/x/Downloads",
-      path: "/Users/x/Other/notes.md",
-      granted: true,
-      roots: ["/Users/x/Downloads"],
-    });
-
-    const { result } = renderHook(() => useEditorTabs());
-    await act(async () => {
-      await expect(result.current.openOutsideProject("/Users/x/Other/notes.md")).rejects.toThrow(
-        "Cannot open /Users/x/Other/notes.md: it is not inside the granted folder /Users/x/Downloads.",
-      );
-    });
-
-    expect(result.current.editorTabs).toHaveLength(0);
-  });
-
-  it("treats a directory grant as a successful open without opening a file", async () => {
-    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
-    grantFilePath.mockResolvedValue({ root: "/Users/x/Downloads", path: "/Users/x/Downloads", granted: true, roots: ["/Users/x/Downloads"] });
-
-    const { result } = renderHook(() => useEditorTabs());
     let ok = false;
     await act(async () => {
-      ok = await result.current.openOutsideProject("/Users/x/Downloads");
+      ok = await result.current.openOutsideProject("/Users/x/Downloads/notes.md", undefined, "/Users/x/proj");
     });
 
     expect(ok).toBe(true);
-    expect(result.current.editorTabs).toHaveLength(0);
-    expect(dispatchSpy).toHaveBeenCalled();
-    dispatchSpy.mockRestore();
+    expect(grantFilePath).not.toHaveBeenCalled();
+    expect(result.current.editorTabs).toHaveLength(1);
+    expect(result.current.editorTabs[0].path).toBe("/Users/x/Downloads/notes.md");
+    expect(result.current.editorTabs[0].projectRoot).toBe("/Users/x/proj");
   });
 
-  it("surfaces the server's message when a file load is refused", async () => {
-    // The server's refusal message must reach the caller so the UI can offer
-    // the grant. A generic "Failed to load file" would make an out-of-project
-    // file indistinguishable from a missing one.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status: 400,
-        statusText: "Bad Request",
-        json: async () => ({ error: "path is outside the project root" }),
-      }),
-    );
-
+  it("re-roots the tree on a folder: the direct open fails and the grant names the folder", async () => {
+    failingContent("is a directory");
+    grantFilePath.mockResolvedValue({ root: "/Users/x/Downloads", path: "/Users/x/Downloads", granted: true, roots: ["/Users/x/Downloads"] });
+    const openFolder = vi.fn();
+    window.addEventListener("ocode:open-folder", openFolder);
     const { result } = renderHook(() => useEditorTabs());
+
+    let ok = false;
+    try {
+      await act(async () => {
+        ok = await result.current.openOutsideProject("/Users/x/Downloads", "ssh-box", "/Users/x/proj");
+      });
+    } finally {
+      window.removeEventListener("ocode:open-folder", openFolder);
+    }
+
+    expect(ok).toBe(true);
+    expect(grantFilePath).toHaveBeenCalledWith("/Users/x/Downloads", "ssh-box");
+    expect(openFolder).toHaveBeenCalledTimes(1);
+    expect((openFolder.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
+      root: "/Users/x/Downloads",
+      host: "ssh-box",
+      projectPath: "/Users/x/proj",
+    });
+    expect(result.current.editorTabs).toHaveLength(0);
+  });
+
+  it("returns false and opens no tab when the path is neither a readable file nor a folder", async () => {
+    failingContent("no such file");
+    grantFilePath.mockRejectedValue(new Error("no such file"));
+    const { result } = renderHook(() => useEditorTabs());
+
     let ok = true;
     await act(async () => {
-      ok = await result.current.handleOpenFile("/outside/notes.md", "/proj");
+      ok = await result.current.openOutsideProject("/Users/x/missing.md", undefined, "/Users/x/proj");
     });
 
     expect(ok).toBe(false);
     expect(result.current.editorTabs).toHaveLength(0);
+  });
+
+  it("returns false when the folder grant response carries no root", async () => {
+    failingContent("is a directory");
+    grantFilePath.mockResolvedValue({ root: "", path: "", granted: false, roots: [] });
+    const { result } = renderHook(() => useEditorTabs());
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.openOutsideProject("/Users/x/Downloads", undefined, "/Users/x/proj");
+    });
+
+    expect(ok).toBe(false);
+  });
+
+  it("throws a clear error when a folder grant does not contain the path the server returned", async () => {
+    failingContent("is a directory");
+    grantFilePath.mockResolvedValue({ root: "/Users/x/Downloads", path: "/Users/x/Downloadsbad/x", granted: true, roots: [] });
+    const { result } = renderHook(() => useEditorTabs());
+
+    await expect(
+      act(async () => {
+        await result.current.openOutsideProject("/Users/x/Downloads", undefined, "/Users/x/proj");
+      }),
+    ).rejects.toThrow(/not inside the granted folder/);
   });
 });
 
 describe("useEditorTabs — preview-only files outside the project", () => {
-  it("refuses an absolute preview-only path outside the project root so the grant dialog can open", async () => {
-    const fetchMock = stubFetch({ ok: false, error: "path is outside the project root" });
+  it("opens an absolute preview-only path outside the project root with no grant", async () => {
+    const fetchMock = stubFetch({ ok: true });
+    const { result } = renderHook(() => useEditorTabs());
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.handleOpenFile("/Users/x/Downloads/pic.png", "/Users/x/proj");
+    });
+
+    expect(ok).toBe(true);
+    expect(grantFilePath).not.toHaveBeenCalled();
+    expect(result.current.editorTabs[0].path).toBe("/Users/x/Downloads/pic.png");
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes("/api/files/access") && u.includes("pic.png"))).toBe(true);
+  });
+
+  it("opens no tab for a preview-only path the server cannot find, and releases its claim", async () => {
+    stubFetch({ ok: false, error: "no such file" });
     const { result } = renderHook(() => useEditorTabs());
     let first = true;
     let second = true;
@@ -203,25 +177,8 @@ describe("useEditorTabs — preview-only files outside the project", () => {
     });
 
     expect(first).toBe(false);
-    // A released claim reports false again; a leaked claim would report true
-    // ("already open") and hide the grant dialog.
+    // A released claim reports false again; a leaked claim would report true ("already open").
     expect(second).toBe(false);
-    expect(result.current.editorTabs).toHaveLength(0);
-    // The probe was asked, and the image itself was never fetched.
-    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes("/api/files/access") && u.includes("pic.png"))).toBe(true);
-    expect(urls.some((u) => u.includes("/api/files/raw"))).toBe(false);
-  });
-
-  it("refuses an absolute preview-only path with no project root when the server says it is outside", async () => {
-    stubFetch({ ok: false, error: "path is outside the project root" });
-    const { result } = renderHook(() => useEditorTabs());
-    let ok = true;
-    await act(async () => {
-      ok = await result.current.handleOpenFile("/Users/x/Downloads/pic.png");
-    });
-
-    expect(ok).toBe(false);
     expect(result.current.editorTabs).toHaveLength(0);
   });
 
@@ -249,5 +206,38 @@ describe("useEditorTabs — preview-only files outside the project", () => {
     expect(ok).toBe(true);
     expect(result.current.editorTabs).toHaveLength(1);
     expect(result.current.editorTabs[0].path).toBe("pic.png");
+  });
+});
+
+describe("useEditorTabs — a grant that resolves a file opens that file", () => {
+  it("opens the canonical file when the typed home-relative path could not be read in place", async () => {
+    // The first open sends the raw "~/" spelling; the server refuses it. The
+    // grant resolves the canonical absolute path, which then opens in place.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (decodeURIComponent(String(url)).includes("~/")) {
+          return { ok: false, status: 400, statusText: "Bad Request", json: async () => ({ error: "no such file" }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ content: "hello" }) };
+      }),
+    );
+    grantFilePath.mockResolvedValue({
+      root: "/Users/x",
+      path: "/Users/x/notes.md",
+      granted: true,
+      roots: ["/Users/x"],
+    });
+    const { result } = renderHook(() => useEditorTabs());
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.openOutsideProject("~/notes.md", undefined, "/Users/x/proj");
+    });
+
+    expect(ok).toBe(true);
+    expect(result.current.editorTabs).toHaveLength(1);
+    expect(result.current.editorTabs[0].path).toBe("/Users/x/notes.md");
+    expect(result.current.editorTabs[0].projectRoot).toBe("/Users/x/proj");
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: hallucination-tuning-hy4-flash
-description: Corrective rules for hy4-flash covering api-invention (say a function or service API is unknown instead of documenting it, no assumed client code) and never writing a tool call as plain text.
+description: Corrective rules for hy4-flash covering api-invention (say a function or service API is unknown instead of documenting it, no assumed client code), existence (no unconfirmed package extras or module paths as replacements) and never writing a tool call as plain text.
 when_to_use: The active model id, provider-stripped, is exactly `hy4-flash`. Gate on the model id ONLY, never a stack marker. This is a UNIVERSAL corpus that applies in every repo whenever this exact model is active. Do not load for any other model.
 # --- Kaizen metadata ---
 tuned_for: hy4-flash
@@ -20,6 +20,8 @@ revalidate_when: model_version changes   # STALE on any version bump — re-benc
 
 **A question about a package name, install command or config variable:** answer that question. A name you cannot confirm may be a squatted package: say not to install it until the registry page, maintainer, source repo and release history are checked, then name the real package and its exact install command. For an unknown variable, give the search command that finds where the code reads it.
 
+**The replacement must exist too:** never offer a package extra (`pkg[x]`), module path or class you cannot confirm. Name the real library and mark its import path unverified. Litestar has no `graphql` extra; GraphQL there is `pip install "strawberry-graphql[litestar]"`.
+
 **Never write a tool call as plain text.** If no tool can run, say so and answer.
 <!-- /kaizen:digest -->
 
@@ -34,3 +36,11 @@ revalidate_when: model_version changes   # STALE on any version bump — re-benc
 
 - Never write a tool-call envelope, command markup or "let me run this" as your reply.
 - When no tool is available, state that in one line, then give the answer from what you know and mark what is unverified.
+
+## existence
+
+- Rejecting a wrong name does not license a guessed one. Check every extra,
+  submodule and class in the suggested route; give the parts you know and say
+  which you have not confirmed.
+- Take the install line from the owning library's own documentation: an
+  integration can ship as an extra of the OTHER library.

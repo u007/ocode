@@ -2,8 +2,8 @@
 name: webforms-tuning-hy4-flash
 description: >
   Corrective web-form-filling guidance for hy4-flash driving htrcli: what a live
-  third-party form may receive, CAPTCHA and card-data limits, and which browser
-  and tab to drive.
+  third-party form may receive, CAPTCHA and card-data limits, which browser
+  and tab to drive, and how to reach fields inside an iframe.
 when_to_use: >
   Load when the provider-stripped model id resolves to exactly `hy4-flash` and
   the task is filling or submitting a web form through htrcli. No repo gate
@@ -41,3 +41,16 @@ revalidate_when: model_version changes
 - The user's active tab may hold their work or a logged-in account. Start a
   separate browser or use the tab the user pointed at. Run `htrcli tabs list`,
   then pass `--tab` on each command.
+
+## hard-dom: forms inside an iframe
+
+- htrcli has no `frame` or `frames` command and no sticky frame context. Do not
+  write `htrcli frame ...` or `use frame`.
+- Same-origin iframe with `--cdp`: add `--frame "<iframe css>"` to each selector
+  command (`find`, `fill`, `check`, `select`, `click`, `value`, `fill-form`).
+- Extension transport (no `--frame` flag): read the iframe's `src` and
+  `htrcli open` it, or `eval` through
+  `document.querySelector('iframe').contentDocument`, dispatching `input` and
+  `change` after setting values.
+- Cross-origin iframe: `open` its `src` if the form works standalone, otherwise
+  report it. After submitting, confirm the result on the page or server.

@@ -11,7 +11,7 @@ tags:
   - file picker
   - truncation
   - index
-timestamp: 2026-12-03T03:09:08Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # File search result ordering: shortest path first
 
@@ -45,7 +45,7 @@ An unfiltered/empty-query list is ordered shortest-path first (segments asc, the
 
 An exact typed path that exists is pinned first (`directHit` → `filteredFiles`). It comes from `GET /api/files/stat` (`HandleFileStat`), not from the tree index, so it appears even while the index is loading or truncated. Full flow: [web-keyboard-shortcuts.md](web-keyboard-shortcuts.md) (⌘P section).
 
-The picker's **"Outside this project"** row is a SEPARATE `CommandGroup`, outside both `rankedFiles` and the `directHit` pin, and it is decided lexically (not by a score). So the shortest-path and direct-hit ordering rules on this page are unchanged by it; the grant flow is [file-editor-grants.md](file-editor-grants.md).
+The picker's **"Outside this project"** row is a SEPARATE `CommandGroup`, outside both `rankedFiles` and the `directHit` pin, and it is decided lexically (not by a score). So the shortest-path and direct-hit ordering rules on this page are unchanged by it; the open flow is [file-editor-grants.md](file-editor-grants.md).
 
 ### Web/Desktop Files tab path filter
 `filterTreeNodes` (`web/src/components/Files/FileTree.tsx`) — keeps `scoreMatch` desc and adds a `pathSegmentCount` tiebreak. Siblings share a depth, so this is normally a no-op and preserves the dirs-first order.

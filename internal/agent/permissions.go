@@ -2266,6 +2266,12 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 			return dec
 		}
 	}
+	// A webfetch or browser navigation to the local server's self-escalation
+	// routes asks in every mode, like the bash guard in decideSingleCommand.
+	if dec, ok := localAPIEscalation(toolName, args); ok && pm.localAPIGuardReaches(toolName) {
+		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (local API self-escalation): tool=%s", toolName))
+		return dec
+	}
 	pm.refreshFileRules()
 	pm.emitDebug("perm", fmt.Sprintf("Decide: tool=%s mode=%s", toolName, pm.mode))
 	if toolName == "read" {
@@ -4608,6 +4614,48 @@ func sandboxSensitivePathRelaxed(resolved string, write, secretsRelaxed bool) bo
 	return false
 }
 
+// localAPIGuardReaches reports whether the local-API guard may ask for toolName.
+// The guard only turns an allow into an ask: a tool the user denied keeps its
+// deny, and locked mode keeps refusing every tool it does not permit (so a
+// locked browser navigation stays a deny, not an ask a judge could approve).
+func (pm *PermissionManager) localAPIGuardReaches(toolName string) bool {
+	if pm.Check(toolName) == PermissionDeny {
+		return false
+	}
+	return pm.mode != PermissionModeLocked || isReadOnlyTool(toolName)
+}
+
+// localAPIEscalation reports whether a webfetch call, or a browser navigation,
+// targets a loopback route the agent must not drive (isPermissionAPIPath: the
+// permission, config, file, filesystem and database APIs). Those tools reach
+// the local server without a shell, so this is their half of the guard that
+// bash gets in decideSingleCommand. It sits in Decide above the mode shortcuts,
+// the localhost allow and the webfetch domain cache, so none of them can pass
+// such a request.
+func localAPIEscalation(toolName string, args json.RawMessage) (PermissionDecision, bool) {
+	if toolName != "webfetch" && toolName != "browser" {
+		return PermissionDecision{}, false
+	}
+	var params struct {
+		Action string `json:"action"`
+		URL    string `json:"url"`
+	}
+	if err := json.Unmarshal(args, &params); err != nil || params.URL == "" {
+		return PermissionDecision{}, false
+	}
+	// A browser URL only matters when it is opened; a click or a read names no route.
+	if toolName == "browser" && params.Action != "navigate" && params.Action != "open" {
+		return PermissionDecision{}, false
+	}
+	if !isLocalhostURL(params.URL) || !isPermissionAPIPath(params.URL) {
+		return PermissionDecision{}, false
+	}
+	return PermissionDecision{Level: PermissionAsk, Request: &PermissionRequest{
+		ToolName: toolName, Args: args, Command: params.URL, Scope: PermissionScopeTool,
+		Rule: "permission.escalation",
+	}}, true
+}
+
 // isPermissionEscalation reports whether a bash command could silently widen
 // the agent's own permissions and must therefore never auto-allow in ANY mode
 // (INDEX Decision 8; wired above the YOLO/sandbox shortcuts in Decide). It
@@ -5007,11 +5055,15 @@ func cloudNameEqual(a, b string, fold bool) bool {
 // /api/config/ (the model, judge rubrics, prompts, writable roots, discovery
 // and every other config route), /api/upstash/ (Upstash Box accounts: adding
 // one or repointing the default backend changes where the agent's work runs
-// and stores its API key), or /api/mcp (MCP reload starts the commands a
-// project's MCP config declares, and enable/disable changes the agent's tool
-// set). Those routes decide the agent's own guards, so the prefixes are broad
-// on purpose: an over-ask on a loopback GET of /api/config/model costs one
-// prompt, an under-ask lets the agent rewrite its own rubric or run a server.
+// and stores its API key), /api/velo, /api/mcp (MCP reload starts the commands
+// a project's MCP config declares, and enable/disable changes the agent's tool
+// set), or /api/files, /api/fs and /api/db (the UI file, filesystem and
+// database APIs read any path the server can read, outside the agent's project
+// scope, so a loopback GET of /api/files/content is a read the agent is not
+// given). Those routes decide the agent's own guards or read outside its
+// scope, so the prefixes are broad on purpose: an over-ask on a loopback GET
+// of /api/config/model costs one prompt, an under-ask lets the agent rewrite
+// its own rubric, run a server or read /etc/passwd.
 //
 // The path is read from the raw token, not from a decoded parse, and cleaned
 // the way the server's router would see it: percent-encoding is refused
@@ -5028,8 +5080,23 @@ func isPermissionAPIPath(t string) bool {
 	if strings.Contains(raw, "%") {
 		return true
 	}
-	clean := path.Clean(strings.ToLower(raw))
+	return permissionAPIRoute(path.Clean(strings.ToLower(raw)))
+}
+
+// permissionAPIRoute matches a cleaned, lower-cased request path. The local
+// server proxies the same API to a saved remote host under /api/remote/{host}/,
+// so the remainder after the host is checked as its own route.
+func permissionAPIRoute(clean string) bool {
+	if rest, ok := strings.CutPrefix(clean, "/api/remote/"); ok {
+		i := strings.IndexByte(rest, '/')
+		return i >= 0 && permissionAPIRoute(rest[i:])
+	}
 	return strings.HasPrefix(clean, "/api/permissions") ||
+		strings.HasPrefix(clean, "/api/files") ||
+		clean == "/api/fs" ||
+		strings.HasPrefix(clean, "/api/fs/") ||
+		clean == "/api/db" ||
+		strings.HasPrefix(clean, "/api/db/") ||
 		clean == "/api/config" ||
 		strings.HasPrefix(clean, "/api/config/") ||
 		clean == "/api/upstash" ||

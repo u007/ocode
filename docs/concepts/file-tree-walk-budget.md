@@ -11,7 +11,7 @@ tags:
   - server
   - web
   - budget
-timestamp: 2026-11-16T02:34:00Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # File tree walk: node budget, symlink budget, and truncation
 
@@ -122,7 +122,7 @@ The server has always sent `truncated`; the picker only did `console.warn`.
 
 ## The remote (SSH/WSL) path is unchanged
 
-`internal/server/handler_remote_files.go` (`remoteWalkTree`, line 229) never had
+`internal/server/handler_remote_files.go` (`remoteWalkTree`, line 530) never had
 this bug: its remote `find` pipeline does **not** follow symlinks (no `-L`), so
 a symlinked directory is listed as an entry but its external tree is never
 pulled into the walk. The budget semantics above are local-walk-only.

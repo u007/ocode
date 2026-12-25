@@ -16,9 +16,9 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
-   * Called with the trimmed path the user typed. The caller is responsible for
-   * granting the path's directory and opening the file — the dialog only
-   * collects and validates the input.
+   * Called with the trimmed path the user typed. The caller opens the file (or
+   * re-roots the tree on a folder) — the dialog only collects and validates the
+   * input.
    */
   onSubmit: (path: string) => Promise<void> | void;
   /** The project the dialog was opened from, shown as context. */
@@ -35,12 +35,9 @@ interface Props {
  * OpenPathDialog asks for an absolute path so the user can open a file that
  * lives OUTSIDE the active project (a sibling repo, ~/Downloads, /etc/hosts).
  *
- * The server confines the file surfaces to the project roots, the extra
- * allowed paths, and directories the user has explicitly granted. Opening such
- * a file therefore means GRANTING its directory first — an editor-only grant
- * that never widens the agent's file scope. The dialog explains that, because
- * a user granting access to a directory outside the project deserves to know
- * exactly what they are granting.
+ * The file surfaces read any absolute path on the machine (or saved remote host)
+ * the user browses, with no grant. The agent's file scope is unchanged: it stays
+ * limited to the project roots and the extra allowed paths.
  */
 export default function OpenPathDialog({
   open,
@@ -107,9 +104,8 @@ export default function OpenPathDialog({
                 .
               </>
             )}{" "}
-            Its directory is granted to the <strong>file editor only</strong> — the
-            agent is not given access to it, and the grant lasts only as long as
-            this server runs.
+            A file opens in the editor, and a folder re-roots the Files tree. Opening
+            it does not change what the agent can access.
           </DialogDescription>
         </DialogHeader>
 

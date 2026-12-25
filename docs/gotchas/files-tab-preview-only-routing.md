@@ -4,7 +4,7 @@ title: Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing
 description: 'Gotcha: Files-tab auto-preview routing for binary/Office/media/HTML formats plus markdown/MDX/HTML Edit/Preview/Split mode switch. Open-classification model: specialized renderers + binary denylist + default text. An extension missing from kindByExt degrades the sidebar to raw text even when split preview handles it. UTF-16/UTF-32 BOM text is transcoded, not flagged binary. Per-kind find availability.'
 resource: ""
 tags: [gotcha, web, files-tab, editor, preview, monaco, binary, pdf, docx, pptx, excel, image, audio, video, media, routing, useEditorTabs, streaming, http-range, servecontent, capability-token, media-token, auth, markdown, mdx, split-mode, useResizableSplit, json, jsonviewer, find, html, htm, htmlviewer, split-preview, svg, csv]
-timestamp: 2026-12-23T03:26:47Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # Files Tab Auto-Previews Binary/Office/Media Formats (Preview-Only Routing + Local Media Streaming)
 
@@ -316,8 +316,8 @@ The local non-media path only ever sees the 32 MiB document budget
 (`handler_files.go:1403`), because media already branched to streaming at
 `:1398`. `previewRawMediaMaxBytes` therefore now applies **only to the remote
 buffered path**: `remoteFileRaw`
-(`internal/server/handler_remote_files.go:756`) calls
-`remoteReadFileCapped(..., previewRawCap(ct))` (`:781`) — remote media is
+(`internal/server/handler_remote_files.go:749`) calls
+`remoteReadFileCapped(..., previewRawCap(ct))` (`:778`) — remote media is
 still fetch-into-memory + base64 over the transport, so it keeps the 128 MiB
 budget and the stat-before-read guard that stops a huge binary OOMing the
 server. There is **no range transport over SSH**, so remote media cannot use
@@ -398,22 +398,21 @@ external-change re-check, repopulated the tab's `content` from
 avoid. The skip and the three watcher guards are one invariant expressed in
 four places: a preview-only path is never fetched for content, only opened.
 
-## Outside-root preview-only paths must reach the grant dialog (2026-11-03)
+## Preview-only paths are probed before the tab opens (2026-11-03)
 
 `handleOpenFile`'s preview-only branch probes the server with `api.checkFileAccess`
 (`GET /api/files/access`) before it creates a tab. On any probe failure it releases
-the open claim and returns `false`, so `openFileAndShow` can offer the
-out-of-project grant instead of creating a tab (chat file links only; see
-[concepts/file-editor-grants.md](../concepts/file-editor-grants.md)). The reason is the same invariant as the fetch skip: a
-preview-only path is never fetched, so the `/api/files/content` containment check
-never runs, and the access probe is the only check that does. Without it,
+the open claim and returns `false`. The reason is the same invariant as the fetch
+skip: a preview-only path is never fetched, so the `/api/files/content` containment
+check never runs, and the access probe is the only check that does. Without it,
 `ImageViewer` showed "Image failed: path is outside the project root" on a tab that
 should never have opened. The probe is containment only and never reads the file, so
-the fetch skip stays intact. Do not drop the probe when touching the skip. The
-sidebar `PreviewHost` and the session's top-strip preview tab use the same probe through
-`isOutsideProjectRoot` (`web/src/components/Preview/outsideRootAccess.ts`). The grant
-flow and the known gaps are in
-[concepts/file-editor-grants.md](../concepts/file-editor-grants.md).
+the fetch skip stays intact. Do not drop the probe when touching the skip.
+
+Since 2026-12-25 an absolute path outside the project is not refused, so the probe
+no longer leads to a grant prompt (`OutsideRootGrantPrompt.tsx` and
+`outsideRootAccess.ts` were deleted). The probe still refuses a `..` component. See
+[UI file access](../concepts/file-editor-grants.md).
 
 ## Legacy `.doc` / `.ppt` OS-open fallback
 

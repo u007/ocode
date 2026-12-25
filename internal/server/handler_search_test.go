@@ -217,12 +217,20 @@ func TestHandleFileSearchRootCollision(t *testing.T) {
 	if len(resp2.Results) != 1 || resp2.Results[0].Path != "same.txt" {
 		t.Fatalf("project2 search wrong %+v", resp2.Results)
 	}
-	// Ensure they don't leak: h1 searching with project2 path should fail with 400
+	// h1's workDir is tmp1, so tmp2 is outside it. The UI searches any absolute
+	// folder (user decision, 2026-12-25), so the search answers with tmp2's own
+	// file, and never with tmp1's.
 	w3 := httptest.NewRecorder()
 	r3 := httptest.NewRequest("GET", "/api/files/search?q="+q+"&path="+url.QueryEscape(tmp2), nil)
-	// h1's workDir is tmp1, so tmp2 is outside
 	h1.HandleFileSearch(w3, r3)
-	if w3.Code != 400 {
-		t.Fatalf("expected 400 for outside path, got %d", w3.Code)
+	if w3.Code != 200 {
+		t.Fatalf("expected 200 for an outside folder, got %d", w3.Code)
+	}
+	var resp3 FileSearchResponse
+	if err := json.Unmarshal(w3.Body.Bytes(), &resp3); err != nil {
+		t.Fatalf("decode3: %v", err)
+	}
+	if len(resp3.Results) != 1 || resp3.Results[0].Path != "same.txt" {
+		t.Fatalf("outside folder search wrong %+v", resp3.Results)
 	}
 }

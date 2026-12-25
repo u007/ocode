@@ -66,6 +66,7 @@ export interface UseEditorTabsResult {
    *  opens it anchored to the granted directory. The grant is editor-only —
    *  it never widens the agent's file scope. */
   openOutsideProject: (path: string, host?: string, projectPath?: string) => Promise<boolean>;
+  openFolderPath: (path: string, host?: string, projectPath?: string) => Promise<boolean>;
   reloadTabFromDisk: (id: string) => Promise<void>;
   dismissExternalChange: (id: string) => void;
   handleEditorChange: (id: string, content: string) => void;
@@ -337,10 +338,11 @@ export function useEditorTabs(): UseEditorTabsResult {
       // /api/files/raw, and a large binary would otherwise be transferred — and
       // JSON-decoded into a JS string — a second time for nothing.
       if (isPreviewOnlyPath(path)) {
-        // Preview-only kinds skip the content fetch, so nothing else checks
-        // containment before the tab is created. Ask the server (it resolves
-        // symlinks and grants) and refuse here so the caller can offer the
-        // out-of-project grant.
+        // Preview-only kinds skip the content fetch, so nothing else checks the
+        // path before the tab is created. Ask the server to resolve the path and
+        // check access, and refuse here so the caller can fall back (folder
+        // re-root, or the quick file lookup for a file link). The probe does not
+        // stat the file, so it does not report a missing file.
         try {
           await api.checkFileAccess(path, projectRoot, host);
         } catch (err) {
@@ -498,20 +500,19 @@ export function useEditorTabs(): UseEditorTabsResult {
     setActiveEditorTabId(id);
   }, []);
 
-  // ── Out-of-project files ───────────────────────────────────────────────
+  // ── Absolute paths outside the active project ─────────────────────────
   //
-  // The server confines the file surfaces to the project roots, the extra
-  // allowed paths, and the directories the user has explicitly GRANTED. This
-  // is the client half of that contract:
+  // The file surfaces read any absolute path, so a file outside the project
+  // opens in place with no grant and no prompt. Only a FOLDER needs the server:
+  // it cannot be opened in the editor, so `openFolderPath` asks the server for
+  // its canonical root (grantFilePath) and re-roots the Files tree there.
   //
-  //   openOutsideProject(path, host) grants the path's directory and opens
-  //   the file anchored to the granted root. The grant is editor-only — it
-  //   does not widen the agent's file scope.
-  //
-  // The granted root becomes the tab's projectRoot, so every later read
-  // (editor content, preview viewers, the media token) is anchored to it
-  // without needing any special case in those surfaces.
-  const openOutsideProject = useCallback(
+  // Grants are not a permission for the agent, and a folder re-root does not
+  // widen the agent's file scope.
+
+  // Re-roots the Files tree on a folder path. False when the path is a file
+  // (already tried in place by the caller) or the server cannot resolve it.
+  const openFolderPath = useCallback(
     async (path: string, host?: string, projectPath?: string): Promise<boolean> => {
       const clean = path.trim();
       if (!clean) return false;
@@ -519,39 +520,48 @@ export function useEditorTabs(): UseEditorTabsResult {
       try {
         grant = await api.grantFilePath(clean, host);
       } catch (err) {
-        console.error("Failed to grant access to path:", err);
+        console.error("Failed to resolve path:", err);
         return false;
       }
+      // Refresh the root list: the server records the path it just resolved.
+      window.dispatchEvent(new CustomEvent("ocode:file-grants-changed"));
       if (!grant.root) return false;
-      // Open the file relative to the granted root: the server then applies
-      // the same containment check it applies to a project-relative path. Both
-      // the file and the root come back from the server in one canonical
-      // spelling (symlinks resolved), so the relative path is computed from
-      // those, never from the path the user typed. `relativeToRoot` enforces
-      // the separator boundary — a bare slice(root.length) would turn
-      // root=/a/b + path=/a/bc/d into "c/d".
       const anchor = anchorForGrant(grant);
       if (anchor === null) {
         throw new Error(`Cannot open ${clean}: it is not inside the granted folder ${grant.root}.`);
       }
-      // A granted path that names a DIRECTORY comes back from the server with
-      // `path === root` (and thus a "." relative path): there is no file to open
-      // in the editor. Treat it as a successful grant so the caller can reveal
-      // the folder in the file tree instead of reporting "server refused".
-      if (anchor.path === "." || anchor.path === "") {
-        // A granted folder becomes browsable in the file tree.
-        window.dispatchEvent(new CustomEvent("ocode:file-grants-changed"));
-        // host and projectPath scope the event to the tree that asked for it:
-        // every mounted FileTree listens, and the grant is per server.
-        window.dispatchEvent(
-          new CustomEvent("ocode:open-folder", { detail: { root: grant.root, host, projectPath } }),
-        );
-        return true;
+      // A file the server resolved: open its canonical path. The first open may
+      // have sent a spelling the server could not read (e.g. "~/...").
+      if (anchor.path !== "." && anchor.path !== "") {
+        return handleOpenFile(grant.path, projectPath, host);
       }
-      window.dispatchEvent(new CustomEvent("ocode:file-grants-changed"));
-      return handleOpenFile(anchor.path, anchor.projectRoot, host);
+      // host and projectPath scope the event to the tree that asked for it:
+      // every mounted FileTree listens, and the root is per server.
+      window.dispatchEvent(
+        new CustomEvent("ocode:open-folder", { detail: { root: grant.root, host, projectPath } }),
+      );
+      return true;
     },
     [handleOpenFile],
+  );
+
+  // Opens an absolute path in place; when that fails, tries it as a folder.
+  const openOutsideProject = useCallback(
+    async (path: string, host?: string, projectPath?: string): Promise<boolean> => {
+      const clean = path.trim();
+      if (!clean) return false;
+      let opened = false;
+      try {
+        opened = await handleOpenFile(clean, projectPath, host);
+      } catch (err) {
+        // A user cancel is not "not a file": let it reach the caller unchanged.
+        if (isAbortError(err)) throw err;
+        opened = false;
+      }
+      if (opened) return true;
+      return openFolderPath(clean, host, projectPath);
+    },
+    [handleOpenFile, openFolderPath],
   );
 
   // Restores the saved editor tabs once on mount. Every saved tab loads at once,
@@ -1321,6 +1331,7 @@ export function useEditorTabs(): UseEditorTabsResult {
     handleOpenFile,
     openVeloHistory,
     openOutsideProject,
+    openFolderPath,
     reloadTabFromDisk,
     dismissExternalChange,
     handleEditorChange,

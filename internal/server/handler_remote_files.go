@@ -424,17 +424,45 @@ func (h *Handler) remoteFileTree(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path outside project root")
 		return
 	}
-	anchor, ok := h.remoteTreeRoot(host, root)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "host/project_path is not a remote project registered with this server")
-		return
+	// The UI browses the whole saved host (user decision, 2026-12-25). A folder
+	// inside a registered project anchors to that project; any other folder
+	// anchors to itself. root= names the folder the UI is browsing: node paths
+	// come back relative to it, at any depth, so a nested expand keeps its anchor.
+	anchor, registered := h.remoteTreeRoot(host, root)
+	browse := r.URL.Query().Get("root")
+	if browse != "" {
+		if containsDotDot(browse) || !remoteIsAbsPath(browse) {
+			writeError(w, http.StatusBadRequest, "root must be an absolute path without '..'")
+			return
+		}
+		if root != browse && !strings.HasPrefix(root, remoteRootPrefix(browse)+"/") {
+			writeError(w, http.StatusBadRequest, "path is outside root")
+			return
+		}
+		anchor = browse
+	} else if !registered {
+		anchor = root
 	}
-	rw, err := h.remoteWorkFor(host, anchor)
+	rw, err := h.remoteFileWorkFor(host, anchor)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ctx := r.Context()
+	if !registered && browse == "" {
+		// The walk reports nothing for a missing folder, so a folder outside every
+		// project is checked first: a missing one is 404, as on the local tree. A
+		// symlinked folder is browsable, as it is locally.
+		kind, kerr := remoteLstatKind(ctx, rw, root)
+		if kerr != nil {
+			writeError(w, http.StatusBadGateway, "remote stat failed: "+kerr.Error())
+			return
+		}
+		if kind != "dir" && kind != "symlink" {
+			writeError(w, http.StatusNotFound, "directory not found")
+			return
+		}
+	}
 	maxDepth := 4
 	if raw := r.URL.Query().Get("depth"); raw != "" {
 		if n, derr := atoiNonNegative(raw); derr == nil && n >= 0 {
@@ -665,21 +693,17 @@ func (h *Handler) remoteFileContent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	rw, err := h.remoteWorkForFileRead(host, root)
+	rw, err := h.remoteFileReadWork(host, root, path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if root != "" {
-		abs := remoteAbsJoin(rw.Path, path)
-		if _, cerr := remoteReadRelCheck(rw.Path, abs); cerr != nil {
-			writeError(w, http.StatusBadRequest, "path is outside the project root")
-			return
-		}
-		path = abs
-	} else {
-		path = remoteAbsJoin(rw.Path, path)
+	abs, errMsg := remoteRawContainment(rw, path, root)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, errMsg)
+		return
 	}
+	path = abs
 	if wantsRemoteFileRange(r) {
 		serveRemoteFileRange(w, r, rw, path, "application/octet-stream", 0)
 		return
@@ -702,14 +726,14 @@ func (h *Handler) remoteFileContent(w http.ResponseWriter, r *http.Request) {
 }
 
 // remoteRawContainment anchors a remote preview/read path the way remoteFileRaw,
-// the access probe and the content endpoint all need: with a project_root the
-// path must stay inside the remote project root (errMsg otherwise); without
-// one it is only joined onto the work path. Read-side containment — the .git
-// boundary is NOT applied (mirrors the local read path). It returns the
-// absolute remote path, or errMsg.
+// the access probe and the content endpoint all need. A RELATIVE path resolves
+// under the project_root and must stay inside it (errMsg otherwise). An absolute
+// path is read wherever it is (user decision, 2026-12-25), so it needs no
+// containment. Read-side containment: the .git boundary is NOT applied (mirrors
+// the local read path). It returns the absolute remote path, or errMsg.
 func remoteRawContainment(rw remoteWork, path, root string) (string, string) {
-	abs := remoteAbsJoin(rw.Path, path)
-	if root != "" {
+	abs := remoteFileAbs(rw.Path, path)
+	if root != "" && !remoteIsAbsPath(path) {
 		if _, cerr := remoteReadRelCheck(rw.Path, abs); cerr != nil {
 			return "", "path is outside the project root"
 		}
@@ -730,7 +754,7 @@ func (h *Handler) remoteFileRaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	rw, err := h.remoteWorkForFileRead(host, root)
+	rw, err := h.remoteFileReadWork(host, root, path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -773,6 +797,34 @@ func (h *Handler) remoteFileRaw(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// remoteWriteWork is writeScopeRoot for a remote save (user decision,
+// 2026-12-25). project_root names the folder a write is confined to, and an
+// absolute path outside it is scoped to its own parent directory, so a file the
+// UI opened anywhere can be saved. A path with no project_root must be absolute
+// and is scoped to its parent; a relative path needs project_root. A ".." is
+// refused. Writes stay confined to the scope the caller checks next.
+func (h *Handler) remoteWriteWork(host, projectRoot, p string) (remoteWork, error) {
+	if containsDotDot(p) {
+		return remoteWork{}, fmt.Errorf("path is outside the project root")
+	}
+	if projectRoot == "" {
+		if !remoteIsAbsPath(p) {
+			return remoteWork{}, fmt.Errorf("project_root is required for remote saves")
+		}
+		return h.remoteFileWorkFor(host, stdpath.Dir(p))
+	}
+	rw, err := h.remoteFileWorkFor(host, projectRoot)
+	if err != nil {
+		return remoteWork{}, err
+	}
+	if remoteIsAbsPath(p) {
+		if _, cerr := remoteReadRelCheck(rw.Path, p); cerr != nil {
+			return h.remoteFileWorkFor(host, stdpath.Dir(p))
+		}
+	}
+	return rw, nil
+}
+
 // remoteSaveFileContent is HandleSaveFileContent's PUT over the transport.
 // The expected-hash guard mirrors the local compare-and-write: the current
 // remote content is hashed with hashContent and a mismatch is a 409 unless
@@ -788,18 +840,13 @@ func (h *Handler) remoteSaveFileContent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	host := hostParam(r)
-	root := req.ProjectRoot
-	if root == "" {
-		writeError(w, http.StatusBadRequest, "project_root is required for remote saves")
-		return
-	}
-	rw, err := h.remoteWorkFor(host, root)
+	rw, err := h.remoteWriteWork(host, req.ProjectRoot, req.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ctx := r.Context()
-	abs := remoteAbsJoin(rw.Path, req.Path)
+	abs := remoteFileAbs(rw.Path, req.Path)
 	rel, cerr := remoteRelCheck(rw.Path, abs)
 	if cerr != nil || rel == "." {
 		writeError(w, http.StatusBadRequest, "path is outside the workspace")
@@ -866,18 +913,13 @@ func (h *Handler) remoteSaveFileRaw(w http.ResponseWriter, r *http.Request) {
 	force := q.Get("force") == "1" || strings.EqualFold(q.Get("force"), "true")
 
 	host := hostParam(r)
-	root := q.Get("project_root")
-	if root == "" {
-		writeError(w, http.StatusBadRequest, "project_root is required for remote saves")
-		return
-	}
-	rw, err := h.remoteWorkFor(host, root)
+	rw, err := h.remoteWriteWork(host, q.Get("project_root"), path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ctx := r.Context()
-	abs := remoteAbsJoin(rw.Path, path)
+	abs := remoteFileAbs(rw.Path, path)
 	rel, cerr := remoteRelCheck(rw.Path, abs)
 	if cerr != nil || rel == "." {
 		writeError(w, http.StatusBadRequest, "path is outside the workspace")
@@ -1030,7 +1072,7 @@ func remoteLstatKind(ctx context.Context, rw remoteWork, path string) (string, e
 func (h *Handler) remoteFileSearch(w http.ResponseWriter, r *http.Request) error {
 	host := hostParam(r)
 	root := r.URL.Query().Get("path")
-	rw, err := h.remoteWorkFor(host, root)
+	rw, err := h.remoteFileWorkFor(host, root)
 	if err != nil {
 		return err
 	}
@@ -1091,7 +1133,7 @@ func (h *Handler) remoteFileSearch(w http.ResponseWriter, r *http.Request) error
 func (h *Handler) remoteFileSearchStream(w http.ResponseWriter, r *http.Request) {
 	host := hostParam(r)
 	root := r.URL.Query().Get("path")
-	rw, rerr := h.remoteWorkFor(host, root)
+	rw, rerr := h.remoteFileWorkFor(host, root)
 	if rerr != nil {
 		writeError(w, http.StatusBadRequest, rerr.Error())
 		return

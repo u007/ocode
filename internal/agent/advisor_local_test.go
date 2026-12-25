@@ -81,6 +81,11 @@ func TestAdvisorToolLocalWarmHonoursContext(t *testing.T) {
 // A disabled local advisor is refused up front: EnsureLocalModelRunning would
 // be a no-op for it, so the client built afterwards would be dead.
 func TestAdvisorToolDisabledLocalModelRefused(t *testing.T) {
+	// SaveLocalModelConfig writes the global ocodeconfig.json, which every
+	// PermissionManager in the package reads back. It must not land in the
+	// package-wide test home, or its default `delete = ask` rule leaks into
+	// later tests (see CLAUDE.md § Coding Standards, setHomeTree).
+	setHomeTree(t, t.TempDir())
 	prevNewClient := newClientFn
 	t.Cleanup(func() { newClientFn = prevNewClient })
 	newClientFn = func(*config.Config, string) LLMClient { return nil }
@@ -101,6 +106,7 @@ func TestAdvisorToolDisabledLocalModelRefused(t *testing.T) {
 
 // A user Stop during the warm is reported as cancellation, not as a timeout.
 func TestAdvisorToolLocalWarmStopReportsCancellation(t *testing.T) {
+	setHomeTree(t, t.TempDir()) // see TestAdvisorToolDisabledLocalModelRefused
 	prevNewClient := newClientFn
 	t.Cleanup(func() { newClientFn = prevNewClient })
 	newClientFn = func(*config.Config, string) LLMClient { return nil }

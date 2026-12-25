@@ -53,7 +53,7 @@ func (h *Handler) HandleFSDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) fsDownloadLocal(w http.ResponseWriter, r *http.Request) {
-	dir, ok := h.mutationProjectDir(r)
+	dir, ok := h.fileMutationDir(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown project")
 		return
@@ -108,7 +108,7 @@ func (h *Handler) fsDownloadLocal(w http.ResponseWriter, r *http.Request) {
 // an empty body. Once bytes are out the status is committed; a mid-transfer
 // failure is logged and the short body tells the client.
 func (h *Handler) fsDownloadRemote(w http.ResponseWriter, r *http.Request, host string) {
-	rw, err := h.remoteWorkFor(host, r.URL.Query().Get("project"))
+	rw, err := h.remoteFileWorkFor(host, r.URL.Query().Get("project"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

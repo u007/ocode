@@ -269,15 +269,16 @@ func TestHandleFileTreePathParam(t *testing.T) {
 		t.Fatalf("expected 200 for absolute path, got %d: %s", w2.Code, w2.Body.String())
 	}
 
-	// Absolute ?path= outside workDir is rejected.
+	// Absolute ?path= outside workDir is browsed: the UI reads the whole machine
+	// (user decision, 2026-12-25), anchored to the folder itself.
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	w3 := httptest.NewRecorder()
 	h.HandleFileTree(w3, httptest.NewRequest("GET", "/api/files/tree?path="+url.QueryEscape(outside), nil))
-	if w3.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for path outside workDir, got %d: %s", w3.Code, w3.Body.String())
+	if w3.Code != http.StatusOK {
+		t.Fatalf("expected 200 for path outside workDir, got %d: %s", w3.Code, w3.Body.String())
 	}
 }
 
@@ -324,12 +325,14 @@ func TestHandleFileTreeNestedPathInSelectedProject(t *testing.T) {
 		t.Fatalf("expected nested directory in selected project, got %v", resp.Children)
 	}
 
+	// A folder outside every saved project is browsed with no grant (user
+	// decision, 2026-12-25).
 	outside := t.TempDir()
 	badQuery := "/api/files/tree?path=" + url.QueryEscape(outside) + "&depth=1"
 	w3 := httptest.NewRecorder()
 	h.HandleFileTree(w3, httptest.NewRequest("GET", badQuery, nil))
-	if w3.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for path outside allowed projects, got %d: %s", w3.Code, w3.Body.String())
+	if w3.Code != http.StatusOK {
+		t.Fatalf("expected 200 for path outside allowed projects, got %d: %s", w3.Code, w3.Body.String())
 	}
 }
 
@@ -404,12 +407,12 @@ func TestHandleFileTreeSymlinkedDir(t *testing.T) {
 		t.Fatalf("expected 200 reading through symlink, got %d: %s", w3.Code, w3.Body.String())
 	}
 
-	// A direct request at the outside target (not via the project link)
-	// must still be rejected.
+	// A direct request at the outside target (not via the project link) is
+	// browsed too: the UI reads any absolute path (user decision, 2026-12-25).
 	w4 := httptest.NewRecorder()
 	h.HandleFileTree(w4, httptest.NewRequest("GET", "/api/files/tree?path="+url.QueryEscape(target)+"&depth=1", nil))
-	if w4.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for direct outside path, got %d: %s", w4.Code, w4.Body.String())
+	if w4.Code != http.StatusOK {
+		t.Fatalf("expected 200 for direct outside path, got %d: %s", w4.Code, w4.Body.String())
 	}
 
 	// Traversal through the link ("link/../x") must be rejected even though
@@ -491,11 +494,14 @@ func TestHandleFileContentResolvesAgainstAllowedProjectRoot(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("work dir"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// Any existing directory is an accepted project_root now (user decision,
+	// 2026-12-25). A relative path resolves under the named root, so the
+	// workDir's a.txt is NOT read through it: the other root has no a.txt.
 	badQuery := "/api/files/content?path=a.txt&project_root=" + url.QueryEscape(t.TempDir())
 	w2 := httptest.NewRecorder()
 	h.HandleFileContent(w2, httptest.NewRequest("GET", badQuery, nil))
-	if w2.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for disallowed project root, got %d: %s", w2.Code, w2.Body.String())
+	if w2.Code != http.StatusNotFound || strings.Contains(w2.Body.String(), "work dir") {
+		t.Fatalf("expected 404 and no workDir content, got %d: %s", w2.Code, w2.Body.String())
 	}
 }
 
@@ -581,26 +587,31 @@ func TestHandleSaveFileContentMissingPath(t *testing.T) {
 	}
 }
 
-func TestHandleSaveFileContentRejectsPathEscape(t *testing.T) {
-	h, tmpDir := newFilesHandler(t)
-	outside := filepath.Join(filepath.Dir(tmpDir), "outside.txt")
+// An absolute path outside the workDir is saved, scoped to its own parent
+// directory (user decision, 2026-12-25). The UI can save any file it opens.
+func TestHandleSaveFileContentAcceptsAbsolutePathOutsideWorkDir(t *testing.T) {
+	h, _ := newFilesHandler(t)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
 
 	body, _ := json.Marshal(map[string]string{"path": outside, "content": "x"})
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/files/content", bytes.NewReader(body))
 	h.HandleSaveFileContent(w, r)
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for path escape, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for an absolute outside path, got %d: %s", w.Code, w.Body.String())
 	}
-	if _, err := os.Stat(outside); !os.IsNotExist(err) {
-		t.Fatalf("expected outside.txt to not be created")
+	if got, _ := os.ReadFile(outside); string(got) != "x" {
+		t.Fatalf("outside.txt = %q, want x", got)
 	}
 }
 
+// A literal ".." in the raw path is refused, even when it would resolve to an
+// absolute location inside the scope. Client-side cleaning (filepath.Join) hides
+// the ".." from the server, so the request spells it out.
 func TestHandleSaveFileContentRejectsDotDotEscape(t *testing.T) {
 	h, tmpDir := newFilesHandler(t)
-	escaping := filepath.Join(tmpDir, "..", "escaped.txt")
+	escaping := tmpDir + "/../escaped.txt"
 
 	body, _ := json.Marshal(map[string]string{"path": escaping, "content": "x"})
 	w := httptest.NewRecorder()
@@ -609,6 +620,9 @@ func TestHandleSaveFileContentRejectsDotDotEscape(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for .. escape, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(tmpDir), "escaped.txt")); !os.IsNotExist(err) {
+		t.Fatalf("a .. escape wrote outside the scope: %v", err)
 	}
 }
 

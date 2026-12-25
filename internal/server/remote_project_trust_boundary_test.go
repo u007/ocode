@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -79,22 +81,25 @@ func TestIsRegisteredProjectRootExcludesRemote(t *testing.T) {
 	}
 }
 
-// A host-less file-tree request for a path that is only registered as a
-// remote project must be rejected (it would otherwise serve the LOCAL
-// directory of that name; pre-fix this returned 200).
-func TestLocalFileTreeRejectsRemoteProjectPath(t *testing.T) {
+// A host-less file-tree request names the LOCAL machine (user decision,
+// 2026-12-25: the UI browses any absolute path on the machine it is on). A path
+// that is also a remote project's path is therefore browsed as the local
+// directory of that name; a remote project is reached only through ?host=. The
+// UI must send host for a remote project, which is what this test used to guard.
+func TestLocalFileTreeBrowsesLocalDirOfRemoteProjectPath(t *testing.T) {
 	h := testProjectHandler(t)
 	h.workDir = t.TempDir()
 	remoteDir := t.TempDir()
 	if err := h.projects.AddRemote("devbox", remoteDir); err != nil {
 		t.Fatalf("AddRemote: %v", err)
 	}
+	writeFile(t, filepath.Join(remoteDir, "local.txt"), "local\n")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/tree?path="+url.QueryEscape(remoteDir), nil)
 	rr := httptest.NewRecorder()
 	h.HandleFileTree(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "local.txt") {
+		t.Fatalf("status = %d body=%s, want 200 listing the local directory", rr.Code, rr.Body.String())
 	}
 }
 

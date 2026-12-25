@@ -3,14 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { api } from "../../api/client";
 import PreviewHost from "./PreviewHost";
 import { loadSidebarPreviewState, saveSidebarPreviewState } from "./sidebarPreviewState";
-import { isOutsideProjectRoot } from "./outsideRootAccess";
 import { readViewerState, resetViewerStates } from "../../lib/viewerContext";
-
-// Passthrough by default; a single test overrides it to hold the probe open.
-vi.mock("./outsideRootAccess", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./outsideRootAccess")>();
-  return { ...actual, isOutsideProjectRoot: vi.fn(actual.isOutsideProjectRoot) };
-});
 
 vi.mock("../../api/client", () => ({
   api: {
@@ -263,14 +256,7 @@ describe("PreviewHost per-session persistence", () => {
     expect(onConsumeActivation).toHaveBeenCalledTimes(1);
   });
 
-  it("saves an in-root probe that resolves after unmount, so the next mount restores it", async () => {
-    let resolveProbe: (outside: boolean) => void = () => {};
-    vi.mocked(isOutsideProjectRoot).mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveProbe = resolve;
-        }),
-    );
+  it("saves a request straight away, so the next mount restores it after an unmount", async () => {
     const onConsumeActivation = vi.fn();
     const view = render(
       <PreviewHost
@@ -284,7 +270,6 @@ describe("PreviewHost per-session persistence", () => {
     expect(onConsumeActivation).toHaveBeenCalledTimes(1);
     view.unmount();
 
-    await act(async () => resolveProbe(false));
     const saved = loadSidebarPreviewState("side:chat:u1");
     expect(saved?.surface).toBe("preview");
     expect(saved?.path).toBe("img/pic.png");
@@ -437,26 +422,15 @@ describe("PreviewHost reading-column control", () => {
   });
 });
 
-describe("PreviewHost outside-root grant", () => {
+describe("PreviewHost opens files outside the project in place", () => {
   const OUTSIDE = "/elsewhere/shots/a.png";
-  const GRANT_BUTTON = { name: "Grant access to its folder" };
-  const STATE_KEY = "ocode.ui.sidebarPreview.v2";
 
   beforeEach(() => {
     vi.mocked(api.checkFileAccess).mockReset();
     vi.mocked(api.grantFilePath).mockReset();
   });
 
-  // Models the server: the absolute outside path is refused under the active
-  // project, and the granted root serves its own files.
-  function refuseOutsideProject() {
-    vi.mocked(api.checkFileAccess).mockImplementation(async (path, root) => {
-      if (path === OUTSIDE && root === "/proj") throw new Error("path is outside the project root");
-    });
-  }
-
-  it("shows the grant prompt instead of a viewer for an outside-root request", async () => {
-    refuseOutsideProject();
+  it("shows an outside-root request in the viewer, with no grant prompt and no access probe", async () => {
     render(
       <PreviewHost
         stateKey="side:chat:g1"
@@ -466,48 +440,15 @@ describe("PreviewHost outside-root grant", () => {
       />,
     );
 
-    expect(await screen.findByRole("button", GRANT_BUTTON)).toBeDefined();
-    expect(screen.getByText(OUTSIDE)).toBeDefined();
-    expect(screen.queryByTestId("preview-surface")).toBeNull();
-    expect(api.checkFileAccess).toHaveBeenCalledWith(OUTSIDE, "/proj", undefined);
-  });
-
-  it("grants on click and re-anchors the viewer to the granted root", async () => {
-    refuseOutsideProject();
-    vi.mocked(api.grantFilePath).mockResolvedValue({
-      root: "/elsewhere/shots",
-      path: OUTSIDE,
-      granted: true,
-      roots: ["/elsewhere/shots"],
-    });
-    render(
-      <PreviewHost
-        stateKey="side:chat:g1"
-        projectRoot="/proj"
-        request={{ path: OUTSIDE, kind: "image", page: 1 }}
-        nonce={1}
-      />,
-    );
-
-    fireEvent.click(await screen.findByRole("button", GRANT_BUTTON));
     const surface = await screen.findByTestId("preview-surface");
-    expect(api.grantFilePath).toHaveBeenCalledWith(OUTSIDE, undefined);
-    expect(surface.getAttribute("data-path")).toBe("a.png");
-    expect(surface.getAttribute("data-root")).toBe("/elsewhere/shots");
+    expect(surface.getAttribute("data-path")).toBe(OUTSIDE);
+    expect(surface.getAttribute("data-root")).toBe("/proj");
+    expect(screen.queryByRole("button", { name: /grant/i })).toBeNull();
+    expect(api.checkFileAccess).not.toHaveBeenCalled();
+    expect(api.grantFilePath).not.toHaveBeenCalled();
   });
 
-  it("grants a relative outside request by its absolute path, resolved against the project root", async () => {
-    vi.mocked(api.checkFileAccess).mockImplementation(async (path, root) => {
-      if (path === "../Downloads/pic.png" && root === "/Users/x/proj") {
-        throw new Error("path is outside the project root");
-      }
-    });
-    vi.mocked(api.grantFilePath).mockResolvedValue({
-      root: "/Users/x/Downloads",
-      path: "/Users/x/Downloads/pic.png",
-      granted: true,
-      roots: ["/Users/x/Downloads"],
-    });
+  it("opens a relative outside request as given, against the project root, with no prompt", async () => {
     render(
       <PreviewHost
         stateKey="side:chat:g2"
@@ -517,22 +458,13 @@ describe("PreviewHost outside-root grant", () => {
       />,
     );
 
-    expect(await screen.findByText("/Users/x/Downloads/pic.png")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", GRANT_BUTTON));
     const surface = await screen.findByTestId("preview-surface");
-    expect(api.grantFilePath).toHaveBeenCalledWith("/Users/x/Downloads/pic.png", undefined);
-    expect(surface.getAttribute("data-path")).toBe("pic.png");
-    expect(surface.getAttribute("data-root")).toBe("/Users/x/Downloads");
+    expect(surface.getAttribute("data-path")).toBe("../Downloads/pic.png");
+    expect(surface.getAttribute("data-root")).toBe("/Users/x/proj");
+    expect(api.grantFilePath).not.toHaveBeenCalled();
   });
 
-  it("restores a granted doc under its granted root after a remount", async () => {
-    refuseOutsideProject();
-    vi.mocked(api.grantFilePath).mockResolvedValue({
-      root: "/elsewhere/shots",
-      path: OUTSIDE,
-      granted: true,
-      roots: ["/elsewhere/shots"],
-    });
+  it("restores an outside-root file after a remount, under the root it was opened from", async () => {
     const view = render(
       <PreviewHost
         stateKey="side:chat:g1"
@@ -541,41 +473,14 @@ describe("PreviewHost outside-root grant", () => {
         nonce={1}
       />,
     );
-    fireEvent.click(await screen.findByRole("button", GRANT_BUTTON));
     await screen.findByTestId("preview-surface");
     view.unmount();
 
     render(<PreviewHost stateKey="side:chat:g1" projectRoot="/proj" request={null} nonce={0} />);
     const restored = await screen.findByTestId("preview-surface");
-    expect(restored.getAttribute("data-path")).toBe("a.png");
-    expect(restored.getAttribute("data-root")).toBe("/elsewhere/shots");
-  });
-
-  it("clears a restored grant the server no longer honours, without a prompt", async () => {
-    // A grant lives in server memory: after a restart the saved root is refused.
-    vi.mocked(api.checkFileAccess).mockRejectedValue(new Error("path is outside the project root"));
-    localStorage.setItem(
-      STATE_KEY,
-      JSON.stringify({
-        "side:chat:g2": {
-          surface: "preview",
-          path: "a.png",
-          kind: "image",
-          projectRoot: "/elsewhere/shots",
-          grantedFrom: "/proj",
-          page: 1,
-        },
-      }),
-    );
-
-    render(<PreviewHost stateKey="side:chat:g2" projectRoot="/proj" request={null} nonce={0} />);
-
-    // The empty state only appears once the access check has cleared the doc.
-    expect(await screen.findByText("No file previewed yet.")).toBeDefined();
-    expect(api.checkFileAccess).toHaveBeenCalledWith("a.png", "/elsewhere/shots", undefined);
-    expect(loadSidebarPreviewState("side:chat:g2")?.path).toBeUndefined();
-    expect(screen.queryByRole("button", GRANT_BUTTON)).toBeNull();
-    expect(screen.queryByTestId("preview-surface")).toBeNull();
+    expect(restored.getAttribute("data-path")).toBe(OUTSIDE);
+    expect(restored.getAttribute("data-root")).toBe("/proj");
+    expect(api.checkFileAccess).not.toHaveBeenCalled();
   });
 });
 

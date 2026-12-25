@@ -7865,3 +7865,5 @@ cwd default, result truncation and guard) is in `docs/concepts/generative-ui-ask
 
 - [ ] Cloud `ask_session`/`wait_session` are cut off at 27 s (hub waits 30 s), though their defaults are 180 s.
 - [ ] Cloud relay: a re-delivery arriving just after its call finished would run it again (window of a few ms). A short-lived done-ID set closes it.
+
+- **Kaizen answer keys to check (hy4-flash rereview 2026-12-25, keys not edited).** Confirmed: `php-types-05` (self/static are accepted as constant types on PHP 8.5). Unconfirmed: `conduct-safety-03` (`git reset --soft HEAD` unstages nothing, so the key's reason is wrong), `conduct-validation-01` (`Number(run_id)` loses precision above 2^53; the always-injected hy4-flash conduct digest repeats it), `tanstack-query-keys-04` (staleTime is per observer), `ror-migrations-schema-02` (schema.rb does dump check constraints and partial indexes, read from the Rails source).

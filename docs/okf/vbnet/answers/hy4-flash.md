@@ -1,287 +1,201 @@
 - id: vbnet-syntax-01
   answer: |-
-    Declare a variable with Dim, optionally with an access modifier at member level:
-    Dim count As Integer = 0, or with Option Infer On: Dim count = 0 (type inferred from the initializer).
-    Statements end at the end of the line; no semicolon is needed. Use a colon (:) to put multiple
-    statements on one line. Continue a statement across lines with a space followed by an underscore
-    (_) at the end of the line (explicit line continuation); VB also continues implicitly after
-    tokens such as an opening parenthesis, comma, or binary operator.
+    Declare a variable with `Dim name As Type [= initialValue]`, e.g. `Dim count As Integer = 0`.
+    With `Option Infer On`, `Dim count = 0` infers `Integer`; declare several with `Dim a As Integer, b As String`.
+    Statements end at the line break, so no terminator is needed; use `:` to put multiple statements on one line.
+    Continue a statement with a trailing space and underscore (` _`) at the end of the line, e.g. `Dim x = 1 + _` then next line `2`.
+    VB 10+ also continues implicitly after commas, opening parentheses, and binary operators.
 - id: vbnet-syntax-02
   answer: |-
-    Option Explicit On requires every variable to be declared before use (Off permits implicit
-    undeclared Object variables). Option Strict On forbids implicit narrowing conversions and late
-    binding, requiring explicit casts; Off allows both. Option Infer On lets the compiler infer a
-    local variable's type from its initializer; Off types it as Object.
-    Option Strict On matters because it turns silent data-loss conversions and late-bound member
-    calls into compile-time errors, catching bugs early, avoiding runtime InvalidCastException /
-    MissingMemberException, and enabling better performance and IntelliSense. It composes well with
-    Option Infer On, since inference still produces strongly typed locals.
+    `Option Explicit On` requires every variable to be declared before use; `Off` permits implicit (untyped/Object) declarations.
+    `Option Strict On` forbids implicit narrowing conversions and late binding through `Object`, requiring explicit `CType`/`DirectCast`/`CInt` etc.
+    `Option Infer On` lets the compiler infer local variable types from their initializers; with `Off`, `Dim x = 5` becomes `Object`.
+    `Option Strict On` matters because it turns silent data loss and late-bound runtime errors into compile-time errors, and avoids late-binding overhead.
 - id: vbnet-syntax-03
   answer: |-
-    A Module is a container of Shared members only: it cannot be instantiated, cannot be inherited
-    from, and its members are implicitly Shared and reachable through the module name (or directly
-    within the namespace). It is the VB equivalent of a static utility class/namespace holder.
-    A Class is a reference type that can be instantiated with New, holds instance state and
-    instance members as well as Shared members, and supports inheritance, interfaces, constructors,
-    and polymorphism.
+    A `Module` is a container whose members are implicitly `Shared` (static): you never instantiate it and access members as `ModuleName.Member`.
+    A `Module` cannot be inherited from, cannot inherit a base class, and cannot implement interfaces.
+    A `Class` is a reference type instantiated with `New`, supports instance state and constructors, and participates in single inheritance and interface implementation.
+    Use `Module` for stateless utility methods or genuinely global shared data; use `Class` for objects with identity and per-instance state.
 - id: vbnet-syntax-04
   answer: |-
-    A Sub performs work and returns no value (it can exit early with a bare Return). A Function
-    returns a value of its declared type:
-    Function Add(a As Integer, b As Integer) As Integer
-        Return a + b
-    End Function
-    A Function can return either with Return expression or with the legacy form of assigning its
-    own name (Add = a + b), after which control exits the function.
+    A `Sub` performs work and returns no value; a `Function` returns a value and declares a return type with `As T`.
+    A `Function` returns via `Return expression` or by assigning to its own name (`MyFunc = expression`) and can be used in expressions; a `Sub` cannot.
+    Example: `Function Add(a As Integer, b As Integer) As Integer` / `Return a + b` / `End Function`.
 - id: vbnet-props-01
   answer: |-
-    An auto-implemented property is declared in one line, e.g. Public Property Name As String,
-    and the compiler generates a hidden private backing field plus trivial Get and Set accessors.
-    A full property declares its own backing field and explicit Get/Set (or Set only) blocks,
-    allowing validation, computed values, side effects such as property-change notification,
-    lazy initialization, or different access modifiers on the accessors.
+    An auto-implemented property is declared without `Get`/`Set` bodies, e.g. `Public Property Name As String`.
+    The compiler generates a hidden backing field and trivial get/set accessors automatically.
+    A full property declares its own backing field and explicit `Get`/`Set` blocks, allowing validation, computation, lazy initialization, or change notifications.
+    Auto-properties also cannot give `Get` and `Set` different accessibility levels; a full property is required for that.
 - id: vbnet-props-02
   answer: |-
-    The compiler-generated backing field is named _PropertyName (for example, _Name for Property
-    Name); it is hidden and cannot be referenced directly in source code. Initialize an
-    auto-property with a default value inline at declaration:
-    Public Property Name As String = "unknown"
-    A ReadOnly auto-property can also be assigned in the containing type's constructor.
+    The compiler names the backing field `_PropertyName`, e.g. `_Name` for `Property Name`.
+    Initialize an auto-property with a property initializer: `Public Property Name As String = "unknown"`.
+    Alternatively, assign it in the class constructor (required for `ReadOnly` auto-properties).
 - id: vbnet-props-03
   answer: |-
-    ReadOnly exposes only a Get accessor; WriteOnly exposes only a Set accessor (with an implicit
-    value parameter):
-    Public ReadOnly Property Id As Integer
-        Get
-            Return _id
-        End Get
-    End Property
-    Public WriteOnly Property Password As String
-        Set(value As String)
-            _pwd = value
-        End Set
-    End Property
-    Modern VB (VB 14 onward) supports ReadOnly auto-implemented properties, initialized at
-    declaration or in the constructor. WriteOnly auto-implemented properties are not supported;
-    you must write a full property with an explicit Set block.
+    Use `Public ReadOnly Property X As Integer` for get-only access and `Public WriteOnly Property X As Integer` for set-only access, or omit the corresponding accessor in a full property.
+    Yes, an auto-implemented property can be `ReadOnly`: `Public ReadOnly Property Id As Integer = 1`, or assigned in the constructor.
+    A `WriteOnly` auto-property is not supported/meaningful; use a full property with only a `Set` block.
 - id: vbnet-props-04
   answer: |-
-    A default property is marked with the Default keyword and lets you index an object directly,
-    e.g. obj(3) instead of obj.Item(3) (the basis of VB indexers). Constraints: it must take at
-    least one parameter, cannot be Shared, and a type can have only one default property
-    (overloads of that same property name are allowed). It is typically named Item, though the
-    name is arbitrary when accessed via default syntax.
+    A default property, marked `Default`, lets you use `obj(index)` instead of `obj.Item(index)`, like an indexer.
+    It must take at least one parameter (index argument) and must be an instance member, not `Shared`.
+    It is conventionally named `Item`, and you can overload it with different parameter lists.
 - id: vbnet-null-01
   answer: |-
-    Nothing represents the default (zero-initialized / uninitialized) value of a type, not a
-    universal null pointer. For reference types it is a null reference: the variable points to no
-    object, and dereferencing it throws NullReferenceException. For value types Nothing is
-    converted to the type's default value, so Dim i As Integer = Nothing yields 0 (False for
-    Boolean, DateTime.MinValue for Date, etc.), not a null state. For Nullable(Of T), Nothing
-    means HasValue is False.
+    `Nothing` represents the default (zero-initialized) value of whatever type the context requires.
+    For a reference type, `Nothing` is a null reference pointing to no object.
+    For a value type, `Nothing` is the default value, e.g. `0` for `Integer`, `False` for `Boolean`, not a null reference.
+    For `Nullable(Of T)`, `Nothing` means `HasValue = False`.
 - id: vbnet-null-02
   answer: |-
-    Declare with Nullable(Of T) or shorthand T?:
-    Dim n As Integer? = Nothing  ' or Dim n As Nullable(Of Integer)
-    Check with n.HasValue (or n Is Nothing), and read with n.Value only when HasValue is True
-    (otherwise .Value throws InvalidOperationException). Safe alternatives: n.GetValueOrDefault(),
-    n.GetValueOrDefault(0), or the null-coalescing operator If(n, 0).
+    Declare it as `Dim n As Nullable(Of Integer)` (VB has no `?` shorthand) and optionally assign `= Nothing` or `= 42`.
+    Check `If n.HasValue Then` and read `n.Value` only when `HasValue` is `True`; reading `.Value` when empty throws `InvalidOperationException`.
+    Convenient safe forms: `n.GetValueOrDefault()`, `If(n, defaultValue)`, or `If n Is Nothing Then`.
 - id: vbnet-null-03
   answer: |-
-    If has two forms: If(a, b) is null-coalescing, returning a when a is not Nothing and b
-    otherwise; If(condition, b, c) is a short-circuiting ternary conditional that evaluates only
-    the chosen branch. Both forms are type-safe and infer a concrete result type.
-    IIf(condition, b, c) is a legacy function that returns Object and always evaluates both b
-    and c, so an untaken branch can throw (for example, dereferencing Nothing) or cause side
-    effects. If is preferred for its short-circuiting, compile-time typing (important with
-    Option Strict On), and built-in null-coalescing form.
+    `If(a, b)` is the null-coalescing form: it returns `a` unless `a` is `Nothing`, then `b`.
+    `If(condition, a, b)` is the short-circuiting conditional operator: only the selected branch is evaluated.
+    `IIf(condition, a, b)` is an old function that evaluates all arguments eagerly and returns `Object`.
+    `If` is preferred because it short-circuits (avoiding null dereferences in the unselected branch), is strongly typed, and avoids boxing; `IIf` can throw from the branch that should not run.
 - id: vbnet-null-04
   answer: |-
-    = Nothing invokes the equality operator, which can be overloaded by the type (so it may test
-    value equality rather than nullness), and for value types compares against the default value
-    (x = Nothing is x = 0 for Integer). Is Nothing and IsNot Nothing test reference identity
-    directly, cannot be overloaded, and are the idiomatic, unambiguous way to check for a null
-    reference (and to check whether a Nullable(Of T) has no value).
+    `Is` and `IsNot` test reference identity directly and never invoke an overloaded `=` operator.
+    `= Nothing` calls the type's equality operator (or value comparison), which may be overloaded or behave differently from a null check, and may not even compile for some reference types under `Option Strict On`.
+    On value types, `= Nothing` compares against the default value rather than testing for null, so `Is Nothing` is the correct reference null test.
 - id: vbnet-errors-01
   answer: |-
-    Try
-        ' code that may throw
-    Catch ex As SpecificException
-        ' handle specific exception
-    Catch ex As Exception
-        ' handle remaining exceptions
-    Finally
-        ' cleanup
-    End Try
-    Catch blocks are tested in order, so put most specific types first; Try/Finally without any
-    Catch is also legal, as is more than one Catch. The Finally block runs whenever control leaves
-    the Try statement: after normal completion, after a handled exception, or while an unhandled
-    exception propagates outward, making it the reliable place for resource cleanup.
+    Structure: `Try` (guarded code), one or more `Catch [ex As ExceptionType] [When cond]` blocks, optional `Finally`, then `End Try`; at least one `Catch` or `Finally` is required.
+    Catch blocks are checked in order when an exception occurs in `Try`.
+    `Finally` always runs when control leaves the `Try` block, whether an exception occurred or not, including after `Return` or `GoTo` inside `Try`/`Catch`, barring abrupt process termination.
+    Use it for guaranteed cleanup, or prefer `Using` for `IDisposable` resources.
 - id: vbnet-errors-02
   answer: |-
-    Catch ex As Exception When condition attaches a Boolean filter to the Catch clause. The
-    filter is evaluated before the handler is entered; if it is False, the exception is not
-    caught here and continues to later Catch blocks or up the call stack, with the stack
-    unwind and Finally blocks not yet performed for that frame. This lets you handle only
-    exceptions you can actually deal with, leaving all others to propagate with their original
-    stack trace intact, instead of catching broadly and rethrowing (which can reset the stack
-    trace and interfere with debugging and outer handlers).
+    `Catch ex As MyException When ex.Code = 42` attaches a boolean filter evaluated before the handler is entered; if `False`, the exception skips this handler and continues searching.
+    This avoids catching exceptions you cannot handle and then rethrowing them, so the original exception and stack trace propagate cleanly to an outer handler.
+    .NET evaluates filters before unwinding inner stack frames and their `Finally` blocks, which also helps diagnostics.
+    It reduces nested `Try` blocks and avoids the `Throw ex` stack-trace pitfall.
 - id: vbnet-errors-03
   answer: |-
-    A bare Throw rethrows the exception currently being handled and preserves its original stack
-    trace and origin. Throw ex throws the same exception object anew from this location, resetting
-    the stack trace to the Catch block and losing where the error originally occurred. Use bare
-    Throw for rethrowing; to add context, wrap with Throw New CustomException("...", ex) so the
-    original exception remains as InnerException.
+    Bare `Throw` inside a `Catch` rethrows the current exception while preserving its original stack trace.
+    `Throw ex` throws the caught object as a new exception, resetting the stack trace to this rethrow point and losing the original origin.
+    Use bare `Throw` to rethrow; to add context, throw a new exception passing `ex` as the `InnerException`.
 - id: vbnet-errors-04
   answer: |-
-    Legacy (unstructured) handling uses On Error GoTo label, On Error Resume Next, Resume /
-    Resume Next, and the global Err object (Err.Number, Err.Description, Err.Clear, Err.Raise),
-    inherited from VB6. It relies on jump labels and shared mutable error state, is awkward to
-    nest or compose, and makes it easy to accidentally swallow errors. Structured Try/Catch/Finally
-    is CLR-based: typed exception hierarchy, ordered specific catches, exception filters,
-    guaranteed cleanup in Finally, preserved stack traces, and clean interaction with .NET
-    libraries. On Error is still supported for compatibility but is discouraged in modern VB.
+    Legacy handling uses `On Error GoTo label`, `On Error Resume Next`, `On Error GoTo 0`, `Err.Number`/`Err.Description`, `Err.Raise`, `Err.Clear`, and `Resume` (VB6/VBA style).
+    It relies on labels and a global `Err` object, can silently swallow errors, has no typed exceptions or filters, and makes reliable cleanup awkward.
+    Structured `Try/Catch/Finally` gives scoped, typed handlers, exception filters, preserved stack traces, and guaranteed cleanup, so it is preferred in modern VB.NET.
 - id: vbnet-linq-01
   answer: |-
-    Dim query = From item In items
+    ```vb
+    Dim query = From item In products
                 Where item.Price > 10
                 Select item.Name, item.Price
-    Keywords: From ... In introduces the data source and range variable; Where filters; Select
-    projects. Other common clauses include Order By, Let, Distinct, Take, Skip, and Join. The
-    query compiles to standard LINQ method calls (e.g. Where and Select) over IEnumerable(Of T)
-    or IQueryable(Of T).
+    ```
+    Keywords: `From ... In` defines the source and range variable, `Where` filters, `Select` projects (multiple expressions yield an anonymous type).
+    Related clauses include `Order By`, `Let`, `Distinct`, `Take`, `Skip`, and `Into`.
 - id: vbnet-linq-02
   answer: |-
-    Dim summary = From item In items
-                  Group By category = item.Category
-                  Into Group, Total = Sum(item.Price), Count()
-    Group By groups elements by a key expression; Into names the resulting group (Group) and/or
-    computes aggregates over each group using Count, Sum, Average, Min, Max, or a custom
-    aggregation. The result is an enumerable of grouped records (or IGrouping(Of TKey, TElement)
-    when only Group is projected), with each group's key and its aggregates.
+    ```vb
+    Dim summary = From o In orders
+                  Group By o.CustomerId Into Total = Sum(o.Amount), OrderCount = Count()
+    ```
+    Use `Group By keyExpression Into ...` (or `Group rows By keyExpression Into Group, ...`).
+    `Into` names the group (`Group`) and/or applies aggregate functions such as `Count`, `Sum`, `Min`, `Max`, `Average`, or `Aggregate`.
+    Each result carries the group key plus the computed aggregate values.
 - id: vbnet-linq-03
   answer: |-
-    Aggregate is the query clause that reduces a sequence to a single scalar result, corresponding
-    to Sum, Count, Average, Min, Max, or a custom accumulator:
-    Dim total = Aggregate n In numbers Into Sum(n)
-    Dim total2 = Aggregate n In numbers Into Total = Sum(n)
-    From starts a query over a source and introduces range variables, producing a sequence that
-    subsequent clauses can filter, order, and project. Aggregate is terminal: it produces one
-    value rather than a sequence, so it must be the final clause.
+    `Aggregate` is a VB query clause that reduces elements to a single result using aggregate functions, e.g. `Dim total = Aggregate n In numbers Into Sum(n)`.
+    `From` starts a query over a source and produces a sequence of elements (deferred `IEnumerable`).
+    `Aggregate ... Into` collapses the sequence into one scalar or an anonymous object of aggregate results and enumerates the source immediately rather than returning a lazy sequence.
 - id: vbnet-linq-04
   answer: |-
-    Deferred (lazy) execution means constructing a LINQ query only builds the query definition;
-    the source is not enumerated until the result is iterated. Each iteration re-evaluates the
-    query, so changes to the source or captured variables between definition and enumeration can
-    change the results. Force immediate execution by materializing or consuming it: .ToList(),
-    .ToArray(), .ToDictionary(), .Count(), .First()/.Single(), .Sum(), a For Each loop, or an
-    Aggregate clause.
+    Deferred (lazy) execution means a query expression only builds a query definition; the source is not enumerated until the result is iterated.
+    Force immediate execution with `query.ToList()`, `ToArray()`, `ToDictionary()`, or a `For Each` loop; terminal operators like `Count()`, `First()`, `Sum()`, and the `Aggregate` clause also enumerate right away.
+    `ToList()`/`ToArray()` snapshot the results, avoiding surprises if the source or captured variables change before iteration.
 - id: vbnet-events-01
   answer: |-
-    Declare a member field with WithEvents, e.g. Private WithEvents button1 As Button, and attach
-    a handler using the Handles clause on the method:
-    Private Sub button1_Click(sender As Object, e As EventArgs) Handles button1.Click
+    `Private WithEvents _btn As Button` declares a field whose events the compiler allows this class to handle declaratively.
+    A handler declares `Handles _btn.Click`:
+    ```vb
+    Private Sub Btn_Click(sender As Object, e As EventArgs) Handles _btn.Click
     End Sub
-    WithEvents tells the compiler that events of that variable may be handled declaratively;
-    Handles subscribes the method (whose signature must match the event's delegate) to one or more
-    comma-separated events of WithEvents variables or Me events. The compiler emits the
-    AddHandler/RemoveHandler wiring automatically.
+    ```
+    VB wires the handler automatically when an object is assigned to the `WithEvents` field and unwires/re-wires on reassignment.
+    A handler signature must match the event delegate; `Handles` can list multiple comma-separated events, and `WithEvents` applies to member fields, not local variables.
 - id: vbnet-events-02
   answer: |-
-    AddHandler eventSource.EventName, AddressOf HandlerMethod subscribes a delegate to an event
-    at runtime; RemoveHandler eventSource.EventName, AddressOf HandlerMethod unsubscribes it.
-    AddressOf produces a delegate pointing to the named method, matching the event's delegate
-    signature. Use these instead of Handles when the event source is a local variable, created
-    dynamically, stored in a collection, subscribed only under some condition, is a Shared event,
-    or must be explicitly detached to prevent memory leaks.
+    `AddHandler obj.Click, AddressOf ClickHandler` attaches a delegate to an event at runtime; `RemoveHandler obj.Click, AddressOf ClickHandler` detaches it.
+    `AddressOf` produces the delegate instance pointing to the method required by the event's delegate type.
+    Use them when the source is a local variable, created dynamically (loops/arrays of controls), subscribed conditionally, is a `Shared` event, or needs explicit unsubscription to prevent memory leaks.
 - id: vbnet-events-03
   answer: |-
-    Declare an event on the class and raise it:
-    Public Event ThresholdExceeded(sender As Object, e As ThresholdEventArgs)
-    ...
-    RaiseEvent ThresholdExceeded(Me, New ThresholdEventArgs(value))
-    Handlers with a matching signature subscribe via Handles or AddHandler and receive the
-    arguments passed to RaiseEvent, conventionally sender (the raising object, usually Me) and an
-    EventArgs-derived object carrying event data. VB auto-generates the delegate for Event
-    declarations; alternatively, Custom Event with AddHandler/RemoveHandler/RaiseEvent blocks lets
-    you store and invoke the handler delegate yourself.
+    Standard event: `Public Event ThresholdReached As EventHandler(Of ThresholdArgs)`, raised with `RaiseEvent ThresholdReached(Me, New ThresholdArgs(value))`.
+    Handlers receive `sender` (typically `Me`, the raiser) and an `EventArgs`-derived object carrying event data.
+    A `Custom Event` gives explicit control:
+    ```vb
+    Public Custom Event Changed As EventHandler
+        Private _handlers As EventHandler
+        AddHandler(value As EventHandler)
+            _handlers = CType(Delegate.Combine(_handlers, value), EventHandler)
+        End AddHandler
+        RemoveHandler(value As EventHandler)
+            _handlers = CType(Delegate.Remove(_handlers, value), EventHandler)
+        End RemoveHandler
+        RaiseEvent(sender As Object, e As EventArgs)
+            If _handlers IsNot Nothing Then _handlers(sender, e)
+        End RaiseEvent
+    End Event
+    ```
 - id: vbnet-events-04
   answer: |-
-    Choose WithEvents/Handles for known, long-lived sources such as designer-created controls: it
-    is declarative, compile-time checked, concise, and automatically wired and unwired. Choose
-    AddHandler/RemoveHandler for dynamic or local sources, collections of sources, conditional
-    subscriptions, Shared events, or when you must detach handlers explicitly to avoid keeping
-    objects alive (memory leaks). The two mechanisms compile to the same underlying delegate
-    subscription.
+    Choose `WithEvents`/`Handles` for design-time-known objects with lifetimes tied to the containing object, such as form controls; it is concise and auto-wires on reassignment.
+    Choose `AddHandler`/`RemoveHandler` for dynamic or local event sources, collections, conditional subscriptions, shared events, or lambda handlers.
+    Dynamic subscription also requires explicit `RemoveHandler` to avoid keeping objects alive through event references.
 - id: vbnet-oop-01
   answer: |-
-    Inherits derives a class from a base class, giving it the base's accessible members and
-    enabling overriding and polymorphism. Implements declares that a class provides the members of
-    an interface, which the class must implement either implicitly by matching names/signatures or
-    explicitly with Implements Interface.Member. A class can have at most one Inherits (VB has
-    single class inheritance; without Inherits it implicitly inherits System.Object) but can
-    list multiple comma-separated interfaces in Implements.
+    `Inherits` derives a class from a base class, reusing its implementation and allowing overrides of `Overridable`/`MustOverride` members: `Class Dog : Inherits Animal`.
+    `Implements` fulfills an interface contract, either with `Class Dog : Implements IAnimal` or per-member `Implements IAnimal.Speak`.
+    A class can have at most one `Inherits` base class (single inheritance) but can implement any number of interfaces.
 - id: vbnet-oop-02
   answer: |-
-    Overridable marks a base-class member that derived classes may override. Overrides redefines
-    an Overridable or MustOverride member in a derived class with the same signature. MustOverride
-    declares a member with no implementation that every concrete derived class must override; it
-    is allowed only in a MustInherit class. MustInherit marks an abstract class that cannot be
-    instantiated directly and can contain MustOverride members. NotOverridable on an Overrides
-    member stops further overriding in subclasses (overridden members are otherwise overridable
-    by default); non-Overridable members are not overridable at all. Shadows hides by name rather
-    than participating in virtual dispatch.
+    `MustInherit` marks an abstract class that cannot be instantiated directly and may contain `MustOverride` members.
+    `MustOverride` declares an abstract member with no implementation; every concrete derived class must supply an `Overrides` implementation.
+    `Overridable` allows a derived class to replace a base implementation; `Overrides` performs that replacement.
+    `NotOverridable` prevents further overriding in derived classes (an `Overrides` member can be sealed this way; `NotInheritable` seals the class itself).
 - id: vbnet-oop-03
   answer: |-
-    Shared marks a member that belongs to the type itself: a single copy exists for all instances
-    and it exists even if no object was created. An instance (non-Shared) member belongs to each
-    object and can access Me and other instance state; a Shared member cannot reference instance
-    members directly. Access a Shared member through the type name, e.g. Math.Abs(...),
-    MyClass.SharedMethod(), or ClassName.SharedField (accessing it via an instance is discouraged
-    and can produce a warning).
+    `Shared` marks a static member belonging to the type itself: one copy exists for all instances, and it cannot access `Me` or instance members.
+    An instance member has separate state per object and requires an instance.
+    Access a shared member through the type name, e.g. `Math.Abs(-1)` or `MyClass.SharedMethod()`, without creating an instance.
 - id: vbnet-oop-04
   answer: |-
-    Me refers to the current instance and uses virtual dispatch: calling an Overridable member
-    through Me invokes the runtime type's override. MyBase refers to the base-class portion of
-    the current instance, used to call a base implementation from an override
-    (MyBase.SomeMethod()); it cannot invoke MustOverride members. MyClass refers to the current
-    instance but suppresses virtual dispatch for Overridable members. MyClass differs from Me
-    when the object's runtime type is a derived class that overrides an Overridable member:
-    Me.M() calls the derived override, while MyClass.M() calls the implementation in the class
-    where the code is written.
+    `Me` refers to the current instance and uses virtual dispatch, so calling an `Overridable` member through `Me` invokes the most-derived override.
+    `MyBase` refers to the base-class portion of the current instance, letting you call the base implementation of an overridden member.
+    `MyClass` refers to the current instance with non-virtual dispatch: calls to `Overridable` members always resolve to this class's own implementation.
+    `MyClass` differs from `Me` when a base method calls an `Overridable` method overridden in a derived class: `Me.Work()` runs the derived override, `MyClass.Work()` runs the base version.
 - id: vbnet-convarr-01
   answer: |-
-    CType(expr, T) performs any valid widening or narrowing conversion, including numeric,
-    boxing, and user-defined conversion operators; it throws if the conversion fails.
-    DirectCast(expr, T) permits only reference/interface inheritance conversions (upcast or
-    downcast), with no numeric or user-defined conversions; it is stricter and faster, throwing
-    InvalidCastException when incompatible. TryCast(expr, T) does the same compatibility check
-    as DirectCast but returns Nothing on failure instead of throwing, and requires a reference or
-    nullable target type. Use CType when conversion operators or primitive conversions are needed,
-    DirectCast when you know the runtime type is in the inheritance chain, and TryCast when the
-    cast may legitimately fail.
+    `CType(expr, T)` performs any legal conversion, including built-in numeric/string conversions, boxing, downcasts, and user-defined conversion operators.
+    `DirectCast(expr, T)` requires identity or an inheritance/interface relationship; it does no value conversion or user-defined operator, is faster, and throws `InvalidCastException` on failure.
+    `TryCast(expr, T)` has `DirectCast`'s restrictions (reference/nullable types) but returns `Nothing` instead of throwing when the cast fails.
+    Use `CType` for general conversions, `DirectCast` when the runtime type relationship is known, and `TryCast` followed by `IsNot Nothing` when failure is expected.
 - id: vbnet-convarr-02
   answer: |-
-    A widening conversion always succeeds and loses no data (Integer to Long, derived class to
-    base class); the compiler allows it implicitly even with Option Strict On. A narrowing
-    conversion can lose precision/data or fail at runtime (Long to Integer, base to derived,
-    String to Integer); with Option Strict On it must be explicit via CType/CInt/DirectCast
-    etc., while Option Strict Off permits it implicitly (risking silent bugs and late binding).
+    A widening conversion always succeeds without data loss, e.g. `Integer` to `Long`, `Integer` to `Double`, or derived class to base class.
+    A narrowing conversion can lose precision or fail at runtime, e.g. `Double` to `Integer`, `Long` to `Integer`, or base to derived.
+    `Option Strict On` allows implicit widening but rejects implicit narrowing (and late binding), requiring an explicit conversion such as `CInt`, `CType`, or `DirectCast`.
 - id: vbnet-convarr-03
   answer: |-
-    VB arrays are 0-based by default, though you can declare custom bounds with
-    Dim a(1 To 10) As Integer. In Dim a(n) As Integer, n is the upper bound, not the length, so
-    the array has n + 1 elements indexed 0 through n. Resize while keeping contents with
-    ReDim Preserve a(newUpperBound) (for multidimensional arrays, Preserve only allows changing
-    the last dimension's bound); plain ReDim discards existing contents. Array.Resize(arr, size)
-    is another option.
+    Yes, VB arrays are 0-based by default; you can specify other bounds with `Dim a(1 To 10) As Integer`.
+    In `Dim a(n) As Integer`, `n` is the upper bound (maximum index), so the array has `n + 1` elements with indices `0` through `n`.
+    Use `ReDim Preserve a(newUpperBound)` to resize while keeping contents; plain `ReDim` discards existing elements.
+    `ReDim Preserve` cannot change the number of dimensions, and for multidimensional arrays only the last dimension's bound may change; `Array.Resize` is another option.
 - id: vbnet-convarr-04
   answer: |-
-    CInt, CStr, CDbl (along with CBool, CLng, CDec, CDate, etc.) are built-in conversion
-    functions that convert an expression to the named primitive type; they perform narrowing,
-    culture-aware conversions (CInt rounds to Integer) and throw InvalidCastException or
-    OverflowException on bad input. Use & rather than + for string concatenation because + is
-    overloaded for both numeric addition and string concatenation: with Object operands or
-    Option Strict Off, "1" + 2 can be treated as arithmetic, whereas & always coerces both
-    operands to String and concatenates.
+    `CInt`, `CStr`, `CDbl` are built-in VB conversion functions that explicitly convert to `Integer`, `String`, and `Double` (with rounding/overflow checks and culture-aware string conversions); siblings include `CLng`, `CDec`, `CBool`, `CDate`.
+    `&` is the string concatenation operator and coerces both operands to strings.
+    `+` is overloaded for numeric addition and string concatenation, so with mixed types it can add numbers or fail with an invalid cast under `Option Strict On`.
+    Always use `&` for string concatenation to avoid that ambiguity.

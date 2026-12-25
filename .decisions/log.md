@@ -129,3 +129,12 @@
 - Options: keep access for other sites in the same project / block it
 - Recommendation: keep, with the risk stated (a page in that project can call services on the machine that renders it, remote host included for remote tabs)
 - Picked: keep (by: user, 2026-12-24)
+
+## 2026-12-25 UI file browser has full filesystem access; only the AI stays confined
+- Level: user decision (security change)
+- Options: keep per-folder editor grants / full access for the UI, AI confined to project root + extra dirs
+- Recommendation: build as asked; a grant was self-service for any client that could already open a terminal
+- Picked: full access (by: user, 2026-12-25: "ui files browser and opening file should always have full access, only ai is limited to the project root and extra dirs allocated")
+- Supersedes: the editor-grant gate and the closed-LFI containment rule in `docs/concepts/file-editor-grants.md`. The 2026-12-04 rule (grants never widen the agent's roots) still holds.
+- Kept: `..` refusal, saved-remote-host check, `.git` protection, agent roots. Added: the agent's loopback calls to `/api/files`, `/api/fs`, `/api/db` always ask; cross-site writes to `/api/` are refused.
+- Accepted risk: a server with no login lets anyone who reaches it read and write any file (the terminal already allowed this).

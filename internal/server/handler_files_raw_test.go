@@ -253,15 +253,16 @@ func TestSaveFileRawSizeCap413(t *testing.T) {
 	}
 }
 
+// An absolute path outside the scope root is saved, scoped to its own parent
+// directory (user decision, 2026-12-25). A relative ".." escape is still refused.
 func TestSaveFileRawPathTraversal400(t *testing.T) {
 	h, tmpDir := newSaveHandler(t)
-	outside := filepath.Join(filepath.Dir(tmpDir), "evil.xlsx")
-	// Absolute path outside the scope root.
-	r := newRawSaveRequest(t, outside, []byte("x"), "application/octet-stream", nil)
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere.xlsx")
+	r := newRawSaveRequest(t, elsewhere, []byte("x"), "application/octet-stream", nil)
 	w := httptest.NewRecorder()
 	h.HandleSaveFileRaw(w, r)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("absolute outside path: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 	// Relative traversal escape.
 	r2 := newRawSaveRequest(t, "../evil.xlsx", []byte("x"), "application/octet-stream", nil)

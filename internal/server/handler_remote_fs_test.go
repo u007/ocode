@@ -438,16 +438,22 @@ func TestRemoteFSSubProjectAccepted(t *testing.T) {
 	}
 }
 
-func TestRemoteFSSubProjectOutsideRejected(t *testing.T) {
-	h, _ := tildeRemoteProject(t)
+// A folder on the saved host but outside every registered project is one the UI
+// browses, so the file actions act on it (user decision, 2026-12-25).
+func TestRemoteFSOutsideRegisteredProjectAccepted(t *testing.T) {
+	h, proj := tildeRemoteProject(t)
+	other := filepath.Join(filepath.Dir(proj), "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	r, w := call(remoteFSTargetProject("~/www/other", "/api/fs/new-file", nil),
 		map[string]any{"path": "~/www/other/x.txt"})
 	h.HandleFSNewFile(w, r)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for an unregistered project path, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("new-file in a folder outside every project: %d %s, want 200", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "not a remote project registered") {
-		t.Fatalf("error should name the admission rule, got %s", w.Body.String())
+	if _, err := os.Stat(filepath.Join(other, "x.txt")); err != nil {
+		t.Fatalf("created file missing: %v", err)
 	}
 }
 

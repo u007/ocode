@@ -12,7 +12,7 @@ tags:
   - ripgrep
   - server
   - web
-timestamp: 2026-12-05T12:49:48Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # Remote (SSH/WSL) Files-tab content search: one ripgrep run
 
@@ -25,8 +25,8 @@ dispatch on `hostParam(r)`:
 
 | Route | Local handler | Remote handler |
 | --- | --- | --- |
-| `GET /api/files/search` | `HandleFileSearch` (`handler_files.go:778`) | `remoteFileSearch` (`handler_remote_files.go:1041`) |
-| `GET /api/files/search/stream` | `HandleFileSearchStream` (`handler_search_stream.go:40`) | `remoteFileSearchStream` (`handler_remote_files.go:1102`) |
+| `GET /api/files/search` | `HandleFileSearch` (`handler_files.go:778`) | `remoteFileSearch` (`handler_remote_files.go:1072`) |
+| `GET /api/files/search/stream` | `HandleFileSearchStream` (`handler_search_stream.go:40`) | `remoteFileSearchStream` (`handler_remote_files.go:1133`) |
 
 Routes: `internal/server/server.go:517-518`. Dispatch: `handler_files.go:782` and
 `handler_search_stream.go:43`.
@@ -60,7 +60,7 @@ Decisions (user, 2026-12-02):
 1. `cd <parent> || exit 3; [ -d <base> ] || exit 3`. The root is checked, so a stale
    project path is an error, not an empty result. The directory is searched by its
    basename, so output paths are `<base>/rel` and `parseRemoteSearchLine` strips the
-   prefix. A `.` or `/` root is refused (`handler_remote_files.go:309-314`).
+   prefix. A `.` or `/` root is refused (`handler_remote_files.go:309-313`).
 2. `PATH` is extended by `remoteRipgrepPathSuffix` (`:31`: Homebrew, `/usr/local`,
    cargo, `~/.local`), then `command -v rg || exit 4`.
 3. `rg --no-config -n --no-heading --with-filename --color never --line-buffered --max-filesize 1M`.
@@ -114,7 +114,7 @@ the failure is logged.
 ## Exit codes
 
 The script ends with rg's own status (`wait $r; exit $s`). It is not masked by a pipe.
-`runRemoteSearch` maps it (`handler_remote_files.go:240-264`):
+`runRemoteSearch` maps it (`handler_remote_files.go:241-258`):
 
 | Exit | Meaning | Result |
 | --- | --- | --- |
@@ -129,7 +129,7 @@ The script ends with rg's own status (`wait $r; exit $s`). It is not masked by a
 
 - A failed search sends an `error` SSE frame and **no** `done` frame, because a `done`
   would read as a complete, empty search. Matches already streamed stay on screen
-  (`remoteFileSearchStream`, `handler_remote_files.go:1102`).
+  (`remoteFileSearchStream`, `handler_remote_files.go:1133`).
 - Only the missing-rg error carries a code, `ripgrep-missing` (`searchFailureFrame`,
   `handler_remote_files.go:60`; `searchStreamError`, `handler_search_stream.go:23`). The
   Files panel (`web/src/components/Files/FileTree.tsx`, the `ripgrep-missing` branch)

@@ -3044,6 +3044,11 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "cross-site form submission refused", http.StatusForbidden)
 			return
 		}
+		if isCrossSiteWrite(r) {
+			log.Printf("api: refused cross-site write: method=%s path=%q origin=%q", r.Method, r.URL.Path, r.Header.Get("Origin"))
+			http.Error(w, "cross-site write refused", http.StatusForbidden)
+			return
+		}
 		origin := r.Header.Get("Origin")
 		if origin != "" && !allowedCORSOrigin(origin) {
 			if r.Method == http.MethodOptions {
@@ -3082,6 +3087,20 @@ func isCrossSiteFormPost(r *http.Request) bool {
 		return false
 	}
 	return r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Site") == "cross-site"
+}
+
+// isCrossSiteWrite reports whether an /api/ request is a state-changing request
+// a browser sent from another site with an Origin the CORS policy does not
+// allow. Any no-cors or cors request can carry a text/plain body, and the
+// handler would run before the browser could read the response. Sec-Fetch-Site
+// cannot be forged by a page, and no allowed origin is cross-site without
+// being listed in allowedCORSOrigin.
+func isCrossSiteWrite(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return r.Header.Get("Sec-Fetch-Site") == "cross-site" && !allowedCORSOrigin(r.Header.Get("Origin"))
 }
 
 // allowedCORSOrigin is deliberately narrower than a general CORS policy. The

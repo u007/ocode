@@ -3,6 +3,8 @@
 // reloads. Clean content is always re-fetched from the server on restore;
 // only edits that differ from the last-saved state are stored as drafts.
 
+import { relativeToRoot } from "../../lib/outOfProjectFiles";
+
 export type EditorTabKind = "velo-history";
 
 export interface PersistedEditorTab {
@@ -91,6 +93,10 @@ export function contextToggleHidden(
   const activeKey = editorTabProjectKey({ projectRoot: activeProject.path, projectHost: activeProject.host });
   const granted = grantedRoots.has(tab.projectRoot ?? "");
   if (granted) return !isGrantedReferenceable(tab.projectRoot ?? "", tab.path ?? "");
+  // A file opened from outside the active project needs no grant to open, so the
+  // toggle is gated on the path itself: an image, or a path that would not parse
+  // as one reference, is never sent.
+  if (outsideReferenceBlocked(activeProject.path, tab.projectRoot || activeProject.path, tab.path ?? "")) return true;
   return editorTabProjectKey(tab) !== activeKey;
 }
 
@@ -99,9 +105,29 @@ export function contextToggleHidden(
 // sent as an `@path` reference.
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tiff", ".ico"]);
 
-function isGrantedImage(path: string): boolean {
+function isImageFile(path: string): boolean {
   const dot = path.lastIndexOf(".");
   return dot >= 0 && IMAGE_EXTENSIONS.has(path.slice(dot).toLowerCase());
+}
+
+/** Whether `path`, read against `ownerRoot` (the tab's own root), lies outside
+ *  `root` (the project the chat attaches it to). A home-relative "~/..." path is
+ *  never provably inside a root, so it counts as outside. Fails closed: with no
+ *  usable root, everything counts as outside. */
+function isOutsideRoot(root: string, ownerRoot: string, path: string): boolean {
+  if (path.startsWith("~")) return true;
+  return relativeToRoot(absoluteGrantedPath(ownerRoot, path), root) === null;
+}
+
+/** Whether a reference to `path` from outside `root` must not reach the model.
+ *  The server embeds @image references with no permission check, so an image
+ *  outside the project is never sent, grant or not. Any other outside path must
+ *  also parse as one `@path` token, or the chat parser could split it into
+ *  extra references. Inside the project nothing is blocked here. */
+function outsideReferenceBlocked(root: string, ownerRoot: string, path: string): boolean {
+  if (!isOutsideRoot(root, ownerRoot, path)) return false;
+  if (isImageFile(path)) return true;
+  return /[\s@"'`]/.test(absoluteGrantedPath(ownerRoot, path));
 }
 
 // The `@path` reference is split on whitespace and `@` by the chat parser, so a
@@ -109,14 +135,14 @@ function isGrantedImage(path: string): boolean {
 // the message. Such files are not sent (shortcut: rejects names with spaces, quotes
 // or `@`; upgrade to escaping once the server's reference parser is confirmed).
 function isGrantedReferenceable(root: string, path: string): boolean {
-  if (isGrantedImage(path)) return false;
+  if (isImageFile(path)) return false;
   return !/[\s@"'`]/.test(absoluteGrantedPath(root, path));
 }
 
 /** Joins a granted tab's root-relative path onto its granted root. The result is
  *  the absolute path the LLM receives as an `@path` reference. */
 function absoluteGrantedPath(root: string, path: string): string {
-  if (path.startsWith("/")) return path;
+  if (path.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("\\\\")) return path;
   if (root.endsWith("/") || root.endsWith("\\")) return `${root}${path}`;
   return `${root}/${path}`;
 }
@@ -140,6 +166,7 @@ export function bucketContextPaths(
     const root = e.projectRoot ?? "";
     const granted = grantedRoots.has(root);
     if (granted && !isGrantedReferenceable(root, e.path)) continue;
+    if (outsideReferenceBlocked(root, root, e.path)) continue;
     push(root, e.path);
     if (!activePath || root === activePath || !granted) continue;
     const absolute = absoluteGrantedPath(root, e.path);

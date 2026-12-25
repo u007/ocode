@@ -12,7 +12,7 @@ tags:
   - porcelain
   - c-quoting
   - append
-timestamp: 2026-11-25T17:20:34Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # "Add to .gitignore" — toplevel targeting, C-quoting, append-not-truncate
 
@@ -103,7 +103,7 @@ function **did not check for it** — a missing remote file fell through to
 `"remote read failed: unexpected output"` (`:639`). Its sibling `remoteReadFileCapped`
 already had the check (`:678`); only the base function lacked it.
 
-Impact: `remoteFileContent` maps `!found` → `404` (`internal/server/handler_remote_files.go:401-402`),
+Impact: `remoteFileContent` maps `!found` → `404` (`internal/server/handler_remote_files.go:716-717`),
 so a **missing remote file returned HTTP 500 instead of 404**. The `.gitignore`
 read-modify-write path is what made it reachable (it calls `remoteReadFile` on a
 possibly-absent `.gitignore`). Fixed by adding the `trimmed == "MISSING"` check at

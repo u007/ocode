@@ -94,18 +94,20 @@ func TestHandleDBInfoMissingFile(t *testing.T) {
 	}
 }
 
-func TestHandleDBInfoRejectsOutsideAllowedRoots(t *testing.T) {
+// A real database OUTSIDE the workDir is opened by absolute path: opening a
+// database counts as opening a file, and the UI browses the whole machine (user
+// decision, 2026-12-25). The write guard (dbWriteGuard) still decides what may be
+// mutated.
+func TestHandleDBInfoOpensOutsideAllowedRoots(t *testing.T) {
 	h, _ := newFilesHandler(t)
-	// A real database OUTSIDE the workDir must be refused even by absolute
-	// path — the browser will gain write capability.
 	outside := filepath.Join(t.TempDir(), "outside.db")
 	seedDB(t, outside, `CREATE TABLE t(a)`)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/db/info?path="+url.QueryEscape(outside), nil)
 	h.HandleDBInfo(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d body=%s, want 400", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 }
 
@@ -370,7 +372,9 @@ func TestDBRoutesRegistered(t *testing.T) {
 // allowed-roots check as info/table. Calling resolveProjectFilePath alone (which
 // skips containment for an absolute path with no project_root) let the query
 // endpoint accept a path the other two rejected.
-func TestHandleDBQueryRejectsOutsideAllowedRoots(t *testing.T) {
+// A SELECT against a database outside the workDir runs: the viewer opens any
+// absolute path (user decision, 2026-12-25). query_only still holds on the SQL.
+func TestHandleDBQueryOpensOutsideAllowedRoots(t *testing.T) {
 	h, _ := newFilesHandler(t)
 	outside := filepath.Join(t.TempDir(), "outside.db")
 	seedDB(t, outside, `CREATE TABLE t(a)`)
@@ -378,8 +382,8 @@ func TestHandleDBQueryRejectsOutsideAllowedRoots(t *testing.T) {
 	body, _ := json.Marshal(map[string]string{"path": outside, "sql": "SELECT 1"})
 	rec := httptest.NewRecorder()
 	h.HandleDBQuery(rec, httptest.NewRequest(http.MethodPost, "/api/db/query", strings.NewReader(string(body))))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d body=%s, want 400", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 }
 
@@ -633,9 +637,10 @@ func TestHandleDBRowDoesNotCreateMissingFile(t *testing.T) {
 }
 
 // A symlink inside the project pointing at a database outside every allowed
-// root must be refused on read AND write endpoints: containment is judged on
-// the resolved target, never the lexical in-root name.
-func TestDBRejectsSymlinkEscapingAllowedRoots(t *testing.T) {
+// A symlink inside the workDir to a database outside it opens the REAL target
+// (user decision, 2026-12-25): the viewer judges and opens the resolved file, so
+// the write guard sees the database that would actually change.
+func TestDBSymlinkToOutsideDatabaseOpensTarget(t *testing.T) {
 	h, workDir := newFilesHandler(t)
 	outside := filepath.Join(t.TempDir(), "outside.db")
 	seedDB(t, outside, `CREATE TABLE t(a); INSERT INTO t VALUES (1)`)
@@ -646,13 +651,7 @@ func TestDBRejectsSymlinkEscapingAllowedRoots(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.HandleDBInfo(rec, httptest.NewRequest(http.MethodGet, "/api/db/info?path="+url.QueryEscape(link), nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("info via symlink: status = %d body=%s, want 400", rec.Code, rec.Body.String())
-	}
-	if rec := dbPostRow(t, h, map[string]any{"path": link, "table": "t", "op": "insert", "values": map[string]any{"a": 2}}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("row via symlink: status = %d body=%s, want 400", rec.Code, rec.Body.String())
-	}
-	if rec := dbPostSchema(t, h, map[string]any{"path": link, "sql": "DROP TABLE t"}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("schema via symlink: status = %d body=%s, want 400", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("info via symlink: status = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 }

@@ -9,7 +9,7 @@ tags:
   - filesystem
   - trust-boundary
   - server
-timestamp: 2026-09-28T05:24:48Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # Remote project paths must not enter the local filesystem trust boundary
 
@@ -49,6 +49,7 @@ The shared `allowedProjectRoots` result is consumed by local filesystem and term
 - `internal/server/handler_secret.go`: directory-wide secret operations through `fileTreeRootFor`.
 - `internal/server/handler_terminal.go`: local `HandleTerminalWS` admission, `resolveTerminalProject`, and project-scoped terminal-process filtering. The no-host branches must never accept a remote record's path as a local root.
 - `internal/server/handler_git.go`: git/fs-mutation admission through `isRegisteredProjectRoot` (`mutationProjectDir`) — the second path-only allowlist, fixed alongside `allowedProjectRoots` on 2026-09-28.
+- Note (2026-12-25): the file, open and SQLite handlers in the list above now accept any absolute path on the machine (see [UI file access](../concepts/file-editor-grants.md)). The remote-host rule is unchanged.
 - `internal/server/handler_remote_proxy.go`: the `/api/remote/{host}/api/{rest...}` reverse proxy route that proxies chat/agent/session traffic to a remote host's `ocode serve --remote`.
 
 Remote project records are created and managed by `internal/server/handler_projects.go`; their identity is `(host, path)`, not `path` alone.

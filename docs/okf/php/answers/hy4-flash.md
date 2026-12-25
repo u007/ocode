@@ -1,111 +1,476 @@
 - id: php-types-01
   answer: |-
-    `declare(strict_types=1)` turns on strict scalar type checking for calls made from that file: an `int` parameter no longer accepts `"5"`, `5.0` or `true` (int-to-float widening is the one allowed exception), and a `TypeError` is thrown instead of coercing. It must be the first statement in the file (only comments/whitespace and other declare directives may precede it; not inside a function or after output), and it is per-file: a weak file calling a function defined in a strict file still gets coercive rules. In the default coercive mode PHP converts scalar arguments to the declared type when possible (numeric string to int/float, scalar to bool, scalar to string), e.g. `foo(int $x)` called with `"5"` receives `5`; lossy float-to-int coercion is deprecated since PHP 8.1, and impossible coercions throw `TypeError`. Strict mode also enforces exact return types for functions declared in that file.
+    `declare(strict_types=1)` enables strict type checking for scalar type declarations
+    (int, float, string, bool, and related built-in types) on function calls and return
+    values made *from the file* containing the declaration. It is per-file, not per-function:
+    it governs calls originating in that file, regardless of where the callee was defined,
+    and does not change calls into that file's functions from other files.
+
+    Placement: it must be the very first statement in the file (only comments, whitespace,
+    and other `declare` directives may precede it; it must appear before `namespace`/`use`,
+    and cannot be nested inside a function or class).
+
+    Default (coercive) mode coerces arguments to the declared scalar type: `"5"` becomes
+    `5` for an `int` parameter, `5` becomes `"5"` for `string`, `1.9` becomes `1` for `int`
+    (lossy float-to-int conversion emits a deprecation notice since PHP 8.1). In strict
+    mode no such coercion happens; a mismatched scalar type throws `TypeError`. One
+    exception still allowed in strict mode is `int` widening to `float`. Non-scalar
+    mismatch (e.g. array for `int`) throws `TypeError` in both modes.
 - id: php-types-02
   answer: |-
-    `==` compares values after type juggling; `===` compares both value and type with no conversion. Surprising `==` cases: `"0e12345" == "0e99999"` is `true` because both are numeric strings in scientific notation equal to zero (classic hash-comparison bug); `0 == ""`, `0 == false`, `0 == null`, `"0" == false` and `[] == null` are all `true`; `"false" == true` is `true` because any non-empty, non-"0" string is truthy; `"01" == "1"` is `true` because numeric strings are compared numerically. Also `0 == "foo"` was `true` in PHP 7 (non-numeric string coerced to 0) but `false` in PHP 8. `===` avoids all of these.
+    `==` compares values after PHP's type juggling (loose equality); `===` compares both
+    value and type, with no conversion, so it also checks identity for objects.
+
+    Surprising `==` cases: `"0" == false` is `true`; `null == ""` and `[] == false` are
+    `true`; `"0e12345" == "0e67890"` is `true` because both look like scientific-notation
+    numbers equal to zero (a classic weak-hash comparison flaw with MD5 strings such as
+    `"240610708"` and `"QNKCDZO"`). In PHP 7, `0 == "foo"` was `true` because the
+    non-numeric string was converted to `0`; PHP 8 changed this to compare as strings,
+    so `0 == "foo"` is `false` while `0 == "0"` is still `true`. `===` avoids all of these.
 - id: php-types-03
   answer: |-
-    A union type `A|B` (PHP 8.0) accepts a value of any one of the listed types, e.g. `int|string`. An intersection type `A&B` (PHP 8.1) requires the value to satisfy every listed type, and works only with class/interface types, e.g. `Traversable&Countable`. Parenthesized combinations ("DNF" types, PHP 8.2) such as `(A&B)|C` are allowed. A nullable type `?T` is shorthand for `T|null` for a single type (so `?string` === `string|null`); you cannot write `?A|B` (use `A|B|null`), and `?mixed`, `?void`, `?never` are invalid. Union types cannot contain `void`, `never`, or `mixed`.
+    Union types (`A|B`, PHP 8.0) accept a value matching any one of the listed types,
+    e.g. `int|string|null`. Intersection types (`A&B`, PHP 8.1) require the value to
+    satisfy *all* listed types, so they are used with interfaces/classes such as
+    `Countable&Iterator`; scalar types cannot be intersected. Parenthesized
+    disjunctive normal form combinations like `(A&B)|C` are allowed since PHP 8.2.
+
+    Nullable `?T` is shorthand for `T|null`: `?string` and `string|null` are equivalent.
+    `?T` accepts `T` plus `null`; `?mixed` is invalid because `mixed` already includes
+    `null`. Reverse-notated `?A|B` is not legal; write `A|B|null`. `void` cannot appear
+    in unions; `never` can be unioned (PHP 8.1) though it is redundant there.
 - id: php-types-04
   answer: |-
-    `never` (PHP 8.1) is the bottom return type: the function must never return normally — it always throws, exits, or loops forever; returning normally raises `TypeError`. It is only valid as a return type (not parameter/property, not in unions). `void` means the function produces no usable value: a bare `return;` is allowed but `return $expr;` is a compile error; the runtime value is `null`, and `void` also cannot be used as a parameter/property type or in unions. `mixed` (PHP 8.0) is the top type: it accepts any value including `null`, is the default "no type" widened explicitly (useful for contravariant parameter overrides or generic containers), and requires runtime `is_*` checks before use. Use `never` for unconditional throwers, `void` for side-effect-only methods, `mixed` when genuinely any value is accepted.
+    `never` (PHP 8.1): the function never returns normally to its caller — it always
+    throws, calls `exit`, or loops forever. A `never` function cannot contain any
+    `return` statement, not even `return;`. Correct for unconditional throw/abort helpers.
+
+    `void`: the function returns no usable value. A bare `return;` is allowed, but
+    `return $x;` is not, and the call's result cannot be used. Correct for procedures
+    whose purpose is side effects.
+
+    `mixed` (PHP 8.0): the top type, accepting any value including `null`, `false`,
+    resources, objects, etc. It makes an intentional "any" declaration explicit in
+    parameter, return, and property positions where omitting a type would also work.
+    Correct when the value truly cannot be narrowed (e.g. decoded JSON or a generic
+    container); `mixed|null` and `?mixed` are redundant and invalid.
 - id: php-types-05
   answer: |-
-    Typed class constants were added in PHP 8.3, e.g. `public const string MODE = 'fast';`, supporting scalar, array, object, union, intersection and `mixed` types (not `void` or `never`), and can be combined with `final`. Overriding is invariant: a subclass overriding a typed constant must declare the exact same type; it cannot widen the type or drop the type declaration. An untyped parent constant may be overridden with a typed child constant (adding a type to implicit `mixed`), but a typed parent constant cannot be overridden by an untyped child constant.
+    Typed class constants were added in PHP 8.3, e.g. `public const string VERSION = '1.0';`
+    or `final protected const int MAX = 10;`. They support class constant visibility,
+    `final`, interfaces, and traits; `void`, `never`, and `callable` are not usable as
+    constant types.
+
+    Override rule: constant types are **invariant**. A subclass overriding a typed
+    constant must declare the exact same type — it cannot narrow it to a subtype nor
+    widen/remove it (unlike return types, which are covariant). Parent and child types
+    must match exactly.
 - id: php-enums-01
   answer: |-
-    A pure enum declares cases without scalars (`enum Suit { case Hearts; ... }`); each case is a singleton object with only a `->name` string. A backed enum declares a scalar backing type, `: string` or `: int`, and gives every case a value (`case Hearts = 'H';`), exposing `->value` plus `from()`/`tryFrom()` and automatic JSON serialization to the backing value (`BackedEnum`). You need a backed enum when cases must map to database columns, wire/API codes, config values, or any external int/string representation, or when you need reverse lookup from a scalar.
+    A pure enum (`enum Suit { case Hearts; ... }`) has cases that are singleton objects
+    with no underlying scalar value; cases expose `->name` but not `->value`, and the
+    enum has no `from()`/`tryFrom()`.
+
+    A backed enum (`enum Suit: string` or `enum Status: int`) assigns a unique scalar
+    `->value` to every case, e.g. `case Hearts = 'H';`, and gains `from()`/`tryFrom()`
+    for converting scalar values back to cases. Backing types are limited to `int` and
+    `string`, and all cases must use the same backing type.
+
+    You need a backed enum whenever cases cross a boundary that speaks scalars:
+    database columns, JSON payloads, HTTP/form parameters, cache keys, or interop with
+    legacy int/string constants. Pure enums suffice for internal domain state that is
+    never serialized as its value.
 - id: php-enums-02
   answer: |-
-    `Suit::cases()` is a static method on every enum returning an array of all cases in declaration order. `Suit::from($value)` and `Suit::tryFrom($value)` exist only on backed enums and look up a case by its backing value. `from()` throws `ValueError` when no case has that value; `tryFrom()` returns `null` instead, so it suits untrusted input. Both throw `TypeError` if the argument has the wrong type (e.g. an array, or a string for an int-backed enum's strict expectations). Pure enums have neither `from()` nor `tryFrom()`.
+    `Suit::cases()` is a static method available on every enum; it returns an array of
+    all cases in declaration order (a list of enum singleton instances).
+
+    `from()` and `tryFrom()` exist only on backed enums and take the scalar backing
+    value (`int` or `string`). `Suit::from('H')` returns `Suit::Hearts`, or throws
+    `ValueError` if no case has that value. `Suit::tryFrom('H')` returns the case or
+    `null` on an invalid value, which makes it convenient for validating untrusted input.
+    Passing the wrong scalar type (e.g. a float or array) raises `TypeError`; matching
+    uses strict comparison, so `Status::from('1')` does not match an int-backed `1`.
 - id: php-enums-03
   answer: |-
-    Yes: enums can have methods (instance and static), constants (including private ones), implement interfaces, and use traits; they implement `UnitEnum` (backed ones also `BackedEnum`). Restrictions versus a normal class: they are implicitly `final` and cannot extend or be extended by classes (only implement interfaces); they cannot have instance or static properties, constructors, destructors, or `clone`/`new` instantiation; cases are fixed at declaration time and cannot be created dynamically; traits used by an enum must not define properties or constructors. Inside methods `$this` is the case instance, so `match ($this)` is a common pattern.
+    Yes: enums can declare methods (instance and static), constants, and implement
+    interfaces, and they can use traits. They can also have `private` methods and
+    constants and use visibility modifiers.
+
+    Key restrictions versus a normal class: enums are implicitly `final` and cannot
+    extend anything or be extended; they cannot declare properties (instance or static)
+    and therefore hold no mutable state; they cannot define `__construct` or
+    `__destruct`; cases cannot be created with `new` and cannot be cloned; dynamic
+    properties are forbidden. The `cases()`, `from()`, and `tryFrom()` methods are
+    final. This makes each case a unique, immutable singleton value object.
 - id: php-enums-04
   answer: |-
-    Yes. Enum cases are singletons: both variables reference the exact same object instance (`$a === $b` is `true`, `spl_object_id()` matches), and serialization/unserialization preserves that identity. Consequently `==` and `===` behave identically for enum cases, and `match` (which uses `===`) matches `Suit::Hearts` reliably by identity. A case will never match a plain string like `'H'` or `'Hearts'` under `match`; use `->value` or `Suit::tryFrom()` to bridge to scalar input.
+    Yes. Each enum case is a singleton instance created once per process (and
+    serialization/unserialization returns that same instance). Two variables holding
+    `Suit::Hearts` reference the identical object, so `$a === $b` is `true` (and
+    `==` is `true`).
+
+    `match` uses strict `===` comparison, so `match ($a) { Suit::Hearts => ... }`
+    matches by case identity. This is exactly why strict comparison is safe and
+    desirable for enums: there is no juggling between cases, and multiple cases can
+    be listed in one arm separated by commas. Enum instances are objects, so they
+    cannot be used directly as array keys; use `->name`, `->value` (backed), or
+    `spl_object_id()`/`SplObjectStorage` instead.
 - id: php-oop-01
   answer: |-
-    Constructor property promotion (PHP 8.0) lets you declare and type a class property directly in the constructor signature by prefixing the parameter with visibility (and optionally `readonly`): `public function __construct(public string $name, private int $age = 0) {}`. PHP creates the property and assigns the parameter automatically. It replaces the boilerplate of declaring each property separately (with its type/docblock) and writing `$this->name = $name;` assignments in the constructor body. Promoted parameters cannot be variadic and can be freely mixed with regular constructor parameters; attributes on them are applied to both parameter and property.
+    Constructor property promotion (PHP 8.0) lets you declare a class property directly
+    in the constructor parameter list by prefixing the parameter with a visibility
+    modifier (and optionally `readonly`): `public function __construct(public string
+    $name, private int $age = 0) {}`. PHP creates the declared properties and assigns
+    the argument values automatically.
+
+    It replaces the repetitive boilerplate of declaring properties at the top of the
+    class and then writing `$this->name = $name; $this->age = $age;` in the constructor
+    body. Promoted and ordinary parameters can be mixed; by-reference parameters and
+    `var` cannot be promoted, and promoted parameters cannot use a callable type.
 - id: php-oop-02
   answer: |-
-    A `readonly` property (PHP 8.1) must be typed, cannot have a default value or be static, and can be assigned exactly once, from within the scope of the class that declares it (normally the constructor, but also e.g. a factory method on that class). Any second assignment throws `Error`; it is shallow immutability, so a readonly property holding a mutable object does not freeze that object. `readonly class` (PHP 8.2) makes all non-static properties readonly implicitly, forbids declaring non-readonly properties or adding dynamic properties, and must be inherited only by another `readonly` class — it turns the whole class into an immutable-by-default value object without repeating `readonly` on every property.
+    A `readonly` property (PHP 8.1) can be written exactly once, and only from within
+    the scope of the class that declares it (typically in the constructor, including
+    via constructor property promotion). It cannot have a default value, cannot be
+    written again afterwards (not even from a subclass or external code), and cannot
+    be unset. It guarantees immutability after construction.
+
+    A `readonly` class (PHP 8.2) makes *all* declared non-static instance properties
+    implicitly readonly and forbids static properties. It also enforces that any
+    subclass must itself be declared `readonly`, so a subclass cannot reintroduce
+    mutable properties. That is what marking the class adds: a whole-object
+    immutability contract enforced across the inheritance hierarchy, useful for
+    value objects and DTOs (commonly written `final readonly class`).
 - id: php-oop-03
   answer: |-
-    `self` resolves at compile time to the class where the method is written; `static` resolves at runtime to the class actually invoked (late static binding); `$this` is the current object instance and exists only in non-static methods. Late static binding fixes inheritance calls such as `new self()` always constructing the base class: with `class A { public static function make(): static { return new static(); } } class B extends A {}`, `B::make()` returns a `B`. `static::` works in both static and instance contexts and applies to static methods, constants, and static properties; `parent::` explicitly targets the parent class.
+    `self` refers to the class in which the method is written (bound at compile time),
+    so `self::create()` calls that defining class's method even when invoked on a
+    subclass. `static` refers to the class actually called at runtime (late static
+    binding), so `static::create()` resolves against the invoked subclass. `$this` is
+    the current object instance at runtime.
+
+    Late static binding solves the problem of inherited static methods (and static
+    calls to non-static methods) referring back to the parent class: with `new static()`
+    or `static::$config` in a base-class factory, calling `Child::create()` constructs
+    a `Child` and reads `Child`'s overridden constants/properties, whereas `new self()`
+    would always construct the parent. `parent::` explicitly targets the parent class.
 - id: php-oop-04
   answer: |-
-    Both were introduced in PHP 8.4. Asymmetric visibility allows different read and write visibility on a property, e.g. `public private(set) string $id;` — readable publicly, writable only inside the class (write visibility must be narrower than read visibility). Property hooks let you declare `get`/`set` logic inline on a property, e.g. `public string $name { get => ...; set => ...; }`, including virtual/computed properties with no backing store, while keeping normal `$obj->name` syntax. Together they let you avoid private backing properties plus boilerplate getter/setter methods and prevent accidental external mutation, while retaining property-access ergonomics and IDE/static-analysis friendliness.
+    Both were introduced in PHP 8.4.
+
+    Asymmetric visibility gives a property separate read and write visibility using
+    the syntax `<read-visibility> <write-visibility>(set)`, e.g. `public private(set)
+    string $name;` (anyone can read, only the class can write) or `public protected(set)
+    int $id;`. The write visibility must be the same as or narrower than the read
+    visibility.
+
+    Property hooks put `get` and `set` logic directly on a property, e.g. `public string
+    $name { get => $this->first . ' ' . $this->last; set => $this->name = trim($value); }`,
+    with optional visibility on each hook and `&get` for by-reference access. A hooked
+    property without a backing value becomes a virtual property.
+
+    Together they let you avoid writing private backing fields plus explicit
+    `getName()`/`setName()` boilerplate, and avoid `__get`/`__set` magic methods,
+    while still enforcing read-only-from-outside semantics.
 - id: php-oop-05
   answer: |-
-    `#[\Override]` (PHP 8.3) marks a method as intended to override a parent method or implement an interface method; PHP checks at compile/link time that a matching parent or interface method actually exists and emits an error if not. It catches the class of bugs where a parent method is renamed, removed, or made private, or the child method name is mistyped, so the child silently stops overriding and its code becomes dead while calls hit the parent implementation. It verifies existence of the overridden method (signature compatibility is still checked by normal inheritance rules).
+    `#[\Override]` (PHP 8.3) is a marker attribute placed on a method to assert that it
+    overrides a method in a parent class or satisfies a method from an implemented
+    interface. PHP validates this when the class is loaded: if no matching parent or
+    interface method exists, it raises a compile-time error (`Error: ... has #[\Override]
+    attribute, but no matching parent method exists`).
+
+    It catches signature/refactoring bugs: a typo in an overridden method name (which
+    otherwise silently creates a new method), an accidentally deleted or renamed parent
+    method, or wrong visibility on the override. It also documents the intent clearly
+    for readers and static analysis.
 - id: php-closures-01
   answer: |-
-    A closure `function () use ($a, $b) {}` captures only the variables explicitly listed in `use`, by value at creation time (or by reference with `use (&$a)`). An arrow function `fn () => expr` implicitly captures all variables needed from the parent scope by value — no `use` clause is permitted, and by-reference capture is not supported. Both bind `$this` automatically when defined in an object context (and neither can access `$this` in a static context). Arrow functions are constrained to a single expression whose value is returned implicitly, making them concise for callbacks like `array_map`.
+    Both capture by value by default (the current value of the variable at closure
+    creation time; for objects, the object handle is copied, so both refer to the same
+    object).
+
+    A regular closure `function () use ($x) { ... }` requires an explicit `use` list,
+    can capture by reference with `use (&$x)`, can contain multiple statements, and
+    returns with an explicit `return`.
+
+    An arrow function `fn () => $x + 1` automatically captures every variable from the
+    enclosing scope that it uses, implicitly by value — no `use` clause. It is
+    single-expression and implicitly returns that expression's value. Arrow functions
+    cannot capture by reference via `use`, though they can have parameter/return type
+    declarations and bind `$this` automatically.
 - id: php-closures-02
   answer: |-
-    First-class callable syntax `strlen(...)` (PHP 8.1) produces a `Closure` object representing that callable, ready to be stored, passed, or invoked: `$f = strlen(...); $f('abc');`. It works for functions, `$obj->method(...)`, `Class::method(...)`, `parent::method(...)` and invokable objects, replacing `Closure::fromCallable('strlen')` and opaque string/array callables. Because the callable is resolved at creation time in the defining scope, private/protected method visibility and namespace resolution are respected, and static analyzers can understand it.
+    First-class callable syntax (PHP 8.1) is `callableExpr(...)`, where the ellipsis
+    stands for the argument list. Examples: `$fn = strlen(...)`,
+    `array_map(strlen(...), $words)`, `$obj->method(...)`, `Foo::staticMethod(...)`,
+    or `new Foo(...)`.
+
+    It produces a `Closure` instance wrapping the callable, which can be stored,
+    passed, invoked directly (`$fn('abc')`), and reflected like any closure. Unlike
+    string or array callables, it is resolved at compile time (so invalid callables
+    are caught early and IDEs/static analyzers know the signature), and when created
+    from an object method it preserves the bound `$this` and class scope for visibility
+    and named-argument support.
 - id: php-closures-03
   answer: |-
-    `Closure::bind($closure, $newThis, $newScope)` and `$closure->bindTo($newThis, $newScope)` return a new closure with its bound object and class scope changed (the original is untouched; `bindTo` returns `null` on failure). `$newThis` sets `$this` inside the closure, or `null` to unbind it; `$newScope` (a class name/object, or `'static'` to keep the current scope) determines which private and protected members the closure may access. A closure declared `static` cannot be rebound to an object. Frameworks use this to access an object's private state or to rebind callbacks into a specific class scope.
+    `Closure::bind($closure, $newThis, $newScope)` (static) and
+    `$closure->bindTo($newThis, $newScope)` (instance) return a *new* closure with a
+    different object binding and/or class scope; the original closure is unchanged.
+
+    `$newThis` sets the `$this` the closure sees: an object binds it, `null` makes it
+    unbound (static-like, so `$this` is unavailable). `$newScope` sets the class scope
+    used for visibility checks, deciding which `private`/`protected` members the
+    closure can access; `null` keeps the current scope, and `'static'` preserves the
+    original scope. A closure bound to an object with that object's class scope can
+    read and modify its private/protected properties and call its private methods.
+
+    Static closures (declared with `static function`) cannot be bound to an object.
+    Common use: accessing private state from outside the class or re-scoping a utility
+    closure into another class's context.
 - id: php-closures-04
   answer: |-
-    `use ($x)` captures by value: the closure holds the value `$x` had when the closure was defined, so reassigning `$x` afterwards does not change what the closure sees (except that an object value still shares the same object handle, so mutating the object's properties is visible). `use (&$x)` captures by reference: the closure reads the current value of `$x` at call time and any assignment inside it changes the outer `$x` too. With by-value capture of arrays, copy-on-write gives the closure a snapshot; with by-reference capture, changes propagate both ways.
+    `use ($x)` captures by value: the closure gets a snapshot of `$x`'s value at the
+    moment the closure is defined. If `$x` changes afterwards in the outer scope, the
+    closure still sees the old value (and writes inside the closure do not affect
+    outer `$x`).
+
+    `use (&$x)` captures by reference: the closure shares the same variable, so it
+    sees later changes to `$x` made outside, and assignments inside the closure change
+    the outer `$x` too.
+
+    Caveat: with by-value capture of an object, the object handle is copied, so
+    mutating the object's properties (`$x->foo = 1`) is visible through both the
+    closure and the outer variable.
 - id: php-error-01
   answer: |-
-    `Throwable` is the root interface (PHP 7+) implemented by both `Exception` and `Error`; neither inherits from the other. `Error` represents engine/programming failures — `TypeError`, `ValueError`, `ParseError`, `DivisionByZeroError`, `ArgumentCountError`, `AssertionError` — many of which were fatal errors before PHP 7. `Exception` is the user/application error branch, including SPL classes such as `RuntimeException`, `LogicException`, `InvalidArgumentException` and library exceptions like `PDOException`; custom exceptions normally extend `Exception` or an SPL subclass. Catch both with `catch (Throwable $e)`, or handle them separately with `catch (Exception $e)` and `catch (Error $e)`; catching `Error` should generally be for logging/reporting, not routine recovery.
+    All throwable things implement the `Throwable` interface, which has two branches:
+    `Error` and `Exception`.
+
+    `Error` is for engine/internal PHP errors — `TypeError`, `ValueError`, `ParseError`,
+    `CompileError`, `ArithmeticError`/`DivisionByZeroError`, `AssertionError`,
+    `UnhandledMatchError` — usually caused by programming mistakes. Since PHP 7, most
+    fatal errors are thrown as `Error` objects instead of terminating the script.
+
+    `Exception` is the base for application-level and library exceptions, including
+    SPL subclasses such as `RuntimeException`, `LogicException`,
+    `InvalidArgumentException`, and `PDOException`.
+
+    `Error` does not extend `Exception`, so `catch (Exception $e)` does not catch
+    `Error`s. Catch `Throwable` (or `catch (Error|Exception $e)`) to catch both.
 - id: php-error-02
   answer: |-
-    `finally` executes after the `try` and `catch` blocks no matter what happened: no exception, caught exception, uncaught exception, or an early `return`, `break`, `continue`, or `goto`. It runs before the function actually returns and is the right place for cleanup. If both `try`/`catch` and `finally` contain a `return`, the `finally` return wins and the earlier return value is discarded; likewise an exception or `return` in `finally` overrides/suppresses a pending exception from `try`/`catch`. `finally` does not run if the process is terminated abruptly (e.g. `exit`, `die`, fatal crash).
+    `finally` runs after the `try` and any matching `catch`, whether or not an
+    exception was thrown or caught, and even when `try`/`catch` uses `return`,
+    `break`, `continue`, or `goto`. It is the right place for cleanup (closing handles,
+    releasing locks) and runs before control leaves the `try` statement. `exit`/`die`
+    inside `try` or `catch` skips `finally`.
+
+    If both `try`/`catch` and `finally` contain a `return`, the `finally` `return`
+    wins and overrides the earlier return value; it also suppresses an uncaught
+    exception in flight. Throwing from `finally` similarly replaces the original
+    exception. For that reason, returning or throwing from `finally` is discouraged.
 - id: php-error-03
   answer: |-
-    Define e.g. `class UserLoadException extends RuntimeException {}` (or extend `Exception`/another SPL exception, adding fields or helper methods as needed), and throw it with the original exception as the third constructor argument: `throw new UserLoadException("Cannot load user $id", 0, $e);`. That `$previous` argument is retrievable via `$e->getPrevious()` and can itself be chained further. Chaining preserves the root cause's message, code and stack trace for logging/debugging while letting upper layers catch a meaningful domain exception instead of a low-level `PDOException` or file-system error.
+    Define a custom exception by extending `Exception` or a more specific SPL class
+    (usually `RuntimeException` or `InvalidArgumentException`), optionally adding
+    fields or a constructor:
+
+    `class UserLoadException extends RuntimeException {}`
+
+    Chain the lower-level exception by passing it as the third argument (`$previous`):
+    `catch (PDOException $e) { throw new UserLoadException("Cannot load user $id", 0, $e); }`
+    (or `previous: $e`). PHP also sets `$previous` automatically when a new exception
+    is thrown inside a `catch` block.
+
+    Chaining preserves the original exception's class, message, code, and stack trace,
+    retrievable via `$e->getPrevious()`. Upper layers can translate low-level failures
+    into domain-meaningful exceptions without losing the root cause needed for
+    logging and debugging.
 - id: php-error-04
   answer: |-
-    `set_error_handler($fn, $levels)` installs a callback for PHP's non-fatal diagnostics (warnings, notices, deprecations, `trigger_error`), receiving `($errno, $errstr, $errfile, $errline)`; returning `true` suppresses normal error handling. It does not catch `throw`-n `Exception`/`Error` objects, which require `try`/`catch`, and it cannot handle true engine fatals (`E_ERROR`, `E_PARSE`, etc.). To make warnings such as `fopen()` failures catchable, install a handler that converts them into exceptions: `set_error_handler(fn($severity, $message, $file, $line) => throw new ErrorException($message, 0, $severity, $file, $line));` and wrap the call in `try { ... } catch (ErrorException $e) { ... }` (or catch `Throwable`). Scope the handler carefully and restore it with `restore_error_handler()`; note the handler runs regardless of `error_reporting()` for the levels you pass, so check `error_reporting() & $severity` if needed.
+    `try`/`catch` handles thrown `Throwable` objects. `set_error_handler()` registers a
+    callback for traditional PHP diagnostic errors — `E_WARNING`, `E_NOTICE`,
+    `E_DEPRECATED`, user errors from `trigger_error()`, etc. — which are not exceptions
+    and are never caught by `catch`. (True `E_ERROR` fatals cannot be handled this way.)
+
+    To make warnings catchable, install a handler that converts them to `ErrorException`:
+
+    ```
+    set_error_handler(function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) {
+            return false; // respect @ suppression
+        }
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    });
+    try { $fp = fopen('/no/such/file', 'r'); }
+    catch (ErrorException $e) { /* handle */ }
+    ```
+
+    Use `restore_error_handler()` to revert, and remember to check `error_reporting()`
+    so `@`-suppressed calls do not throw.
 - id: php-arrays-01
   answer: |-
-    PHP has one `array` type: an ordered map from `int|string` keys to arbitrary `mixed` values. A "list" is an array whose keys are consecutive integers `0, 1, 2, ...` in order (`array_is_list()`, PHP 8.1, returns true; `[]` and `array_values()` produce lists). An "associative array" has string keys or non-sequential/out-of-order integer keys. Internally it is a hash table plus an ordered doubly-linked list of buckets: integer keys of a packed list get fast direct index lookup, string keys are hashed into buckets with collision chains, and insertion order is preserved. Each value is a `zval` (type tag, refcount, reference flag), so arrays can be heterogeneous, ordered, and used as both lists and maps.
+    PHP has one `array` type: an ordered map (hash table) of key → value pairs that
+    preserves insertion order and supports `int` and `string` keys.
+
+    A "list" is an array whose keys are consecutive integers starting from 0 in order
+    (`[10, 20, 30]`); an "associative array" maps string (or non-sequential integer)
+    keys to values (`['name' => 'Ada', 'age' => 36]`). Internally there is no separate
+    type or structure: both are the same ordered hash table, including mixed keys.
+    `array_is_list()` (PHP 8.1) tests the list property, and `json_encode()` uses it to
+    decide between a JSON array and a JSON object.
 - id: php-arrays-02
   answer: |-
-    Array spread/unpacking `[...$a, ...$b]` (PHP 7.4) merges arrays or any `Traversable` into a new array. Before PHP 8.1 string keys threw an error; from PHP 8.1 string keys are preserved, and a later duplicate string key overwrites the earlier value, while integer keys are always reindexed/appended (never overwrite). Destructuring uses `[$first, $second] = $arr;` (short list syntax) or `list($first, $second) = $arr;`, with skipped slots `[, $second] = $arr;` and nesting `[$a, [$b, $c]] = $arr;`. Since PHP 7.1 both syntaxes support keyed destructuring such as `['id' => $id, 'name' => $name] = $row;` or `list('id' => $id) = $row;`, where keys need not be in order and keyed and positional entries can be mixed; they can also destructure by reference (`[&$a] = $arr`).
+    The spread operator `...` unpacks an array (or Traversable) into an array literal
+    or a function call: `[...$a, ...$b]` or `foo(...$args)`. Since PHP 8.1, unpacking
+    arrays with string keys in array literals is allowed: integer keys are renumbered
+    sequentially from 0 (like `array_merge`), while duplicate string keys are
+    overwritten by later arrays. Before 8.1, string keys threw an error. In argument
+    unpacking, string keys become named arguments (PHP 8.0).
+
+    Array destructuring assigns elements in order with `[$first, $second] = $arr;` or
+    `list($first, $second) = $arr;`; missing slots can be skipped (`[, $second]`), and
+    nesting is supported. Since PHP 7.1, destructuring can be keyed: `['id' => $id,
+    'name' => $name] = $user;` (also `list('id' => $id, ...)`), which reads the named
+    keys regardless of order and works with arrays implementing `ArrayAccess`. Keys in
+    destructuring can be `int` or `string`; PHP does not support a JS-style `...$rest`
+    catch-all element inside destructuring.
 - id: php-arrays-03
   answer: |-
-    Assignment (`$b = $a;`) or by-value parameter passing increments the `zval` refcount and shares the same underlying hash table — no immediate copy. When either variable is later modified, PHP separates (copies) the array first if it is shared, so the other variable keeps the original contents: value semantics with copy-on-write. `&$a` or `function f(array &$a)` creates an actual reference alias to the same `zval`, bypassing separation, so writes through either name are visible to both. Note that arrays of objects copy only object handles, so the objects themselves remain shared even after COW separation, and references stored inside arrays can produce surprising aliasing.
+    PHP arrays are value types using copy-on-write (COW). `$b = $a;` and passing `$a`
+    to a function by value do not duplicate the hash table: PHP copies the zval and
+    increments the refcount. Only when one of the variables is modified does PHP
+    "separate" (physically copy) the array so the other keeps its original contents.
+    This gives value semantics cheaply.
+
+    With references (`$b = &$a;` or `function f(array &$a)`), the zval becomes a
+    reference wrapper shared by both names, so writes through either name are
+    visible through the other and COW separation does not occur between them.
+    References are therefore mutable aliases and can have subtle interactions with
+    COW when mixed with normal values. Objects behave differently again: assignment
+    copies an object handle, so both variables point to the same mutable object.
 - id: php-arrays-04
   answer: |-
-    Only `int` and `string` keys are legal; other scalar keys are coerced: `float` is truncated toward zero to `int` (lossy conversions deprecated in PHP 8.1), `bool` becomes `1`/`0`, `null` becomes `""`, and a canonical decimal integer string within int range becomes an `int` (others stay strings). Therefore `"1"` → `1`, `1.9` → `1`, `true` → `1`, and `null` → `""`: `$a["1"]`, `$a[1.9]` and `$a[true]` all address the same element `$a[1]`, while `$a[null]` addresses `$a[""]`. Objects, arrays and resources used as keys throw `TypeError` ("Illegal offset type"). Strings like `"01"`, `"+1"`, `" 1"` and `"1.0"` remain string keys.
+    Array keys can only be `int` or `string`; other types are coerced as follows:
+    - `"1"` → integer `1` (canonical decimal integer strings, no leading `+` or
+      leading zeros, within int range, are converted to int).
+    - `1.9` → integer `1` (floats are truncated toward zero, so `-1.9` → `-1`).
+    - `true` → integer `1` (`false` → `0`).
+    - `null` → empty string `""`.
+
+    Consequently `"1"`, `1.9`, and `true` all map to key `1` and collide with each
+    other; `null` collides with `""`, and `false` with `0` and `"0"`. Non-canonical
+    strings such as `"01"`, `"1.5"`, or `"abc"` remain strings.
 - id: php-null-01
   answer: |-
-    `??` (null coalescing) returns the left operand when it exists and is not `null`, otherwise the right operand; it suppresses undefined-variable/key warnings like `isset` and short-circuits (right side not evaluated when left is non-null). `?:` returns the left operand when it is truthy, otherwise the right, so falsy values `0`, `0.0`, `""`, `"0"`, `false`, `[]`, `null` all trigger the fallback, and an undefined left operand emits a warning. Example: `$page = $_GET['page'] ?? 1;` handles a missing or null key, while `$name ?: 'anon'` falls back for `""` as well as `null`. `??` chains right-associatively (`$a ?? $b ?? $c`).
+    `??` (null coalescing) yields its left operand if it is set and not `null`,
+    otherwise its right operand. It suppresses notices for undefined variables or
+    array keys (it uses `isset`-like semantics) and only falls back on `null`: `0`,
+    `false`, `""`, and `[]` are kept. It is right-associative, so `$a ?? $b ?? 'x'` works.
+
+    `?:` (short ternary) yields its left operand if it is truthy, otherwise the right
+    operand, so `0`, `""`, `"0"`, `false`, `[]`, and `null` all trigger the fallback.
+    It does check that the left operand exists and emits an undefined variable/key
+    warning if it does not.
+
+    Example: with `$x = 0`, `$x ?? 'default'` returns `0`, while `$x ?: 'default'`
+    returns `'default'`.
 - id: php-null-02
   answer: |-
-    `?->` (PHP 8.0, nullsafe operator) accesses a property or calls a method only if the left operand is not `null`; otherwise the entire chain evaluates to `null` instead of throwing an error. "Short-circuiting" means evaluation stops at the null link: in `$a?->b()->c`, if `$a` is `null`, the whole expression is `null` and neither `b()` nor `c` is evaluated. If `$a` is non-null but `b()` returns `null`, the subsequent `->c` is an ordinary access and will fail — write `$a?->b()?->c` to guard each link.
+    `?->` (nullsafe operator, PHP 8.0) short-circuits a member-access chain: if the
+    left operand is `null`, the whole chain evaluates to `null` instead of throwing an
+    "attempt to read property/method on null" error.
+
+    "Short-circuiting" means the remaining calls and property fetches in that chain
+    are not evaluated at all. In `$a?->b()->c`, if `$a` is `null`, neither `b()` nor
+    `->c` executes and the expression is `null`; if `$a` is an object, the normal chain
+    `$a->b()->c` runs. Likewise in `$user?->getAddress()?->city()`, a null `$user` or
+    a null address stops evaluation at that `?->`, skipping later calls (and their
+    side effects). To guard the result of `b()`, place `?->` after it: `$a->b()?->c`.
 - id: php-null-03
   answer: |-
-    `??=` (PHP 7.4) is the null coalescing assignment operator: `$x ??= $y` assigns `$y` to `$x` only when `$x` is `null` or undefined, without an undefined-variable warning, and evaluates `$y` lazily only when needed. It is equivalent in result to `$x = $x ?? $y`, but as a compound assignment operator it evaluates the left-hand target expression only once (important for `$arr[computeKey()] ??= $default` or property/function-call targets with side effects) and cannot take a literal on the left.
+    `$x ??= $y` assigns `$y` to `$x` only when `$x` is `null` or undefined; otherwise
+    it leaves `$x` untouched and does not even evaluate `$y` (short-circuiting). It
+    works on variables, array elements, and object properties and is right-associative.
+
+    It is essentially shorthand for `$x = $x ?? $y`, but with practical differences:
+    it does not emit an "undefined variable" notice when `$x` is unset, it evaluates
+    a complex left-hand side only once (e.g. `$arr[computeKey()] ??= value()` calls
+    `computeKey()` once rather than twice), and it performs no assignment at all when
+    `$x` is non-null (relevant for magic `__set` or references). Like `??`, it checks
+    only `null`, not other falsy values.
 - id: php-null-04
   answer: |-
-    `isset($x)` is true if `$x` exists and is not `null` (false for undefined or null, no warning). `empty($x)` is true if `$x` is undefined or falsy: `null`, `false`, `0`, `0.0`, `""`, `"0"`, `[]`. `$x === null` strictly tests for the value `null` only and warns if `$x` is undefined, so it needs an `isset()`/`??` guard for possibly unset variables. They disagree e.g. for `$x = 1`: `isset($x)` is `true` while `empty($x)` is `false`; and for `$x = 0`: `isset($x)` is `true` while `empty($x)` is `true`, showing `empty()` conflates "absent/null" with "falsy".
+    `isset($x)` is `true` if `$x` exists and is not `null`; it returns `false` for
+    undefined or `null`, without a notice.
+
+    `empty($x)` is `true` if `$x` does not exist or is falsy: `null`, `false`, `0`,
+    `0.0`, `""`, `"0"`, or `[]`; it also never emits a notice.
+
+    `$x === null` checks strictly for `null` only, and emits an "Undefined variable"
+    warning if `$x` does not exist.
+
+    They disagree for any set-but-falsy value: with `$x = 0` (or `""`, `false`, `[]`),
+    `isset($x)` is `true` while `empty($x)` is also `true` — so `empty()` is not the
+    negation of `isset()`. For an undefined `$x`, `isset($x)` is `false` and
+    `empty($x)` is `true`, whereas `$x === null` warns.
 - id: php-match-01
   answer: |-
-    `match` (PHP 8.0) is an expression returning a value, so it can be assigned, returned, or passed as an argument; `switch` is a statement. `match` uses strict `===` comparison, has no fallthrough (each arm is a single expression and implicitly breaks, with comma-separated multiple conditions per arm), and throws `UnhandledMatchError` if nothing matches and there is no `default`. `switch` uses loose `==`, requires explicit `break` to prevent accidental fallthrough, allows multi-statement `case` bodies, and silently does nothing on no match.
+    `match` (PHP 8.0) is an expression: it produces a value usable in assignments,
+    returns, or argument lists, and its arms are single expressions (including
+    `throw`), not statement blocks. Multiple values can share an arm with commas, and
+    `default` handles anything else.
+
+    Key differences from `switch`:
+    - Comparison: `match` uses strict `===` (no type juggling); `switch` uses loose `==`.
+    - Fallthrough: `match` has no implicit fallthrough and needs no `break`; `switch`
+      falls through to subsequent cases unless terminated.
+    - Nature: `match` is an expression and evaluates its subject once; `switch` is a
+      control-flow statement that can contain multi-statement cases.
+    - Unmatched values: `match` throws `UnhandledMatchError` if nothing matches and
+      there is no `default`; `switch` simply does nothing.
 - id: php-match-02
   answer: |-
-    Strict `===` means `$x = '0'` does not match case `0`, and `0` does not match `''`, `false`, `null`, `'0'`, or `'foo'` — all of which `switch` would loosely match (except `'foo'` in PHP 8). So input from `$_GET`, forms, or databases arriving as strings will fail `match` arms typed as integers unless cast first. `match (1) { true => ... }` also fails where `switch (1) { case true: ... }` succeeds, numeric strings like `'1e2'` no longer equal `'100'`, and object cases match only by identity (`===`), not equal contents. Unhandled values throw `UnhandledMatchError` instead of falling through quietly.
+    Because `match` compares with `===`, values that `switch` would consider equal
+    under `==` fail to match. Matching `0` is the classic case: `match (0)` does not
+    match `'0'`, `false`, `0.0`, `""`, `null`, or `[]`, whereas `switch (0)` matches
+    `case '0':` and `case false:` (and in PHP 7, even `case 'foo':`). Likewise
+    `match (1)` does not match `1.0` (int vs float), and `match ('1')` does not match `1`.
+
+    In practice, untrusted input from `$_GET`/`$_POST`, PDO, or CSV often arrives as
+    strings: `match ($_POST['choice']) { 0 => 'no', 1 => 'yes' }` will throw
+    `UnhandledMatchError` for `"0"` or `"1"`. Cast the input first or match string
+    cases explicitly. `match (true)` arms must also evaluate to actual `bool`, not
+    merely truthy values, for the same strict reason.
 - id: php-match-03
   answer: |-
-    Prefer `switch` when you need loose comparison on purpose (e.g. numeric-string input against integer cases without casting), when arms contain multiple statements, loops, logging, or early returns, when you want intentional fallthrough from one case into the next, or when no match should simply do nothing rather than throw `UnhandledMatchError`. `switch` is also required for PHP < 8.0. `match` shines at concise, side-effect-free value mapping.
+    `switch` is still preferable when you rely on loose comparison (for example,
+    numeric strings from HTTP requests or databases that you want to match int cases),
+    when each branch needs multiple statements or complex control flow without
+    wrapping it in a helper function, when intentional fallthrough between cases is
+    desired, or when you want to perform side effects and ignore unmatched values
+    without throwing an exception. It is also the only option on PHP < 8.0.
+
+    `match` wins when mapping an input to a value with strict, fallthrough-free logic.
 - id: php-match-04
   answer: |-
-    Pass the boolean `true` as the subject and put each condition in an arm:
-    ```php
+    Use the boolean literal `true` as the match subject and put conditions in the arms:
+
+    ```
     $label = match (true) {
-        $x < 0 => 'negative',
-        $x === 0 => 'zero',
-        $x > 0 => 'positive',
-        default => 'unexpected',
+        $score >= 90 => 'A',
+        $score >= 80 => 'B',
+        $score >= 70 => 'C',
+        default      => 'F',
     };
     ```
-    It works because `match` compares the subject (`true`) to each arm expression with `===`, so the first arm whose condition evaluates to boolean `true` wins, with no fallthrough and no `break`, and the chosen arm's expression becomes the result. Conditions must produce real booleans (`1` or `"yes"` will not strictly equal `true`), and a `default` arm avoids `UnhandledMatchError` when no condition holds.
+
+    This works because `match` evaluates each arm expression in order and compares it
+    to the subject using `===`: the first condition that evaluates strictly to `true`
+    wins, exactly like the first satisfied `if`/`elseif` branch. It short-circuits,
+    returns a value, has no fallthrough bugs, and throws `UnhandledMatchError` if no
+    condition is true (so add `default` unless that error is desired). Conditions must
+    be boolean expressions, not arbitrary truthy values, because `true === 1` is false;
+    add `default` or explicit comparisons for non-boolean results.

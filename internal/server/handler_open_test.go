@@ -113,18 +113,22 @@ func TestIsSkillOpenPath(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
-	t.Run("global skill path refused in non-reveal mode", func(t *testing.T) {
-		if _, err := h.resolveOpenPath(skillPath, "", "os"); err == nil {
-			t.Fatal("expected rejection outside reveal mode")
+	// The UI opens any absolute path, skill or not, in any mode (user decision,
+	// 2026-12-25), so the skill-root check no longer refuses anything absolute.
+	t.Run("global skill path opens in non-reveal mode too", func(t *testing.T) {
+		if _, err := h.resolveOpenPath(skillPath, "", "os"); err != nil {
+			t.Fatalf("expected accept, got %v", err)
 		}
 	})
-	t.Run("outside skill roots refused", func(t *testing.T) {
-		if _, err := h.resolveOpenPath(filepath.Join(os.TempDir(), "not-a-skill.txt"), "", "reveal"); err == nil {
-			t.Fatal("expected rejection")
+	t.Run("outside skill roots open", func(t *testing.T) {
+		if _, err := h.resolveOpenPath(filepath.Join(os.TempDir(), "not-a-skill.txt"), "", "reveal"); err != nil {
+			t.Fatalf("expected accept, got %v", err)
 		}
 	})
+	// The traversal case spells ".." literally: filepath.Join would clean it
+	// away before the server saw it.
 	t.Run("traversal out of skill root refused", func(t *testing.T) {
-		bad := filepath.Join(root, "myskill", "..", "..", "etc", "passwd")
+		bad := root + "/myskill/../../etc/passwd"
 		if _, err := h.resolveOpenPath(bad, "", "reveal"); err == nil {
 			t.Fatal("expected rejection for traversal")
 		}

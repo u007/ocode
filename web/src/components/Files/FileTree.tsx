@@ -78,6 +78,7 @@ import { useKeyedLoad, type LoadingEventHandler } from "@/hooks/useKeyedLoad";
 import { saveResponseAsFile } from "@/lib/saveBlob";
 import { eventBus } from "@/lib/eventBus";
 import { isMutatingTool, mutatedPathsFromToolCall } from "@/lib/previewLiveMutations";
+import { treeRootQuery } from "./treeRootQuery";
 
 // Suppress unused-import errors for in-progress secret/file-tree work (dirty
 // working tree from parallel feature). The build is strict (`noUnusedLocals`).
@@ -673,7 +674,7 @@ function TreeNode({
           apiPath(
             isCloud
               ? `/api/cloud/browse?path=${encodeURIComponent(node.path)}`
-              : `/api/files/tree?path=${encodeURIComponent(treePathForRequest(projectRoot, node.path))}&depth=1&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}`,
+              : `/api/files/tree?path=${encodeURIComponent(treePathForRequest(projectRoot, node.path))}&depth=1&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}${treeRootQuery(projectRoot)}`,
           ),
           { headers: authHeaders(), signal: controller.signal },
         );
@@ -1333,9 +1334,9 @@ function FileTreeView({
     refreshVeloStatus();
   }, [refreshVeloStatus]);
   const [openFolderOpen, setOpenFolderOpen] = useState(false);
-  // "Open folder…": grant the typed folder to the file editor (editor-only, in
-  // memory on the server, same as the outside-project flow), then switch this
-  // tree to it. Failures are logged and rethrown so the dialog shows them.
+  // "Open folder…": resolve the typed folder to its canonical root
+  // (grantFilePath, which also feeds the root list), then switch this tree to
+  // it. Failures are logged and rethrown so the dialog shows them.
   const openFolderGrant = async (path: string) => {
     try {
       const grant = await api.grantFilePath(path, projectHost);
@@ -1557,7 +1558,7 @@ function FileTreeView({
   // tree requests WITHOUT &host= once a remote project activates, so the
   // server answers with its LOCAL directory instead of the remote tree.
   const fetchRootChildren = useCallback(async (root: string, signal: AbortSignal) => {
-    const query = `path=${encodeURIComponent(root)}&depth=1&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}`;
+    const query = `path=${encodeURIComponent(root)}&depth=1&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}${treeRootQuery(root)}`;
     const res = await fetch(apiPath(`/api/files/tree?${query}`), {
       headers: authHeaders(),
       signal,
@@ -1721,7 +1722,7 @@ function FileTreeView({
     setFullTreeLoading(true);
     (async () => {
       try {
-        const query = `path=${encodeURIComponent(root)}&depth=0&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}`;
+        const query = `path=${encodeURIComponent(root)}&depth=0&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}${treeRootQuery(root)}`;
         const res = await fetch(apiPath(`/api/files/tree?${query}`), { headers: authHeaders(), signal: controller.signal });
         if (!res.ok) throw new Error("Failed to load full file tree for filtering");
         const data: FileTreeResponse = await res.json();
@@ -1776,7 +1777,7 @@ function FileTreeView({
       const root = activeRoot ?? projectPath ?? "";
       const reqPath = treePathForRequest(root || undefined, dirPath);
       try {
-        const query = `path=${encodeURIComponent(reqPath)}&depth=1&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}`;
+        const query = `path=${encodeURIComponent(reqPath)}&depth=1&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}${treeRootQuery(root || undefined)}`;
         const res = await fetch(apiPath(`/api/files/tree?${query}`), { headers: authHeaders() });
         if (!res.ok) throw new Error("Failed to load directory");
         if (columnFetchSeq.current !== seq) return null;

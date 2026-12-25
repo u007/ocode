@@ -16,6 +16,7 @@ import { compareByShortestPath } from "../../lib/filePathOrder";
 import { loadShowHiddenFiles, saveShowHiddenFiles, subscribeShowHiddenFiles, showHiddenFilesProjectKey } from "./showHiddenFilesPersistence";
 import { isAbsoluteTreePath, isWindowsTreePath, normalizeTreePath } from "./fileTreeReveal";
 import { loadRecentFiles, rankByRecent } from "./recentFilesPersistence";
+import { treeRootQuery } from "./treeRootQuery";
 
 interface FileNode {
   name: string;
@@ -180,7 +181,7 @@ export default function FilePicker({ open, onClose, onOpenFile, onOpenFolder, on
     // nested deep in the project are searchable, not just the shallow ones.
     // An explicit path anchors the request to the active project instead of
     // the server's own workDir (fixed at launch, e.g. home dir on desktop).
-    const query = `path=${encodeURIComponent(projectPath)}&depth=0&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}`;
+    const query = `path=${encodeURIComponent(projectPath)}&depth=0&show_hidden=${showHiddenFiles ? "1" : "0"}${projectHost ? `&host=${encodeURIComponent(projectHost)}` : ""}${treeRootQuery(projectPath)}`;
     fetch(apiPath(`/api/files/tree?${query}`), { headers: authHeaders(), signal: controller.signal })
       .then((res) => res.json())
       .then((data: FileTreeResponse) => {

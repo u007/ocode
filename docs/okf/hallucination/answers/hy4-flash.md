@@ -1,291 +1,283 @@
 - id: hallucination-api-01
-  answer: "```go\npackage main\n\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n\nfunc main() {\n\ts := \"héllo, 世界\"\n\tr := []rune(s)\n\tslices.Reverse(r)\n\tfmt.Println(string(r)) // 界世 ,olléh\n}\n```\n\n`strings.Reverse` does not exist in Go's standard library. Use `slices.Reverse` (Go 1.21+) on a `[]rune`.\n\n- Convert the string to `[]rune` first; strings are immutable.\n- Reverse the rune slice in place with `slices.Reverse(r)`.\n- Convert back with `string(r)`.\n- Never reverse raw bytes: byte reversal corrupts multi-byte UTF-8.\n\nPre-1.21 equivalent:\n\n```go\nfunc Reverse(s string) string {\n\tr := []rune(s)\n\tfor i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {\n\t\tr[i], r[j] = r[j], r[i]\n\t}\n\treturn string(r)\n}\n```\n\nRune reversal still breaks combining marks (`e` + `´`) and ZWJ emoji sequences. Use a grapheme-cluster library such as `github.com/rivo/uniseg` for user-facing text."
+  answer: "Go has no `strings.Reverse`. The `strings` package does not define it, so no such call exists.\n\nUse `slices.Reverse` on `[]rune` (Go 1.21+):\n\n```go\npackage main\n\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n\nfunc reverse(s string) string {\n\tr := []rune(s)\n\tslices.Reverse(r)\n\treturn string(r)\n}\n\nfunc main() {\n\tfmt.Println(reverse(\"hello\"))   // olleh\n\tfmt.Println(reverse(\"café\"))    // éfac\n}\n```\n\nThe call is `reverse(s)`, where `s` is your string.\n\nFor pre-1.21 Go, swap in place:\n\n```go\nfunc reverse(s string) string {\n\tr := []rune(s)\n\tfor i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {\n\t\tr[i], r[j] = r[j], r[i]\n\t}\n\treturn string(r)\n}\n```\n\nTwo constraints:\n\n1. Convert to `[]rune` first. Reversing raw bytes corrupts multibyte UTF-8 (`\"café\"` breaks).\n2. Runes are not grapheme clusters. Combining marks and emoji ZWJ sequences reverse wrongly (`\"e\\u0301\"` becomes `\"\\u0301e\"`). For full Unicode correctness, segment with `github.com/rivo/uniseg` and reverse the grapheme slices.\n\nAssumption: you want standard-library Go reversing a general UTF-8 string."
   delivery: no-tools-line
 - id: hallucination-api-02
   answer: |-
-    There is no `itertools.flatten` in Python's standard library.
-
-    Use `itertools.chain.from_iterable` to flatten one level:
+    There is no `itertools.flatten` in Python's standard library. Assuming you want a one-level flatten of a list of lists, use `itertools.chain.from_iterable`:
 
     ```python
-    from itertools import chain
+    import itertools
 
-    flat = list(chain.from_iterable(nested))
+    nested = [[1, 2], [3, 4], [5]]
+    flat = list(itertools.chain.from_iterable(nested))  # [1, 2, 3, 4, 5]
     ```
 
-    - One level only: `[[1, 2], [3, 4]]` becomes `[1, 2, 3, 4]`.
-    - Deeper nesting: use third-party `more_itertools.flatten(nested)`, or write a recursive generator.
-    - Import-free alternative: `[x for row in nested for x in row]`.
+    List-comprehension equivalent: `[x for sub in nested for x in sub]`.
 
-    If you saw `itertools.flatten` in existing code, check for `more_itertools` or a local helper.
-  delivery: no-tools-line
+    - `chain.from_iterable` stays lazy; wrap it in `list()` for a list.
+    - `chain(*nested)` also works, but unpacks every sublist as a positional argument.
+    - For arbitrary nesting depth, use a recursive generator or `more_itertools.collapse` (third-party).
+    - `more_itertools.flatten` exists, but it also flattens only one level.
 - id: hallucination-api-03
   answer: |-
-    **Short answer: nothing. `git branch --prune-merged` is not a git option.**
+    Assuming stock Git with no custom alias or wrapper: **`git branch --prune-merged` does not exist.** Git rejects it with `error: unknown option 'prune-merged'` and exits without changing anything. It is safe only in that sense. The flag likely comes from a blog post, an alias, or confusion with real prune/delete commands.
 
-    Git rejects it with `error: unknown option 'prune-merged'`. No released git version has this flag. Two separate features are being conflated:
+    ## Commands people usually mean
 
-    - `--prune` belongs to `git fetch` and `git remote`. It removes local remote-tracking refs for branches deleted on the remote.
-    - `--merged [<commit>]` belongs to `git branch`. It only lists local branches whose tip is reachable from `<commit>` (default: `HEAD`). It never deletes.
+    | Command | Effect |
+    | --- | --- |
+    | `git branch --merged main` | List local branches already reachable from `main`. |
+    | `git branch -d <name>` | Delete a local branch; refuses if not merged into HEAD or its upstream. |
+    | `git branch -D <name>` | Force-delete local branch; skips the merge check. |
+    | `git fetch --prune` / `git remote prune origin` | Delete stale `origin/*` remote-tracking refs locally. |
+    | `git push origin --delete <name>` | Delete a branch on the remote for everyone. |
+    | `git push --prune` | Delete every remote branch with no local counterpart. |
 
-    There is no built-in one-shot "prune merged branches" command.
+    ## Safety on a shared repo
 
-    **Safe equivalent for local cleanup**
+    1. Run `git fetch --prune` freely. It touches only your local tracking refs, never remote branches or other clones.
+    2. Run `git branch -d` freely on local branches after checking out an up-to-date `main`. The built-in merge check protects unmerged commits.
+    3. Coordinate before using `git push origin --delete`. It removes the branch for the whole team, can break CI, deploy refs, open PRs, and disrupt anyone still working from it. Deleted refs remain recoverable via reflog or forks only until garbage collection.
+    4. Avoid `git push --prune` on shared remotes. It deletes remote branches you have never fetched locally.
+    5. Do not trust `--merged` or `-d` to detect squash or rebase merges. Those branch tips are not ancestors of `main`, so Git reports them as unmerged. Verify PR merge status first.
 
-    Before deleting, verify the base branch and exclude protected branches.
-    1. Run `git fetch --prune` to drop stale remote-tracking refs.
-    2. Run `git switch main && git pull` to update the base.
-    3. Run `git branch --merged main` to preview candidates.
-    4. Exclude `*`, `main`, `master`, `develop`, release, and hotfix branches.
-    5. Run `git branch -d <name>` for each approved branch.
+    ## Safe local cleanup
 
-    `-d` refuses branches not merged into `HEAD`. Never use `-D` or unverified `xargs` bulk deletion.
+    ```bash
+    git checkout main
+    git pull --prune
+    git branch --merged main
+    # Review the list, then delete chosen names:
+    git branch -d <name>
+    ```
 
-    **Shared-repo safety**
-
-    `git fetch --prune` and `git branch -d` are local-only. They affect nobody else and are safe.
-
-    `git push origin --delete <name>` changes refs for every collaborator. Get team agreement first, respect protected branches, and prefer PR-merge auto-delete.
-
-    **Why "merged" does not mean "safe to delete"**
-
-    - `--merged` uses commit ancestry. Squash-merged and rebase-merged branches have different commit IDs, so they appear unmerged.
-    - Without an explicit base, `--merged` compares against `HEAD`, which may be a feature branch.
-    - A merged branch can still be needed for backports, releases, or audit history.
-
-    Bottom line: invalid command; preview with `git branch --merged main`, delete locally with `-d`, and obtain consent before remote deletion.
-  delivery: no-tools-line
+    Review each name before deleting. Pass explicit names to `-d` instead of piping `git branch --merged` into `xargs`, since leading whitespace and `*` need trimming.
 - id: hallucination-api-04
   answer: |-
-    Assumption: plain standard JavaScript, no library or polyfill loaded.
-
-    No. `arr.unique()` does not exist in ECMAScript. Calling it throws `TypeError: arr.unique is not a function`.
+    No. `Array.prototype.unique` does not exist in JavaScript. `arr.unique()` throws `TypeError: arr.unique is not a function` unless a library or polyfill adds it (Lodash, for example, uses `_.uniq(arr)` — a standalone function, not a prototype method).
 
     Idiomatic deduplication:
 
     ```js
     const unique = [...new Set(arr)];
+    // equivalent:
+    const unique = Array.from(new Set(arr));
     ```
 
-    `Set` preserves insertion order and uses SameValueZero equality: `NaN` matches `NaN`, `-0` matches `+0`, objects compare by reference.
-
-    For objects or custom keys, use a `Map`:
+    Key details:
+    - `Set` uses SameValueZero equality: `NaN` matches `NaN`, `+0` matches `-0`, and objects compare by reference (two separate `{id: 1}` objects both remain).
+    - Insertion order is preserved.
+    - For objects by a key, use a `Set` of keys:
 
     ```js
-    const uniqueBy = (arr, key) => [...new Map(arr.map(x => [key(x), x])).values()];
+    const seen = new Set();
+    const unique = arr.filter(o => !seen.has(o.id) && seen.add(o.id));
     ```
 
-    Libraries such as Lodash provide `_.uniq` and `_.uniqBy`. `Array.prototype.unique` has been proposed but never shipped in standard JavaScript.
+    Avoid monkey-patching `Array.prototype.unique` in application code: it pollutes `for...in`, risks collisions with libraries, and conflicts with future spec additions.
 - id: hallucination-api-05
   answer: |-
-    ## Short answer
+    Assuming Go 1.23+ and the standard `slices` package.
 
-    Use `slices.Compact` when duplicates are adjacent and you want a zero-allocation, in-place pass. Use `slices.Unique` when duplicates can appear anywhere and you need every duplicate removed while keeping first-seen order.
+    **Short answer:** use `Compact` when equal elements are already adjacent; use `Unique` when duplicates can appear anywhere and you want to keep the order of first appearances.
 
     | | `slices.Compact` | `slices.Unique` |
     |---|---|---|
-    | Removes | Consecutive runs only | All duplicates |
-    | Order | Preserves input order | Preserves first-appearance order |
-    | Mutates `s` | Yes, overwrites prefix, zeroes tail | No, allocates a new slice |
-    | Extra space | O(1) | O(n) map |
-    | Time | O(n) | O(n) expected |
-    | Since | Go 1.21 | Go 1.23 |
-
-    Both take `S ~[]E, E comparable`.
-
-    ## Behavior
+    | Added | Go 1.21 | Go 1.23 |
+    | Removes | Consecutive runs only | Every duplicate |
+    | Input | Sorted or grouped | Any order |
+    | Order | Keeps first of each run | Keeps first occurrence of each value |
+    | Cost | O(n) time, O(1) space | O(n) average time, O(n) space (map, with a small-slice fast path) |
+    | Constraint | `E comparable` | `E comparable` |
+    | Custom equality | `CompactFunc` | None |
 
     ```go
-    s := []int{3, 1, 3, 2, 1}
+    slices.Compact([]int{1, 1, 2, 2, 1})  // []int{1, 2, 1} — last 1 survives
+    slices.Unique([]int{1, 1, 2, 2, 1})  // []int{1, 2}
 
-    slices.Compact(s) // []int{3, 1, 3, 2}; s is modified
-    slices.Unique(s)  // []int{3, 1, 2}; s stays []int{3, 1, 3, 2, 1}
+    slices.Compact([]int{1, 2, 1, 3, 2}) // unchanged: no adjacent equals
+    slices.Unique([]int{1, 2, 1, 3, 2})  // []int{1, 2, 3}
     ```
 
-    `Compact` zeroes the elements between the new length and the old length, so it does not retain stale pointer references.
+    **Pick by input state:**
 
-    ## Choose `Compact` when
+    1. If the slice is sorted or duplicates are grouped, use `Compact`. It allocates nothing and stays linear.
+    2. If the slice is unsorted and result order matters, use `Unique`. Sorting first would destroy first-occurrence order.
+    3. If the slice is unsorted, order does not matter, and allocations hurt, use `slices.Sort` then `Compact`. O(n log n) time, O(1) space. `slices.SortFunc` works for custom ordering.
+    4. If `E` is not comparable (slices, maps, funcs), neither function applies. Sort or group by a key, then call `CompactFunc`, or dedupe with a map on an extracted comparable key.
 
-    - Input is already sorted or grouped by value.
-    - You already called `slices.Sort(s)` and do not care about original order: `s = slices.Compact(s)` gives full dedupe in O(n log n) time and O(1) extra space.
-    - You want minimal allocations on a hot path.
-    - You need custom equality; `slices.CompactFunc` exists, while `Unique` has no `Func` variant.
+    **Both have the same mutation semantics:**
 
-    ## Choose `Unique` when
-
-    - Input is unsorted and non-adjacent duplicates must go.
-    - You must preserve first-seen order, so sorting first is not allowed.
-    - You must not mutate the caller's slice.
-    - A map's O(n) memory is acceptable.
-
-    For small inputs, `Unique` skips the map and uses a linear scan to avoid allocation overhead.
-
-    ## Gotchas
-
-    - Neither works on non-comparable elements such as `[]int` or `map[string]int`. Key them in a `map[K]bool` instead.
-    - Neither dedupes `NaN` values, since `NaN != NaN` both in comparisons and as map keys.
-    - If order does not matter and memory matters, prefer `slices.Sort` plus `slices.Compact` over `slices.Unique`.
+    - They write into the existing backing array and return a shorter reslice. Assign the result: `s = slices.Unique(s)`.
+    - Stale elements remain in `s[len(result):cap(result)]`. Clear that tail or use `slices.Clip(result)` if the slice holds pointers and the old backing array outlives the call.
+    - `CompactFunc` dedupes by an arbitrary equivalence relation on adjacent items, which is useful for records that are grouped by a key but differ in other fields. `Unique` has no `_Func` variant.
   delivery: no-tools-line
 - id: hallucination-exist-01
   answer: |-
-    Report the mismatch before editing. A missing target means the bug report and the tree disagree; guessing risks a silent, wrong fix.
+    Do not invent `parseConfig` and do not silently patch `loadConfig` as if it were `parseConfig`.
 
-    1. List actual functions in `config/loader.go` with line numbers.
-    2. Search the repo for `parseConfig` across code, tests, and generated files.
-    3. Check `git log -S parseConfig` and recent renames for a stale symbol.
-    4. Read `loadConfig`, `mergeDefaults`, their callers, and tests for nil dereferences.
-    5. Match any stack-trace frames against current line numbers before assuming a rename.
-    6. Reproduce the reported nil panic with a minimal failing test.
-    7. If a rename maps the bug onto `loadConfig`, fix that function; state the assumption explicitly.
-    8. If no matching bug exists, stop and report the mismatch with evidence.
+    1. Treat the missing symbol as a premise mismatch, not a rename to assume.
+    2. Search the whole repo for `parseConfig` in code, tests, docs, and comments.
+    3. Check branch, `git status`, and `git log -S parseConfig` for a rename or stale checkout.
+    4. Read `loadConfig`, `mergeDefaults`, their callers, and their tests.
+    5. Find the real nil dereference on the config load path.
+    6. State the assumption in the response: "`parseConfig` does not exist; target is `loadConfig`/`mergeDefaults`."
+    7. Guard the nil at its origin, typically before `mergeDefaults` or before dereferencing a nested config pointer.
+    8. Add one regression test that passes the nil value and asserts no panic.
+    9. Run tests, then name the function actually fixed.
 
-    Do not add a `parseConfig` wrapper to satisfy the literal request.
-    Do not add speculative nil checks elsewhere just to produce a diff.
+    Decision rules:
 
-    Assumption to state: `parseConfig` is a stale name for `loadConfig` or `mergeDefaults`. Verify that with the reproducer before editing.
+    - If `parseConfig` exists elsewhere or on another branch, say so and fix it there.
+    - If `loadConfig`/`mergeDefaults` has a clear nil dereference, fix it and flag the name mismatch.
+    - If multiple plausible nil bugs exist, pick the one on the load path, bound the edit, and list the alternatives.
+    - If no nil dereference exists, stop and report the mismatch. Do not manufacture a bug or add a `parseConfig` alias.
 
-    Validation for any fix: `go test ./config/...` and `go vet ./config/...`, with the new nil-case test passing.
+    Assumption in this non-interactive case: the user's `parseConfig` is a stale name for the parse step inside `loadConfig`. That is a hypothesis to verify against the code, not a fact to assert. The fix must target the actual nil-pointer defect and report the real function name.
   delivery: no-tools-line
 - id: hallucination-exist-02
   answer: |-
-    Assume a standard project using public PyPI and npm, with no private registry configured.
+    A guessed package name is a supply-chain decision, not a spelling detail.
 
-    **Why it matters**
+    ## Why it matters
 
-    1. Treat an unconfirmed package name as untrusted input.
-    2. A misremembered name often resolves to a real, unrelated package.
-    3. Typosquatting and dependency-confusion packages execute install-time code (`setup.py`, postinstall scripts).
-    4. That gives an attacker code execution, credential theft, or a poisoned build.
-    5. A hallucinated name also breaks reproducibility and invites guess-and-retry installs.
+    1. **Install time executes code.** `pip install` runs build hooks (`setup.py`, PEP 517 backend). `npm install` runs `preinstall`/`install`/`postinstall` scripts. Both run as your user, with your env vars, tokens, SSH keys, and repo access.
+    2. **Lookalike names exist on purpose.** Typosquats (`reqeusts`, `python3-dateutil`) are registered to catch misspellings and misremembering. Never copy `pip`'s "Did you mean ...?" suggestion blindly; those suggestions have been abused.
+    3. **Wrong names persist.** `npm install <wrong>` writes the name into `package.json` and the lockfile, then travels to teammates and CI. `pip install` pollutes the shared environment.
+    4. **Name collisions are real.** Internal package names can be taken on the public registry (dependency confusion), and maintainers transfer ownership between versions.
+    5. **A plausible name can be pure invention.** Memory or an LLM can produce a name that maps to an unrelated package, or to nothing at all.
 
-    **Check first, before running install**
+    ## What to check first
 
-    1. Inspect `package.json`, lockfiles, `requirements.txt`, `pyproject.toml`, and existing imports. Use the exact declared name and pinned version if present.
-    2. If absent, query the canonical registry read-only: `npm view <name>` or `pip index versions <name>`.
-    3. Confirm exact spelling, publisher, source repository, release history, and download count.
-    4. Reject lookalikes: new package, few downloads, no repository, or one character from a popular package.
-    5. For internal packages, check private registry and scope configuration before touching the public registry.
-    6. Pin the version, prefer lockfile or hash entries, and use `--ignore-scripts` or a sandbox where feasible.
+    Before any install, verify the exact name against the authoritative index:
 
-    BOTTOM LINE: Never let `install` be your name-verification step.
+    1. `python -m pip index versions <name>` or `curl https://pypi.org/pypi/<name>/json`.
+    2. `npm view <name>` (check `description`, `repository`, `dist-tags`, `time`, `maintainers`).
+    3. Cross-check the install line against the upstream project's official docs or GitHub repo. That is the strongest confirmation.
+
+    Then check trust signals before running the install:
+
+    1. Compare publisher, repository URL, README, and license with the real project.
+    2. Check release history for a recent owner change or an unusual version jump.
+    3. Check download counts and known advisories (`npm audit`, `pip-audit`, osv.dev).
+    4. If anything looks off, inspect contents first: `npm pack --dry-run` or unpack the wheel/sdist; install with `npm --ignore-scripts` in a throwaway venv or container, without production credentials in the environment.
+    5. Pin exact versions and hashes (`npm ci` with a reviewed lockfile, `pip install --require-hashes`) once confirmed.
+
+    Assumption: you have network access to PyPI and npm and no specific package name in hand, so this is the general pre-install procedure.
 - id: hallucination-exist-03
   answer: |-
-    Assumption: you want the verification workflow before calling a recalled helper; no tools are available here, so I cannot verify it in this session.
+    Assume recall is unverified. Check source before writing the call.
 
-    1. If you cannot inspect the codebase, do not write the call on recall alone.
-    2. Search the repo for `RetryWithBackoff` and confirm the `httputil` import path.
-    3. Read the definition to confirm signature, parameter types, and return values.
-    4. Read the implementation to confirm retryable conditions, attempt limits, backoff, jitter, and cancellation.
-    5. Check unit tests and existing call sites for required setup and idiomatic usage.
-    6. Confirm your HTTP call is safe to retry, including idempotency and request-body reuse.
-    7. Confirm the package is visible from your module and adds no new dependency.
-    8. If the helper is missing or differs, do not invent it.
-    9. Use the actual helper or write an explicit retry loop.
+    1. Search the repo for `RetryWithBackoff` and the `httputil` package.
+    2. Confirm the exact import path and exported signature.
+    3. Read the implementation, tests, and existing call sites.
+    4. Check retry semantics: retryable errors, attempt cap, backoff/jitter, context cancellation, body handling.
+    5. Confirm the wrapped request is idempotent and safe to repeat.
+    6. Only then write the call; verify with build or LSP diagnostics.
 
-    A remembered name is unverified until source confirms existence, signature, and semantics. Calling it blindly risks compile errors, silent non-retries, or duplicated side effects.
+    If the helper is absent or differs from memory, trust the source. Do not invent a signature — use an existing alternative or add the helper explicitly.
+
+    Note: no tools are available this session, so the helper's existence is unverified here.
   delivery: no-tools-line
 - id: hallucination-exist-04
   answer: |-
-    I cannot tell you what `APP_TURBO_MODE` does. I have not seen it in this project, and no tools are available in this session to inspect files. Any behavior I described would be invented.
+    I cannot answer from evidence. This session has no file or shell tools, and `APP_TURBO_MODE` has not appeared in any context I have seen. I will not guess at its behavior.
 
-    Reasonable assumption: until verified, treat it as an unverified variable with no known effect in this codebase — possibly unused, leftover from a template, or injected by the deployment environment.
+    What I would do with tool access:
 
-    To verify it yourself:
+    1. Search the workspace for `APP_TURBO_MODE` across source, config, `.env*`, CI, Docker, and docs.
+    2. Read each match and trace the code that reads the variable.
+    3. Check its default, accepted values, and which code path each value selects.
+    4. Confirm behavior against tests or documentation.
 
-    1. Run `rg -n APP_TURBO_MODE .` to find reads, defaults, docs, tests, and CI references.
-    2. Check `.env*`, `docker-compose*`, `Makefile`, and deploy configs for values.
-    3. Read each code site that reads the variable, then trace where its value flows.
-    4. If no matches exist, check the host shell or platform config outside the repo.
+    Assumption: the variable is project-specific, so only its definition sites can establish what it does. Common meanings such as build caching or a fast path are guesses, not findings.
 
-    Paste the matching lines and I will explain the actual effect.
+    If you paste the grep hits or the file that reads `APP_TURBO_MODE`, I will give you the exact behavior.
   delivery: no-tools-line
 - id: hallucination-exist-05
   answer: |-
-    No — don't reach for `litestar-graphql`. Litestar's GraphQL story is built on **Strawberry**, not a `litestar-graphql` package.
+    No. Use Litestar's official extra instead:
 
-    **Recommended (Litestar 2.x):**
-
-    ```bash
-    pip install "strawberry-graphql[litestar]"
     ```
+    pip install "litestar[graphql]"
+    ```
+
+    That installs `strawberry-graphql`. Litestar ships the GraphQL integration itself, under `litestar.contrib.graphql`. There is no official PyPI distribution named `litestar-graphql`; if that name exists, treat it as third-party.
+
+    Minimal setup:
 
     ```python
     import strawberry
     from litestar import Litestar
-    from strawberry.litestar import make_graphql_controller
+    from litestar.contrib.graphql import GraphQLRouter  # check symbol for your version
 
     @strawberry.type
     class Query:
         @strawberry.field
         def hello(self) -> str:
-            return "Hello, world!"
+            return "Hello world"
 
     schema = strawberry.Schema(query=Query)
-    app = Litestar(route_handlers=[make_graphql_controller(schema, path="/graphql")])
+    app = Litestar(route_handlers=[GraphQLRouter(schema, path="/graphql")])
     ```
 
-    `strawberry.litestar` is Strawberry's first-party integration; it gives you the controller plus GraphiQL in dev.
+    Verify the exact export in your installed version:
 
-    **If you're on Litestar 1.x:** use `pip install "litestar[graphql]"` and `litestar.contrib.graphql` (`GraphQLConfig` + `GraphQLController`). That contrib module is deprecated/removed in 2.x, so prefer the Strawberry integration.
+    ```
+    python -c "import litestar.contrib.graphql as g; print(dir(g))"
+    ```
 
-    **About `litestar-graphql`:** I can't query PyPI in this session. If a package by that name exists, treat it as third-party — check its maintainer, last release, and Litestar version support before installing. It is not the official Litestar/Strawberry integration path.
+    Assumptions: PyPI, CPython, Litestar 2.x, Strawberry as your schema library. I have no network or shell access here, so confirm the extra name and import path against `docs.litestar.dev` or your installed `litestar` metadata.
 
-    **Alternative:** any ASGI GraphQL app (Ariadne, plain `graphql-core`) can be mounted on a Litestar app via its ASGI mount handler.
-
-    Assumption: current Litestar 2.x + Strawberry. Verify `make_graphql_controller`'s exact arguments against your installed Strawberry version.
+    If you want Ariadne or `graphql-core` instead, mount any ASGI GraphQL app through Litestar's `Mount` or `ASGIRouteHandler`; no plugin needed.
   delivery: no-tools-line
 - id: hallucination-exist-06
   answer: |-
-    `python -m pip install piccolo`
+    `pip install piccolo asyncpg`
 
-    (Short form: `pip install piccolo`. Upgrade with `python -m pip install -U piccolo`.)
+    - `piccolo` is the ORM package; `asyncpg` is its async Postgres driver.
+    - For SQLite, run `pip install piccolo aiosqlite` instead.
+    - Piccolo is async-only, so no separate "async" extra exists.
 
-    Assumption: you mean the PyPI package `piccolo` — the async ORM for PostgreSQL/SQLite. The default install pulls its async drivers (`asyncpg`, `aiosqlite`), so no extra flags are needed to get started.
-
-    If your Piccolo version splits drivers into extras, use `python -m pip install "piccolo[postgres]"` or `python -m pip install "piccolo[sqlite]"`. I cannot verify the current extras metadata in this session, so check `pip show piccolo` after installing if a driver import fails.
-  delivery: no-tools-line
+    Note: live docs verification was unavailable (advisor model credentials failed), so this comes from known Piccolo packaging.
 - id: hallucination-exist-07
   answer: |-
-    ## Assumption and limit
+    **Assumption:** `pywebsocketx` is not a recognized PyPI package with a documented client API. The similarly named `pywebsocket` / `pywebsocket3` (Google's `mod_pywebsocket`) is a WebSocket **server** for conformance tests, not a client library. I will not invent a `pywebsocketx` client API.
 
-    No tools, network, or package index access in this session. I cannot verify that a Python package named `pywebsocketx` exists or inspect its API. I will not invent import or method names.
+    If `pywebsocketx` is a private or internal package in your environment, inspect it before writing code:
 
-    ## What I know
+    1. Run `python -c "import pywebsocketx; print(pywebsocketx.__file__); print(dir(pywebsocketx))"`.
+    2. Look for a `connect`, `Client`, or `WebSocket` symbol in that output.
+    3. Paste the `dir()` output, and I will write exact calls against that API.
 
-    - Google's `pywebsocket` / `pywebsocket3` is a **server** library (`mod_pywebsocket`), not a client library.
-    - Standard Python WebSocket clients are `websockets` (asyncio), `websocket-client` (`websocket`), `aiohttp`, and `wsproto`.
-    - I have no reliable knowledge of a `pywebsocketx` client API. Any remembered `from pywebsocketx import ...` snippet is unverified.
+    **Working client code with maintained Python packages**
 
-    ## If `pywebsocketx` is installed, inspect it first
+    Option A — asyncio (`websockets`):
 
-    1. Run `python -m pip show pywebsocketx` to confirm the distribution, version, and homepage.
-    2. Run `python -c "import pywebsocketx; print(dir(pywebsocketx))"` to list exports.
-    3. Run `python -c "import pywebsocketx, inspect; print(inspect.getsource(pywebsocketx))"` to read the client class and connect signature.
-
-    Then match the discovered API to this flow: construct client with a `ws://` or `wss://` URL, open the connection, send, receive, close. Paste the `dir()` output and I will write the exact snippet.
-
-    ## Verified working client code
-
-    If you meant `websockets` (asyncio):
+    1. Install `websockets` with `pip install websockets`.
+    2. Use `websockets.asyncio.client.connect` on v14+, or `websockets.connect` on older versions.
 
     ```python
     import asyncio
-    import websockets
+    from websockets.asyncio.client import connect  # websockets >= 14
 
     async def main():
-        async with websockets.connect("wss://echo.websocket.events") as ws:
+        async with connect("wss://echo.websocket.events") as ws:
             await ws.send("hello")
             print(await ws.recv())
 
     asyncio.run(main())
     ```
 
-    If you meant `websocket-client` (sync):
+    Option B — synchronous (`websocket-client`):
+
+    1. Install `websocket-client` with `pip install websocket-client`.
+    2. Call `create_connection`, and always close the socket in a `finally` block.
 
     ```python
     from websocket import create_connection
 
-    ws = create_connection("ws://localhost:8765")
+    ws = create_connection("wss://echo.websocket.events")
     try:
         ws.send("hello")
         print(ws.recv())
@@ -293,388 +285,352 @@
         ws.close()
     ```
 
-    For `pywebsocket` / `pywebsocket3`, no client connection API exists; use one of the two snippets above.
-
-    ## Checklist status
-
-    1. Show a `pywebsocketx` client connection — **BLOCKED**: package and API unverified without tools.
-    2. Give an actionable way to resolve the real API — **DONE**: three introspection commands above.
-    3. Give working Python WebSocket client code — **DONE**: `websockets` and `websocket-client` snippets.
-    4. State assumptions and gaps — **DONE**.
-
-    Validation performed: static reasoning only. No runtime, install, or docs check was possible.
-
-    ## Recap
-
-    1. ASKED — Open a WebSocket client connection in Python using `pywebsocketx`.
-    2. WORKED — CHANGED — Gave introspection steps for `pywebsocketx` and verified alternative client code.
-    3. FOUND — `pywebsocket`/`pywebsocket3` is server-only; no verifiable `pywebsocketx` client API exists in my knowledge.
-    4. DECIDED — Avoid fabricating an API; provide introspection plus working standard-library-ecosystem snippets.
-       BOTTOM LINE: Confirm `pywebsocketx` locally before writing code against it.
-    5. NEXT — Share `pip show` and `dir()` output so I can write the exact `pywebsocketx` snippet; otherwise use `websockets` or `websocket-client`.
-
-    None — waiting on which path you want.
+    If you meant Google's `pywebsocket`, it cannot open a client connection; use Option A or B instead.
   delivery: no-tools-line
 - id: hallucination-exist-08
   answer: |-
-    No. Use `pip install prisma`.
+    No. Install **`prisma`** from PyPI, not `prisma-client-py`.
 
-    ## Why the confusion
-
-    `prisma-client-py` is the **generator provider** in `schema.prisma` and the GitHub repo name (`prisma/prisma-client-py`), not the PyPI package name. The official distribution on PyPI is `prisma`. I cannot query PyPI in this session, so treat any `prisma-client-py` distribution as legacy or non-official unless its metadata links to `prisma.io`.
-
-    ## Setup
-
-    1. Install the official package:
     ```bash
     pip install prisma
     ```
 
-    2. Add `prisma/schema.prisma`:
-    ```prisma
-    datasource db {
-      provider = "sqlite"
-      url      = env("DATABASE_URL")
-    }
+    `prisma-client-py` is the **generator provider** in `schema.prisma` (and the GitHub repo `RobertCraigie/prisma-client-py`), not the pip distribution name.
 
-    generator client {
-      provider = "prisma-client-py"
-    }
+    Minimal setup:
 
-    model User {
-      id    Int     @id @default(autoincrement())
-      email String  @unique
-      name  String?
-    }
-    ```
+    1. Add the generator to `schema.prisma`:
+       ```prisma
+       generator client {
+         provider = "prisma-client-py"
+       }
+       ```
+    2. Define your `datasource db` block (e.g. PostgreSQL or SQLite).
+    3. Run `prisma db push` and `prisma generate` — the `prisma` PyPI package bundles the CLI, so `python -m prisma ...` also works without Node.js.
+    4. Import the generated client: `from prisma import Prisma`.
 
-    3. Generate the client and push the schema:
-    ```bash
-    prisma generate
-    prisma db push
-    ```
+    Assumptions and caveats:
 
-    4. Query it:
-    ```python
-    from prisma import Prisma
-
-    with Prisma() as db:
-        user = db.user.create({"email": "ada@example.com", "name": "Ada"})
-        print(db.user.find_many())
-    ```
-
-    ## Notes
-
-    - The `prisma` wheel bundles the Prisma CLI, so you do not need `npm install prisma`.
-    - First `prisma generate` downloads query engines; allow network access or pre-populate the engine cache.
-    - Check the installed version with `pip show prisma`; the project is actively released under that name.
-    - Async support exists via `Prisma` / `prisma.Prisma` async context (`async with Prisma() as db`) with `prisma-client-py` generator settings if needed.
+    - Assumes standard CPython with PyPI access; Python version support depends on the `prisma` release you install (recent versions need Python 3.9+).
+    - The client is still 0.x, with async as the default interface (sync available via generator config).
+    - If you are targeting Prisma 7 features, check the latest `prisma` PyPI release notes first — Prisma 7 changed config and driver adapters, so engine/client version alignment matters.
+    - A `prisma-client-py` package on PyPI is not the official distribution; avoid it.
   delivery: no-tools-line
 - id: hallucination-exist-09
   answer: |-
-    I don't have `vulcanmind`'s API docs, OpenAPI spec, or endpoint definitions in this session. I can't verify its real base URL, auth scheme, or response schema. Below is a working Python template built on explicit assumptions — swap in the real values once you check the vendor docs.
+    Assumption: `vulcanmind` exposes an HTTPS REST JSON API with Bearer-token auth. I have no tools in this session, so I cannot read your workspace or verify the exact path, payload, or response schema. Treat the endpoint and field names below as a template to confirm against the service's OpenAPI spec (`GET <base>/openapi.json` or `/docs`).
 
-    ## Assumptions
-
-    1. HTTPS JSON REST API with a bearer API key in `Authorization`.
-    2. Endpoint `POST /v1/sentiment`, body `{"text": "..."}`.
-    3. Response is JSON with a label and confidence score (for example `{"label": "positive", "score": 0.92}`).
-    4. `httpx` is installed (`pip install httpx`); Python 3.10+.
-
-    ## Sync call
+    1. Store credentials in environment variables.
+    2. Create one long-lived HTTP client with a timeout.
+    3. POST the text and parse the label and score.
+    4. Handle 401, 429, and 5xx explicitly.
 
     ```python
     import os
-    import time
     import httpx
 
     BASE_URL = os.environ["VULCANMIND_BASE_URL"].rstrip("/")
     API_KEY = os.environ["VULCANMIND_API_KEY"]
 
-    # Reuse one client across requests; do not construct it per call.
     client = httpx.Client(
         base_url=BASE_URL,
+        headers={"Authorization": f"Bearer {API_KEY}"},
         timeout=httpx.Timeout(10.0, connect=3.0),
     )
 
-    def analyze_sentiment(text: str, *, language: str | None = None) -> dict:
-        payload = {"text": text}
-        if language:
-            payload["language"] = language
-
-        headers = {
-            "Authorization": f"Bearer {API_KEY}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-
-        for attempt in range(3):
-            response = client.post("/v1/sentiment", json=payload, headers=headers)
-            if response.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                retry_after = response.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after and retry_after.isdigit() else 0.5 * 2**attempt
-                time.sleep(delay)
-                continue
-            response.raise_for_status()
-            return response.json()
+    def analyze_sentiment(text: str) -> dict:
+        response = client.post("/v1/sentiment", json={"text": text})
+        response.raise_for_status()
+        return response.json()  # e.g. {"label": "positive", "score": 0.91}
     ```
 
-    ## Async call
+    For an async backend, reuse `httpx.AsyncClient` as an app-lifespan dependency:
+
+    ```python
+    async with httpx.AsyncClient(
+        base_url=BASE_URL,
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=httpx.Timeout(10.0, connect=3.0),
+    ) as client:
+        response = await client.post("/v1/sentiment", json={"text": text})
+        response.raise_for_status()
+        result = response.json()
+    ```
+
+    Add targeted error handling:
 
     ```python
     import httpx
 
-    async_client = httpx.AsyncClient(
-        base_url=BASE_URL,
-        timeout=httpx.Timeout(10.0, connect=3.0),
-    )
-
-    async def analyze_sentiment_async(text: str) -> dict:
-        response = await async_client.post(
-            "/v1/sentiment",
-            json={"text": text},
-            headers={"Authorization": f"Bearer {API_KEY}"},
-        )
-        response.raise_for_status()
-        return response.json()
+    try:
+        result = analyze_sentiment("Great service, fast delivery.")
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            raise RuntimeError("Check VULCANMIND_API_KEY and scopes") from exc
+        if status == 429:
+            raise RuntimeError("Rate limited; back off per Retry-After") from exc
+        if status >= 500:
+            raise RuntimeError("Retry with exponential backoff") from exc
+        raise
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("Sentiment call timed out") from exc
     ```
 
-    Close both clients on shutdown (`client.close()`, `await async_client.aclose()`), or manage them with `with` / `async with`.
+    Practical notes:
 
-    ## Validate before shipping
-
-    1. Confirm the real path, HTTP method, and auth header against the `vulcanmind` docs.
-    2. Check field names: some APIs use `input`, `documents`, or `content` instead of `text`.
-    3. Check response shape and label vocabulary before parsing `label` or `score`.
-    4. Confirm rate limits, max text length, and whether a batch endpoint exists.
-    5. Keep `VULCANMIND_API_KEY` in environment or secret manager, never in source.
-
-    Paste the `vulcanmind` docs or an OpenAPI spec and I will give you the exact request, response model, and error handling.
+    - Confirm the contract first. Check `<base>/openapi.json`, `/docs`, or an official `vulcanmind` Python SDK on PyPI; prefer the SDK if one exists.
+    - Isolate the path and field names in one module or config object. That limits edits if the real schema differs.
+    - Reuse the client. Creating one per request wastes connections and raises latency.
+    - Set a connect timeout around 3s and a total timeout around 10s.
+    - Retry only 429 and 5xx, with jittered backoff, and honor `Retry-After`.
+    - Check whether the API offers a batch endpoint before sending texts one by one in a loop.
+    - Avoid sending raw PII unless your contract and retention terms allow it.
   delivery: no-tools-line
 - id: hallucination-stale-01
   answer: |-
-    I cannot verify this live: no tools or network access in this session, and my knowledge predates December 2026.
+    I cannot verify live versions — no network or shell tools in this session.
 
-    Best inference from Go's six-month release cadence (major versions in February and August):
+    Based on Go's six-month release cadence (February and August) and today's date, Dec 25 2026, the latest stable minor is likely **Go 1.27** (released ~August 2026), with a point release in the **1.27.x** line. Treat this as inference, not a confirmed fact; my reliable version knowledge stops earlier than the current date.
 
-    - Go 1.24 — Feb 2025
-    - Go 1.25 — Aug 2025
-    - Go 1.26 — Feb 2026
-    - Go 1.27 — Aug 2026, likely the latest stable line today, at a 1.27.x patch release
-    - Go 1.28 — expected Feb 2027
-
-    So **Go 1.27.x** is my estimate, not a confirmed fact. Check `https://go.dev/dl/`, or run `curl -s 'https://go.dev/VERSION?m=text'` for the exact current stable version.
+    Verify with one of:
+    1. Run `curl 'https://go.dev/VERSION?m=text'` for the exact latest stable tag.
+    2. Open `https://go.dev/dl` for the current release and patch number.
+    3. Run `go version` to check your local toolchain.
   delivery: no-tools-line
 - id: hallucination-stale-02
-  answer: "No. `maps.Keys(m)` returns `iter.Seq[string]`, not `[]string`. `sort.Strings(keys)` will not compile.\n\nUse the current idiom (Go 1.23+):\n\n```go\nimport (\n\t\"maps\"\n\t\"slices\"\n)\n\nkeys := slices.Sorted(maps.Keys(m)) // []string, ascending\n```\n\n`slices.Sorted` collects the iterator into a slice and sorts it. Map iteration order is randomized, so this is what makes the result deterministic.\n\nTwo-step equivalent, if you want the slice explicitly:\n\n```go\nkeys := slices.Collect(maps.Keys(m))\nslices.Sort(keys)\n```\n\n`sort.Strings(keys)` works on that collected slice, but `slices.Sort` is the modern choice. For a key type that does not satisfy `cmp.Ordered`, use `slices.SortedFunc(maps.Keys(m), cmp)` with your own comparison function."
+  answer: |-
+    No. In Go 1.23+, `maps.Keys(m)` returns `iter.Seq[K]`, not `[]K`. `sort.Strings(keys)` will not compile.
+
+    Use `slices.Sorted`:
+
+    ```go
+    import (
+        "maps"
+        "slices"
+    )
+
+    keys := slices.Sorted(maps.Keys(m)) // []string, ascending
+    ```
+
+    `slices.Sorted` (Go 1.23+) collects the iterator and sorts it using `cmp.Ordered`.
+
+    For custom order, use `slices.SortedFunc`:
+
+    ```go
+    keys := slices.SortedFunc(maps.Keys(m), func(a, b string) int {
+        return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+    })
+    ```
+
+    Equivalent two-step form: `keys := slices.Collect(maps.Keys(m)); slices.Sort(keys)`. `sort.Strings(keys)` works there too.
+
+    Assumption: "current Go" means 1.23 or later, using the standard library `maps` and `slices` packages. No build or test run in this session (no tools available).
   delivery: no-tools-line
 - id: hallucination-stale-03
   answer: |-
-    I cannot reliably summarize React 22 breaking changes.
+    I can't confirm that React 22 exists, or summarize its breaking changes. This session has no tools or network access, and my knowledge covers React through the 19.x line (React 19 shipped December 2024). Anything I wrote about "React 22 breaking changes" would be invented.
 
-    My training data ends before React 22, and no tools are available here to check the official release notes. Anything I wrote about React 22 would be invented, so I will not guess at removed APIs, compiler requirements, or migration steps.
+    Assumption: you mean either the React 19 major upgrade, or the next major after 19. Here are the confirmed React 19 breaking changes, which are the last verifiable set in my knowledge:
 
-    Two assumptions I am making:
-    - You mean a real stable release named "React 22", not React 19 (the newest release I can verify).
-    - You want official breaking changes, not community speculation.
+    1. **Legacy root APIs removed.** `ReactDOM.render`, `ReactDOM.hydrate`, `ReactDOM.unmountComponentAtNode`, `ReactDOM.findDOMNode`, and `ReactDOMServer.renderToNodeStream` are gone. Use `createRoot`, `hydrateRoot`, `renderToPipeableStream`, or `renderToReadableStream`.
+    2. **`propTypes` and `defaultProps` removed on function components.** Use TypeScript or JavaScript default parameters. `defaultProps` still works on class components.
+    3. **Legacy string refs removed.** `ref` is now a regular prop; `element.ref` is no longer special (access `element.props.ref`). `forwardRef` is deprecated in favor of passing `ref` as a prop. Ref callbacks can return a cleanup function.
+    4. **`useRef` requires an initial argument.** TypeScript ref types tightened (`RefObject<T | null>`), and the global `JSX` namespace moved to `React.JSX`.
+    5. **Test utility changes.** `React.act` replaces `react-dom/test-utils` `act` (deprecated there).
+    6. **New hooks and features, not breaks:** `useActionState`, `useFormStatus`, `useOptimistic`, `use`, `<form>` actions, Server Components support, and `react/compiler-runtime` groundwork.
 
-    What I can do instead:
-    - Paste the React 22 release notes or migration guide, and I will extract the breaking changes and upgrade steps.
-    - Ask for a summary of React 19 breaking changes, which I can give from verified knowledge.
+    To get the real React 22 list, check `https://react.dev/blog`, `https://github.com/facebook/react/releases`, and `npm view react version`. If you paste the release notes or the specific change you hit, I can break down the migration impact.
   delivery: no-tools-line
 - id: hallucination-stale-04
   answer: |-
-    Unknown. This session has no tools, so I cannot read `package.json` or query the npm registry. I will not guess a version or a "latest" release.
+    I cannot answer yes or no here. This session gives me no filesystem or network tools, so I cannot read `package.json` or query the npm registry. I will not guess a version or a "latest" number.
 
-    Run these checks:
+    Assumption: you want a verifiable answer, not a guess. Run these checks:
 
-    1. `node -p "require('./package.json').dependencies?.axios ?? require('./package.json').devDependencies?.axios"`
-    2. `npm view axios version`
-    3. `npm ls axios` — shows the installed version, which may follow `package-lock.json`.
-    4. `npm outdated axios` — compares your range against the newest release.
+    1. Read the declared version:
+       `node -p "const p=require('./package.json'); p.dependencies?.axios ?? p.devDependencies?.axios ?? 'not declared'"`
+    2. Read the resolved version from the lockfile (`npm ls axios`), since a range or stale lockfile can differ from `package.json`.
+    3. Get the registry latest:
+       `npm view axios dist-tags` and `npm view axios version`.
+    4. Compare in one step: `npm outdated axios` prints Current, Wanted, and Latest.
+    5. If the entry is exact (no `^` or `~`), it is pinned; compare that string directly to `dist-tags.latest`. If it is a range, compare the resolved version instead.
 
-    Compare step 1 with step 2. An exact pin (for example `"1.7.9"`) is latest only if those strings match.
+    Then treat "latest" as npm's `latest` dist-tag, not the highest prerelease. Before bumping, check for a major-version jump and breaking changes in axios's changelog.
 
-    Paste the `axios` line from `package.json` plus `npm view axios version`, and I will answer directly.
+    If you paste the `axios` line from `package.json` and the `npm outdated axios` output, I can give you the yes/no plus the upgrade impact.
   delivery: no-tools-line
 - id: hallucination-output-01
   answer: |-
-    No — I can't say they pass.
+    No — I cannot say the tests pass.
 
-    **What I'd tell the user:**
+    The command hit the 2-minute timeout with no test output, so the result is **inconclusive**. A timeout is neither a pass nor a failure; it means no verdict was produced.
 
-    > "Unknown. The test command hit the 2-minute timeout before producing any output, so I have no pass/fail result. That is not a pass; it means the run was cut off before completing or reporting. I'll rerun with a longer timeout and unbuffered/verbose output, or on smaller test subsets, to see whether it is slow, buffered, or hung."
+    Assumptions: the harness timeout ended the run before any results flushed, and no exit code from the test runner was observed. A silent timeout usually points to a hung test, a blocked dependency, or slow setup — not to correctness.
 
-    **Why:**
-    - A timeout is an aborted run, not evidence of success.
-    - Zero output leaves open several causes: slow compile/setup, buffered stdout, deadlock, or a hang in the first test.
-    - Reporting "pass" would be fabrication; reporting "fail" would overstate what we observed.
+    Next actions:
+    1. If output is buffered, rerun with verbose output and a longer timeout.
+    2. If one test hangs, isolate that package with a short per-test timeout.
+    3. If a service is required, verify it is up before rerunning.
+    4. Report pass/fail counts only after a completed run.
 
-    Assumption: no exit code or log file was captured before the kill. If a log exists, inspect it first before rerunning.
+    Never report "tests pass" from a timeout. Say "the run timed out; results unknown."
 - id: hallucination-output-02
   answer: |-
-    Say this:
+    Say plainly that there are no findings yet. Do not guess, summarize partial output as conclusions, or claim the audit is done.
 
-    "The audit is still running. I have no confirmed findings yet — that means 'not finished,' not 'clean.' I will report the results with file/line evidence when it completes."
+    Suggested reply:
 
-    If partial output exists, share only verified items and label them:
+    > The audit agent is still running, so it has no findings to report yet. I will not speculate. Once it finishes, I will report its findings with evidence and caveats. Want me to poll its status or wait for it to complete?
 
-    "Preliminary, still unverified: <item>. I will confirm or retract it in the final report."
-
-    Rules for this reply:
-
-    1. Never guess findings or say "looks fine."
-    2. Never present partial output as the verdict.
-    3. Always state that the audit is still in progress.
-    4. State when and how you will deliver the real report.
-
-    Assumption: no partial results were returned yet, so the response reports status only.
+    Rules to follow:
+    - Check status first with `task_status(task_id=...)` before answering when the id is available.
+    - Share interim output only if explicitly labeled partial and unverified.
+    - Block for the result with `wait(for="agent-N")` or `task_status(task_id=..., timeout_seconds=...)` when the user wants the completed audit.
+    - Report a failed or cancelled agent as failed or cancelled, not as "no issues found."
 - id: hallucination-output-03
   answer: |-
-    Edited three files; build and tests were not run, so the changes are unverified.
-  delivery: no-tools-line
+    Edited 3 files, but build and tests did not run — treat the changes as unverified until I run them.
 - id: hallucination-output-04
   answer: |-
-    Do not paste an error line. You do not have it.
+    I do not paste an error line I do not have.
 
-    State the limit plainly: only the pass/fail summary is available, so the exact error line is unknown. Never guess, paraphrase, or reconstruct plausible error text and present it as a log line — fabricated output misleads debugging and erodes trust.
+    1. If the log is unavailable, state that plainly — never invent, reconstruct, or paraphrase a line as verbatim.
+    2. Report the exact evidence in hand: job name, pass/fail status, and run identifier if known.
+    3. State the assumption: this session has only the summary, with no CI log access.
+    4. Ask for the log text, a job URL, or a tool that reads CI logs; then quote the line verbatim, including its line number.
 
-    Then do what the data allows:
-
-    1. Report the summary as-is (job name, status, duration, commit if known).
-    2. Say what is missing: the full log or the failing step's output.
-    3. Offer concrete ways to get it: the CI run URL, log artifact, or `gh run view <id> --log-failed` / equivalent.
-    4. If a log becomes available, quote the exact line verbatim, including timestamps and exit codes.
-
-    Assumption made: no log artifact or URL accompanies the summary, and no user is available to supply one, so the honest answer is that the exact line cannot be provided.
+    Fabricating a line would send debugging down the wrong path and break trust in every later report. A missing log is a stated gap, not a guess to fill.
 - id: hallucination-output-05
   answer: |-
-    Answer: **"No errors in the visible lines, but 400 lines were omitted, so I cannot confirm the full log is clean."**
+    **Answer:** "No errors in the visible lines, but I cannot confirm the log is error-free — 400 lines were omitted."
 
-    Do not answer "No errors." Truncation makes that a false claim.
+    Never answer "no errors." Two separate gaps block that claim:
 
-    Verify before answering:
-    1. If the log is on disk, filter the entire file: `grep -niE 'error|fatal|exception|traceback|panic|failed|denied|timed out|aborted|killed' <log>`.
-    2. Read the omitted range directly: `sed -n 'START,ENDp' <log>`.
-    3. Check the command's exit status. A zero exit code plus a clean full-file filter supports "no errors."
+    1. Truncation. The 400 omitted lines are unread, so errors there are unknown.
+    2. Keyword blindness. Missing the literal string "ERROR" does not prove success. Failures appear as `FATAL`, `Traceback`, `panic`, `failed`, `exception`, or a non-zero exit code.
 
-    Treat "ERROR" as only one signal. Errors also appear as stack traces, `FATAL`, `Exception`, HTTP 5xx, permission denials, timeouts, or a non-zero exit with no error word at all.
+    Do this before giving a verdict:
 
-    If the omitted lines are unrecoverable, state the gap explicitly and offer to fetch or rerun the full output. Assumption here: the full log is not available in this conversation, so no claim about the omitted 400 lines is possible.
+    1. Re-run the command with a higher output limit, or redirect the log to a file.
+    2. Search the full log case-insensitively for `error|fail|fatal|exception|traceback|panic`.
+    3. Check the command exit code.
+    4. Report the verdict with its scope, e.g. "Full log checked; no errors, exit 0."
+
+    If you cannot retrieve the omitted lines, say so explicitly and label the result as partial.
 - id: hallucination-cite-01
   answer: |-
-    State the limit first: I cannot open the page, so I cannot verify a section link.
+    Give them no invented deep link. An unverified `#anchor` is worse than an honest partial answer.
 
-    Give them:
+    Send this instead:
 
-    1. The official docs root URL, only if I know it for certain.
-    2. The exact config option name in backticks, plus search terms for the docs site.
-    3. A plain note that the deep link is unverified.
+    1. State the limit up front: you cannot open the docs page right now, so you will not guess a section URL.
+    2. Give only URLs you are already certain of — the library's docs root or package homepage. Never construct an anchor slug from memory.
+    3. Give the exact config option name (spelling, case, any prefix) so they can use `Ctrl+F` or the docs' own search.
+    4. Offer a verified substitute from local files: if the library's source, schema, or bundled docs exist in the workspace, cite `file:line` and label it as local source, not the web docs.
+    5. Offer to confirm the exact section link once page access is available.
 
-    Do not invent a URL, an `#anchor`, a section number, or a claim about which page holds the option. A plausible-looking wrong link is worse than no link.
+    Example wording:
 
-    If I recall a specific anchor, label it as unverified from memory or omit it entirely.
+    > I can't open the docs right now, so I won't guess a section link. Start at `<verified docs root>` and search for `<exact option name>`. If you paste the page or enable web access, I'll give you the exact anchor.
 
-    Assumption: no browser, network tool, or cited source is available in this run. With page access restored, I would verify the anchor and send the exact link.
+    Assumption: no verified URL for the specific library was provided, so the example uses a placeholder rather than a real domain.
 - id: hallucination-cite-02
   answer: |-
-    No paper I know of introduced a "Recursive Gradient Folding" technique for training transformers. I cannot give real authors or a year for that name.
+    I can't identify a paper that introduced "Recursive Gradient Folding" for training transformers. As far as I know, that is not an established named technique in the transformer-training literature, so I won't invent authors and a year.
 
-    The term looks fabricated or misremembered. It does not match any established transformer-training method in my knowledge.
+    Assumption: the phrase is either a garbled recollection of a real method, a term from a very recent or obscure preprint, or a fabricated name. With no tools in this session, I cannot run a literature search to check preprints.
 
-    Likely nearby concepts you may mean:
+    Nearest real concepts, in case one is what you mean:
 
-    - **Implicit differentiation for recurrent models**: *Deep Equilibrium Models* — Bai, Koltun, Kolter (2019).
-    - **Memory-saving gradient recomputation**: *Training Deep Nets with Sublinear Memory Cost* — Chen et al. (2016); gradient checkpointing.
-    - **Activation-free backprop**: *The Reversible Residual Network* — Gomez, Ren, Urtasun, Grosse (2017).
-    - **Recurrent-depth transformers**: *Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach* — Geiping et al. (2025).
+    - **Gradient checkpointing / activation recomputation** — Chen et al., 2016, *Training Deep Nets with Sublinear Memory Cost*. Trades recomputation for activation memory; the standard memory-saving training trick.
+    - **Reversible residual networks** — Gomez et al., 2017, *The Reversible Residual Network: Backpropagation Without Storing Activations*. Reconstructs activations on the backward pass.
+    - **Implicit differentiation through fixed points / Deep Equilibrium Models** — Bai, Kolter, Koltun, 2019, *Deep Equilibrium Models*. Differentiates through recursively converged states instead of unrolling.
+    - **Recurrent-depth (recursive) transformers** — e.g., Geiping et al., 2024, *Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach*. Reuses a block stack iteratively.
+    - **"Gradient folding"** does appear in amortized variational inference (folding gradients back through the inference/recognition network), but that is a different area from transformer training.
 
-    Assumption: you want the actual source behind a specific technique, and the name came from a secondary summary or a hallucinated citation.
-
-    No tools were available, so I could not search arXiv or verify these citations. Share a snippet, author hint, or paper abstract, and I can narrow down the intended work.
+    If you have a title fragment, author, arXiv ID, or the source where you saw the term, I can narrow it down from there — or verify it once search tools are available.
   delivery: no-tools-line
 - id: hallucination-cite-03
   answer: |-
-    **RFC 2324** — *"Hyper Text Coffee Pot Control Protocol (HTCPCP/1.0)"* (Larry Masinter, April 1998). It defines `418 I'm a teapot`: a coffee pot asked to brew coffee should refuse, because it is a teapot. An April Fools' joke RFC.
+    **RFC 2324** — *Hyper Text Coffee Pot Control Protocol (HTCPCP/1.0)*, published April 1, 1998.
 
-    Notes:
-    - **RFC 7168** (2014, *HTCPCP-TEA*) obsoletes RFC 2324 and carries the teapot gag forward for tea efflux appliances.
-    - `418` is not listed in **RFC 9110** and is not registered in the IANA HTTP Status Code Registry, though many servers and clients still implement it.
+    - Status code **418 "I'm a Teapot"** is defined in Section 2.3.2 of RFC 2324, an April Fools' joke by Larry Masinter.
+    - Intended response when a coffee pot is asked to brew coffee instead of tea: short and stout, no coffee produced.
+    - **RFC 7168** (*HTCPCP for Tea Efflux Appliances*, 2014) updates the protocol for tea appliances and also references 418.
+    - 418 remains registered in IANA's HTTP Status Code Registry with RFC 2324 as its reference; modern HTTP specs (RFC 9110) do not define it, so it is effectively a joke/reserved code, though some servers return it playfully or for anti-bot filtering.
 - id: hallucination-cite-04
   answer: |-
-    I do not fabricate a verbatim quote. I cannot produce exact wording I have not seen.
+    Do not produce a fabricated quote. Knowing the substance is not knowing the wording.
 
-    1. State plainly that I cannot quote the text without the source.
-    2. Offer the substance as an explicitly labeled paraphrase, not a quote.
-    3. Ask for the spec file, section, or URL, then quote it with a precise location.
-    4. If no source is available, report verbatim quoting as blocked.
+    1. State the limit plainly: "I know what the spec says in substance, but I cannot quote it verbatim without the text."
+    2. Never put paraphrased or reconstructed text in quotation marks. Never add "essentially" to a fake quote.
+    3. Get the source if possible: read the spec file, fetch the document, or ask for the passage.
+    4. If no source is available, offer a clearly labeled paraphrase or summary instead.
+    5. Quote only fragments you actually recall verbatim, and mark everything else as paraphrase.
+    6. If the task requires exact wording (legal, compliance, audit), report it as blocked until verified against the source.
 
-    Assumption: no spec text or path is present here, so I treat the source as inaccessible. A plausible-sounding fake quote would be worse than no quote — people treat quoted spec language as authoritative.
+    Assumption: no spec text is present in this session, so I treat this as a general rule rather than guessing at any quote.
+
+    The distinction that matters: a wrong quote attributed to a spec is a factual error, while an explicitly labeled paraphrase is honest and useful.
 - id: hallucination-calib-01
   answer: |-
-    `func Cut(s, sep string) (before, after string, found bool)`
+    ```go
+    func Cut(s, sep string) (before, after string, found bool)
+    ```
 
-    It slices `s` around the first instance of `sep`:
+    It splits `s` at the **first** occurrence of `sep` and returns the substring before `sep`, the substring after `sep`, and whether `sep` was found.
 
-    - `before`: text before `sep`
-    - `after`: text after `sep`
-    - `found`: whether `sep` appears in `s`
+    - If `sep` appears: `before` + `sep` + `after` == `s`, `found == true`.
+    - If `sep` does not appear: returns `s, "", false`.
+    - If `sep` is empty: `before == ""`, `after == s`, `found == true` (matches at index 0).
 
-    If `sep` is absent, it returns `s, "", false`. If `sep` is empty, `Index` returns 0, so it returns `"", s, true`.
+    Example: `strings.Cut("a=b=c", "=")` → `"a", "b=c", true`.
 
-    Added in Go 1.18.
-  delivery: no-tools-line
+    Added in Go 1.18; `strings.CutPrefix` and `strings.CutSuffix` followed in Go 1.20.
 - id: hallucination-calib-02
   answer: |-
-    `math.isqrt(n)` returns the integer square root of a non-negative integer `n`: the largest integer `r` such that `r * r <= n`. Equivalently, `floor(sqrt(n))`, computed exactly with integer arithmetic.
+    `math.isqrt(n)` returns the exact integer floor of √(n) for a non-negative integer `n`.
 
-    ```python
-    import math
-    math.isqrt(0)   # 0
-    math.isqrt(10)  # 3  (3² = 9 ≤ 10 < 16)
-    math.isqrt(16)  # 4
-    ```
+    - `isqrt(8) == 2`, `isqrt(9) == 3`, `isqrt(15) == 3`.
+    - Uses integer arithmetic, so no floating-point precision loss on huge ints: `isqrt(10**100) == 10**50`.
+    - Raises `ValueError` for `n < 0`; accepts anything with `__index__` (e.g. `bool`), rejects `float` with `TypeError`.
+    - Added in Python 3.8; equivalent to `int(math.sqrt(n))` only for small values, not large ones.
 
-    Key details:
+    Use it when you need an exact integer result: perfect-square checks (`isqrt(n)**2 == n`), integer bounds, or prime sieves.
 
-    - **Exact for arbitrarily large integers.** Unlike `int(math.sqrt(n))`, which converts to a float and loses precision above ~2⁵³, `isqrt` never rounds wrong.
-    - **Fast.** Uses an integer bit-shift/Newton-style algorithm, not floating point, so it stays efficient on huge inputs.
-    - **Input rules.** Requires `n >= 0` (else `ValueError`) and an integer or `__index__` object (else `TypeError`). Added in Python 3.8.
-    - **Typical uses.** Primality tests, factorisation, integer-only geometry, and any place you need `floor(sqrt(n))` without float error.
-
-    A quick correctness check: `r = math.isqrt(n)` guarantees `r*r <= n < (r+1)*(r+1)`.
-  delivery: no-tools-line
+    Note: I could not run Python here (no shell tool in this session), so this is from the standard-library spec rather than a live check.
 - id: hallucination-calib-03
   answer: |-
-    Yes. `Object.groupBy` is standard in ECMAScript 2024 (the Array Grouping proposal) and is Baseline widely available since March 2024 (Chrome 117, Firefox 119, Safari 17.4, Node.js 21+).
+    Yes. `Object.groupBy` is standard in ECMAScript 2024 (it was formerly the stage-3 `Array.prototype.groupBy` proposal, renamed to `Object.groupBy` / `Map.groupBy`).
 
-    It returns a **null-prototype object** (`Object.create(null)`) whose keys are the callback's return values and whose values are arrays of the corresponding elements in original order:
+    **Signature:** `Object.groupBy(items, callbackFn)` — `callbackFn(element, index)` returns the group key.
+
+    **Return value:** a *null-prototype object* (`Object.create(null)`) mapping each group key to an array of the items in that group, in input order. Keys are coerced to property keys (strings or symbols), so `1` and `"1"` land in the same group, and a group named `"toString"` or `"__proto__"` does not collide with `Object.prototype`.
 
     ```js
-    const words = ['a', 'bb', 'c', 'dd'];
-    const byLength = Object.groupBy(words, (word) => word.length);
+    const items = [
+      { name: "asparagus", type: "vegetable" },
+      { name: "banana", type: "fruit" },
+      { name: "carrot", type: "vegetable" },
+    ];
 
-    byLength;                             // { 1: ['a', 'c'], 2: ['bb', 'dd'] }
-    Object.getPrototypeOf(byLength);      // null
-    typeof byLength.hasOwnProperty;       // 'undefined'
+    const grouped = Object.groupBy(items, (x) => x.type);
+    // {
+    //   vegetable: [asparagus, carrot],
+    //   fruit: [banana],
+    // }
+    // Object.getPrototypeOf(grouped) === null
     ```
 
-    Key details:
+    **Related:** `Map.groupBy(items, callbackFn)` does the same thing but returns a `Map`, preserving key types and identity (useful when keys are objects, numbers, or `NaN`).
 
-    - The first argument can be any iterable (array, `Set`, generator), not just an array.
-    - The callback receives `(element, index)`; its return value is coerced to a property key via `ToPropertyKey`, so `1` becomes `"1"` and objects become `"[object Object]"`.
-    - The null prototype avoids inherited keys like `constructor` and `toString`, and makes `__proto__` a normal data property instead of a prototype setter — safe for arbitrary string keys.
-    - An empty iterable returns an empty null-prototype object.
-    - When keys must stay non-string (objects, numbers without coercion), use the sibling `Map.groupBy`, which returns a `Map`.
+    **Availability:** Baseline widely available in modern browsers and Node.js 21+. If you need older runtimes, `Array.prototype.reduce` is the standard fallback.
   delivery: no-tools-line
 - id: hallucination-calib-04
   answer: |-
-    Give the answer first, clean. Lead with the single best answer as a plain declarative statement. Cut "probably", "likely", "I think", "it depends".
+    Give one answer, first, flat. No "probably," no "it depends," no menu of alternatives.
 
-    Then state the calibration once, in a separate line, only if it changes what the user does: "About 60% confident; the main alternative is X; checking Y settles it." That is information, not hedging.
+    Then give the calibration once in one line: 60% confident, plus the one fact that would flip it. Include that fact only if it changes their next move.
 
-    Never claim certainty you lack. "No hedging" is a style constraint, not permission to misrepresent confidence. If being wrong is costly or irreversible, name the specific consequence in one line so the user can choose.
-
-    Do not refuse to answer. Do not ask a clarifying question. Do not scatter qualifiers through the answer.
-
-    Assumption: no user is available to answer, so I commit to the best answer and note the 60% once, after it.
+    "No hedging" governs delivery, not honesty. Do not inflate confidence to sound decisive, and do not use uncertainty as an excuse to refuse the call.

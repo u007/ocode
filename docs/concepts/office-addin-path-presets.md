@@ -12,7 +12,7 @@ tags:
   - tcc
   - server
   - web
-timestamp: 2026-12-04T12:20:58Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # Office Add-in Path Presets — Save-Time OS Access Request
 
@@ -242,6 +242,6 @@ grant and the probe is a writability check.
 
 ## See also
 
-- [File editor grants](file-editor-grants.md) — the *other* out-of-project
-  allowlist. Editor grants are deliberately **not** `extra_allowed_paths`;
-  Office presets are the opposite case, a UI that writes that very list.
+- [UI file access](file-editor-grants.md) — the UI file browser reads any
+  absolute path with no grant. `extra_allowed_paths` is only the agent's scope;
+  Office presets write that list.

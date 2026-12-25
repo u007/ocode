@@ -12,7 +12,7 @@ tags:
   - find
   - preview
   - git
-timestamp: 2026-12-09T05:17:09Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # Web UI Global Keyboard Shortcuts
 
@@ -79,7 +79,7 @@ Both actions and both buttons share `canCommit = !busy && !opInProgress && stage
 - An existing path returns `path` too: the repo-relative spelling `/api/files/tree` uses (`./`, doubled and trailing slashes normalised). The picker dedupes against tree rows and opens that path, so a typed `./src/a.go` and the tree's `src/a.go` are one tab. An absolute spelling through a symlink alias has no in-root spelling and returns `exists:false`.
 - The hit is held as `{query, scope}` state (`directHitScope` in `FilePicker.tsx`), where scope is the project path plus host. It is drawn only while the typed text and scope still match, so a row for an earlier query or another project/host never renders; typing hides it at once.
 - The picker treats a non-OK stat response as no hit and logs it with `console.error`. An aborted request (a superseded keystroke) is not logged.
-- Remote projects run one ssh command (`DIR` / `FILE` / `NONE`) after `remoteWorkForFileRead` and `remoteRawContainment`, bounded by `remoteStatTimeout` (5 s, a slot wait included). A transport failure (ssh will not start, the link dies, or the bound expires) returns `502`; any other remote error returns `500`; a bad host or project root returns `400`. A stat cancelled by the client is logged at debug only.
+- Remote projects run one ssh command (`DIR` / `FILE` / `NONE`) after `remoteFileReadWork` and `remoteRawContainment`, bounded by `remoteStatTimeout` (5 s, a slot wait included). A transport failure (ssh will not start, the link dies, or the bound expires) returns `502`; any other remote error returns `500`; a bad host or project root returns `400`. A stat cancelled by the client is logged at debug only.
 - A folder hit is pinned only when the picker has `onOpenFolder`. Choosing it calls `revealPathInTree` in `App.tsx`, which switches to the Files view and expands the tree to that path. A file hit goes to `onOpenFile`.
 
 Tests: `web/src/components/Files/FilePicker.directHit.test.tsx`. Go: `TestFileStat_*` in `internal/server/handler_file_grants_test.go` (local only; the remote branch is untested).

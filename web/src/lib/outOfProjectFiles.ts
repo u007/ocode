@@ -13,32 +13,6 @@
  *   - turning a user-typed path into a grant + an anchored open.
  */
 
-/** The server's containment refusal message. Kept in one place because the
- *  web has to recognise it in two different shapes (the content endpoint's
- *  JSON body and the save endpoint's). */
-export const OUTSIDE_ROOT_ERROR = "outside the project root";
-
-/**
- * Reports whether a server error is the containment refusal — i.e. the file
- * exists but lives outside every root this surface may touch, so the user can
- * grant it.
- *
- * The check is a substring test on the message, not an exact match: the server
- * words the refusal slightly differently per surface ("path is outside the
- * project root" for reads, "path is outside the workspace" for saves made
- * without an anchor). Both mean the same thing to the user.
- */
-export function isOutsideRootError(message: string | undefined | null): boolean {
-  if (!message) return false;
-  const lower = message.toLowerCase();
-  return (
-    lower.includes(OUTSIDE_ROOT_ERROR) ||
-    lower.includes("outside the workspace") ||
-    lower.includes("outside the working directory") ||
-    lower.includes("not an allowed project root")
-  );
-}
-
 /** A path that names a location outside the active project. Absolute paths
  *  and home-relative ("~/...") paths are the two forms a user can type. */
 export function looksLikeAbsolutePath(path: string): boolean {

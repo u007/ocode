@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/u007/ocode/internal/projects"
 )
 
 // fsActionRequest carries the paths for a file-system mutation. Sources/paths
@@ -19,6 +21,45 @@ type fsActionRequest struct {
 	DestDir string   `json:"dest_dir"`
 	NewName string   `json:"new_name"`
 	Project string   `json:"-"` // not used; project comes from the query
+}
+
+// fileMutationDir is mutationProjectDir for the UI FILE surface: the fs actions,
+// upload, download and archive. The UI browses the whole machine (user decision,
+// 2026-12-25), so ?project= may name any absolute existing directory, not only a
+// registered project or a sub-path of one. The git endpoints keep
+// mutationProjectDir, and resolveFSPath still confines every target to the
+// returned directory, refuses .git and refuses to act on the root itself.
+func (h *Handler) fileMutationDir(r *http.Request) (string, bool) {
+	p, err := projects.ExpandHome(r.URL.Query().Get("project"))
+	if err != nil {
+		return "", false
+	}
+	if p == "" || p == h.workDir {
+		return h.workDir, true
+	}
+	if !filepath.IsAbs(p) || containsDotDot(p) {
+		return "", false
+	}
+	info, err := os.Stat(p)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	// A folder INSIDE a saved project or extra path keeps mutationProjectDir's
+	// strict check: a symlinked subfolder whose real location leaves that project
+	// cannot be the mutation anchor. A folder outside every such root is the UI's
+	// own choice, and there is no project boundary for it to escape.
+	roots := h.allowedProjectRoots()
+	h.mu.Lock()
+	if h.cfg != nil {
+		roots = append(roots, h.cfg.Ocode.ExtraAllowedPaths...)
+	}
+	h.mu.Unlock()
+	for _, root := range roots {
+		if root != "" && containedLexical(p, root) && !containedIn(p, root) {
+			return "", false
+		}
+	}
+	return filepath.Clean(p), true
 }
 
 // resolveFSPath validates a single path against dir. mode is "read" (the path
@@ -103,7 +144,7 @@ func (h *Handler) decodeFSRequest(r *http.Request) (fsActionRequest, bool, strin
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return req, false, "", false
 	}
-	dir, valid := h.mutationProjectDir(r)
+	dir, valid := h.fileMutationDir(r)
 	if !valid {
 		// The JSON parsed; the PROJECT is what was refused. Return decoded=true
 		// so every caller reports "unknown project" instead of blaming the

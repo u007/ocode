@@ -226,3 +226,69 @@ describe("local cloud tabs", () => {
     expect(visibleEditorTabsWithGrants([hubCloud], { path: "/other" }, new Set())).toEqual([hubCloud]);
   });
 });
+
+describe("images outside the project root never reach the chat (grant or not)", () => {
+  const active = { path: "/proj" };
+
+  it("hides the toggle for a non-granted image opened from outside the active project", () => {
+    // The file editor opens an absolute path outside the project with no grant:
+    // the tab is keyed to the active project, so only the image rule can hide it.
+    expect(contextToggleHidden({ path: "/home/x/shot.png", projectRoot: "/proj" }, active, new Set())).toBe(true);
+    expect(contextToggleHidden({ path: "/home/x/SHOT.JPEG", projectRoot: "/proj" }, active, new Set())).toBe(true);
+  });
+
+  it("keeps the toggle for an image inside the active project", () => {
+    expect(contextToggleHidden({ path: "assets/shot.png", projectRoot: "/proj" }, active, new Set())).toBe(false);
+    expect(contextToggleHidden({ path: "/proj/assets/shot.png", projectRoot: "/proj" }, active, new Set())).toBe(false);
+  });
+
+  it("keeps the toggle for a non-image file outside the project (only images are gated here)", () => {
+    expect(contextToggleHidden({ path: "/home/x/notes.md", projectRoot: "/proj" }, active, new Set())).toBe(false);
+  });
+
+  it("never buckets a non-granted image outside the project root", () => {
+    const out = bucketContextPaths(
+      [{ path: "/home/x/shot.png", projectRoot: "/proj" }, { path: "assets/ok.png", projectRoot: "/proj" }],
+      "/proj",
+      new Set(),
+    );
+    expect(out).toEqual({ "/proj": ["assets/ok.png"] });
+  });
+
+  it("does not let a sibling directory that shares a prefix count as inside the root", () => {
+    const out = bucketContextPaths([{ path: "/proj-evil/shot.png", projectRoot: "/proj" }], "/proj", new Set());
+    expect(out).toEqual({});
+  });
+
+  it("buckets a non-image outside file unchanged (the image rule is the only one here)", () => {
+    const out = bucketContextPaths([{ path: "/home/x/notes.md", projectRoot: "/proj" }], "/proj", new Set());
+    expect(out).toEqual({ "/proj": ["/home/x/notes.md"] });
+  });
+});
+
+describe("outside-root references are only sent when they parse as one token (granted or not)", () => {
+  const active = { path: "/proj" };
+
+  it("hides the toggle for a home-relative image: it is not provably inside the project", () => {
+    expect(contextToggleHidden({ path: "~/shot.png", projectRoot: "/proj" }, active, new Set())).toBe(true);
+  });
+
+  it("never buckets a home-relative image, even though it has no slash-root", () => {
+    expect(bucketContextPaths([{ path: "~/shot.png", projectRoot: "/proj" }], "/proj", new Set())).toEqual({});
+  });
+
+  it("hides the toggle for an ungranted outside file whose path would split into several references", () => {
+    expect(contextToggleHidden({ path: "/tmp/a @/etc/x.md", projectRoot: "/proj" }, active, new Set())).toBe(true);
+    expect(contextToggleHidden({ path: "/tmp/a b.md", projectRoot: "/proj" }, active, new Set())).toBe(true);
+  });
+
+  it("never buckets an ungranted outside file whose path would split into several references", () => {
+    expect(bucketContextPaths([{ path: "/tmp/a @/etc/x.md", projectRoot: "/proj" }], "/proj", new Set())).toEqual({});
+  });
+
+  it("keeps an in-project file unchanged, spaces included (only outside references are gated here)", () => {
+    expect(bucketContextPaths([{ path: "src/a b.md", projectRoot: "/proj" }], "/proj", new Set())).toEqual({
+      "/proj": ["src/a b.md"],
+    });
+  });
+});

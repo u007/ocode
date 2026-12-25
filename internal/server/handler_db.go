@@ -32,21 +32,18 @@ func logDBError(op, path string, err error) {
 
 // pathWithinAllowedRoots reports whether path is contained in one of the
 // server's allowed project roots (workDir + saved local projects +
-// ExtraAllowedPaths). The DB endpoints require this unconditionally, even when
-// no project_root is supplied: unlike a file *read*, the browser gains write
-// capability in a later phase, so it must never address an arbitrary absolute
-// path.
+// ExtraAllowedPaths). resolveDBPath no longer calls it: the DB viewer opens any
+// absolute path as a file does (user decision, 2026-12-25). It remains the
+// agent-scope boundary reference, which TestFileGrant_DoesNotWidenAgentScope pins.
+// Nothing agent-facing may use the DB viewer's path resolution to widen what the
+// agent may address.
 //
-// This is containment for ?path ONLY. It is NOT the whole read/write boundary:
-// paths named inside the caller's SQL were never checked here, which is why
-// internal/dbbrowse opens every connection with query_only(1) AND rejects
-// ATTACH/DETACH/multi-statement input. Keep the two in step — raising the roots
-// widens this, but so does any SQL-side escape, independently.
+// The SQL side has its own guard: internal/dbbrowse opens every connection with
+// query_only(1) AND rejects ATTACH/DETACH/multi-statement input.
 //
-// It also shares ExtraAllowedPaths with the permission system: "always allow" on
-// an extra dir appends to that list (see handler_permissions_resolve.go), so a
-// permission grant silently widens this surface. The sidebar's "Extra Dirs"
-// section shows the live list, which is the mitigation.
+// ExtraAllowedPaths is shared with the permission system ("always allow" on an
+// extra dir appends to it, see handler_permissions_resolve.go). That grant no
+// longer widens the DB viewer, because the viewer does not consult this list.
 func (h *Handler) pathWithinAllowedRoots(path string) bool {
 	for _, root := range h.dbRoots() {
 		if containedIn(path, root) {
@@ -73,51 +70,39 @@ func (h *Handler) dbRoots() []string {
 	return out
 }
 
-// resolveDBPath applies BOTH the file-content containment boundary and the
-// unconditional allowed-roots check. Every DB endpoint MUST route through it:
-// calling resolveProjectFilePath alone skips containment for an absolute path
-// with no project_root, which is the sibling-asymmetry bug where one endpoint
-// accepts a path another rejects.
+// resolveDBPath resolves a SQLite path for every /api/db/* endpoint. Every DB
+// endpoint MUST route through it.
+//
+// Opening a database file counts as opening a file, so the DB viewer follows the
+// UI file rule (user decision, 2026-12-25): an absolute path is opened wherever
+// it is, with no allowed-roots check. resolveEditorFilePath supplies that rule,
+// and the ".." refusal stays. The agent's project boundary is not consulted here.
 //
 // A path may name an environment variable ("${DB_NAME}.db", or a whole path
 // held in a variable). The reference is expanded HERE, before the path is
 // resolved, so every endpoint gets the same behaviour and none can forget it.
-//
-// The expansion is NOT a way around containment: the expanded value goes
-// through exactly the same resolution and allowed-roots check as a literal
-// path, so a variable that points outside the project roots is refused just
-// like a literal path would be. The expanded value is never trusted, only
-// checked.
+// The expanded value still goes through the ".." refusal, and the write guard
+// (dbWriteGuard) still decides what may be mutated.
 func (h *Handler) resolveDBPath(projectRoot, path, envFile string) (string, string) {
 	expanded, errMsg := h.dbExpandPath(path, projectRoot, envFile)
 	if errMsg != "" {
 		return "", errMsg
 	}
-	resolved, errMsg := h.resolveProjectFilePath(projectRoot, expanded)
+	resolved, errMsg := h.resolveEditorFilePath(projectRoot, expanded)
 	if errMsg != "" {
 		return "", errMsg
 	}
-	// Resolve symlinks and judge/open the REAL path: a symlink inside a root
-	// pointing at a database outside it must not pass containment lexically
-	// and then be opened (and, on the write endpoints, mutated) at its target.
+	// Resolve symlinks and judge/open the REAL path, so the write guard sees the
+	// file that would actually be mutated, not the link that names it.
 	real, err := filepath.EvalSymlinks(resolved)
 	if errors.Is(err, fs.ErrNotExist) {
-		// Nothing exists to follow, so there is no target to escape to; the
-		// caller's open/probe reports the missing file (404), and a dangling
-		// symlink fails that same probe before any write. Containment is still
-		// enforced, lexically, because there is no resolved form to check.
-		for _, root := range h.dbRoots() {
-			if containedLexical(resolved, root) {
-				return resolved, ""
-			}
-		}
-		return "", "path is outside the allowed project roots"
+		// Nothing exists to follow; the caller's open/probe reports the missing
+		// file (404), and a dangling symlink fails that same probe before any
+		// write.
+		return resolved, ""
 	}
 	if err != nil {
 		return "", "file not found"
-	}
-	if !h.pathWithinAllowedRoots(real) {
-		return "", "path is outside the allowed project roots"
 	}
 	return real, ""
 }

@@ -25,6 +25,7 @@ revalidate_when: model_version changes
 4. Choose the table by HEADER text (recurse into groups), match the row on exact stripped cell text, assert exactly one hit.
    `table.cell(r, c)` on a covered position returns the hidden cell, not the origin: write to the `is_merge_origin` cell.
 5. Adding a row: update totals, set frame height to the sum of row heights, then check `top + height` against the slide height and the shapes below.
+6. Longer cell text never clips or autofits: the row GROWS (`a:tr/@h` is a minimum). Widen the column or shrink the font, then check the table bottom.
 <!-- /kaizen:digest -->
 
 ## pptx-model
@@ -44,6 +45,16 @@ revalidate_when: model_version changes
   header, then collect every row whose key cell `.text.strip()` equals the item.
   Zero or several hits: stop and ask.
 - Before writing, if the target cell `is_spanned`, write to its merge origin.
+
+## cell-edit: longer text in a cell
+
+- State it flatly: the column keeps its width, the text wraps and PowerPoint
+  grows the row. `a:tr/@h` is a minimum height, not a fixed one.
+- Table cells have no autofit (`normAutofit`, `spAutoFit`, `auto_size` do not
+  apply), so nothing shrinks the text for you.
+- The saved `h` and frame height do not show the growth. Estimate the wrapped
+  lines, then widen the column (taking width from another), reduce the font, or
+  shorten the text. Check the new bottom against the slide and the shapes below.
 
 ## table-relayout
 

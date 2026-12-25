@@ -14,7 +14,7 @@ tags:
   - server
   - security
   - foreign-keys
-timestamp: 2026-12-04T09:56:29Z
+timestamp: 2026-12-24T18:33:49Z
 resource: "internal/tool/sqlite.go; internal/dbbrowse/dbbrowse.go; internal/dbbrowse/fk.go; internal/dbbrowse/page.go; internal/dbbrowse/write.go; internal/dbbrowse/blob.go; internal/dbbrowse/rowkeys.go; internal/server/handler_db.go; internal/server/handler_db_blob.go; web/src/api/client.ts; web/src/components/Preview/SQLiteViewer.tsx; web/src/components/Preview/SQLiteResultGrid.tsx; web/src/components/Preview/SQLiteDialogs.tsx; web/src/components/Preview/SQLiteFKPicker.tsx; web/src/components/Preview/BlobDialog.tsx; web/src/components/Preview/blobPreview.ts; web/src/components/Preview/csvExport.ts"
 ---
 # SQLite Browser / DB IDE (preview pane)
@@ -23,7 +23,7 @@ The web/desktop preview pane renders `.sqlite` / `.sqlite3` / `.db` / `.db3` fil
 
 ## Environment templates for SQLite paths
 
-A SQLite file path may contain ${NAME} or $NAME references (docs/concepts/db-environment-templates.md). The path is expanded by dbExpandPath (handler_db.go:191) before resolution and containment: dbconnect.IsTemplate checks whether the value must expand (expand.go:151), then ExpandEnv substitutes it against the session project (dbconnect_env.go:36 dbEnvLookup). That lookup still reads the server's process environment: the repo-defined-connection rule in docs/concepts/db-environment-templates.md does not cover SQLite paths. The expanded path then goes through the same resolveDBPath containment gate (handler_db.go:91) — expansion is never a bypass: an expanded path pointing outside allowed roots is refused exactly like a literal one (handler_db.go:89). A bare $NAME never makes a path a template, so a file named we$ird.db stays literal. A braced ${DB_FILE} is expanded, and a missing one produces an error naming the variable. See the new doc for the full mechanism.
+A SQLite file path may contain ${NAME} or $NAME references (docs/concepts/db-environment-templates.md). The path is expanded by dbExpandPath (handler_db.go:176) before resolution: dbconnect.IsTemplate checks whether the value must expand (expand.go:151), then ExpandEnv substitutes it against the session project (dbconnect_env.go:36 dbEnvLookup). That lookup still reads the server's process environment: the repo-defined-connection rule in docs/concepts/db-environment-templates.md does not cover SQLite paths. The expanded path then goes through resolveDBPath like a literal one; since 2026-12-25 there is no allowed-roots gate on it (see section 2). A bare $NAME never makes a path a template, so a file named we$ird.db stays literal. A braced ${DB_FILE} is expanded, and a missing one produces an error naming the variable. See the new doc for the full mechanism.
 
 ## 1. The engine is server-side, never WASM
 
@@ -38,12 +38,9 @@ The database is a **real file on disk** — possibly remote over SSH, possibly l
 
 ## 2. Containment and security model
 
-Every DB endpoint routes through **`Handler.resolveDBPath`**, which composes two independent checks:
+Every DB endpoint routes through **`Handler.resolveDBPath`**, which expands the path (`dbExpandPath`) and then resolves it with the file editor's resolver (`resolveEditorFilePath`, the same one `HandleFileContent` uses). That resolver refuses a `..` component and accepts any absolute path. Since 2026-12-25 the SQLite browser reads any absolute path on the browsed machine, the same as the file editor ([UI file access](file-editor-grants.md)). The gate that remains is the write guard below.
 
-1. File-content containment (`resolveProjectFilePath`, the same helper `HandleFileContent` uses).
-2. An **unconditional** `pathWithinAllowedRoots` check — applied even for an absolute path with no `project_root`, because this surface gains write capability.
-
-The path is resolved **through symlinks**, so a symlink cannot dodge the allowed-roots check. The asymmetry bug to avoid: calling `resolveProjectFilePath` alone leaves some endpoints accepting a path others reject; `resolveDBPath` exists so no endpoint can drift.
+The path is resolved **through symlinks**, so the write guard judges the real file. The asymmetry bug to avoid: a second endpoint that resolves paths differently drifts from the others; `resolveDBPath` exists so no DB endpoint can drift. The agent's own `sqlite` tool is different and stays confined to the allowed roots (`confinedPath`, `internal/tool/sqlite.go`).
 
 **Writes additionally pass `Handler.dbWriteGuard`:**
 - non-SQLite file or missing file → **400** (this also stops a write from *creating* a stray database);
@@ -152,7 +149,7 @@ The picker writes the **key**, never the label: a label is display text, and the
 
 1. Engine stays server-side Go `modernc.org/sqlite`; no WASM/sql.js.
 2. Reads are `mode=ro` + `query_only`; the only write path is the confirmed `POST /api/db/query` (and row/DDL/maintenance endpoints) behind `dbWriteGuard`.
-3. Every DB endpoint goes through `resolveDBPath` (containment **plus** unconditional allowed-roots, symlink-resolved).
+3. Every DB endpoint goes through `resolveDBPath` (`..` refused, symlink-resolved, no allowed-roots check since 2026-12-25).
 4. Filters and sorts are validated by the read-only allowlist; sort columns are existence-checked then quoted.
 5. Row edits key on PK-else-`_rowid_` and require exactly one row, inside a transaction; both paging paths keep the rowid projection.
 6. BLOBs: prefix in the grid, full bytes on a separate download endpoint, NULL ≠ empty, `UseNumber` for keys, inline allowlist excludes SVG/HTML.
@@ -165,5 +162,5 @@ The picker writes the **key**, never the label: a label is display text, and the
 
 - `skills/ocode-web/SKILL.md` item 64 — the fuller implementation checklist (function-by-function, mutation-pinned rules).
 - `concepts/pdf-viewer-zoom-find.md` — the precedent for documenting one preview viewer's decisions and gotchas.
-- `concepts/web-server-project-scoping.md` — allowed roots and per-session project resolution that `resolveDBPath` builds on.
+- `concepts/web-server-project-scoping.md` — allowed roots and per-session project resolution (the agent-side scope; the DB browser resolves through `resolveEditorFilePath`).
 - `concepts/data-storage-layout.md` — why writes under `paths.GlobalDataDir()` are refused.

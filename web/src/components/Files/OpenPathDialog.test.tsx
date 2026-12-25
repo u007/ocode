@@ -100,10 +100,9 @@ describe("OpenPathDialog", () => {
     expect(screen.getByText("ci.local")).toBeInTheDocument();
   });
 
-  it("states that the grant is editor-only", () => {
+  it("does not describe the open as a grant, and says the agent's access does not change", () => {
     render(<OpenPathDialog open onOpenChange={() => {}} onSubmit={vi.fn()} projectPath="/proj" />);
-    // The user must know the agent is NOT given the directory.
-    expect(screen.getByText(/file editor only/i)).toBeInTheDocument();
-    expect(screen.getByText(/agent is not given access/i)).toBeInTheDocument();
+    expect(screen.queryByText(/granted/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/does not change what the agent can access/i)).toBeInTheDocument();
   });
 });

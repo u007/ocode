@@ -11,19 +11,17 @@ import (
 	"testing"
 )
 
-// The editor/preview must be able to open a file OUTSIDE the active project,
-// without the grant leaking into the AGENT's permission scope.
+// The UI file browser reads and writes OUTSIDE the active project, and a grant
+// stays out of the AGENT's permission scope.
 //
-// The rules these tests pin:
+// The rules these tests pin (user decision, 2026-12-25):
 //
-//   - An absolute path with NO project_root used to be UNSCOPED on the read
-//     endpoints (200 for any file on disk). It is now confined to the project
-//     roots, the extra allowed paths and the editor grants.
-//   - A path the user GRANTED is readable, writable and openable.
-//   - A path the user did NOT grant is refused with a message the web can
-//     recognise, so it can offer the grant.
-//   - Traversal is still refused.
-//   - The agent's permission scope is unaffected by a grant.
+//   - An absolute path is served with NO grant, with or without project_root.
+//     Grants are the UI's root list; they no longer gate any read or write.
+//   - A relative path resolves under project_root and must stay inside it.
+//   - Traversal (a literal "..") is still refused.
+//   - The agent's permission scope is unaffected by a grant
+//     (TestFileGrant_DoesNotWidenAgentScope).
 
 func grantPath(t *testing.T, h *Handler, path string) string {
 	t.Helper()
@@ -96,6 +94,9 @@ func TestFileGrant_ResponsePathIsCanonicalUnderRoot(t *testing.T) {
 	}
 }
 
+// The UI browses the whole machine (user decision, 2026-12-25), so a file
+// outside the project is readable with no grant. The grant still anchors a
+// relative path to its folder and still lists in the UI's root list.
 func TestFileGrant_AllowsReadOutsideProject(t *testing.T) {
 	h, tmpDir := newFilesHandler(t)
 	outside := t.TempDir()
@@ -104,14 +105,11 @@ func TestFileGrant_AllowsReadOutsideProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before the grant: refused.
+	// Before any grant: readable.
 	rec := httptest.NewRecorder()
 	h.HandleFileContent(rec, httptest.NewRequest("GET", "/api/files/content?path="+url.QueryEscape(target), nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("before grant: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "outside the project root") {
-		t.Fatalf("before grant: body = %s, want the containment refusal", rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "outside content") {
+		t.Fatalf("before grant: status = %d body=%s, want 200 with the file", rec.Code, rec.Body.String())
 	}
 
 	// After the grant: readable, both as an absolute path and anchored to the
@@ -152,16 +150,18 @@ func TestFileGrant_AllowsSaveOutsideProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Without the grant the write is refused.
+	// Without any grant the UI saves the file too (user decision, 2026-12-25).
 	rec := httptest.NewRecorder()
 	h.HandleSaveFileContent(rec, httptest.NewRequest("PUT", "/api/files/content",
-		strings.NewReader(`{"path":"`+target+`","content":"hacked"}`)))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("before grant: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+		strings.NewReader(`{"path":"`+target+`","content":"before-grant"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("before grant: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
-	data, _ := os.ReadFile(target)
-	if string(data) != "original" {
-		t.Fatalf("before grant: file was modified: %q", string(data))
+	if data, _ := os.ReadFile(target); string(data) != "before-grant" {
+		t.Fatalf("before grant: file = %q, want before-grant", string(data))
+	}
+	if err := os.WriteFile(target, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
 	}
 
 	// With the grant the write succeeds and the file is changed.
@@ -172,7 +172,7 @@ func TestFileGrant_AllowsSaveOutsideProject(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("after grant: status = %d body=%s", rec2.Code, rec2.Body.String())
 	}
-	data, _ = os.ReadFile(target)
+	data, _ := os.ReadFile(target)
 	if string(data) != "edited" {
 		t.Fatalf("after grant: file content = %q, want %q", string(data), "edited")
 	}
@@ -197,9 +197,9 @@ func TestFileGrant_SiblingFileInGrantedDirIsAllowed(t *testing.T) {
 	}
 }
 
-// A grant is a DIRECTORY grant: a path OUTSIDE it stays refused even though
-// the grant exists.
-func TestFileGrant_DoesNotCoverPathOutsideGrantedDir(t *testing.T) {
+// A grant is the UI's root-list entry, not a gate: a path outside the granted
+// folder is readable too (user decision, 2026-12-25).
+func TestFileGrant_GrantDoesNotGateOtherPaths(t *testing.T) {
 	h, _ := newFilesHandler(t)
 	granted := t.TempDir()
 	elsewhere := t.TempDir()
@@ -211,13 +211,14 @@ func TestFileGrant_DoesNotCoverPathOutsideGrantedDir(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.HandleFileContent(rec, httptest.NewRequest("GET", "/api/files/content?path="+url.QueryEscape(target), nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("status = %d body=%s, want 200 with the file", rec.Code, rec.Body.String())
 	}
 }
 
-// Revoking a grant takes the access away again.
-func TestFileGrant_RevokeRemovesAccess(t *testing.T) {
+// Revoking a grant removes the folder from the UI's root list only: reads of
+// absolute paths do not depend on it (user decision, 2026-12-25).
+func TestFileGrant_RevokeDoesNotGateReads(t *testing.T) {
 	h, _ := newFilesHandler(t)
 	outside := t.TempDir()
 	target := filepath.Join(outside, "notes.md")
@@ -244,8 +245,8 @@ func TestFileGrant_RevokeRemovesAccess(t *testing.T) {
 
 	rec2 := httptest.NewRecorder()
 	h.HandleFileContent(rec2, httptest.NewRequest("GET", "/api/files/content?path="+url.QueryEscape(target), nil))
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("after revoke: status = %d, want 400 (body=%s)", rec2.Code, rec2.Body.String())
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("after revoke: status = %d, want 200 (body=%s)", rec2.Code, rec2.Body.String())
 	}
 }
 
@@ -340,9 +341,9 @@ func TestFileGrant_ListReportsGrants(t *testing.T) {
 	}
 }
 
-// An absolute path with no project_root used to be UNSCOPED on the read
-// endpoints. It must now be confined.
-func TestFileContent_AbsolutePathWithoutRootIsScoped(t *testing.T) {
+// An absolute path with no project_root is read wherever it is (user decision,
+// 2026-12-25). The raw endpoint follows the same rule.
+func TestFileContent_AbsolutePathWithoutRootIsReadable(t *testing.T) {
 	h, _ := newFilesHandler(t)
 	outside := t.TempDir()
 	target := filepath.Join(outside, "secret.txt")
@@ -352,18 +353,17 @@ func TestFileContent_AbsolutePathWithoutRootIsScoped(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.HandleFileContent(rec, httptest.NewRequest("GET", "/api/files/content?path="+url.QueryEscape(target), nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("content: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("content: status = %d body=%s, want 200 with the file", rec.Code, rec.Body.String())
 	}
 
-	// The raw endpoint had the same hole.
 	if err := os.WriteFile(filepath.Join(outside, "pic.png"), []byte("PNG"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	rec2 := httptest.NewRecorder()
 	h.HandleFileRaw(rec2, httptest.NewRequest("GET", "/api/files/raw?path="+url.QueryEscape(filepath.Join(outside, "pic.png")), nil))
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("raw: status = %d, want 400 (body=%s)", rec2.Code, rec2.Body.String())
+	if rec2.Code != http.StatusOK || rec2.Body.String() != "PNG" {
+		t.Fatalf("raw: status = %d body=%q, want 200 with the bytes", rec2.Code, rec2.Body.String())
 	}
 }
 
@@ -439,11 +439,11 @@ func TestFileGrant_AllowsRawPreviewOutsideProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before the grant the raw read is refused.
+	// Before any grant the raw read works (user decision, 2026-12-25).
 	rec := httptest.NewRecorder()
 	h.HandleFileRaw(rec, httptest.NewRequest("GET", "/api/files/raw?path="+url.QueryEscape(target), nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("before grant: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("before grant: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	root := grantPath(t, h, target)
@@ -476,8 +476,8 @@ func TestFileGrant_AllowsMediaTokenOutsideProject(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.HandleMediaToken(rec, httptest.NewRequest("POST", "/api/files/media-token",
 		strings.NewReader(`{"path":"`+target+`"}`)))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("before grant: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("before grant: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	root := grantPath(t, h, target)
@@ -490,9 +490,9 @@ func TestFileGrant_AllowsMediaTokenOutsideProject(t *testing.T) {
 }
 
 // A chat link spells a home-directory file as "~/…". Only the server can expand
-// it (it owns $HOME), and the expanded path is still contained: refused before a
-// grant with the containment message the web uses to offer one, readable after.
-func TestFileGrant_HomeTildePathExpandsThenContained(t *testing.T) {
+// it (it owns $HOME). The expanded absolute path is read with or without a grant
+// (user decision, 2026-12-25).
+func TestFileGrant_HomeTildePathExpands(t *testing.T) {
 	home := t.TempDir()
 	setHomeTree(t, home)
 	target := filepath.Join(home, ".agent", "diagrams", "fastbrowse.src.html")
@@ -507,8 +507,8 @@ func TestFileGrant_HomeTildePathExpandsThenContained(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.HandleFileContent(rec, httptest.NewRequest("GET", "/api/files/content?path="+url.QueryEscape(tilde), nil))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "outside the project root") {
-		t.Fatalf("before grant: status = %d body = %s, want the containment refusal", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "home diagram") {
+		t.Fatalf("before grant: status = %d body = %s, want the file content", rec.Code, rec.Body.String())
 	}
 
 	grantPath(t, h, target)
@@ -536,7 +536,9 @@ func TestFileAccess_InProjectRelativePathIsOK(t *testing.T) {
 	}
 }
 
-func TestFileAccess_OutsidePathRefusedThenGranted(t *testing.T) {
+// The access probe admits an outside file with no grant (user decision,
+// 2026-12-25), whether or not the active project is named as project_root.
+func TestFileAccess_OutsidePathNeedsNoGrant(t *testing.T) {
 	h, tmpDir := newFilesHandler(t)
 	outside := t.TempDir()
 	target := filepath.Join(outside, "deck.pptx")
@@ -546,11 +548,11 @@ func TestFileAccess_OutsidePathRefusedThenGranted(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.HandleFileAccess(rec, httptest.NewRequest("GET", "/api/files/access?path="+url.QueryEscape(target)+"&project_root="+url.QueryEscape(tmpDir), nil))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "outside the project root") {
-		t.Fatalf("before grant: status = %d body=%s, want 400 outside the project root", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active project_root: status = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 
-	// The web passes the granted root back as project_root (see grant.root).
+	// The web still passes the granted root back as project_root (see grant.root).
 	root := grantPath(t, h, target)
 	rec = httptest.NewRecorder()
 	h.HandleFileAccess(rec, httptest.NewRequest("GET", "/api/files/access?path="+url.QueryEscape(target)+"&project_root="+url.QueryEscape(root), nil))
@@ -643,7 +645,10 @@ func TestFileStat_ReportsTreeSpelledPath(t *testing.T) {
 // An absolute spelling through a symlink alias passes containment but has no
 // spelling relative to the lexical project root; it is reported as not found
 // rather than with an escaping path the picker cannot open.
-func TestFileStat_SymlinkAliasWithoutInRootSpellingIsNotFound(t *testing.T) {
+// An absolute spelling through a symlink alias has no spelling relative to the
+// lexical project root. The UI reads absolute paths (user decision, 2026-12-25),
+// so the entry is reported as existing under its absolute spelling.
+func TestFileStat_SymlinkAliasOutsideRootReportsAbsolutePath(t *testing.T) {
 	h, tmpDir := newFilesHandler(t)
 	if err := os.MkdirAll(filepath.Join(tmpDir, "a"), 0755); err != nil {
 		t.Fatal(err)
@@ -659,8 +664,10 @@ func TestFileStat_SymlinkAliasWithoutInRootSpellingIsNotFound(t *testing.T) {
 	if err := os.Symlink(tmpDir, link); err != nil {
 		t.Fatal(err)
 	}
-	if got := fileStat(t, h, filepath.Join(real, "a", "f.txt"), link); got.Exists {
-		t.Fatalf("alias spelling: got %+v, want exists=false", got)
+	typed := filepath.Join(real, "a", "f.txt")
+	got := fileStat(t, h, typed, link)
+	if !got.Exists || got.IsDir || got.Path != typed {
+		t.Fatalf("alias spelling: got %+v, want exists, path=%q", got, typed)
 	}
 }
 

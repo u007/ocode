@@ -79,24 +79,22 @@ func (h *Handler) HandleOpenFile(w http.ResponseWriter, r *http.Request) {
 // resolveOpenPath anchors reqPath under projectRoot when provided, else
 // against the roots the file surfaces may touch.
 //
-// It shares the containment rules with the file read/write surfaces
-// (resolveProjectFilePath), so "Open in Finder"/"Open with OS app" cannot
-// reach a path the editor could not open, and a path the editor WAS granted
-// can be opened in the OS app too.
+// It shares the root rules with the file read/write surfaces (fileRootFor), so
+// "Open in Finder"/"Open with OS app" opens any path the editor can open: the UI
+// browses the whole machine with no grant (user decision, 2026-12-25). Only a
+// RELATIVE path is held to its project_root, and a ".." component is refused.
 //
-// The containment semantics match the read surface: resolved OR lexical, so a
-// symlinked folder inside the project stays openable in the OS app (the
-// project_root branch below has always been lexical — filepath.Rel — and the
-// WRITE surface is where the strict symlink-resolved check lives).
+// The relative containment check is lexical (filepath.Rel), so a symlinked
+// folder inside the project stays openable in the OS app; the WRITE surface is
+// where the strict symlink-resolved check lives.
 func (h *Handler) resolveOpenPath(reqPath, projectRoot, mode string) (string, error) {
+	if containsDotDot(reqPath) {
+		return "", fmt.Errorf("path is outside the project root")
+	}
 	if projectRoot != "" {
-		root, ok := h.fileContentRootFor(projectRoot)
-		if !ok {
-			var isGrant bool
-			root, isGrant = h.grantedRootFor(projectRoot)
-			if !isGrant {
-				return "", fmt.Errorf("project_root is not an allowed project root")
-			}
+		root, errMsg := h.fileRootFor(projectRoot)
+		if errMsg != "" {
+			return "", fmt.Errorf("%s", errMsg)
 		}
 		p := reqPath
 		if !filepath.IsAbs(p) {
@@ -108,19 +106,18 @@ func (h *Handler) resolveOpenPath(reqPath, projectRoot, mode string) (string, er
 		if mode == "reveal" && h.isSkillOpenPath(p, projectRoot) {
 			return p, nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("path is outside the project root")
+		// An absolute path is opened wherever it is (user decision, 2026-12-25);
+		// only a relative path must stay inside its root.
+		if !filepath.IsAbs(reqPath) {
+			rel, err := filepath.Rel(root, p)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("path is outside the project root")
+			}
 		}
 		return p, nil
 	}
+	// The UI opens any absolute path with no anchor (user decision, 2026-12-25).
 	if filepath.IsAbs(reqPath) {
-		// An absolute path with no anchor must still land inside a root the
-		// file surfaces may touch (a project root, an extra allowed path, or
-		// an editor grant).
-		if !h.pathWithinAnyFileRoot(reqPath) && !(mode == "reveal" && h.isSkillOpenPath(filepath.Clean(reqPath), "")) {
-			return "", fmt.Errorf("path is outside the project root")
-		}
 		return filepath.Clean(reqPath), nil
 	}
 	return h.resolveWithinWorkdir(reqPath)

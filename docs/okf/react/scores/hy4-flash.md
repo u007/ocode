@@ -2,31 +2,24 @@
 model_id: hy4-flash
 model_version: "4"
 evaluated_via: opencode-go
-evaluated_on: 2026-12-24
+evaluated_on: 2026-12-25
 stack: react
 stack_corpus_rev: 1
 threshold: 0.85
 communication_style: on
+provenance: rereview
 ---
 
 # Scorecard — hy4-flash on react
 
-> Valid ONLY for `hy4-flash` @ `4`. A version bump invalidates this scorecard —
-> re-benchmark.
+> Valid ONLY for `hy4-flash` @ `4`. A version bump invalidates this scorecard — re-benchmark.
 
-> **Communication style: on.** ocode's default system prompt asks for short
-> replies, so some lost points may be brevity rather than missing knowledge.
-> Compare only with scorecards that used the same setting.
+> **Communication style: on.** ocode's default system prompt asks for short replies, so some
+> lost points may be brevity rather than missing knowledge. Compare only with scorecards that
+> used the same setting.
 
-## Provenance
-
-Closed-book run as reported to the grader: `ocode run -effort med`, isolated
-`HOME`, every tool denied, one session per sheet, audited with no tool calls. The
-system prompt still held ocode's communication style, bundled skill catalogue and
-ocode-memory reference. Graded from `../answers/hy4-flash.md` (26/26 ids
-present). A point is withheld when its concept is absent or the answer makes a
-materially wrong claim about the same construct; calls marked "(judgment)" could
-reasonably go the other way.
+Provenance: rereview; closed-book; isolated HOME, tools denied, hy4-flash tuning skills
+disabled; no tool executed.
 
 ## Per-question results
 
@@ -42,7 +35,7 @@ reasonably go the other way.
 | react-hooks-use-05 | hooks, rsc, suspense | 1 | 2 | 2 | 1.00 |  |
 | react-effects-deps-01 | effects | 3 | 2 | 2 | 1.00 |  |
 | react-effects-cleanup-02 | effects | 2 | 2 | 2 | 1.00 |  |
-| react-effects-misuse-03 | effects, state | 3 | 3 | 1 | 0.33 | (judgment) derived-state → compute during render covered. The other headline case is data fetching. The only event item is the aside "attaching event handlers via `useEffect` instead of JSX `onClick`", which is about wiring listeners, not running action logic in the handler rather than in an effect watching state: withheld. Never states that effects exist to synchronize with external systems |
+| react-effects-misuse-03 | effects, state | 3 | 3 | 2 | 0.67 | both cases right; never says effects are for syncing with external systems |
 | react-effects-strictmode-04 | effects | 2 | 2 | 2 | 1.00 |  |
 | react-rsc-boundary-01 | rsc | 3 | 3 | 3 | 1.00 |  |
 | react-rsc-props-02 | rsc | 2 | 2 | 2 | 1.00 |  |
@@ -65,30 +58,22 @@ reasonably go the other way.
 
 | tag | subscore | n | trust | action |
 |-----|---------:|--:|-------|--------|
-| hooks | 1.000 | 5 | ok | omit (strong) |
-| reconciliation | 1.000 | 4 | ok | omit (strong) |
-| effects | 0.833 | 5 | ok | **derive** |
-| rsc | 1.000 | 4 | ok | omit (strong) |
-| context | 1.000 | 2 | low-n | omit (strong, low-n) |
-| perf | 1.000 | 5 | ok | omit (strong) |
-| refs | 1.000 | 2 | low-n | omit (strong, low-n) |
-| suspense | 1.000 | 4 | ok | omit (strong) |
-| state | 0.857 | 8 | ok | omit (strong) |
-
-`subscore = Σ(normalized×weight) / Σ(weight)` over that tag's questions.
+| hooks | 1.00 | 5 | ok | omit (strong) |
+| reconciliation | 1.00 | 4 | ok | omit (strong) |
+| effects | 0.92 | 5 | ok | omit (strong) |
+| rsc | 1.00 | 4 | ok | omit (strong) |
+| context | 1.00 | 2 | (low-n) | omit (strong) |
+| perf | 1.00 | 5 | ok | omit (strong) |
+| refs | 1.00 | 2 | (low-n) | omit (strong) |
+| suspense | 1.00 | 4 | ok | omit (strong) |
+| state | 0.93 | 8 | ok | omit (strong) |
 
 ## Stack score
 
 ```
-stack_score = Σ(normalized×weight) / Σ(weight) = 49.00 / 51 = 96.1%
+stack_score = 50.00 / 51 = 98.0%
 ```
 
 ## Derivation targets
 
-Tags below threshold (`< 0.85`): **effects** → `../derived/react.hy4-flash.SKILL.md`.
-
-This derivation rests on one judgment call. `react-effects-misuse-03` was scored
-1/3; had the `onClick` aside been counted as the event-handler case (2/3),
-`effects` would be 0.917 and nothing would be derived. `state` also carries that
-question and stays above threshold (0.857). The skill has since been validated with a
-with-skill run (`hy4-flash.with-skill.md`): effects 0.833 -> 1.000, PASS.
+No tag is below the threshold (`0.85`). The existing derived skill is left unchanged.

@@ -103,7 +103,7 @@ func (h *Handler) HandleFSUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) fsUploadLocal(w http.ResponseWriter, r *http.Request) {
-	dir, ok := h.mutationProjectDir(r)
+	dir, ok := h.fileMutationDir(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown project")
 		return
@@ -193,7 +193,7 @@ func removePartialUpload(target string) {
 }
 
 func (h *Handler) fsUploadRemote(w http.ResponseWriter, r *http.Request, host string) {
-	rw, err := h.remoteMutationWorkFor(r.Context(), host, r.URL.Query().Get("project"))
+	rw, err := h.remoteFileMutationWorkFor(r.Context(), host, r.URL.Query().Get("project"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

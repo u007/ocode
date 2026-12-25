@@ -141,9 +141,10 @@ func TestDBBlobDownloadRejectsAMissingRow(t *testing.T) {
 	}
 }
 
-// Download must stay inside the same containment boundary as every other DB
-// endpoint: a path outside the project roots is refused before it is opened.
-func TestDBBlobDownloadRejectsOutsideRoots(t *testing.T) {
+// Download opens a database outside the project roots like any other DB
+// endpoint does (user decision, 2026-12-25): opening a database counts as
+// opening a file, so the blob is served from it.
+func TestDBBlobDownloadOpensOutsideRoots(t *testing.T) {
 	h, _ := newFilesHandler(t)
 	outside := filepath.Join(t.TempDir(), "elsewhere.db")
 	seedDB(t, outside, blobDBFixture)
@@ -151,8 +152,8 @@ func TestDBBlobDownloadRejectsOutsideRoots(t *testing.T) {
 	rec := blobGet(t, h, map[string]string{
 		"path": outside, "table": "files", "column": "data", "key": `{"id":1}`,
 	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 for a database outside the project roots", rec.Code)
+	if rec.Code != http.StatusOK || rec.Body.String() != "hello" {
+		t.Fatalf("status = %d body = %q, want 200 with the blob", rec.Code, rec.Body.String())
 	}
 }
 

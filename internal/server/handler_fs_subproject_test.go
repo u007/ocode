@@ -28,16 +28,30 @@ func TestFSSubDirectoryProjectAccepted(t *testing.T) {
 	}
 }
 
-func TestFSSubDirectoryProjectOutsideRejected(t *testing.T) {
+// A folder outside every project is one the UI browses, so the file actions act
+// on it with no grant (user decision, 2026-12-25).
+func TestFSSubDirectoryProjectOutsideAccepted(t *testing.T) {
 	h := newGitTestHandler(t, false)
 	outside := t.TempDir()
 	r, w := call("/api/fs/new-file?project="+url.QueryEscape(outside), map[string]any{"path": "x.txt"})
 	h.HandleFSNewFile(w, r)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for a directory outside every project, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("new-file in a directory outside every project: %d %s, want 200", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "unknown project") {
-		t.Fatalf("error should name the admission rule, got %s", w.Body.String())
+	if _, err := os.Stat(filepath.Join(outside, "x.txt")); err != nil {
+		t.Fatalf("created file missing in the outside directory: %v", err)
+	}
+}
+
+// A relative ?project= is still refused, and so is a ?project= that names no
+// directory at all.
+func TestFSProjectMustBeExistingAbsoluteDirectory(t *testing.T) {
+	h := newGitTestHandler(t, false)
+	missing := filepath.Join(t.TempDir(), "missing")
+	r, w := call("/api/fs/new-file?project="+url.QueryEscape(missing), map[string]any{"path": "x.txt"})
+	h.HandleFSNewFile(w, r)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "unknown project") {
+		t.Fatalf("missing ?project= directory: %d %s, want 400 unknown project", w.Code, w.Body.String())
 	}
 }
 

@@ -26,7 +26,7 @@ func (h *Handler) remoteDecodeFSRequest(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return req, remoteWork{}, false
 	}
-	rw, err := h.remoteMutationWorkFor(r.Context(), host, r.URL.Query().Get("project"))
+	rw, err := h.remoteFileMutationWorkFor(r.Context(), host, r.URL.Query().Get("project"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return req, remoteWork{}, false

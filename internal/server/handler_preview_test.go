@@ -202,9 +202,15 @@ func TestResolveOpenPathProjectRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Unknown project root is rejected.
-	if _, err := h.resolveOpenPath("a.txt", t.TempDir(), ""); err == nil {
-		t.Error("expected rejection for unknown project root")
+	// Any existing directory is an accepted project_root (user decision,
+	// 2026-12-25): the relative path resolves under it.
+	otherRoot := t.TempDir()
+	if got, err := h.resolveOpenPath("a.txt", otherRoot, ""); err != nil || got != filepath.Join(otherRoot, "a.txt") {
+		t.Errorf("existing unknown project root: got %q err=%v, want it resolved under that root", got, err)
+	}
+	// A project_root that is not an existing directory is still rejected.
+	if _, err := h.resolveOpenPath("a.txt", filepath.Join(otherRoot, "missing"), ""); err == nil {
+		t.Error("expected rejection for a project root that does not exist")
 	}
 	// Escape from the project root is rejected.
 	if _, err := h.resolveOpenPath("../outside.txt", dir, ""); err == nil {

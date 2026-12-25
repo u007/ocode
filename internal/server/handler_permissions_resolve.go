@@ -784,14 +784,10 @@ func (h *Handler) persistAlwaysAllow(decision, chosenPrefix string, permReq agen
 		// snapshot on every session build, so the grant must live in h.cfg too or
 		// the next new session/sub-agent silently drops it and re-asks.
 		//
-		// NOTE the coupling this creates, because it is not obvious from either
-		// end: h.cfg.Ocode.ExtraAllowedPaths is ALSO the root list the SQLite
-		// browser's path boundary reads (Handler.pathWithinAllowedRoots, via
-		// handler_db.go), so clicking "always allow" on an extra dir permanently
-		// widens what GET/POST /api/db/* may open. That surface is read-only
-		// (see internal/dbbrowse), and the sidebar's "Extra Dirs" section
-		// discloses the live list, but the widening is real — a reader of this
-		// function should not have to know it to reason about the grant.
+		// NOTE: h.cfg.Ocode.ExtraAllowedPaths is the agent's extra-root list. The
+		// SQLite viewer no longer reads it (it opens any absolute path, like the
+		// file browser; see resolveDBPath in handler_db.go), so this grant does
+		// not widen /api/db/*. It still widens the agent's own file boundary.
 		h.mu.Lock()
 		if h.cfg != nil && !slices.ContainsFunc(h.cfg.Ocode.ExtraAllowedPaths, func(p string) bool { return filepath.Clean(p) == cleaned }) {
 			h.cfg.Ocode.ExtraAllowedPaths = append(h.cfg.Ocode.ExtraAllowedPaths, cleaned)

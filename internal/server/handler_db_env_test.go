@@ -48,10 +48,10 @@ func TestDBIDEPathExpansionUsesProjectEnvFile(t *testing.T) {
 	}
 }
 
-func TestDBIDEPathExpansionCannotEscapeTheAllowedRoots(t *testing.T) {
-	// The security property: an expanded path is checked against the allowed
-	// roots exactly like a literal one. Expansion must not become a way to
-	// address a file outside the project.
+func TestDBIDEPathExpansionReachesAnyAbsolutePath(t *testing.T) {
+	// An expanded path goes through the same rule as a literal one: the viewer
+	// opens any absolute database (user decision, 2026-12-25), so expansion to an
+	// outside file opens it like a literal path would.
 	h, _ := newFilesHandler(t)
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret.db")
@@ -60,11 +60,8 @@ func TestDBIDEPathExpansionCannotEscapeTheAllowedRoots(t *testing.T) {
 	t.Setenv("OCODE_TEST_DB_FILE", secret)
 
 	rec := dbIDEInfo(t, h, "path="+urlEscape("${OCODE_TEST_DB_FILE}"))
-	if rec.Code == http.StatusOK {
-		t.Fatalf("status = %d, want a refusal for a path outside the allowed roots (body=%s)", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "outside the allowed project roots") {
-		t.Fatalf("body = %s, want the containment refusal", rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for an expanded absolute path (body=%s)", rec.Code, rec.Body.String())
 	}
 }
 

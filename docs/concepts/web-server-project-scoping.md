@@ -10,7 +10,7 @@ tags:
   - terminal
   - cwd
   - browse
-timestamp: 2026-12-24T15:49:34Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 # Web/Desktop Server Project Scoping
 
@@ -348,7 +348,7 @@ moves another window's page. Rules recorded only here:
   migrated: that old key was bare-path only.
 
 ### Editor file-access grants (see `docs/concepts/file-editor-grants.md`)
-The editor/preview opens files outside the active project via an in-memory grant (internal/server/handler_file_grants.go), kept separate from extra_allowed_paths; a grant never widens the agent's allowed roots or gives the agent write access. A checked granted text file reaches the chat only as an `@path` reference that the LLM reads through the normal permission prompt, and granted images are excluded ([file-editor-grants.md](../concepts/file-editor-grants.md)). resolveEditorFilePath (scopeEditorRoots, handler_files.go:1082) uses it; the DB browser (`dbRoots`, handler_db.go:60) excludes grants. See file-editor-grants.md for the LFI-shaped hole (handler_files.go:1078) and verified anchors.
+The UI file browser, editor, preview and SQLite browser read and write any absolute path on the browsed machine, with no grant (user decision, 2026-12-25). The server's UI root list (`internal/server/handler_file_grants.go`) only adds folders to the Files tab's root list. It is separate from `extra_allowed_paths`, and it never widens the agent's allowed roots or gives the agent write access. An image outside the project is never sent to the chat as `@image` context. The rule is in [UI file access](../concepts/file-editor-grants.md).
 
 ## Skill directory reveal (web/desktop)
 

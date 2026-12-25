@@ -648,6 +648,7 @@ function HomeApp() {
     handleOpenFile,
     openVeloHistory,
     openOutsideProject,
+    openFolderPath,
     handleEditorChange,
     handleSelectionChange,
     activeEditorContext,
@@ -848,12 +849,12 @@ function HomeApp() {
     setFilePickerOpen(false);
     setFilePickerQuery(undefined);
   }, []);
-  // "Open a file outside the project" dialog. ONE instance serves both entry
-  // points: the Files tab's toolbar button and a chat file link that points
-  // outside the project (which offers the grant instead of failing silently).
+  // "Open a path" dialog: the user types an absolute path to open a file or
+  // re-root the Files tree on a folder. ONE instance serves the Files tab's
+  // toolbar button and any caller that pre-fills it with a seed path.
   const [openPathDialogOpen, setOpenPathDialogOpen] = useState(false);
-  // The path the chat-link path pre-filled the dialog with, so the user does
-  // not have to retype it.
+  // The seed path the dialog is pre-filled with, so the user does not have to
+  // retype it.
   const [openPathSeed, setOpenPathSeed] = useState<string | undefined>(undefined);
 
   const openFileAndShow = useCallback(
@@ -896,14 +897,23 @@ function HomeApp() {
         // different root). Tree/git/picker callers pass false — they are
         // already looking at a real file and must not get a modal.
         //
-        // An ABSOLUTE path that the server refused for being outside the
-        // project root is a different case: the file exists, it is just
-        // outside the project. Offer the grant (the editor-only one) instead
-        // of the picker, which would only list project files and could never
-        // find it.
+        // An ABSOLUTE path is opened in place above, from any location (the file
+        // surfaces read any absolute path). One that does not open may name a
+        // FOLDER: a chat link to a folder re-roots the Files tree there. A path
+        // that is neither falls through to the picker below.
         if (fallbackQuickOpen && looksLikeAbsolutePath(path)) {
-          requestOpenOutsideProject(path);
-          return false;
+          let rerooted = false;
+          try {
+            rerooted = await openFolderPath(path, host, projectRoot);
+          } catch (err) {
+            reportActionErrorMessage(err instanceof Error ? err.message : `Could not open ${path}.`);
+            return false;
+          }
+          if (rerooted) {
+            fileTreePane.setCollapsed(false);
+            setActiveView("files");
+            return true;
+          }
         }
         if (fallbackQuickOpen) openFilePicker(basename(path));
         return false;
@@ -946,7 +956,7 @@ function HomeApp() {
      }
       return true;
    },
-   [handleOpenFile, openFilePicker, projectState.projects, projectState.activeProject, activeTabId, projectDispatch],
+   [handleOpenFile, openFolderPath, openFilePicker, projectState.projects, projectState.activeProject, activeTabId, projectDispatch, fileTreePane.setCollapsed],
   );
 
   // FileTree open handler. On a phone the tree is an overlay drawer over the
@@ -996,13 +1006,10 @@ function HomeApp() {
     [editorTabs, reloadTabFromDisk],
   );
 
-  // ── Open a file OUTSIDE the active project ─────────────────────────────
+  // ── Open an absolute path (file or folder) from the path dialog ──────────
   //
-  // The server confines the file surfaces to the project roots, the extra
-  // allowed paths, and the directories the user has explicitly granted. This
-  // is the entry point for that grant: the user names an absolute path, the
-  // path's directory is granted to the EDITOR (never to the agent), and the
-  // file is opened anchored to the granted root.
+  // The file surfaces read any absolute path, so a file opens in place with no
+  // grant. A folder re-roots the Files tree (see openOutsideProject).
   //
   // The host is the ACTIVE project's host, because the path is resolved on
   // the machine that serves that project — a remote project's path lives on
@@ -1023,7 +1030,7 @@ function HomeApp() {
         return;
       }
       if (!opened) {
-        reportActionErrorMessage(`Could not open ${path}. The server refused the path (it may not exist, or it is outside the allowed roots - try an absolute path under your home, e.g. ~/Downloads/...).`);
+        reportActionErrorMessage(`Could not open ${path}. It is neither a readable file nor a folder on the host (check that the path exists; ~ is expanded on the host).`);
         return;
       }
       // A granted FOLDER re-roots the tree, and the file case lands in this

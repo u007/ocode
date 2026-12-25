@@ -15,7 +15,7 @@ tags:
   - linux
   - darwin
   - windows
-timestamp: 2026-11-26T13:09:45Z
+timestamp: 2026-12-24T18:33:49Z
 ---
 `POST /api/files/open` now accepts `mode: "reveal"` in addition to the existing `""`/`"editor"`/`"os"` modes. Request body: `{path, mode: "reveal", project_root?}`. Handler: `internal/server/handler_open.go`.
 
@@ -23,7 +23,7 @@ timestamp: 2026-11-26T13:09:45Z
 
 `reveal` is the **only** mode that accepts a directory argument — a folder opens in the OS file manager, a file is selected/highlighted inside its containing folder. `editor` and `os` still return 404 ("file not found") for a directory.
 
-Containment is unchanged: an anchored path is still bounded by `filepath.Rel` against that root, and an unanchored absolute path must fall inside some root the file surfaces may touch — `pathWithinAnyFileRoot` over `fileAccessRoots()`: project roots, `extra_allowed_paths`, and editor grants. Traversal is still a 400.
+Containment: an anchored path is still bounded by `filepath.Rel` against that root. An unanchored absolute path is accepted anywhere on the machine (see [UI file access](../concepts/file-editor-grants.md)). Traversal is still a 400.
 
 ## Per-platform argv (`revealCommand`)
 
@@ -65,7 +65,7 @@ open, so it exists on the machine the reveal runs on. Both refusing branches now
 call `revealOutsideTree`:
 
 1. the request's root is not one of `rootOptions` (project root +
-   `extra_allowed_paths` + editor grants), or
+   `extra_allowed_paths` + folders on the UI root list), or
 2. `treeRelativePath(req.path, root)` returns null — an absolute path that is
    not under the browsed root.
 
@@ -85,13 +85,11 @@ fallback branch, so a re-run carrying the same nonce is skipped.
 
 ### Anchor by path shape: absolute unanchored, relative with its root
 
-- An **absolute** path is sent with **no** `project_root`. The server then
-  checks it against every root the file surfaces may touch (project roots,
-  `extra_allowed_paths`, editor grants). No single root could anchor it.
+- An **absolute** path is sent with **no** `project_root`. The server accepts
+  any absolute path on the machine, so no single root is needed to anchor it.
 - A **root-relative** path is sent with the root the tab came from
-  (`req.root ?? browsed root`), because only that root can resolve it. This is
-  the shape an out-of-project tab has — e.g. `qa-screenshots/00-home.png` under
-  an editor grant that has since died.
+  (`req.root ?? browsed root`), because only that root can resolve it. For
+  example, `qa-screenshots/00-home.png` under a folder from the UI root list.
 
 `isAbsoluteTreePath` (`web/src/components/Files/fileTreeReveal.ts`) makes that
 decision. It is exported for this caller; the helpers stay DOM-free.
@@ -101,14 +99,8 @@ decision. It is exported for this caller; the helpers stay DOM-free.
 - **A remote project** (`projectHost` set). Reveal has no remote branch — the
   same `canReveal: !projectHost` rule as the context menu. Handing a remote
   project's path to the local file manager would reveal an unrelated file.
-- **The reveal API refuses the path** (a root that is no longer allowed, a dead
-  grant, a path outside every file root). The client then shows the explanation
-  instead of a false `Opened in …`.
-
-Root cause class: editor grants are in-memory per server process
-(`concepts/file-editor-grants.md`), so an out-of-project tab can name a root the
-tree cannot browse. A not-yet-refreshed grant list and an absolute chat-link
-path against a `~`-rooted project reach the same branch.
+- **The reveal API refuses the path** (a `..` component, or a relative path that leaves its `project_root`). The client then shows
+  the explanation instead of a false `Opened in …`.
 
 ## Test coverage
 

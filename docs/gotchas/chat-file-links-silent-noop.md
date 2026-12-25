@@ -4,7 +4,7 @@ title: Chat file links with relative or ~ hrefs silently did nothing
 description: Chat file links to ~/ files and relative paths were prevented and then dropped, so clicks looked broken with no error; authored ~/ hrefs now open in the Files tab, HTTP(S) hrefs use the shared embedded-or-external chooser, and the prose auto-linkifier keeps the ~ inside its token instead of matching only the root part after it.
 resource: web/src/components/common/MarkdownLink.tsx, web/src/lib/fileLinks.tsx
 tags: [gotcha, web, chat, files, links]
-timestamp: 2026-11-24T14:13:35Z
+timestamp: 2026-12-24T18:33:49Z
 status: active
 ---
 # Chat file links with relative or ~ hrefs silently did nothing
@@ -31,7 +31,7 @@ prevented and then dropped, so the failure was invisible to the user.
   (`web/src/lib/fileLinks.tsx`), which dispatches `OPEN_FILE_EVENT`
   (`ocode:open-file`). `App.tsx` opens the file in the Files tab through the
   editor path. The server expands the `~`; see
-  [File Editor Grants](../concepts/file-editor-grants.md).
+  [UI file access](../concepts/file-editor-grants.md).
 - Relative paths, root-relative (`/x`) and protocol-relative (`//host`) hrefs
   still do nothing. That is deliberate.
 - `mailto:`, `tel:`, `sms:` and in-page `#hash` hrefs keep their default
@@ -51,7 +51,7 @@ other, and this asymmetry went undocumented long enough to be reported twice.
 `PATH_SOURCE` had no `~` branch and `GUARD` (`fileLinks.tsx:29`) did not include
 `~`, so the match started at the slash *after* the tilde. The tilde stayed as
 plain text, the trailing slash was dropped, and the click opened a ROOT path the
-server refuses — `fallbackQuickOpen` in `openFileAndShow`
+server refused — `fallbackQuickOpen` in `openFileAndShow`
 (`web/src/App.tsx:884`) then offered a grant dialog pre-filled with a
 `/Downloads/...` path that does not exist.
 
@@ -88,15 +88,11 @@ ROOT-path bug returns.
 1. The SPA sends the token verbatim (`openFile` → `OPEN_FILE_EVENT`); it never
    expands `~`.
 2. The server owning that `$HOME` expands it: `projects.ExpandHome` in
-   `resolveProjectFilePathScoped` (`internal/server/handler_files.go:1081`) and
-   in `canonicalGrantRoot` (`internal/server/handler_file_grants.go:66`).
-3. An expanded path outside every project root is refused, so the editor-only
-   grant prompt runs — grants never widen the agent's scope.
-4. The tab opens **relative to the granted root** (`relativeToRoot` /
-   `openOutsideProject`), never from the typed path.
+   `resolveEditorFilePath` (`internal/server/handler_files.go`).
+3. An expanded path outside the project opens in place. There is no grant and
+   no prompt, and the agent's scope is unchanged.
 
-Grant lifetime and the editor/agent scope split:
-[File Editor Grants](../concepts/file-editor-grants.md).
+The UI file access rule: [UI file access](../concepts/file-editor-grants.md).
 
 Contrast with the TUI: `internal/tui/pathlink.go:38` already had `~` in its token
 character class and `resolveExistingFile` (`:75`) expands it. TUI links are
@@ -111,7 +107,7 @@ swallowing the `;`; a sentence-ending `.` dropped from both a `~/` token and a
 `/` token; dots kept inside a segment (`~/a.b.c`, `~/.env`); no link for bare
 `~` / `~user/x` / mid-word `~`; and the absolute/relative regression guards.
 Server-side expansion:
-`TestFileGrant_HomeTildePathExpandsThenContained`
+`TestFileGrant_HomeTildePathExpands`
 (`internal/server/handler_file_grants_test.go:455`).
 
 ## Line-reveal race (fixed 2026-11-18)

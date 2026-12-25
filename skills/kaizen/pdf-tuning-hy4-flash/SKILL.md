@@ -83,3 +83,5 @@ revalidate_when: model_version changes
   bookmarks and form fields; warn that editing breaks a signature.
 - Do not scrub, strip JavaScript or remove attachments unless asked.
 - A raw byte search cannot find text inside compressed streams.
+- Check return values: `search_for` returning `[]` and `apply_redactions()` returning
+  `False` mean nothing changed. Stop and report; never save and call it done.

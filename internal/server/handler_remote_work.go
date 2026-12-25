@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -70,7 +69,7 @@ func (h *Handler) remoteProjectEntry(host, path string) (projects.Project, bool)
 // re-checks the canonical directory (see below).
 // remoteHostTarget validates that host names a saved remote project host and
 // returns the parsed target with its saved port filled in. Shared by
-// remoteWorkFor and remoteWorkForFileRead so the host-trust and port resolution
+// remoteWorkFor and remoteFileWorkFor so the host-trust and port resolution
 // logic exists in one place.
 func (h *Handler) remoteHostTarget(host string) (remote.Target, error) {
 	target, err := remote.ParseTarget(host)
@@ -121,33 +120,62 @@ func (h *Handler) remoteWorkFor(host, path string) (remoteWork, error) {
 	return remoteWork{Target: target, Path: path}, nil
 }
 
-func (h *Handler) remoteWorkForFileRead(host, root string) (remoteWork, error) {
+// remoteFileWorkFor is the UI FILE surface's admission on a remote host (user
+// decision, 2026-12-25). The host must be a SAVED host (remoteHostTarget refuses
+// anything else), and the path must be absolute or home-rooted ("~/") with no
+// ".." component. A registered project is NOT required: the file browser reaches
+// the whole saved host. remoteWorkFor keeps its project admission for git, ports
+// and the other project surfaces, and is not loosened.
+func (h *Handler) remoteFileWorkFor(host, p string) (remoteWork, error) {
 	if host == "" {
 		return remoteWork{}, fmt.Errorf("host is required")
 	}
-	if root == "" {
+	if p == "" {
 		return remoteWork{}, fmt.Errorf("path is required")
 	}
-	if containsDotDot(root) {
+	if containsDotDot(p) {
 		return remoteWork{}, fmt.Errorf("path is outside the project root")
+	}
+	if !remoteIsAbsPath(p) {
+		return remoteWork{}, fmt.Errorf("path must be absolute")
 	}
 	target, err := h.remoteHostTarget(host)
 	if err != nil {
 		return remoteWork{}, err
 	}
-	// Registered project or a path under one: keep existing behaviour.
-	if _, ok := h.remoteProjectEntry(target.String(), root); ok {
-		return remoteWork{Target: target, Path: root}, nil
-	}
-	if _, ok := h.remoteTreeRoot(target.String(), root); ok {
-		return remoteWork{Target: target, Path: root}, nil
-	}
-	// Out-of-project root: allow only scratch/temp locations so an arbitrary
-	// absolute path cannot be used to read the whole host.
-	if !isAllowedScratchRoot(root) {
+	return remoteWork{Target: target, Path: p}, nil
+}
+
+// remoteFileReadWork admits a UI read (content, raw, access, stat) on a saved
+// host. root (project_root), when given, is the folder a RELATIVE path resolves
+// under. With no root the path must be absolute and is its own anchor.
+func (h *Handler) remoteFileReadWork(host, root, p string) (remoteWork, error) {
+	if containsDotDot(p) {
 		return remoteWork{}, fmt.Errorf("path is outside the project root")
 	}
-	return remoteWork{Target: target, Path: root}, nil
+	if root == "" {
+		if !remoteIsAbsPath(p) {
+			return remoteWork{}, fmt.Errorf("path must be absolute when project_root is empty")
+		}
+		return h.remoteFileWorkFor(host, p)
+	}
+	return h.remoteFileWorkFor(host, root)
+}
+
+// remoteIsAbsPath reports whether p names a location on the remote host without
+// a project anchor: an absolute path, or a home-rooted "~/" path that the remote
+// shell expands (saved projects are spelled that way).
+func remoteIsAbsPath(p string) bool {
+	return strings.HasPrefix(p, "/") || p == "~" || strings.HasPrefix(p, "~/")
+}
+
+// remoteFileAbs resolves a UI path on a remote host: an absolute or "~/" path
+// stands alone, and a relative one is joined under anchor.
+func remoteFileAbs(anchor, p string) string {
+	if remoteIsAbsPath(p) {
+		return p
+	}
+	return remoteAbsJoin(anchor, p)
 }
 
 // remoteMutationWorkFor is remoteWorkFor for an endpoint that WRITES on the
@@ -156,26 +184,32 @@ func (h *Handler) remoteWorkForFileRead(host, root string) (remoteWork, error) {
 // sit inside that project: otherwise a symlinked subdirectory would become a
 // mutation anchor reaching into another tree — a write the read path's
 // documented lexical tolerance must not be able to escalate into.
-// isAllowedScratchRoot reports whether root is a scratch/temporary directory
-// on the remote host. Only such roots may be used as an out-of-project
-// containment root for remote file reads (e.g. the agent's /tmp/claude-*
-// scratchpad). Broader out-of-project access on a remote host goes through
-// that host's own grant endpoints, not the SSH transport.
-func isAllowedScratchRoot(root string) bool {
-	p := filepath.ToSlash(strings.TrimSpace(root))
-	safePrefixes := []string{"/tmp/", "/var/tmp/", "/var/folders/"}
-	for _, pref := range safePrefixes {
-		if p == strings.TrimRight(pref, "/") || strings.HasPrefix(p, pref) {
-			return true
-		}
+// remoteFileMutationWorkFor is remoteFileWorkFor for a UI FILE-surface WRITE
+// (fs actions, upload, archive). A folder outside every registered project is
+// admitted on the saved host alone: the file browser may act on any folder it
+// browses. A folder inside a registered project keeps the symlink guard of
+// remoteMutationWorkFor, so a symlinked subdirectory cannot become a mutation
+// anchor that reaches into another tree.
+func (h *Handler) remoteFileMutationWorkFor(ctx context.Context, host, p string) (remoteWork, error) {
+	rw, err := h.remoteFileWorkFor(host, p)
+	if err != nil {
+		return remoteWork{}, err
 	}
-	if td := os.TempDir(); td != "" {
-		tds := filepath.ToSlash(td)
-		if p == tds || strings.HasPrefix(p, tds+"/") {
-			return true
-		}
+	if _, exact := h.remoteProjectEntry(rw.Target.String(), rw.Path); exact {
+		return rw, nil
 	}
-	return false
+	anchor, ok := h.remoteTreeRoot(rw.Target.String(), rw.Path)
+	if !ok {
+		return rw, nil
+	}
+	inside, cerr := remoteDirInside(ctx, remoteWork{Target: rw.Target, Path: anchor}, rw.Path)
+	if cerr != nil {
+		return remoteWork{}, cerr
+	}
+	if !inside {
+		return remoteWork{}, fmt.Errorf("project path is outside its registered project (a symlinked directory cannot be a mutation target)")
+	}
+	return rw, nil
 }
 
 func (h *Handler) remoteMutationWorkFor(ctx context.Context, host, path string) (remoteWork, error) {
@@ -1135,7 +1169,7 @@ func remoteRootPrefix(root string) string {
 
 // remoteReadRelCheck is remoteRelCheck without the .git boundary: READ
 // endpoints use it so the remote file surface behaves like the local one,
-// where resolveProjectFilePathScoped checks only project-root containment and
+// where resolveEditorFilePath checks only project-root containment and
 // reading .git/config is allowed. The .git clause exists for mutations
 // ("cannot be modified"); reads have no local equivalent.
 func remoteReadRelCheck(root, p string) (string, error) {

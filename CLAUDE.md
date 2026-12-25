@@ -268,6 +268,9 @@ exfiltration. The live mode is per chat session on the web/desktop server.
 - Explicit `/ban` deny rules are a hard Deny, never re-considered by the judge.
 - Writes to permission-defining files and loopback `/api/permissions*` and `/api/config/*` → Ask in all
   modes (self-escalation guard).
+- The UI file APIs (`/api/files*`, `/api/fs/*`, `/api/db/*`) read and write the whole machine (user
+  decision, 2026-12-25), so loopback calls to them ask too (bash, webfetch, browser navigate). Only the
+  AI is confined to the project root and extra dirs; never gate the UI file surface on those again.
 - Fail-closed on macOS/Linux: sandbox mode with no backend → the command errors
   before starting.
 

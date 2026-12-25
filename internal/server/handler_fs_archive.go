@@ -107,7 +107,7 @@ func resolveLocalArchiveSelection(dir string, paths []string) (localArchiveSelec
 }
 
 func (h *Handler) fsArchiveLocal(w http.ResponseWriter, r *http.Request, format string, paths []string) {
-	dir, ok := h.mutationProjectDir(r)
+	dir, ok := h.fileMutationDir(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown project")
 		return
@@ -316,9 +316,9 @@ func (h *Handler) resolveRemoteArchiveSelection(w http.ResponseWriter, r *http.R
 		err error
 	)
 	if mutation {
-		rw, err = h.remoteMutationWorkFor(r.Context(), host, r.URL.Query().Get("project"))
+		rw, err = h.remoteFileMutationWorkFor(r.Context(), host, r.URL.Query().Get("project"))
 	} else {
-		rw, err = h.remoteWorkFor(host, r.URL.Query().Get("project"))
+		rw, err = h.remoteFileWorkFor(host, r.URL.Query().Get("project"))
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -496,7 +496,7 @@ func (h *Handler) HandleFSCompress(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) fsCompressLocal(w http.ResponseWriter, r *http.Request, req fsCompressRequest) {
-	dir, ok := h.mutationProjectDir(r)
+	dir, ok := h.fileMutationDir(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown project")
 		return

@@ -1,264 +1,106 @@
 - id: python-types-union-01
   answer: |-
-    `Optional[int]` means the value is either an `int` or `None` (equivalent to `Union[int, None]`).
-    With PEP 604 (Python 3.10+) you write `int | None`. The `|` operator works in annotations
-    and at runtime, e.g. `isinstance(x, int | None)`.
+    `Optional[int]` means the value is either an `int` or `None` (equivalent to `Union[int, None]`). With PEP 604 (Python 3.10+), write `int | None`. The `|` operator works for any union of types and can be used in annotations and type aliases.
 - id: python-types-generics-02
   answer: |-
-    Before 3.12: `T = TypeVar("T")` then `def identity(x: T) -> T: return x`.
-    Python 3.12 (PEP 695) lets you declare type parameters inline in square brackets on the
-    function itself: `def identity[T](x: T) -> T: return x`. The same syntax covers generic
-    classes (`class Box[T]: ...`) and generic type aliases (`type Pair[T] = tuple[T, T]`).
-    Type parameters are scoped to the declaration, inferred at the call site, and no longer
-    need separate module-level `TypeVar` declarations.
+    Use a `TypeVar` and reuse it in the arguments and return type:
+    `T = TypeVar("T")` then `def identity(x: T) -> T: return x`.
+    Python 3.12 (PEP 695) added inline type parameter syntax: `def identity[T](x: T) -> T: return x`, `class Stack[T]: ...`, and `type Pair[T] = tuple[T, T]`. Type parameters are declared in square brackets on the function/class/alias itself, are scoped to that definition, and support bounds and constraints (e.g. `def f[T: int](...)`, `def f[T: (int, str)](...)`). This removes the need for standalone `TypeVar` declarations and `Generic[T]` base classes, and improves type-checker handling of nested scopes.
 - id: python-types-protocol-03
   answer: |-
-    `typing.Protocol` defines a structural interface: a class satisfies it by having the
-    required methods and attributes, without inheriting from it. An ABC is nominal — classes
-    must explicitly inherit from it (or be virtually registered with `.register()`) — and can
-    provide concrete default implementations plus enforce abstract methods at instantiation.
-    Protocols cannot be instantiated, let unrelated third-party types conform without
-    coupling, and are checked statically by type checkers; `@runtime_checkable` enables limited
-    runtime `isinstance` checks of member presence only.
+    `typing.Protocol` defines structural subtyping (static duck typing): a class satisfies the protocol by providing the required methods/attributes with compatible signatures, without inheriting from it. An ABC uses nominal subtyping: a class must explicitly inherit from it (or be virtually registered) to count as a subclass. ABCs can provide concrete default implementations, enforce abstract methods at instantiation via `ABCMeta`, and support `isinstance`/`issubclass` checks directly. Protocols cannot be instantiated; `@runtime_checkable` allows limited `isinstance` checks that only verify the presence of members, not their signatures. Protocols let you type existing third-party classes you do not control.
 - id: python-types-self-04
   answer: |-
-    Use `typing.Self` (PEP 673, Python 3.11; `typing_extensions.Self` earlier) as the return
-    annotation: `def chain(self) -> Self: return self`. For older code, use a `TypeVar` bound
-    to the class: `T = TypeVar("T", bound="Base")` and `def chain(self: T) -> T: return self`.
-    For classmethods returning a new instance, `def make(cls: type[Self]) -> Self: ...`.
-    Modern type checkers (mypy, pyright) understand `Self` and verify that subclass overrides
-    return the subclass type, without repeating the bound TypeVar on every subclass.
+    Use `typing.Self` (PEP 673, Python 3.11+) as the return annotation: `def set_x(self, x: int) -> Self: ...; return self`. It resolves to the actual class of `self`, so subclass `Chained.set_x(...)` is typed as returning `Chained`, not the base class. On older Pythons use `typing_extensions.Self`, or the classic `T = TypeVar("T", bound="Base")` with `def set_x(self: T, ...) -> T`. Newer tooling helpers: PEP 695 generic syntax for type parameters, `typing.override`/`@override` (3.12) to declare intentional overrides, and mypy/pyright support for `Self`.
 - id: python-dataclasses-basics-01
   answer: |-
-    `@dataclass` auto-generates `__init__` from field declarations, `__repr__`, `__eq__`,
-    optionally `__hash__` (when safe), and ordering methods with `order=True`. A mutable
-    default such as `items: list = []` is rejected by dataclasses because default values are
-    evaluated once at class definition time and would be shared by every instance (and in
-    plain Python that sharing is a classic bug). `field(default_factory=list)` calls the
-    factory once per instance, giving each object its own list.
+    `@dataclass` automatically generates `__init__` from field annotations and defaults, `__repr__`, and `__eq__` (plus `__hash__` when appropriate, and ordering methods with `order=True`). A mutable default like `items: list = []` is evaluated once at class definition time, so every instance that omits `items` would share the same list object; mutating one instance's list would affect all others. `field(default_factory=list)` calls the factory fresh for each instance.
 - id: python-dataclasses-frozen-02
   answer: |-
-    `frozen=True` makes attribute assignment and deletion raise `FrozenInstanceError` by
-    generating `__setattr__`/`__delattr__`, and causes `__hash__` to be generated (for `eq=True`),
-    so instances can be dict keys or set members. It freezes attribute bindings, not the
-    contents of mutable fields. `__post_init__` runs immediately after the generated
-    `__init__` sets the fields; use it for validation, normalization, or computing derived
-    fields. In a frozen dataclass, assign derived values via `object.__setattr__(self, ...)`.
+    `frozen=True` generates `__setattr__` and `__delattr__` that raise `FrozenInstanceError` after initialization, making instances effectively immutable; with `eq=True` it also generates `__hash__`, so frozen dataclasses can be dict keys or set members. `__post_init__` is a hook the generated `__init__` calls right after assigning fields, used for validation, normalization, or computing derived fields (typically declared with `init=False`). On a frozen dataclass, assigning to a field inside `__post_init__` requires `object.__setattr__(self, "field", value)`.
 - id: python-dataclasses-slots-03
   answer: |-
-    `slots=True` (Python 3.10+) adds `__slots__` to the generated class, so instances have no
-    per-instance `__dict__`: lower memory use, faster attribute access, and prevention of
-    accidental attribute typos. Trade-offs: you cannot add arbitrary attributes at runtime,
-    `__weakref__` is absent unless declared in `__slots__`, code or libraries that inject
-    attributes or expect `__dict__` (some serializers, mocks, decorators) can break, and
-    multiple inheritance mixing slotted and non-slotted bases needs care.
+    `slots=True` (Python 3.10+) generates a class with `__slots__` for its fields, so instances have no per-instance `__dict__`. Benefits: less memory, faster attribute access, and prevention of accidentally setting undeclared attributes. Trade-offs: you cannot add arbitrary dynamic attributes or monkeypatch instance state freely, code relying on `__dict__` (some serializers, debuggers, proxies) may break, and slot layouts can conflict with multiple inheritance from other slotted classes. Historically `slots=True` combined with `frozen=True` also had pickling issues fixed in later Python versions.
 - id: python-dataclasses-vs-04
   answer: |-
-    Choose `@dataclass` for general mutable record-like objects with named fields, defaults,
-    inheritance, and custom methods. Choose `NamedTuple` for small immutable fixed-length
-    records that benefit from tuple behavior: indexing, unpacking, iteration, and interop with
-    tuple APIs. Choose `TypedDict` to type-check plain dictionaries with known keys and value
-    types (e.g. JSON payloads); it has no distinct runtime class — instances are ordinary
-    dicts — and supports `total=False`, `Required`, and `NotRequired`.
+    `@dataclass`: general mutable (or frozen) record/class with defaults, inheritance, methods, validation via `__post_init__`, equality, and optional ordering — the default choice for structured domain objects. `NamedTuple`: immutable, fixed-size tuple subclass with named fields, so it is indexable, unpackable, hashable, and memory-light — good for simple immutable coordinate/record values and tuple interoperability. `TypedDict`: a static-typing-only description of `dict` shapes (keys and value types, `total=False`, `Required`/`NotRequired`) for JSON and API payloads; at runtime the object is a plain `dict`, with no generated class or field attributes.
 - id: python-async-await-01
   answer: |-
-    Calling an `async def` function returns a coroutine object; the function body does not run
-    yet. Execution only happens when the coroutine is driven by an event loop via `await`,
-    `asyncio.run()`, `asyncio.create_task()`, or `ensure_future()`. At each `await` the
-    coroutine suspends and yields control so the loop can run other tasks. A coroutine that is
-    never awaited does nothing and produces a "coroutine was never awaited" RuntimeWarning.
+    Calling an `async def` function returns a coroutine object (an awaitable, lazy state machine), not the function's return value. None of the body runs until the coroutine is driven by the event loop — via `await`, `asyncio.run`, `asyncio.create_task`, `gather`, or a `TaskGroup`. `await` suspends the current task and yields control to the loop, which resumes the coroutine when it is ready; this cooperative scheduling is why side effects only happen once the coroutine is awaited or scheduled.
 - id: python-async-taskgroup-02
   answer: |-
-    `asyncio.gather(*aws)` schedules awaitables concurrently and returns a list of results in
-    input order. By default the first exception propagates immediately while the other tasks
-    keep running (pass `return_exceptions=True` to collect exceptions as results).
-    `asyncio.TaskGroup` (3.11) provides structured concurrency: children are created with
-    `tg.create_task`, and exiting the group waits for all of them. If any child fails, the
-    group cancels the remaining tasks, waits for cleanup, and raises an `ExceptionGroup`
-    containing all failures; cancelling the group cancels its children. Nothing leaks past
-    the group's scope.
+    `asyncio.gather(*aws)` returns an awaitable that collects results in input order; by default (`return_exceptions=False`) the first exception propagates immediately to the caller, while the other awaitables are NOT cancelled and keep running in the background (their later exceptions may be lost). With `return_exceptions=True`, exceptions appear as results. `asyncio.TaskGroup` (3.11) provides structured concurrency: tasks created with `create_task` are bound to the `async with` block. If any task raises (other than `CancelledError`), the group cancels all remaining tasks, waits for them to finish, and raises an `ExceptionGroup` containing the failures; on normal exit it waits for all tasks, and cancellation propagates to children. No orphaned background tasks or silently swallowed failures.
 - id: python-async-blocking-03
   answer: |-
-    Asyncio runs on a single event-loop thread. A blocking call such as `time.sleep(5)` or
-    `requests.get(...)` holds that thread, so no other coroutine can run and all concurrency
-    stalls. Use `await asyncio.sleep(5)`, offload blocking I/O with `await asyncio.to_thread(requests.get, url)`
-    or `loop.run_in_executor`, or use a native async client such as `aiohttp` or `httpx.AsyncClient`.
+    asyncio runs on one thread with cooperative multitasking: only when a coroutine `await`s does the event loop switch to another task. A synchronous `time.sleep(5)` or `requests.get(...)` blocks that thread entirely, freezing every other task, timer, and I/O callback for the duration and defeating concurrency (and breaking timeouts/cancellation). Use `await asyncio.sleep(5)`, a native async library (`aiohttp`, `httpx.AsyncClient`), or offload the blocking call with `await asyncio.to_thread(requests.get, url)` (or `loop.run_in_executor`).
 - id: python-async-cancel-04
   answer: |-
-    `task.cancel()` requests cancellation: on the next suspension point `asyncio.CancelledError`
-    is raised inside the coroutine, which is cooperative — the code can catch it to clean up
-    and should then re-raise. Since Python 3.8 `CancelledError` inherits from `BaseException`,
-    not `Exception`, so `except Exception` does not catch it. `TaskGroup` cancels sibling tasks
-    on failure, and `asyncio.shield` can protect an inner awaitable. Swallowing the error means
-    cancellation never propagates: the task appears cancelled to its caller while its work
-    continues, breaking structured concurrency, timeouts, and clean shutdown. Catch it for
-    cleanup only, then `raise`.
+    `task.cancel()` requests cancellation by injecting `asyncio.CancelledError` into the coroutine at its next suspension/await point. Cleanup belongs in `finally` (or `except CancelledError: ...; raise`), and awaiting the task afterwards raises `CancelledError`. Since Python 3.8 `CancelledError` inherits from `BaseException`, so `except Exception` does not catch it. Swallowing it (catching and not re-raising) makes the task finish normally as if it had succeeded, defeating cancellation: structured concurrency such as `TaskGroup` depends on cancellation to stop sibling tasks and shut down cleanly, so swallowing it can leave work running or hang shutdown. Use `asyncio.shield` if you specifically want to protect an awaitable from caller cancellation.
 - id: python-itergen-yield-01
   answer: |-
-    A function containing `yield` (or `yield from`) is a generator function. Calling it
-    returns a generator object without executing the body; each `next()` runs until the next
-    `yield`, saves local state, and returns that value, resuming later from the same point.
-    A function that builds and returns a list does all the work eagerly, returns the entire
-    sequence at once, and holds all items in memory (O(n)); a generator computes lazily on
-    demand with constant memory (O(1)), supports streaming or infinite sequences, and defers
-    side effects until consumption.
+    A function containing `yield` (or `yield from`) is a generator function; calling it returns a generator object without executing its body. Each `next()` resumes execution from the last `yield`, preserving local variables and the stack frame, until the next `yield` or `return`/end (which raises `StopIteration`). A function that builds and returns a list runs eagerly to completion, allocates all elements at once, and returns the whole collection. Generators compute lazily one item at a time, so they use O(1) extra memory, can represent infinite streams, and can start producing results immediately, but they are single-pass: once consumed they cannot be re-iterated or indexed.
 - id: python-itergen-genexpr-02
   answer: |-
-    `[x*x for x in data]` is a list comprehension: it evaluates eagerly and produces a full
-    list in memory. `(x*x for x in data)` is a generator expression: it produces a lazy,
-    single-use iterator. The second matters for large or infinite inputs, memory-constrained
-    streaming pipelines, and early termination with `next`, `any`, or `itertools.islice`, where
-    you avoid computing unused items. Its outermost iterable is evaluated immediately, and it
-    can be consumed only once.
+    `[x*x for x in data]` is a list comprehension: it evaluates eagerly and builds a full `list` in memory. `(x*x for x in data)` is a generator expression: it creates a lazy iterator that computes each square on demand. The second matters for large or infinite inputs, streaming pipelines, and short-circuiting consumers like `any`, `all`, `next`, `sum`, or `itertools.islice`, where you avoid materializing the whole sequence and can stop early; it also composes cheaply with other iterators. Use a list when you need `len`, indexing, sorting, or multiple passes.
 - id: python-itergen-itertools-03
   answer: |-
-    `itertools.chain(*iterables)` streams elements from several iterables as one sequence, and
-    `itertools.groupby(iterable, key)` (or `itertools.islice`, `itertools.count`, `itertools.compress`)
-    supports lazy grouping or slicing. They are preferable to a manual loop appending to a list
-    because they are implemented in C, produce items lazily without materializing intermediate
-    lists, compose cleanly into pipelines, handle infinite iterators, and reduce boilerplate and
-    memory use.
+    Two examples: `itertools.chain(*iterables)` lazily walks several iterables as one stream, and `itertools.islice(iterable, start, stop, step)` lazily slices an iterator without building a list. Both return iterators, so they use constant memory, stream incrementally (even over infinite iterables), are implemented in C and faster than equivalent Python loops, and compose cleanly (e.g. `islice(chain(...), 10)`). Other tools like `accumulate`, `compress`, `groupby`, and `batched` similarly replace manual index bookkeeping and intermediate list allocation, reducing memory spikes and off-by-one bugs.
 - id: python-itergen-protocol-04
   answer: |-
-    An iterable implements `__iter__()`, returning a fresh iterator. An iterator implements
-    both `__iter__()` (usually returning `self`) and `__next__()` (raising `StopIteration` when
-    exhausted). `for` calls `iter(obj)` then repeatedly `__next__()`. Because iterators are
-    stateful and one-shot, iterating the same iterator object twice yields nothing the second
-    time, whereas iterating an iterable like a list twice gives all elements each time since
-    each `iter()` call creates a new iterator. Generator objects are iterators, not re-iterable
-    iterables.
+    An iterable implements `__iter__()` returning an iterator. An iterator implements `__iter__()` returning `self` and `__next__()` returning the next item or raising `StopIteration`. The distinction matters because iteration calls `iter(obj)` to obtain a fresh iterator: `list` is iterable but not an iterator, so each `for` loop gets a new `list_iterator` and you can iterate the same list repeatedly. An iterator (including a generator) is stateful and single-pass; once exhausted it stays exhausted, so a second loop over the same iterator produces nothing.
 - id: python-context-with-01
   answer: |-
-    `with expr as name:` calls `expr.__enter__()` before the body and binds its return value to
-    `name`, then guarantees `expr.__exit__(exc_type, exc_val, exc_tb)` runs when the block
-    exits — including via exception, `return`, `break`, or `continue`. The context manager
-    protocol is `__enter__` and `__exit__`; a truthy return from `__exit__` suppresses the
-    exception, otherwise it propagates after cleanup.
+    `with expr as name:` calls `expr.__enter__()` (binding its return value to `name`) and guarantees that `expr.__exit__(exc_type, exc_val, exc_tb)` is called when the block exits, including on exceptions, `return`, `break`, or `continue` (assuming `__enter__` succeeded; a hard process kill is not guaranteed). The context manager implements `__enter__` and `__exit__`; `__exit__` can suppress the exception by returning a truthy value, otherwise the exception propagates after cleanup. This guarantees resource release without `try/finally` boilerplate.
 - id: python-context-contextmanager-02
   answer: |-
-    `@contextlib.contextmanager` wraps a generator function that yields exactly once into a
-    context manager: code before `yield` is setup executed on `__enter__`, the yielded value
-    becomes the `as` target, and code after `yield` is teardown executed on `__exit__`. Put
-    teardown in a `finally` block so it runs even when the body raises; an exception from the
-    body is thrown back into the generator at the `yield` point, so an `except` in the
-    generator can handle or suppress it.
+    `@contextlib.contextmanager` decorates a generator function that yields exactly once and returns a context manager object. On `__enter__`, the generator is advanced to its `yield`; the yielded value becomes the `as` target. On `__exit__`, the generator is resumed at the `yield`, with any exception thrown back into it at that point (using `gen.throw`), so teardown in a `finally` block always runs. Setup goes before `yield`, teardown after `yield` (ideally in `finally`); returning `True` from the generator suppresses the exception. Exceptions before `yield` happen during `__enter__`, so post-yield cleanup does not run.
 - id: python-context-exitstack-03
   answer: |-
-    `contextlib.ExitStack` lets you enter a dynamic, runtime-determined number of context
-    managers and register arbitrary cleanup callbacks (`callback`), with `pop_all()` to transfer
-    ownership. A plain nested `with` requires the set of managers to be known statically in
-    source code. ExitStack avoids deep nesting and conditional-entry bugs: if entering manager 3
-    fails, managers 1 and 2 are still unwound in reverse order.
+    `contextlib.ExitStack` manages a dynamic, runtime-determined number of context managers: call `enter_context(cm)` for each manager you need (plus `callback(fn)` for plain cleanup functions) and the stack guarantees reverse-order cleanup on normal exit and exceptions, with the same exception-suppression semantics as nested `with`. A plain nested `with` requires a statically fixed number of managers known at code-writing time, leading to deep nesting or repeated `try/finally` when the count depends on data. `ExitStack` also supports `pop_all()` to transfer ownership of registered cleanups to another stack or scope.
 - id: python-context-async-04
   answer: |-
-    `async with` is the asynchronous counterpart of `with`: it awaits
-    `obj.__aenter__()` on entry and `await obj.__aexit__(exc_type, exc_val, exc_tb)` on exit.
-    These async dunder methods can await I/O — for example acquiring an `asyncio.Lock` or
-    opening an `aiohttp` session — without blocking the event loop. Regular `with` calls
-    synchronous `__enter__`/`__exit__`, which cannot await; using it for async resources would
-    block the loop or fail to complete the async setup/teardown. Helpers are
-    `contextlib.asynccontextmanager` and `contextlib.AsyncExitStack`.
+    `async with` is the async version of `with`: it awaits `__aenter__()` on entry and `__aexit__(exc_type, exc_val, exc_tb)` on exit, implementing the async context manager protocol (`contextlib.AbstractAsyncContextManager`). A regular `with` calls synchronous `__enter__`/`__exit__`, which cannot suspend to await async acquisition or release; for resources like an `asyncio.Lock`, an aiohttp session, or an async database connection, those hooks would have to block the event loop or fire-and-forget a task, breaking cooperative scheduling and cleanup ordering. Use `@contextlib.asynccontextmanager` for the generator-based analogue.
 - id: python-decorators-basics-01
   answer: |-
-    Fundamentally a decorator is a callable that takes a function (or class) and returns a
-    replacement callable or object; `@dec` is syntax sugar for `f = dec(f)`. Wrappers should
-    use `@functools.wraps(f)` because it copies `__name__`, `__doc__`, `__qualname__`,
-    `__module__`, and `__annotations__` and sets `__wrapped__` to the original, preserving
-    introspection, `help()`, signature inspection, and documentation tools.
+    A decorator is fundamentally a callable that receives a function or class and returns a replacement callable (usually a wrapper around the original). `@decorator` above `def f` is syntactic sugar for `f = decorator(f)`. The wrapper should use `@functools.wraps(f)` because it copies metadata (`__name__`, `__doc__`, `__module__`, `__qualname__`, `__annotations__`) and sets `__wrapped__`, so `help()`, tracebacks, logging, and `inspect.signature` still reflect the original function rather than a generic `wrapper`.
 - id: python-decorators-args-02
   answer: |-
-    In `@retry(times=3)`, Python evaluates `retry(times=3)` first and then calls the result
-    with the decorated function. So `retry` must be a decorator factory: an outer function
-    taking `times` that returns the actual decorator, which takes `func` and returns the
-    wrapper. That gives three levels: `def retry(times=3): def deco(func): def wrapper(*a, **kw): ... return wrapper; return deco`.
-    Without the extra layer, `times=3` would be passed as the object to decorate.
+    With `@retry(times=3)`, Python evaluates `retry(times=3)` first at definition time, then calls the resulting decorator with `f`: `f = retry(times=3)(f)`. So `retry` is a decorator factory, not a decorator itself, and needs three levels: outer function taking the configuration (`times`), middle function taking the target function (`func`), and inner wrapper function taking the call arguments. A plain `@decorator` has only the middle and inner levels because Python passes `f` directly.
 - id: python-decorators-stacking-03
   answer: |-
-    With `@a` above `@b` above `def f`, the result is `f = a(b(f))`: `b` is applied first
-    (closest to `def`), then `a`. When the decorated name is called, `a`'s wrapper runs
-    outermost, calls `b`'s wrapper, which calls the original `f`; control returns in the
-    reverse order. Decorator application runs bottom-up; wrapper execution runs top-down.
+    Given `@a` above `@b` above `def f`, decorators are applied bottom-up: `f = a(b(f))`. `b` wraps the original `f` first, then `a` wraps that result. When the final `f` is called, the wrappers execute top-down (outside-in): `a`'s wrapper runs first, calls `b`'s wrapper, which calls the original function, then control unwinds back through `b`'s post-call code and then `a`'s post-call code.
 - id: python-decorators-class-04
   answer: |-
-    A class decorator receives the class object and returns a class (possibly a replacement),
-    so it can add or rewrite methods and attributes, register subclasses, wrap `__init__`,
-    or enforce invariants. Standard library examples: `@dataclasses.dataclass`, which generates
-    `__init__`, `__repr__`, `__eq__` and other methods on the class, and
-    `@functools.total_ordering`, which fills in missing rich-comparison methods from `__eq__`
-    and one ordering method. `@enum.unique` and `@typing.runtime_checkable` are others.
+    A class decorator receives the class object and returns a class (usually the same class with modified attributes, or a new class/subclass). It can add or wrap methods, inject fields or `__slots__`, register the class in a plugin/serialization registry, enforce invariants, or alter inheritance. Standard library examples: `@dataclasses.dataclass`, which adds `__init__`, `__repr__`, `__eq__` and other generated methods from annotations, and `functools.total_ordering`, which fills in missing rich comparison methods from `__eq__` and one ordering method.
 - id: python-datamodel-eqhash-01
   answer: |-
-    In Python 3, defining `__eq__` without `__hash__` sets `__hash__ = None` on the class, so
-    instances are unhashable and cannot be dict keys or set members. Python requires that equal
-    objects have equal hashes; if `__eq__` is customized, the default identity-based hash would
-    violate that rule for equal but distinct objects. Hashing mutable objects is also unsafe
-    because changing fields would change their hash after insertion into a dict or set. If
-    instances are logically immutable, define `__hash__` consistent with `__eq__` (a == b
-    implies hash(a) == hash(b)); `@dataclass(frozen=True)` does this automatically.
+    Defining `__eq__` without also defining `__hash__` sets `__hash__ = None` on that class, so instances become unhashable and cannot be used as dict keys or set members. Hash-based containers require consistency: if `a == b` then `hash(a) == hash(b)`, otherwise an equal key can land in a different hash bucket and lookups fail. Therefore `__hash__` must be based on exactly the fields used by `__eq__` and those fields must not change while the object is in a hash-based container; mutable value classes should stay unhashable, while immutable ones can define both.
 - id: python-datamodel-slots-02
   answer: |-
-    Declaring `__slots__ = ("x", "y")` tells CPython to create fixed slot descriptors for
-    those attributes and omit the per-instance `__dict__` (and `__weakref__` unless
-    `"__weakref__"` is included). This cuts memory per instance, speeds attribute access, and
-    prevents setting undeclared attributes. You give up dynamic attributes, `__dict__` access,
-    weak references by default, easy compatibility with decorators/mixins/serializers that
-    attach new attributes, and flexible multiple inheritance when base class layouts conflict.
+    Declaring `__slots__ = ("x", "y")` replaces the per-instance `__dict__` with fixed slot descriptors for the named attributes, cutting memory usage and speeding attribute access, and raising `AttributeError` when setting undeclared attributes. What you give up: dynamic attribute creation, the `__dict__` attribute (and `__weakref__` unless explicitly listed in `__slots__`), and easy monkeypatching or proxying of instance state; multiple inheritance can hit slot-layout conflicts, and subclasses that omit `__slots__` get a `__dict__` again. Descriptors and `property` still work with slots.
 - id: python-datamodel-mutable-03
   answer: |-
-    Default argument values are evaluated once when the `def` statement executes, not on each
-    call. So `def add(item, target=[]):` creates one list shared by every call that omits
-    `target`; appending in one call leaks into all later calls. The correct pattern is a
-    sentinel default:
-    `def add(item, target=None): if target is None: target = []; target.append(item); return target`.
-    Alternatively accept a callable factory and call it inside the function.
+    Default argument values are evaluated once when the `def` statement executes, not on each call, so every call that omits `target` receives the same list object; appending in one call persists into all later calls. Correct pattern: use `None` as sentinel and create a fresh list inside the function:
+    `def add(item, target=None):`
+    `    if target is None: target = []`
+    `    target.append(item)`
+    `    return target`
+    (Alternatively take an iterable and build a new list from it rather than mutating the caller's object.)
 - id: python-datamodel-is-04
   answer: |-
-    `is` tests object identity (same object in memory); `==` dispatches to `__eq__` for value
-    equality. CPython interns small integers (-5 through 256), `None`, `True`, `False`, and
-    certain short identifier-like string literals, so two separately written `256` or `"abc"`
-    values often refer to the same object and `a is b` is True. Larger integers or computed
-    strings generally are distinct objects even when equal, so `is` is False. Never rely on
-    `is` for value comparison; use `is` only for singletons like `None`.
+    `is` tests object identity (both names refer to the exact same object); `==` invokes `__eq__` for value equality. CPython interns small integers (-5 through 256) and some short string literals/identifier-like strings, reusing one object, so `a is b` can be `True` for equal small ints or interned strings. That is an implementation optimization, not a language guarantee: larger integers, dynamically constructed strings (e.g. `"".join(...)`, concatenation of non-literals), or non-interned strings can be `==` yet `is False`, and two separately created equal objects are usually distinct. Use `is` for singletons like `None`, `True`, `False`, or custom sentinels; use `==` for value comparisons.
 - id: python-datamodel-descriptor-05
   answer: |-
-    A descriptor is any object defining `__get__`, `__set__`, or `__delete__`. Attribute lookup
-    `obj.attr` goes through the class MRO: a data descriptor (with `__set__` or `__delete__`)
-    takes precedence over the instance `__dict__`, then a non-data descriptor or class
-    attribute, then `__getattr__`. `property` is a data descriptor whose `__get__`/`__set__`
-    call the registered getter/setter functions. Plain functions are non-data descriptors:
-    their `__get__` binds the instance as `self` and returns a bound method when accessed on
-    an instance. `__set_name__` lets a descriptor learn its attribute name at class creation.
+    A descriptor is any object defining `__get__`, `__set__`, and/or `__delete__`; attribute lookup on an instance delegates to the class attribute's descriptor protocol via `type(obj).__dict__['name'].__get__(obj, type(obj))`. Data descriptors (with `__set__` or `__delete__`) take precedence over the instance `__dict__`; non-data descriptors (only `__get__`) can be shadowed by an instance attribute. `property` is a data descriptor whose `__get__`/`__set__`/`__delete__` call the wrapped getter/setter/deleter functions, which is why `obj.x` runs code. Functions are non-data descriptors: `function.__get__(instance, cls)` returns a bound method that automatically passes `instance` as `self`, explaining method binding.
 - id: python-errors-elsefinally-01
   answer: |-
-    `else` runs only when the `try` block finishes with no exception; `finally` always runs on
-    exit, whether or not an exception occurred (including after `return`, `break`, or
-    `continue`). Putting post-processing in `else` narrows the `try` to the operation you
-    actually expect to raise, so unrelated bugs (e.g. `AttributeError` or `KeyError` in
-    processing the result) are not accidentally caught and misdiagnosed by the `except` clauses.
+    `else` runs only when the `try` block finishes without raising an exception (after any `except` would have been skipped); `finally` always runs on leaving the statement, whether `try` succeeded, an `except` handled an error, or an exception propagated, including on `return`, `break`, or `continue`. Prefer `else` for success-only code so exceptions raised by that code are not accidentally caught by the `except` clauses. It narrows the guarded region to just the operation expected to raise those exceptions, avoiding masked bugs and making intent explicit.
 - id: python-errors-custom-02
   answer: |-
-    Define a custom exception as a subclass of `Exception` (or of a project-specific base
-    exception that itself subclasses `Exception`), with a descriptive name, docstring, and
-    optional attributes or `__init__` for context. Catch specific exception types rather than
-    a bare `except:` because bare `except` also catches `BaseException` subclasses such as
-    `KeyboardInterrupt`, `SystemExit`, and `asyncio.CancelledError`, breaking user interrupts,
-    clean shutdown, and task cancellation; it also hides programming errors. Narrow handlers
-    keep failure modes explicit, and `raise ... from err` preserves the underlying cause.
+    Subclass `Exception` (or a closer built-in such as `ValueError`, `LookupError`, or `OSError`) with a descriptive name, define `__init__` to store relevant context and call `super().__init__(message)`; avoid subclassing `BaseException`, which is reserved for control-flow exceptions like `KeyboardInterrupt`, `SystemExit`, and `asyncio.CancelledError`. Catch specific exception types so you only handle failures you actually expect: broad or bare `except:` catches unrelated bugs and interrupts, hides errors behind misleading fallbacks, and makes debugging harder.
 - id: python-errors-raisefrom-03
   answer: |-
-    `raise NewError(...) from err` explicitly links `err` as `__cause__` and sets
-    `__suppress_context__ = True`, so the traceback reads "The above exception was the direct
-    cause of the following exception" and hides the implicit context. A plain
-    `raise NewError(...)` inside an `except` block sets `__context__` to the active exception
-    automatically and the traceback reads "During handling of the above exception, another
-    exception occurred". Use `from None` to suppress the chained context entirely.
+    `raise NewError(...) from err` sets `NewError.__cause__ = err`, explicitly declaring that `err` directly caused the new exception; tracebacks show "The above exception was the direct cause of the following exception" and the original context display is suppressed. A plain `raise NewError(...)` inside an `except` block leaves `__cause__` as `None` and sets `__context__` to the active exception implicitly, so tracebacks show "During handling of the above exception, another exception occurred" — an incidental chaining that does not assert causality. Use `from err` for intentional translation and `from None` to suppress the chained context entirely.
 - id: python-errors-group-04
   answer: |-
-    `ExceptionGroup` (and `BaseExceptionGroup`), added in Python 3.11 via PEP 654, carry a
-    tuple of multiple exceptions raised together — needed for structured concurrency such as
-    `asyncio.TaskGroup`, where several tasks can fail at once. `except*` selects and handles
-    matching exception types inside a group, splitting out the handled members and re-raising
-    the rest as a remaining group; multiple `except*` clauses in one statement can each run.
-    A normal `except ExceptionGroup` sees only the single group object and cannot target
-    individual contained exception types or partially handle them; `except*` also cannot be
-    mixed with plain `except` in the same `try` statement.
+    `ExceptionGroup` (and `BaseExceptionGroup` for groups containing `BaseException` subclasses) holds multiple simultaneous exceptions in its `.exceptions` attribute; added in Python 3.11 (PEP 654) for structured concurrency such as `asyncio.TaskGroup` and any API that can fail in several independent ways at once. `except*` matches a type against each exception inside the group rather than the group object: matching exceptions are handled, unmatched ones are re-wrapped into a remaining group that propagates, and several `except*` clauses can each handle a different subset of one group. A normal `except ExceptionGroup as eg` catches the entire group as one exception and requires manually iterating `eg.exceptions`; the variable bound by `except*` is always an `ExceptionGroup` of that clause's matched subset. Note that a bare `except*:` is not allowed and `except*` cannot mix in the same `try` as plain `except` for the same group handling.

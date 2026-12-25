@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -91,20 +92,40 @@ func TestRemoteFileTreeExpandBadgesChangedFile(t *testing.T) {
 	}
 }
 
-// Admission widened from exact project path to containment must not admit
-// paths that merely share the project root's string prefix, or that escape it.
+// ".." is refused on the remote tree (400). A sibling that shares the project
+// root's string prefix is no longer a refusal: the UI browses any folder on the
+// saved host (user decision, 2026-12-25). It is listed when it exists and is 404
+// when it does not.
 func TestRemoteFileTreeRejectsPathsOutsideProject(t *testing.T) {
 	installFakeSSH(t)
 	repo := t.TempDir()
 	writeFile(t, filepath.Join(repo, "top.txt"), "top\n")
+	sibling := repo + "2"
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(sibling, "x.txt"), "x\n")
 
 	h := newTestHandlerWithRemote(t, "ci.local", repo)
-	for _, p := range []string{repo + "2", repo + "2/x", repo + "/../other", repo + "/src/../../etc"} {
+	for _, p := range []string{repo + "/../other", repo + "/src/../../etc"} {
 		req := httptest.NewRequest(http.MethodGet, "/api/files/tree?host=ci.local&depth=1&path="+url.QueryEscape(p), nil)
 		rr := httptest.NewRecorder()
 		h.HandleFileTree(rr, req)
 		if rr.Code != http.StatusBadRequest {
 			t.Errorf("path %q: status = %d, want 400 (body=%s)", p, rr.Code, rr.Body.String())
 		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/files/tree?host=ci.local&depth=1&path="+url.QueryEscape(sibling), nil)
+	rr := httptest.NewRecorder()
+	h.HandleFileTree(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "x.txt") {
+		t.Errorf("sibling %q: status = %d body=%s, want 200 listing x.txt", sibling, rr.Code, rr.Body.String())
+	}
+	missing := repo + "2/missing"
+	req = httptest.NewRequest(http.MethodGet, "/api/files/tree?host=ci.local&depth=1&path="+url.QueryEscape(missing), nil)
+	rr = httptest.NewRecorder()
+	h.HandleFileTree(rr, req)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("missing %q: status = %d body=%s, want 404", missing, rr.Code, rr.Body.String())
 	}
 }

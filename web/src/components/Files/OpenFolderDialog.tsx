@@ -78,8 +78,7 @@ export default function OpenFolderDialog({ open, onOpenChange, onSubmit, project
             ) : (
               <>The folder is resolved on the machine running this server.</>
             )}{" "}
-            It is granted to the <strong>file editor only</strong> — the agent is not given
-            access to it, and the grant lasts only as long as this server runs.
+            The Files tree re-roots to it. Opening it does not change what the agent can access.
           </DialogDescription>
         </DialogHeader>
 
