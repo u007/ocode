@@ -60,6 +60,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import TopTabs from "./components/Layout/TopTabs";
 import { ProfileSwitcher } from "./components/ProfileSwitcher";
 import SettingsPanel from "./components/Settings/SettingsPanel";
+import MobilePanel from "./components/Mobile/MobilePanel";
 import { OPEN_PULSE_ASSISTANT_SETTINGS_EVENT } from "./lib/pulseAssistant";
 import EditorTabBar from "./components/Layout/EditorTabBar";
 import ProjectSidebar from "./components/Layout/ProjectSidebar";
@@ -591,8 +592,9 @@ function HomeApp() {
     // "pulse" is global, not a per-project view: persisting it would make the
     // NEXT project open straight into the dashboard, stranding the user away
     // from their own sessions. Leaving it therefore also leaves the previous
-    // view stored, so returning lands back where they were.
-    if (activeView === "pulse" || activeView === "models") return;
+    // view stored, so returning lands back where they were. Models and Mobile
+    // are global the same way.
+    if (activeView === "pulse" || activeView === "models" || activeView === "mobile") return;
     const t = setTimeout(() => {
       saveViewStateForProject(path, { view: activeView, focusedKind });
     }, 300);
@@ -1829,11 +1831,13 @@ function HomeApp() {
   // unhidden ask re-opens on return; a locally hidden question stays hidden
   // until its transcript "Open question" action is used. The sidebar Bell badge
   // and attention chime cover the out-of-sight case. See lib/dialogScope.
-  const sessionAskVisible = sessionAskSurfaceVisible({
-    activeView,
-    focusedKind,
-    activeSubTab: activeSessionTab?.activeSubTab,
-  });
+  const sessionAskVisible =
+    activeView !== "mobile" &&
+    sessionAskSurfaceVisible({
+      activeView,
+      focusedKind,
+      activeSubTab: activeSessionTab?.activeSubTab,
+    });
 
   // The active session's chat surface — the element the ask dialogs are confined
   // to, so a permission/question prompt covers THIS session's chat pane and
@@ -2446,6 +2450,14 @@ function HomeApp() {
               {activeView === "models" && (
                 <div className="relative flex-1 min-h-0 overflow-hidden flex">
                   <ModelsView />
+                </div>
+              )}
+
+              {/* Mobile — global Android phone mirroring view. Never persisted
+                  per project, like Pulse and Models. */}
+              {activeView === "mobile" && (
+                <div className="relative flex-1 min-h-0 overflow-hidden flex">
+                  <MobilePanel />
                 </div>
               )}
 

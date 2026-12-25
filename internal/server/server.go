@@ -227,6 +227,7 @@ func New(addr, username, password string, webFS fs.FS) *Server {
 	h.tailscaleShareSnapshot = s.tsShare.status
 	h.artifactTailscaleShareSnapshot = s.artifactShare.status
 	h.SetTerminalAccessPolicy(username != "" || password != "", isLoopbackBind(addr))
+	h.SetMobileOriginsProvider(s.mobileOrigins)
 	s.registerRoutes()
 	// Sweep an earlier process's orphaned Upstash boxes now, when the journal has rows.
 	h.resumeBoxSweepIfJournaled()
@@ -760,6 +761,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/config/ocode/local-models/enabled", s.authMiddleware(s.handleSetLocalModelEnabledConfig))
 	s.mux.HandleFunc("GET /api/config/ocode/fake-agent", s.authMiddleware(s.handler.HandleGetFakeAgentConfig))
 	s.mux.HandleFunc("PUT /api/config/ocode/fake-agent", s.authMiddleware(s.handler.HandleSetFakeAgentConfig))
+	// Mobile screen mirroring (local host only, v1). Behind authMiddleware like
+	// the terminal; each handler also enforces the terminal access policy and
+	// (for state-changing requests and WebSocket upgrades) an exact-Origin rule.
+	s.mux.HandleFunc("GET /api/mobile/devices", s.authMiddleware(s.handler.HandleMobileDevices))
+	s.mux.HandleFunc("POST /api/mobile/sessions", s.authMiddleware(s.handler.HandleMobileStartSession))
+	s.mux.HandleFunc("DELETE /api/mobile/sessions/{id}", s.authMiddleware(s.handler.HandleMobileStopSession))
+	s.mux.HandleFunc("GET /api/mobile/sessions/{id}/state", s.authMiddleware(s.handler.HandleMobileSessionState))
+	s.mux.HandleFunc("GET /api/mobile/sessions/{id}/stream", s.authMiddleware(s.handler.HandleMobileStream))
 	// Interactive pty terminal (always enabled). The browser cannot set an
 	// Authorization header on a WebSocket, so this relies on
 	// authMiddleware's ?token= support.

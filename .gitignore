@@ -77,6 +77,10 @@ internal/agent/models-snapshot.json
 # Built binary of tools/gen-models-snapshot (`go build -o gen-models-snapshot …`);
 # never commit the platform-specific artifact.
 /gen-models-snapshot
+# Mobile mirror: the scrcpy v5.2 server jar is a regenerable build input made by
+# `make prepare-mobile-assets`, embedded only under the `mobile_assets` build
+# tag (internal/mobile/serverjar_embed.go vs serverjar_stub.go). Never commit.
+internal/mobile/scrcpy-server-v5.2.jar
 ocodeconfig.json
 .opencode/snapshots
 

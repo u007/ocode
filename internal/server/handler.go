@@ -31,6 +31,7 @@ import (
 	"github.com/u007/ocode/internal/lsp"
 	"github.com/u007/ocode/internal/mcpcloud"
 	"github.com/u007/ocode/internal/messaging"
+	"github.com/u007/ocode/internal/mobile"
 	"github.com/u007/ocode/internal/monaco"
 	"github.com/u007/ocode/internal/paths"
 	"github.com/u007/ocode/internal/plugins"
@@ -344,6 +345,14 @@ type Handler struct {
 	// a loopback address.
 	terminalAuthConfigured bool
 	terminalLoopback       bool
+	// mobileManager and mobileListDevices back /api/mobile/*. The manager owns
+	// its own mutex; Handler.mu is never held across adb or session I/O.
+	mobileManager     mobileManager
+	mobileListDevices func(context.Context) ([]mobile.Device, error)
+	// mobileOrigins returns ocode's own allowed origins (local listen origin and
+	// configured HTTPS origins). Set by Server.New; nil fails closed. Never
+	// derived from the request Host header.
+	mobileOrigins func() []string
 	// terminalProcs tracks the pid of every open terminal pty, read by the
 	// terminal-processes emitter to report per-terminal CPU/mem.
 	terminalProcs *terminalRegistry
@@ -906,6 +915,7 @@ func NewHandler() *Handler {
 	appearanceService := appearance.NewService(appearanceHome, appearanceExtra)
 
 	veloMgr := newVeloManager()
+	mobileADB := mobile.NewADB()
 
 	h := &Handler{
 		agents:              make(map[string]*agentSession),
@@ -937,6 +947,8 @@ func NewHandler() *Handler {
 		bus:                 NewEventBus(),
 		terminalProcs:       newTerminalRegistry(),
 		terminalSessions:    newTerminalSessionTable(),
+		mobileManager:       newMobileManagerAdapter(mobile.NewManager(mobileADB)),
+		mobileListDevices:   mobileADB.ListDevices,
 		shellSessions: newShellSessionRegistry(func(opts shellpkg.SessionOptions) (shellSession, error) {
 			return shellpkg.NewSession(opts)
 		}, defaultSessionIdleTimeout, time.Now),

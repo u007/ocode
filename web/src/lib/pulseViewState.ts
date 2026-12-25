@@ -4,10 +4,10 @@ import { type PendingJumpView } from "./viewPersistence";
 
 /**
  * The merged Sessions tab plus the app-wide global views: the cross-project
- * Pulse dashboard and the Models (local model hub) view. Neither is persisted
- * per project; see App's view-state persist effect.
+ * Pulse dashboard, the Models (local model hub) view, and the Mobile phone
+ * mirror view. None is persisted per project; see App's view-state persist effect.
  */
-export type AppView = ActiveView | "pulse" | "models";
+export type AppView = ActiveView | "pulse" | "models" | "mobile";
 
 export interface PulseViewState {
   activeView: AppView;
