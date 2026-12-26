@@ -341,7 +341,9 @@ func saveDebugHandle(url, token string) {
 // cwd "/" and the old fallback used the home directory — both are huge trees
 // that trigger macOS TCC prompts (Documents, Desktop, Downloads, etc.) when the
 // file tree or LSP walker scans them, and the bash change-recorder already
-// skips them via unsafeWalkRoot.
+// skips them via unsafeWalkRoot. A macOS bundle's own Contents directory (or
+// anything inside it, such as Contents/Resources) is also unsafe: a bundled
+// launch can start there, and it is not a project.
 func IsUnsafeDesktopRoot(dir string) bool {
 	clean := filepath.Clean(dir)
 	if clean == string(filepath.Separator) {
@@ -349,6 +351,12 @@ func IsUnsafeDesktopRoot(dir string) bool {
 	}
 	if home, err := os.UserHomeDir(); err == nil && clean == filepath.Clean(home) {
 		return true
+	}
+	parts := strings.Split(filepath.ToSlash(clean), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if strings.HasSuffix(parts[i], ".app") && parts[i+1] == "Contents" {
+			return true
+		}
 	}
 	return false
 }

@@ -153,6 +153,28 @@ func TestStartServerRejectsUnauthed(t *testing.T) {
 	}
 }
 
+// A bundled launch can start in the app's own Contents directory (or inside
+// it), which must never become the project root. Projects that merely have
+// ".app" in the name, or a Contents folder outside an app bundle, stay safe.
+func TestIsUnsafeDesktopRootAppBundle(t *testing.T) {
+	cases := []struct {
+		dir  string
+		want bool
+	}{
+		{"/Applications/X.app/Contents/Resources", true},
+		{"/Applications/X.app/Contents/MacOS", true},
+		{"/Applications/X.app/Contents", true},
+		{"/Users/x/src/ocode", false},
+		{"/Users/x/foo.app", false},
+		{"/Users/x/myapp/Contents", false},
+	}
+	for _, tc := range cases {
+		if got := IsUnsafeDesktopRoot(tc.dir); got != tc.want {
+			t.Errorf("IsUnsafeDesktopRoot(%q) = %v, want %v", tc.dir, got, tc.want)
+		}
+	}
+}
+
 func testCert(t *testing.T) *server.LocalCert {
 	t.Helper()
 	c, err := server.NewLocalCert()

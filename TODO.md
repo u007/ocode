@@ -1,3 +1,15 @@
+## Open: Wails 3.2 upgrade and Quick Panel pilot: remaining checks (2026-12-26)
+
+- **TODO: check quitting on Wails 3.2**: unsaved-work quit block, close-to-quit, tray Quit. `ocode2.app` boots and the user reported it works.
+- **TODO: check the Quick Panel cases nobody has confirmed**: close/reopen, Allow once / Deny, sending a message, remote mode.
+- **FIXED by the guard, cause unconfirmed: bundled app starts in its own `Contents/Resources` folder** (seen 2026-12-26 launching `bin/ocode2.app`; the log anchors the scheduler and reminders there). The installed 3.1.0 app got `/` and fell back to a saved project. `IsUnsafeDesktopRoot` now rejects any directory that is, or is inside, a `*.app/Contents` directory, so the app falls back to a saved project. Likely cause, unconfirmed: the FluidUI graphics dependency changes directory at start. Relative paths on the command line are not affected: `cmd/ocode-desktop/main.go` takes no path argument (only `--session <id>`), so nothing resolves one against cwd.
+- **TODO: check that `ocode mcp serve` from the bundled app still sees its caller's folder.** The window start now changes folder inside a bundle; the command-line mode was not checked. If it does, the folder must be restored at start.
+- **TODO: the Quick Panel lists this machine's sessions only.**
+- **TODO: Quick Panel rows are tall.** Each session is a full card, so few fit on screen. Restructure the list layout later; the pilot keeps it.
+- **TODO: check the Quick Panel text-size gate in the running app.** It reads `UI.TextScale()` when a widget is added. Check that a size change above 100% hides an open card.
+- **TODO: the Mac binary is about 24 MB larger with FluidUI.** Decide whether the pilot is worth it.
+- **TODO: recheck the v3.1.0 workarounds** (dock badge click, `setHTML` print leak) against 3.2.
+
 ## Open: @path image references are not in the request image cap (2026-12-24)
 
 - **TODO: count `@path` image references in the request image budget if they ever hit the limit.** `capRequestImages` (`internal/agent/image_budget.go`) caps only the images already attached to a message. Images that `@path` references expand into user text at build time are not counted, so a turn that expands many of them could still pass the provider's 64 MiB request limit.

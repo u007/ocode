@@ -170,6 +170,13 @@ func runDesktopLocalSubcommand(args []string, stdout, stderr io.Writer) (handled
 }
 
 func main() {
+	// Wails' FluidUI automation (pkg/fluidui/window/automation_dev.go, built unless
+	// the production tag is set) serves a loopback MCP endpoint when this variable is
+	// set, and every child process would inherit it. The desktop app never needs it.
+	if err := os.Unsetenv("WAILS_FLUIDUI_MCP"); err != nil {
+		log.Printf("ocode-desktop: unset WAILS_FLUIDUI_MCP: %v", err)
+	}
+
 	// Hidden subcommand: internal/lsp/manager.go's spawnDaemonProcess re-execs
 	// os.Executable() with "lsp-daemon" to start a detached broker. In this
 	// binary os.Executable() resolves to ocode-desktop itself, so without this
@@ -489,12 +496,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Stable per-window id threaded into the webview so the frontend binds
-	// per-window profile state (active profile, chat config) to this desktop
-	// window and survives webview reloads (the random per-tab id the web
-	// falls back to would otherwise reset on every reload).
-	const desktopWindowName = "main"
-
 	// Per-launch secret the page must echo on every clipboard write (see
 	// pageClipboardText). It rides in the window URL as ?clip=.
 	clipNonceBytes := make([]byte, 16)
@@ -649,7 +650,7 @@ func main() {
 		// exactly what this view answers.
 		//
 		// NOTE: there is deliberately no dock-BADGE-click handler. Wails
-		// v3.1.0's dock service is still display-only
+		// v3.2.0's dock service is still display-only
 		// (SetBadge/SetCustomBadge/RemoveBadge), and the only dock event
 		// (`Mac.ApplicationShouldHandleReopen`) fires for a click anywhere on
 		// the dock icon — Wails already consumes it to reveal hidden windows,
@@ -659,6 +660,12 @@ func main() {
 			window.Show()
 			window.Focus()
 			openPulseInPage(window)
+		}),
+		// Quick Panel: a separate native FluidUI window listing live sessions. It
+		// is created on this click, never before app.Run, and is not attached to
+		// the tray icon. Closing it closes only that window.
+		application.NewMenuItem("Quick Panel").OnClick(func(ctx *application.Context) {
+			openQuickPanel(app, window, handle)
 		}),
 		// Web inspector for debugging the frontend. Also available from the
 		// native menu bar (View → Open Developer Tools, ⌥⌘I) in non-production
@@ -917,6 +924,13 @@ func desktopShutdownTimeout() time.Duration {
 	}
 	return defaultTimeout
 }
+
+// desktopWindowName is the stable per-window id threaded into the webview so the
+// frontend binds per-window profile state (active profile, chat config) to this
+// desktop window and survives webview reloads (the random per-tab id the web
+// falls back to would otherwise reset on every reload). The Quick Panel sends
+// the same id, so its sends bind to the same profile as the main window.
+const desktopWindowName = "main"
 
 // relaunchAfterQuit is set by restartDesktopApp just before it asks Wails to
 // quit. OnShutdown reads it to arm the relaunch helper, so a helper exists only
