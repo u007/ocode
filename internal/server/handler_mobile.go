@@ -51,6 +51,7 @@ type mobileSession interface {
 	Done() <-chan struct{}
 	Handshake() mobile.Handshake
 	SessionInfo() (mobile.SessionInfo, bool)
+	AudioStatus() (mobile.AudioStatus, bool)
 	Subscribe() (mobileSubscription, error)
 
 	SendTouch(action byte, pointerID int64, x, y, screenWidth, screenHeight int32, pressure float32, actionButton, buttons int32) error
@@ -69,6 +70,8 @@ type mobileSession interface {
 // mobileSubscription is the single viewer stream returned by Subscribe.
 type mobileSubscription interface {
 	Packets() <-chan mobile.Packet
+	AudioPackets() <-chan mobile.AudioPacket
+	AudioStatusChanged() <-chan struct{}
 	Close() error
 }
 
@@ -110,6 +113,7 @@ func (r *realMobileSession) Err() error                              { return r.
 func (r *realMobileSession) Done() <-chan struct{}                   { return r.s.Done() }
 func (r *realMobileSession) Handshake() mobile.Handshake             { return r.s.Handshake() }
 func (r *realMobileSession) SessionInfo() (mobile.SessionInfo, bool) { return r.s.SessionInfo() }
+func (r *realMobileSession) AudioStatus() (mobile.AudioStatus, bool) { return r.s.AudioStatus() }
 func (r *realMobileSession) SendTouch(action byte, pointerID int64, x, y, screenWidth, screenHeight int32, pressure float32, actionButton, buttons int32) error {
 	return r.s.SendTouch(action, pointerID, x, y, screenWidth, screenHeight, pressure, actionButton, buttons)
 }
@@ -156,7 +160,15 @@ type realMobileSubscription struct {
 }
 
 func (r *realMobileSubscription) Packets() <-chan mobile.Packet { return r.sub.Packets() }
-func (r *realMobileSubscription) Close() error                  { return r.sub.Close() }
+
+func (r *realMobileSubscription) AudioPackets() <-chan mobile.AudioPacket {
+	return r.sub.AudioPackets()
+}
+
+func (r *realMobileSubscription) AudioStatusChanged() <-chan struct{} {
+	return r.sub.AudioStatusChanged()
+}
+func (r *realMobileSubscription) Close() error { return r.sub.Close() }
 
 // SetMobileOriginsProvider installs the allowlist of ocode's own origins used
 // for mobile state-changing requests and WebSocket upgrades. Server.New sets
@@ -620,6 +632,44 @@ type mobileWSIO struct {
 	readDone chan struct{}
 }
 
+// mobileAudioStatusMessage is a JSON text frame: {"type":"audio_status", ...}.
+// Available is true only for raw PCM; then sampleRate, channels and format
+// describe the binary audio frames that follow. Otherwise message says why.
+type mobileAudioStatusMessage struct {
+	Type       string `json:"type"`
+	Available  bool   `json:"available"`
+	Codec      string `json:"codec,omitempty"`
+	SampleRate int    `json:"sampleRate,omitempty"`
+	Channels   int    `json:"channels,omitempty"`
+	Format     string `json:"format,omitempty"`
+	Message    string `json:"message,omitempty"`
+}
+
+func buildMobileAudioStatus(st mobile.AudioStatus) mobileAudioStatusMessage {
+	return mobileAudioStatusMessage{
+		Type:       "audio_status",
+		Available:  st.Available,
+		Codec:      st.Codec,
+		SampleRate: st.SampleRate,
+		Channels:   st.Channels,
+		Format:     st.Format,
+		Message:    st.Message,
+	}
+}
+
+// encodeMobileAudioPacket builds one binary audio frame: the 12-byte media
+// header shape with bit 63 (mobile.AudioFrameFlag) set, then the big-endian
+// u32 payload size, then the raw PCM payload (s16le, see AudioStatus). Video
+// frames never set bit 63, so a first byte >= 0x80 means audio.
+func encodeMobileAudioPacket(pkt mobile.AudioPacket) []byte {
+	out := make([]byte, mobile.PacketHeaderSize+len(pkt.Payload))
+	flags := mobile.AudioFrameFlag | (uint64(pkt.PTS) & mobile.PacketPTSMask)
+	binary.BigEndian.PutUint64(out[0:8], flags)
+	binary.BigEndian.PutUint32(out[8:12], uint32(len(pkt.Payload)))
+	copy(out[mobile.PacketHeaderSize:], pkt.Payload)
+	return out
+}
+
 func buildMobileVideoMeta(sess mobileSession, info mobile.SessionInfo) mobileVideoMetaMessage {
 	return mobileVideoMetaMessage{
 		Type:          "video_meta",
@@ -738,6 +788,25 @@ func (h *Handler) serveMobileStream(conn *websocket.Conn, sess mobileSession) {
 		}
 	}
 
+	// The audio status is written once per distinct value, and always before an
+	// audio frame that follows it. Only this loop writes to the socket.
+	var lastAudio mobile.AudioStatus
+	audioSent := false
+	sendAudioStatus := func() error {
+		st, known := sess.AudioStatus()
+		if !known || (audioSent && st == lastAudio) {
+			return nil
+		}
+		if err := ws.writeJSON(buildMobileAudioStatus(st)); err != nil {
+			return err
+		}
+		lastAudio, audioSent = st, true
+		return nil
+	}
+	if err := sendAudioStatus(); err != nil {
+		return
+	}
+
 	ticker := time.NewTicker(mobileWSPingInterval)
 	defer ticker.Stop()
 	for {
@@ -760,6 +829,22 @@ func (h *Handler) serveMobileStream(conn *websocket.Conn, sess mobileSession) {
 		case <-sess.Done():
 			_ = ws.writeJSON(mobileClosedServerMessage{Type: "closed", Reason: mobileClosedReason(sess)})
 			return
+		case pkt := <-sub.AudioPackets():
+			if err := sendAudioStatus(); err != nil {
+				return
+			}
+			// After available:false the client must not receive more audio, even
+			// for chunks still queued when the stream ended.
+			if !audioSent || !lastAudio.Available {
+				continue
+			}
+			if err := ws.writeMessage(websocket.BinaryMessage, encodeMobileAudioPacket(pkt)); err != nil {
+				return
+			}
+		case <-sub.AudioStatusChanged():
+			if err := sendAudioStatus(); err != nil {
+				return
+			}
 		case msg := <-ws.errCh:
 			if err := ws.writeJSON(mobileErrorServerMessage{Type: "error", Message: msg}); err != nil {
 				return

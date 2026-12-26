@@ -36,7 +36,9 @@ func mcpAuthTestConfig() *config.Config {
 
 func mcpAuthHandler(t *testing.T) *Handler {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	// setHomeTree, not a bare HOME override: outbound MCP calls are logged under
+	// paths.GlobalDataDir(), which on darwin reads HOME and XDG is ignored.
+	setHomeTree(t, t.TempDir())
 	h := NewHandler()
 	h.mu.Lock()
 	h.cfg = mcpAuthTestConfig()

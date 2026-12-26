@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Camera,
+  Circle,
   Home as HomeIcon,
   Layers,
   Maximize2,
@@ -8,6 +10,7 @@ import {
   RotateCw,
   Send,
   Smartphone,
+  Square,
   X,
 } from "lucide-react";
 import {
@@ -21,7 +24,12 @@ import {
   type MobileVideoMetaMessage,
 } from "@/api/mobile";
 import { detectMobileSupport } from "./support";
+import { isMobileAudioFrame } from "./decode";
+import { formatElapsed } from "./mirrorRecorder";
+import { parseAudioStatus } from "./phoneAudio";
 import { StreamDecoder } from "./streamDecoder";
+import { zoomAnchorScroll, type ZoomAnchor } from "./zoomAnchor";
+import { useMirrorCapture } from "./useMirrorCapture";
 import { fitVideoRect, mapClientToFrame } from "./pointer";
 import { PointerTransition } from "./pointerTransition";
 import {
@@ -36,6 +44,17 @@ import {
 import { ApiError } from "@/api/client";
 
 type SessionStatus = "idle" | "starting" | "connecting" | "streaming" | "disconnected";
+
+// Local view zoom only (trackpad pinch). Never sent to the phone.
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 4;
+
+function clampZoom(z: number): number {
+  return Number.isFinite(z) ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) : 1;
+}
+
+// Safari/WKWebView trackpad pinch fires these non-standard gesture events.
+type GestureLikeEvent = Event & { scale: number };
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -88,8 +107,16 @@ export default function MobilePanel() {
   const [videoMeta, setVideoMeta] = useState<MobileVideoMetaMessage | null>(null);
   const [hasFrame, setHasFrame] = useState(false);
   const [textInput, setTextInput] = useState("");
+  const [zoom, setZoom] = useState(1);
 
   const mountedRef = useRef(true);
+  // Zoom bookkeeping. `targetZoomRef` is the latest requested zoom (state lags
+  // while wheel/gesture events coalesce); `shownZoomRef` is the zoom the DOM shows.
+  const targetZoomRef = useRef(1);
+  const shownZoomRef = useRef(1);
+  // Set by each zoom step, applied in useLayoutEffect once the canvas has resized.
+  const zoomAnchorRef = useRef<Omit<ZoomAnchor, "toZoom"> | null>(null);
+  const lastPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const attemptRef = useRef(0);
   const sessionIdRef = useRef<string | null>(null);
   const videoMetaRef = useRef<MobileVideoMetaMessage | null>(null);
@@ -98,6 +125,7 @@ export default function MobilePanel() {
   const decoderRef = useRef<StreamDecoder | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mirrorAreaRef = useRef<HTMLDivElement | null>(null);
+  const capture = useMirrorCapture();
 
   const sendControlRef = useRef<(msg: MobileClientMessage) => void>(() => {});
   const sendControl = useCallback((msg: MobileClientMessage) => {
@@ -106,6 +134,60 @@ export default function MobilePanel() {
     ws.send(encodeClientMessage(msg));
   }, []);
   sendControlRef.current = sendControl;
+
+  /** Pointer offset inside the mirror area's padding box (the scroll origin). */
+  const areaPointer = useCallback((clientX: number, clientY: number) => {
+    const area = mirrorAreaRef.current;
+    if (!area) return null;
+    const rect = area.getBoundingClientRect();
+    return { x: clientX - rect.left - area.clientLeft, y: clientY - rect.top - area.clientTop };
+  }, []);
+
+  /**
+   * Zoom anchor point: the last pointer seen over the mirror area, or the
+   * centre of the visible area when none has been seen (Safari gesture events
+   * carry no reliable coordinates).
+   */
+  const zoomPointer = useCallback(() => {
+    const area = mirrorAreaRef.current;
+    const last = lastPointerRef.current;
+    const fromPointer = last ? areaPointer(last.clientX, last.clientY) : null;
+    if (fromPointer) return fromPointer;
+    return { x: (area?.clientWidth ?? 0) / 2, y: (area?.clientHeight ?? 0) / 2 };
+  }, [areaPointer]);
+
+  /**
+   * Set the local view zoom. With a pointer, the scroll position is re-anchored
+   * after the resize so the content under the pointer stays put. Without one
+   * (reset), any pending anchor is dropped.
+   */
+  const applyZoom = useCallback((next: number, pointer: { x: number; y: number } | null) => {
+    const area = mirrorAreaRef.current;
+    zoomAnchorRef.current =
+      pointer && area
+        ? {
+            x: pointer.x,
+            y: pointer.y,
+            scrollLeft: area.scrollLeft,
+            scrollTop: area.scrollTop,
+            fromZoom: shownZoomRef.current,
+          }
+        : null;
+    targetZoomRef.current = next;
+    setZoom(next);
+  }, []);
+
+  const resetZoom = useCallback(() => applyZoom(1, null), [applyZoom]);
+
+  useLayoutEffect(() => {
+    shownZoomRef.current = zoom;
+    const anchor = zoomAnchorRef.current;
+    const area = mirrorAreaRef.current;
+    if (!anchor || !area) return;
+    const next = zoomAnchorScroll({ ...anchor, toZoom: zoom });
+    area.scrollLeft = next.left;
+    area.scrollTop = next.top;
+  }, [zoom]);
 
   const [pointers] = useState(
     () => new PointerTransition((msg) => sendControlRef.current(msg)),
@@ -170,6 +252,7 @@ export default function MobilePanel() {
       ctx.fillRect(0, 0, cssW, cssH);
       const fitted = fitVideoRect(cssW, cssH, frame.displayWidth, frame.displayHeight);
       if (fitted) ctx.drawImage(frame, fitted.left, fitted.top, fitted.width, fitted.height);
+      capture.nativeFrame.draw(frame);
       if (!hasFrameRef.current) {
         hasFrameRef.current = true;
         setHasFrame(true);
@@ -177,10 +260,15 @@ export default function MobilePanel() {
     } finally {
       frame.close();
     }
-  }, []);
+  }, [capture.nativeFrame]);
 
   const handleServerText = useCallback(
     (raw: string, decoder: StreamDecoder | null) => {
+      const audioStatus = parseAudioStatus(raw);
+      if (audioStatus) {
+        capture.audio.handleStatus(audioStatus);
+        return;
+      }
       const msg = parseServerText(raw);
       if (!msg) return;
       if (msg.type === "video_meta") {
@@ -191,10 +279,11 @@ export default function MobilePanel() {
       } else if (msg.type === "closed") {
         setServerNotice(`Session closed: ${msg.reason}`);
         releaseAllPointers();
+        capture.endSession();
         setStatus("disconnected");
       }
     },
-    [updateMeta, releaseAllPointers],
+    [updateMeta, releaseAllPointers, capture.audio, capture.endSession],
   );
 
   const teardown = useCallback(
@@ -218,14 +307,18 @@ export default function MobilePanel() {
           console.error("mobile: closing socket failed", err);
         }
       }
+      // Before the mounted check: unmount-time teardown must also stop and save.
+      capture.endSession();
       if (!mountedRef.current) return;
       clearCanvas();
+      capture.resetFrames();
       setSessionId(null);
       setStatus("idle");
       setVideoMeta(null);
       updateMeta(null);
       hasFrameRef.current = false;
       setHasFrame(false);
+      resetZoom();
       setServerNotice(null);
       if (deleteOnServer && id) {
         try {
@@ -237,13 +330,17 @@ export default function MobilePanel() {
         }
       }
     },
-    [releaseAllPointers, clearCanvas, updateMeta],
+    [releaseAllPointers, clearCanvas, updateMeta, resetZoom, capture.endSession, capture.resetFrames],
   );
 
   const startSession = useCallback(
     async (serial: string) => {
       if (status === "starting" || status === "connecting" || status === "streaming") return;
-      await teardown(false);
+      // teardown(false) runs synchronously up to its end and closes the old
+      // audio context; beginSession then creates the new one in the same click.
+      const previous = teardown(false);
+      capture.beginSession();
+      await previous;
       const attempt = ++attemptRef.current;
       setSessionError(null);
       setServerNotice(null);
@@ -286,6 +383,10 @@ export default function MobilePanel() {
           if (typeof ev.data === "string") {
             handleServerText(ev.data, decoder);
           } else if (ev.data instanceof ArrayBuffer) {
+            if (isMobileAudioFrame(ev.data)) {
+              capture.audio.handleFrame(ev.data);
+              return;
+            }
             decoder.handleBinary(ev.data);
           } else {
             console.error("mobile: unexpected binary WS payload", typeof ev.data);
@@ -299,17 +400,27 @@ export default function MobilePanel() {
           if (wsRef.current !== ws) return;
           wsRef.current = null;
           releaseAllPointers();
+          capture.endSession();
           if (mountedRef.current) setStatus("disconnected");
         };
       } catch (err) {
         console.error(`mobile: starting session for ${serial} failed`, err);
         if (!mountedRef.current || attempt !== attemptRef.current) return;
+        capture.endSession();
         setStatus("idle");
         setSessionId(null);
         setSessionError(errorMessage(err));
       }
     },
-    [status, teardown, drawFrame, handleServerText, releaseAllPointers],
+    [
+      status,
+      teardown,
+      drawFrame,
+      handleServerText,
+      releaseAllPointers,
+      capture.beginSession,
+      capture.endSession,
+    ],
   );
 
   // Unmount cleanup: release active pointers, close decoder + socket. No DELETE
@@ -319,6 +430,7 @@ export default function MobilePanel() {
     return () => {
       mountedRef.current = false;
       attemptRef.current++;
+      capture.endSession();
       pointers.releaseAll();
       decoderRef.current?.close();
       decoderRef.current = null;
@@ -400,13 +512,51 @@ export default function MobilePanel() {
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (e.ctrlKey) {
+        // Trackpad pinch (Chrome/Firefox): zoom the view locally, send nothing.
+        const next = clampZoom(targetZoomRef.current * Math.exp(-e.deltaY * 0.01));
+        if (next !== targetZoomRef.current) {
+          applyZoom(next, areaPointer(e.clientX, e.clientY));
+        }
+        return;
+      }
       const meta = videoMetaRef.current;
       if (!meta || !sessionIdRef.current) return;
       sendControlRef.current(buildScrollMessage(e.deltaX, e.deltaY, meta.width, meta.height));
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
-  }, [sessionId]);
+
+    // Safari/WKWebView pinch. On touch screens two fingers already reach the
+    // phone as touch input, so the gesture path is only for non-touch devices.
+    const gestureEnabled = navigator.maxTouchPoints === 0;
+    let gestureStartZoom = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureStartZoom = targetZoomRef.current;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const next = clampZoom(gestureStartZoom * (e as GestureLikeEvent).scale);
+      if (next !== targetZoomRef.current) applyZoom(next, zoomPointer());
+    };
+    const area = mirrorAreaRef.current;
+    const onAreaPointerMove = (e: PointerEvent) => {
+      lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
+    };
+    if (gestureEnabled) {
+      canvas.addEventListener("gesturestart", onGestureStart);
+      canvas.addEventListener("gesturechange", onGestureChange);
+      area?.addEventListener("pointermove", onAreaPointerMove);
+    }
+    return () => {
+      canvas.removeEventListener("wheel", onWheel);
+      if (gestureEnabled) {
+        canvas.removeEventListener("gesturestart", onGestureStart);
+        canvas.removeEventListener("gesturechange", onGestureChange);
+        area?.removeEventListener("pointermove", onAreaPointerMove);
+      }
+    };
+  }, [sessionId, applyZoom, areaPointer, zoomPointer]);
 
   const handleKeyPress = (keycode: number) => {
     for (const msg of keyPressMessages(keycode)) sendControl(msg);
@@ -456,7 +606,7 @@ export default function MobilePanel() {
   return (
     <div
       data-testid="mobile-panel"
-      className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col p-4 gap-3"
+      className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col p-4 gap-3"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -576,7 +726,7 @@ export default function MobilePanel() {
       )}
 
       {inSession && (
-        <div className="flex flex-col flex-1 min-h-0 gap-2">
+        <div className="flex flex-col shrink-0 grow gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -627,6 +777,68 @@ export default function MobilePanel() {
               <Maximize2 className="w-3.5 h-3.5" />
               Fullscreen
             </button>
+            {zoom !== 1 && (
+              <button
+                type="button"
+                aria-label="Reset zoom"
+                title="Reset zoom to 100%"
+                onClick={resetZoom}
+                className="inline-flex items-center rounded-md border border-border px-2 py-1 text-xs tabular-nums hover:bg-muted"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Snapshot"
+              title="Save a PNG of the phone screen"
+              disabled={!controlsEnabled || !hasFrame}
+              onClick={() => void capture.takeSnapshot()}
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Snapshot
+            </button>
+            {capture.recording ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="Stop recording"
+                  onClick={capture.stopRecording}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  Stop
+                </button>
+                <span
+                  data-testid="mobile-recording-elapsed"
+                  className="text-xs tabular-nums text-destructive"
+                >
+                  {formatElapsed(capture.elapsedMs)}
+                </span>
+              </>
+            ) : (
+              <button
+                type="button"
+                aria-label="Start recording"
+                title="Record the phone screen and its sound"
+                disabled={!controlsEnabled || !hasFrame || capture.starting}
+                onClick={() => void capture.startRecording()}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+              >
+                <Circle className="w-3.5 h-3.5" />
+                Record
+              </button>
+            )}
+            <label className="inline-flex items-center gap-1 text-xs">
+              <input
+                type="checkbox"
+                checked={capture.includeMic}
+                disabled={capture.recording || capture.starting}
+                onChange={(e) => capture.setIncludeMic(e.target.checked)}
+              />
+              Include my mic
+            </label>
             <button
               type="button"
               aria-label="Disconnect"
@@ -640,8 +852,11 @@ export default function MobilePanel() {
 
           <div
             ref={mirrorAreaRef}
-            className="relative flex-1 min-h-0 rounded-md border border-border bg-black overflow-hidden"
+            className="mobile-mirror-scroll relative flex-1 min-h-[640px] rounded-md border border-border bg-black overflow-auto"
           >
+            {/* Absolute: the canvas never contributes to the layout size. Its
+                backing store is set from its own clientWidth/Height in drawFrame,
+                so an in-flow canvas could grow the panel in a feedback loop. */}
             <canvas
               ref={canvasRef}
               data-testid="mobile-canvas"
@@ -650,8 +865,12 @@ export default function MobilePanel() {
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerCancel}
               onLostPointerCapture={handlePointerCancel}
-              style={{ touchAction: "none" }}
-              className="h-full w-full block cursor-crosshair"
+              style={{
+                touchAction: "none",
+                width: `${zoom * 100}%`,
+                height: `${zoom * 100}%`,
+              }}
+              className="absolute left-0 top-0 block cursor-crosshair"
             />
             {!hasFrame && (
               <div
@@ -705,6 +924,28 @@ export default function MobilePanel() {
             If taps do not register, enable “USB debugging (Security settings)” on Xiaomi/MIUI
             devices.
           </p>
+        </div>
+      )}
+
+      {/* Outside both branches: a failed save after Disconnect must stay visible. */}
+      {capture.error && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-md border border-destructive/40 p-2 text-xs"
+        >
+          <span>{capture.error}</span>
+          <button
+            type="button"
+            onClick={capture.dismissError}
+            className="shrink-0 rounded-md border border-border px-2 py-0.5 hover:bg-muted"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {capture.notice && (
+        <div role="status" className="text-xs text-muted-foreground">
+          {capture.notice}
         </div>
       )}
     </div>

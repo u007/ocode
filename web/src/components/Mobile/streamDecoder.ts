@@ -3,6 +3,7 @@ import {
   buildDecoderCandidates,
   extractSpsPps,
   hasAnnexBStart,
+  isMobileAudioFrame,
   joinAnnexB,
   NAL_TYPE_IDR,
   NAL_TYPE_PPS,
@@ -89,6 +90,9 @@ export class StreamDecoder {
 
   handleBinary(data: ArrayBuffer | Uint8Array): void {
     if (this.closed) return;
+    // Audio frames are raw PCM. Nothing plays them yet, and they must never
+    // reach the H.264 decoder, whose header parse would accept them.
+    if (isMobileAudioFrame(data)) return;
     let packet: ParsedMediaPacket;
     try {
       packet = parseMediaPacket(data);

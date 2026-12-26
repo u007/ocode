@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-
-	"github.com/u007/ocode/internal/tool"
 )
 
 // rmTempGlobProject returns a project directory outside every temp root. It
@@ -216,12 +214,9 @@ func TestBashDecideTempGlobRmLineRules(t *testing.T) {
 // An allowed root below a temp root must not be wiped by a glob that matches it.
 // The root is added the way the server's paths config does, and restored after.
 func TestBashDecideTempGlobRmSharedRoot(t *testing.T) {
-	prior := tool.PersistentExtraAllowedRoots()
-	t.Cleanup(func() { tool.SetPersistentExtraAllowedPaths(prior) })
-	tool.SetPersistentExtraAllowedPaths(append(append([]string(nil), prior...), "/tmp/shared-x"))
-
 	pm := NewPermissionManager()
 	pm.SetWorkDir(rmTempGlobProject(t))
+	pm.SetExtraAllowedPaths([]string{"/tmp/shared-x"})
 	pm.SetMode(PermissionModeYOLO)
 	for _, cmd := range []string{"rm -rf /tmp/sha*", "rm -rf /tmp/*"} {
 		if dec := decideYOLO(t, pm, cmd); !askRmPrefix(dec) {

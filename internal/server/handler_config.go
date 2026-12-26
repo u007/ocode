@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/u007/ocode/internal/agent"
@@ -22,6 +21,7 @@ import (
 	"github.com/u007/ocode/internal/network"
 	"github.com/u007/ocode/internal/ocr"
 	"github.com/u007/ocode/internal/paths"
+	"github.com/u007/ocode/internal/projects"
 	"github.com/u007/ocode/internal/redact"
 	"github.com/u007/ocode/internal/remote"
 	"github.com/u007/ocode/internal/tool"
@@ -2124,12 +2124,148 @@ func (h *Handler) HandleSetAudioGenConfig(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, req)
 }
 
-// HandleGetPathsConfig reports the extra-allowed-paths and upload-directory settings.
-func (h *Handler) HandleGetPathsConfig(w http.ResponseWriter, r *http.Request) {
+// pathsProjectRoot resolves the project whose extra_allowed_paths a paths
+// request addresses: session_id wins (canonical registered root), then an
+// explicit project= (an exact registered project root), then the server's
+// default project. Extra dirs are per project, never process-global.
+func (h *Handler) pathsProjectRoot(r *http.Request) (string, error) {
+	if r != nil {
+		q := r.URL.Query()
+		if sid := strings.TrimSpace(q.Get("session_id")); sid != "" {
+			if h.sessions != nil {
+				// Resolve also finds a saved session not yet loaded into memory
+				// (for example after a server restart); Lookup only checks memory.
+				if entry, err := h.sessions.Resolve(sid); err == nil && entry != nil && entry.ProjectRoot != "" {
+					return entry.ProjectRoot, nil
+				}
+			}
+			return "", fmt.Errorf("session %q not found", sid)
+		}
+		if p := strings.TrimSpace(q.Get("project")); p != "" {
+			if expanded, err := projects.ExpandHome(p); err == nil {
+				p = expanded
+			}
+			for _, root := range h.allowedProjectRoots() {
+				if root == p || sameProjectRoot(root, p) {
+					return root, nil
+				}
+			}
+			return "", fmt.Errorf("project %q is not registered with this server", p)
+		}
+	}
+	if h.workDir != "" {
+		return h.workDir, nil
+	}
+	return "", nil
+}
+
+// projectExtraAllowedPaths reads one project's extra_allowed_paths from its
+// .ocode/settings.json. An empty root yields an empty list.
+func (h *Handler) projectExtraAllowedPaths(root string) ([]string, error) {
+	if root == "" {
+		return nil, nil
+	}
+	return config.LoadProjectExtraAllowedPaths(root)
+}
+
+// allProjectExtraAllowedPaths returns the per-project extra dirs across every
+// registered project. It exists only for UI file surfaces: a Files-tree request
+// for an extra dir does not carry the project that owns it. Never use this for
+// agent permissions (those follow the session's own project).
+func (h *Handler) allProjectExtraAllowedPaths() []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, root := range h.allowedProjectRoots() {
+		paths, err := h.projectExtraAllowedPaths(root)
+		if err != nil {
+			log.Printf("extra_allowed_paths: load project %q: %v", root, err)
+			continue
+		}
+		for _, p := range paths {
+			if p == "" {
+				continue
+			}
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// refreshProjectExtraAllowedPaths pushes a saved project's extra roots to every
+// live agent of that project so adds/removes take effect immediately. Other
+// projects' agents are untouched.
+func (h *Handler) refreshProjectExtraAllowedPaths(root string, list []string) {
+	if root == "" {
+		return
+	}
 	h.mu.Lock()
-	extraPaths, uploadDir := []string(nil), ""
+	ids := make([]string, 0, len(h.agents))
+	for id := range h.agents {
+		ids = append(ids, id)
+	}
+	h.mu.Unlock()
+	for _, id := range ids {
+		if !sameProjectRoot(h.projectRootForSession(id), root) {
+			continue
+		}
+		if as := h.lookupAgentSession(id); as != nil && as.agent != nil {
+			as.agent.SetExtraAllowedPaths(list)
+		}
+	}
+	if rc := h.RCBridge(); rc != nil && sameProjectRoot(h.projectRootForSession(rc.SessionID), root) {
+		if ag := rc.Agent(); ag != nil {
+			ag.SetExtraAllowedPaths(list)
+		}
+	}
+}
+
+func sameProjectRoot(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	return sameExtraRoot(a, b)
+}
+
+// projectRootForSession resolves a session's project root for per-project
+// settings, falling back to its live agent workdir then the server default.
+func (h *Handler) projectRootForSession(id string) string {
+	if root := h.sessionProjectRoot(id); root != "" {
+		return root
+	}
+	if as := h.lookupAgentSession(id); as != nil && as.agent != nil {
+		if wd := as.agent.WorkDir(); wd != "" {
+			return wd
+		}
+	}
+	if h.workDir != "" {
+		return h.workDir
+	}
+	return ""
+}
+
+// HandleGetPathsConfig reports the requested project's extra-allowed-paths and
+// the global upload-directory setting.
+func (h *Handler) HandleGetPathsConfig(w http.ResponseWriter, r *http.Request) {
+	root, err := h.pathsProjectRoot(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	extraPaths, err := h.projectExtraAllowedPaths(root)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read project settings: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	uploadDir := ""
 	if h.cfg != nil {
-		extraPaths = h.cfg.Ocode.ExtraAllowedPaths
 		uploadDir = h.cfg.Ocode.UploadDir
 	}
 	h.mu.Unlock()
@@ -2172,7 +2308,8 @@ func (h *Handler) HandleGetPathsConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HandleSetPathsConfig persists the extra-allowed-paths and upload-directory settings.
+// HandleSetPathsConfig persists the requested project's extra-allowed-paths and
+// the global upload-directory setting.
 func (h *Handler) HandleSetPathsConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExtraAllowedPaths []string `json:"extra_allowed_paths"`
@@ -2182,28 +2319,39 @@ func (h *Handler) HandleSetPathsConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := config.SaveOcodePathsConfig(req.ExtraAllowedPaths, req.UploadDir); err != nil {
+	root, err := h.pathsProjectRoot(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if root == "" {
+		writeError(w, http.StatusBadRequest, "project is required")
+		return
+	}
+	list, err := config.SaveProjectExtraAllowedPaths(root, req.ExtraAllowedPaths)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save project settings: "+err.Error())
+		return
+	}
+	if err := config.SaveOcodeUploadDir(req.UploadDir); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
 		return
 	}
 	h.mu.Lock()
 	if h.cfg != nil {
-		h.cfg.Ocode.ExtraAllowedPaths = req.ExtraAllowedPaths
 		h.cfg.Ocode.UploadDir = req.UploadDir
 	}
 	h.mu.Unlock()
-	// Keep the process-global tool allowlist in sync so file tools executed by
-	// the server honor new/removed roots immediately (web /add-dir parity).
-	applyExtraAllowedPathsToRuntime(req.ExtraAllowedPaths)
+	h.refreshProjectExtraAllowedPaths(root, list)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"extra_allowed_paths": req.ExtraAllowedPaths,
+		"extra_allowed_paths": list,
 		"upload_dir":          req.UploadDir,
 	})
 }
 
-// HandleAddExtraDir adds one root to extra_allowed_paths. A relative path is
-// refused: it would resolve against the server's cwd, which is "/" for a
-// Finder-launched desktop app.
+// HandleAddExtraDir adds one root to the requested project's extra_allowed_paths.
+// A relative path is refused: it would resolve against the server's cwd, which
+// is "/" for a Finder-launched desktop app.
 func (h *Handler) HandleAddExtraDir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
@@ -2221,52 +2369,47 @@ func (h *Handler) HandleAddExtraDir(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path cannot be resolved")
 		return
 	}
-	h.mu.Lock()
-	loaded := h.cfg != nil
-	h.mu.Unlock()
-	if !loaded {
-		writeError(w, http.StatusInternalServerError, "config not loaded")
+	root, err := h.pathsProjectRoot(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := config.AddExtraAllowedPathGlobal(p, sameExtraRoot); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+	if root == "" {
+		writeError(w, http.StatusBadRequest, "project is required")
 		return
 	}
-	h.mu.Lock()
-	if !slices.ContainsFunc(h.cfg.Ocode.ExtraAllowedPaths, func(e string) bool { return sameExtraRoot(e, p) }) {
-		h.cfg.Ocode.ExtraAllowedPaths = append(h.cfg.Ocode.ExtraAllowedPaths, p)
+	list, err := config.AddProjectExtraAllowedPath(root, p, sameExtraRoot)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save project settings: "+err.Error())
+		return
 	}
-	list := slices.Clone(h.cfg.Ocode.ExtraAllowedPaths)
-	h.mu.Unlock()
-	applyExtraAllowedPathsToRuntime(list)
+	h.refreshProjectExtraAllowedPaths(root, list)
 	writeJSON(w, http.StatusOK, map[string]any{"extra_allowed_paths": list})
 }
 
-// HandleRemoveExtraDir removes every entry for one root from extra_allowed_paths,
-// from both the global config and the project .ocode/settings.json that the
-// runtime list merges.
+// HandleRemoveExtraDir removes every entry for one root from the requested
+// project's extra_allowed_paths.
 func (h *Handler) HandleRemoveExtraDir(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimSpace(r.URL.Query().Get("path"))
 	if p == "" {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	h.mu.Lock()
-	loaded := h.cfg != nil
-	h.mu.Unlock()
-	if !loaded {
-		writeError(w, http.StatusInternalServerError, "config not loaded")
+	root, err := h.pathsProjectRoot(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := config.RemoveExtraAllowedPath(p, sameExtraRoot); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
+	if root == "" {
+		writeError(w, http.StatusBadRequest, "project is required")
 		return
 	}
-	h.mu.Lock()
-	h.cfg.Ocode.ExtraAllowedPaths = slices.DeleteFunc(slices.Clone(h.cfg.Ocode.ExtraAllowedPaths), func(e string) bool { return sameExtraRoot(e, p) })
-	list := slices.Clone(h.cfg.Ocode.ExtraAllowedPaths)
-	h.mu.Unlock()
-	applyExtraAllowedPathsToRuntime(list)
+	list, err := config.RemoveProjectExtraAllowedPath(root, p, sameExtraRoot)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save project settings: "+err.Error())
+		return
+	}
+	h.refreshProjectExtraAllowedPaths(root, list)
 	writeJSON(w, http.StatusOK, map[string]any{"extra_allowed_paths": list})
 }
 

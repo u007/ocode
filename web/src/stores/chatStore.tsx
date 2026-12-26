@@ -651,6 +651,21 @@ export type ChatAction =
       model?: string;
       checkpoints?: string[];
     }
+  // Seeds a session's advisor model from a server read (dialog GET / post-
+  // failure refresh) only when no optimistic write is pending.
+  | {
+      type: "HYDRATE_SESSION_ADVISOR_CONFIG";
+      sessionId: string;
+      model: string;
+      checkpoints?: string[];
+    }
+  // Clears a failed optimistic advisor write only while it is still the
+  // current override; a late failure must not erase a newer pick.
+  | {
+      type: "ROLLBACK_SESSION_ADVISOR_CONFIG";
+      sessionId: string;
+      expectedModel: string;
+    }
   | { type: "SET_OCR_MODEL"; model: string }
   | { type: "SET_OCR_ENABLED"; enabled: boolean }
   | { type: "SET_OCR_BACKEND"; backend: string }
@@ -1130,6 +1145,22 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         advisorModel: action.model,
         advisorCheckpoints: action.checkpoints,
       }));
+    case "HYDRATE_SESSION_ADVISOR_CONFIG":
+      return updateSession(state, action.sessionId, (s) =>
+        s.advisorModel === undefined
+          ? {
+              ...s,
+              advisorModel: action.model,
+              advisorCheckpoints: action.checkpoints,
+            }
+          : s,
+      );
+    case "ROLLBACK_SESSION_ADVISOR_CONFIG":
+      return updateSession(state, action.sessionId, (s) =>
+        s.advisorModel === action.expectedModel
+          ? { ...s, advisorModel: undefined, advisorCheckpoints: undefined }
+          : s,
+      );
     case "SET_OCR_MODEL":
       return { ...state, ocrModel: action.model };
     case "SET_OCR_ENABLED":
@@ -1645,7 +1676,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           // Same reconciliation for the model + triggers: a session-tagged
           // snapshot carries THAT chat's advisor model, so once it agrees the
           // optimistic value has landed in tuiStatus and the override can go.
-          const snapshotModel = action.status?.advisor_model;
+          const snapshotModel = action.status?.advisor_model ?? "";
           const modelConfirmed =
             s.advisorModel !== undefined && snapshotModel === s.advisorModel;
           return {

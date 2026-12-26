@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"sync"
+
+	"github.com/u007/ocode/internal/mcplog"
 )
 
 // cloudRelayScopes is the explicit allowlist served over the public cloud
@@ -43,7 +46,8 @@ func newCloudRelayServer(out io.Writer, scopes []string, from string) *mcpServer
 	for _, scope := range scopes {
 		granted[scope] = true
 	}
-	s := &mcpServer{out: out, from: from, tools: map[string]toolSpec{}}
+	s := &mcpServer{out: out, from: from, tools: map[string]toolSpec{},
+		transport: mcplog.TransportCloud, scopes: strings.Join(scopes, " ")}
 	for _, spec := range mcpToolSpecs() {
 		scope, ok := cloudRelayScopes[spec.name]
 		if !ok || !granted[scope] {
@@ -75,20 +79,35 @@ func (r *CloudRelay) Handle(ctx context.Context, raw []byte, scopes []string) ([
 	var req struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
-		Params struct {
-			Name string `json:"name"`
-		} `json:"params"`
+		Params json.RawMessage `json:"params"`
 	}
 	_ = json.Unmarshal(raw, &req)
+	toolName, sessionID := toolCallArgs(req.Params)
+	r.mu.Lock()
+	from := r.from
+	r.mu.Unlock()
 	if req.Method == "tools/call" {
-		if need, ok := cloudRelayScopes[req.Params.Name]; ok && !containsString(scopes, need) {
+		if need, ok := cloudRelayScopes[toolName]; ok && !containsString(scopes, need) {
+			message := fmt.Sprintf("tool %s needs the %s permission, which this connector was not granted. "+
+				"Reconnect the ocode connector and tick %s.", toolName, need, need)
+			// A missing-scope refusal never reaches handleLine, so it is logged here.
+			mcplog.Record(mcplog.Entry{
+				Direction: mcplog.DirectionInbound,
+				Transport: mcplog.TransportCloud,
+				Peer:      from,
+				Method:    req.Method,
+				Tool:      toolName,
+				SessionID: sessionID,
+				Status:    mcplog.StatusRefused,
+				Scopes:    strings.Join(scopes, " "),
+				Error:     message,
+			})
 			if len(req.ID) == 0 {
 				return nil, false
 			}
 			reply, err := json.Marshal(rpcReply{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{
-				Code: rpcInvalidParams,
-				Message: fmt.Sprintf("tool %s needs the %s permission, which this connector was not granted. "+
-					"Reconnect the ocode connector and tick %s.", req.Params.Name, need, need),
+				Code:    rpcInvalidParams,
+				Message: message,
 			}})
 			if err != nil {
 				return nil, false
@@ -97,9 +116,6 @@ func (r *CloudRelay) Handle(ctx context.Context, raw []byte, scopes []string) ([
 		}
 	}
 
-	r.mu.Lock()
-	from := r.from
-	r.mu.Unlock()
 	var out bytes.Buffer
 	s := newCloudRelayServer(&out, scopes, from)
 	s.handleLine(ctx, raw)

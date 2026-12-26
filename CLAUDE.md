@@ -710,6 +710,18 @@ Plan and rationale: `PLAN-peer-control/`.
 - **Accepted risk (user decision, 2026-12-14): an ocode agent can self-approve** by talking to the
   socket directly. `mcp serve` hiding resolvers (`OCODE_SESSION_ID`/`OCODE_MCP_CHILD`) and the
   `peerControlReach` bash ask are best-effort, not a boundary. Do not describe them as one.
+- **MCP session write tools (user decision, 2026-12-26) are `agentHidden` and reach the handlers
+  without a per-call ask.** `session_setting`, `new_session`, `extra_dir_add`/`remove`, `skill_set_enabled`
+  and `run_git` (`peerWriteTools`, `peerRunGit`) are hidden from agents ocode starts (the same
+  best-effort guard as the resolvers). `session_setting` includes `permission_mode` (yolo too),
+  `auto_permission_enabled` and `permission_model`, which change approvals in every session. So an
+  agent could switch its own session to yolo through the socket. This is accepted with the
+  self-approval risk above; do not describe the guard as a boundary. Only `run_git` goes through the
+  session's permission path (`handleToolCallWithContext`). `extra_dir_add` refuses the filesystem root, home and its ancestors, credential dirs, ocode's data/config dirs and system dirs.
+  Nothing in these tools is in `cloudRelayScopes`.
+- **Read tools (`session_todo`, `session_changes`, `session_state`, `lsp_*`, `list_files`, `read_file`,
+  `git_status`/`diff`/`log`/`show`)** resolve only the project root and its extra allowed dirs, refuse
+  `.git` and `.velo` case-insensitively, redact file output, and never start a language server.
 - **`browser` is a socket op, never an HTTP route** (`OpBrowser`, `peerctl/browser_action.go`).
   It runs through the target's `handleToolCallWithContext` (`Agent.PeerBrowserAction`), so the
   target's own permission prompt reaches its human. A session with no blocking asker
@@ -1018,7 +1030,8 @@ The Pulse dashboard's overview chat is one current `pulse_…` session at a time
   allowlist: a session that could resolve its own or a sibling's permission ask is self-escalation.
   Besides Pulse, only the peer socket serves them (see "Peer control socket").
   `pulse_board`, `project_list`, `agent_runs`, `host_connect`, `session_new` and `session_close` also
-  stay Pulse-only. A denylist would leak new Pulse tools, so keep it an allowlist. Command lines go to the model only through `pulseTerminalRows`, which checks
+  stay Pulse-only for agents. The MCP socket reaches `session_new` only through its own `new_session` tool
+  (`peerWriteTools`, agent-hidden), never through `sessionCommToolNames`. A denylist would leak new Pulse tools, so keep it an allowlist. Command lines go to the model only through `pulseTerminalRows`, which checks
   `terminalAccessAllowed`.
 - **It is never on the board.** `buildPulseRows` skips every `pulse_` id; any new
   surface listing sessions (board text, `agent_runs`, search) must exclude it too.

@@ -18,6 +18,7 @@ import (
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/paths"
 	"github.com/u007/ocode/internal/redact"
+	"github.com/u007/ocode/internal/session"
 	"github.com/u007/ocode/internal/tool"
 )
 
@@ -586,6 +587,7 @@ func TestHandleSetImageGenConfigPersists(t *testing.T) {
 
 func TestHandleSetPathsConfigPersists(t *testing.T) {
 	h := testConfigHandler(t)
+	project := isolatedProject(t, h)
 
 	body := `{"extra_allowed_paths":["/tmp/scratch","/data"],"upload_dir":"/data/uploads"}`
 	w := httptest.NewRecorder()
@@ -595,11 +597,18 @@ func TestHandleSetPathsConfigPersists(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
 	}
+	got, err := config.LoadProjectExtraAllowedPaths(project)
+	if err != nil {
+		t.Fatalf("load project settings: %v", err)
+	}
+	if !slicesEqualSet(got, "/tmp/scratch", "/data") {
+		t.Errorf("project extra_allowed_paths = %v, want /tmp/scratch and /data", got)
+	}
 	h.mu.Lock()
-	got := h.cfg.Ocode
+	uploadDir := h.cfg.Ocode.UploadDir
 	h.mu.Unlock()
-	if len(got.ExtraAllowedPaths) != 2 || got.UploadDir != "/data/uploads" {
-		t.Errorf("in-memory cfg not updated: %+v", got)
+	if uploadDir != "/data/uploads" {
+		t.Errorf("in-memory upload_dir = %q, want /data/uploads", uploadDir)
 	}
 }
 
@@ -609,6 +618,7 @@ func TestHandleSetPathsConfigPersists(t *testing.T) {
 // browser's navigator.platform.
 func TestHandleGetPathsConfigIncludesPlatform(t *testing.T) {
 	h := testConfigHandler(t)
+	isolatedProject(t, h)
 
 	w := httptest.NewRecorder()
 	h.HandleGetPathsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/paths", nil))
@@ -629,6 +639,7 @@ func TestHandleGetPathsConfigIncludesPlatform(t *testing.T) {
 // stored trailing slash (or "~/...") must still read as checked.
 func TestHandleGetPathsConfigMarksOfficeAddinsAllowed(t *testing.T) {
 	h := testConfigHandler(t)
+	project := isolatedProject(t, h)
 
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -651,9 +662,9 @@ func TestHandleGetPathsConfigMarksOfficeAddinsAllowed(t *testing.T) {
 		}
 	}
 
-	h.mu.Lock()
-	h.cfg.Ocode.ExtraAllowedPaths = []string{excelStored}
-	h.mu.Unlock()
+	if _, err := config.SaveProjectExtraAllowedPaths(project, []string{excelStored}); err != nil {
+		t.Fatalf("seed project extra paths: %v", err)
+	}
 
 	w := httptest.NewRecorder()
 	h.HandleGetPathsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/paths", nil))
@@ -1583,11 +1594,10 @@ func TestLiveReapplyKeepsPII(t *testing.T) {
 	}
 }
 
-// isolatedProject moves the test into an empty project root (a bare .git dir),
-// so the merged runtime view reads no real .ocode/settings.json. config caches
-// the work dir override process-wide, so it is pointed at the project too and
-// reset after the test.
-func isolatedProject(t *testing.T) string {
+// isolatedProject moves the test into an empty project root (a bare .git dir)
+// and points h at it, so handlers read no real .ocode/settings.json. config
+// caches the work dir override process-wide, so it is reset after the test.
+func isolatedProject(t *testing.T, h *Handler) string {
 	t.Helper()
 	project := t.TempDir()
 	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
@@ -1596,11 +1606,16 @@ func isolatedProject(t *testing.T) string {
 	t.Chdir(project)
 	config.SetWorkDir(project)
 	t.Cleanup(func() { config.SetWorkDir("") })
+	if h != nil {
+		h.mu.Lock()
+		h.workDir = project
+		h.mu.Unlock()
+	}
 	return project
 }
 
-// effectiveExtraPaths reads the runtime view (global config merged with the
-// project .ocode/settings.json) from disk, the way a fresh process would.
+// effectiveExtraPaths reads the project's .ocode/settings.json and the global
+// upload dir from disk, the way a fresh process would.
 func effectiveExtraPaths(t *testing.T) ([]string, string) {
 	t.Helper()
 	var cfg config.Config
@@ -1619,13 +1634,13 @@ func postAddExtraDir(t *testing.T, h *Handler, body string) *httptest.ResponseRe
 
 func TestHandleAddExtraDirKeepsRootAndUploadDirWrittenByAnotherWriter(t *testing.T) {
 	h := testConfigHandler(t)
-	isolatedProject(t)
-	if err := config.SaveOcodePathsConfig(nil, "/data/uploads"); err != nil {
+	project := isolatedProject(t, h)
+	if err := config.SaveOcodeUploadDir("/data/uploads"); err != nil {
 		t.Fatal(err)
 	}
 	// Another writer (a permission "always" answer, or the TUI) adds a root
-	// after this handler loaded its config snapshot.
-	if err := config.AddExtraAllowedPathGlobal("/concurrent", sameExtraRoot); err != nil {
+	// after this handler loaded its snapshot.
+	if _, err := config.AddProjectExtraAllowedPath(project, "/concurrent", sameExtraRoot); err != nil {
 		t.Fatal(err)
 	}
 	if w := postAddExtraDir(t, h, `{"path":"/scratch"}`); w.Code != http.StatusOK {
@@ -1642,7 +1657,7 @@ func TestHandleAddExtraDirKeepsRootAndUploadDirWrittenByAnotherWriter(t *testing
 
 func TestHandleAddExtraDirRefusesRelativeAndEmptyPaths(t *testing.T) {
 	h := testConfigHandler(t)
-	isolatedProject(t)
+	isolatedProject(t, h)
 	for _, body := range []string{`{"path":"scratch"}`, `{"path":"  "}`, `{"path":"./x"}`} {
 		if w := postAddExtraDir(t, h, body); w.Code != http.StatusBadRequest {
 			t.Errorf("body %s: status = %d, want 400", body, w.Code)
@@ -1655,7 +1670,7 @@ func TestHandleAddExtraDirRefusesRelativeAndEmptyPaths(t *testing.T) {
 
 func TestHandleAddExtraDirIsIdempotentForTheSameRoot(t *testing.T) {
 	h := testConfigHandler(t)
-	isolatedProject(t)
+	isolatedProject(t, h)
 	postAddExtraDir(t, h, `{"path":"/scratch"}`)
 	w := postAddExtraDir(t, h, `{"path":"/scratch/"}`)
 	if w.Code != http.StatusOK {
@@ -1666,17 +1681,126 @@ func TestHandleAddExtraDirIsIdempotentForTheSameRoot(t *testing.T) {
 	}
 }
 
-func TestHandleRemoveExtraDirClearsGlobalAndProjectFile(t *testing.T) {
+func TestHandleExtraDirsArePerProject(t *testing.T) {
 	h := testConfigHandler(t)
-	project := isolatedProject(t)
+	projectA, projectB := t.TempDir(), t.TempDir()
+	h.mu.Lock()
+	h.workDir = projectA
+	h.mu.Unlock()
+	if w := postAddExtraDir(t, h, `{"path":"/a-only"}`); w.Code != http.StatusOK {
+		t.Fatalf("add in A: status = %d, body=%s", w.Code, w.Body.String())
+	}
+	h.mu.Lock()
+	h.workDir = projectB
+	h.mu.Unlock()
+	w := httptest.NewRecorder()
+	h.HandleGetPathsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/paths", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("get in B: status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		ExtraAllowedPaths []string `json:"extra_allowed_paths"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.ExtraAllowedPaths) != 0 {
+		t.Fatalf("project B extra paths = %v, want none (A's grant leaked)", body.ExtraAllowedPaths)
+	}
+	h.mu.Lock()
+	h.workDir = projectA
+	h.mu.Unlock()
+	w = httptest.NewRecorder()
+	h.HandleGetPathsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/paths", nil))
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !slicesEqualSet(body.ExtraAllowedPaths, "/a-only") {
+		t.Fatalf("project A extra paths = %v, want [/a-only]", body.ExtraAllowedPaths)
+	}
+}
+
+func TestHandleExtraDirsRejectUnknownSession(t *testing.T) {
+	h := testConfigHandler(t)
+	w := httptest.NewRecorder()
+	h.HandleGetPathsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/paths?session_id=ses_missing", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 for unknown session", w.Code)
+	}
+}
+
+func TestHandleExtraDirsResolveSavedSessionFromDisk(t *testing.T) {
+	h := testConfigHandler(t)
+	project := isolatedProject(t, h)
+	if _, err := config.SaveProjectExtraAllowedPaths(project, []string{"/disk-extra"}); err != nil {
+		t.Fatalf("seed project extras: %v", err)
+	}
+	id := "ses_disk_only"
+	if err := session.SaveForDir(project, id, "disk session", nil, nil); err != nil {
+		t.Fatalf("save session: %v", err)
+	}
+	if h.sessions.Lookup(id) != nil {
+		t.Fatalf("test setup: session %s unexpectedly loaded in memory", id)
+	}
+	w := httptest.NewRecorder()
+	h.HandleGetPathsConfig(w, httptest.NewRequest("GET", "/api/config/ocode/paths?session_id="+id, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		ExtraAllowedPaths []string `json:"extra_allowed_paths"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !slicesEqualSet(body.ExtraAllowedPaths, "/disk-extra") {
+		t.Fatalf("extra paths = %v, want [/disk-extra]", body.ExtraAllowedPaths)
+	}
+}
+
+func TestHandleAddExtraDirRefreshesOnlyThatProjectsLiveAgents(t *testing.T) {
+	h := testConfigHandler(t)
+	projectA := isolatedProject(t, h)
+	projectB := t.TempDir()
+	agA := agent.NewAgent(nil, nil, nil, nil)
+	agB := agent.NewAgent(nil, nil, nil, nil)
+	t.Cleanup(func() {
+		agA.Shutdown()
+		agB.Shutdown()
+	})
+	agA.SetWorkDir(projectA)
+	agB.SetWorkDir(projectB)
+	h.mu.Lock()
+	h.agents = map[string]*agentSession{
+		"ses-a": {agent: agA},
+		"ses-b": {agent: agB},
+	}
+	h.mu.Unlock()
+
+	if w := postAddExtraDir(t, h, `{"path":"/scratch"}`); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
+	}
+	rootA, ok := tool.NormalizeRootPath("/scratch")
+	if !ok {
+		t.Fatalf("normalize /scratch failed")
+	}
+	gotA := agA.ExtraAllowedPaths()
+	if len(gotA) != 1 || gotA[0] != rootA {
+		t.Fatalf("project A agent extra roots = %v, want [%s]", gotA, rootA)
+	}
+	if gotB := agB.ExtraAllowedPaths(); len(gotB) != 0 {
+		t.Fatalf("project B agent inherited extra roots: %v", gotB)
+	}
+}
+
+func TestHandleRemoveExtraDirRemovesProjectEntryAndKeepsOtherKeys(t *testing.T) {
+	h := testConfigHandler(t)
+	project := isolatedProject(t, h)
 	settings := filepath.Join(project, ".ocode", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(settings, []byte(`{"extra_allowed_paths":["/proj"],"keep":1}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.AddExtraAllowedPathGlobal("/glob", sameExtraRoot); err != nil {
+	if err := os.WriteFile(settings, []byte(`{"extra_allowed_paths":["/proj","/glob"],"keep":1}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1692,8 +1816,8 @@ func TestHandleRemoveExtraDirClearsGlobalAndProjectFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "/proj") || !strings.Contains(string(raw), `"keep"`) {
-		t.Errorf("project settings after remove = %s, want /proj gone and other keys kept", raw)
+	if strings.Contains(string(raw), "/proj") || !strings.Contains(string(raw), "/glob") || !strings.Contains(string(raw), `"keep"`) {
+		t.Errorf("project settings after remove = %s, want /proj gone, /glob and other keys kept", raw)
 	}
 	if got, _ := effectiveExtraPaths(t); !slicesEqualSet(got, "/glob") {
 		t.Errorf("effective paths = %v, want only /glob", got)
@@ -1709,9 +1833,9 @@ func TestHandleRemoveExtraDirClearsGlobalAndProjectFile(t *testing.T) {
 
 func TestHandleAddExtraDirDedupesEquivalentSpellingFromAnotherWriter(t *testing.T) {
 	h := testConfigHandler(t)
-	isolatedProject(t)
+	project := isolatedProject(t, h)
 	// Another writer saved "/scratch" after this handler loaded its snapshot.
-	if err := config.AddExtraAllowedPathGlobal("/scratch", sameExtraRoot); err != nil {
+	if _, err := config.AddProjectExtraAllowedPath(project, "/scratch", sameExtraRoot); err != nil {
 		t.Fatal(err)
 	}
 	if w := postAddExtraDir(t, h, `{"path":"/scratch/"}`); w.Code != http.StatusOK {
@@ -1724,7 +1848,7 @@ func TestHandleAddExtraDirDedupesEquivalentSpellingFromAnotherWriter(t *testing.
 
 func TestHandleRemoveExtraDirMatchesEquivalentSpelling(t *testing.T) {
 	h := testConfigHandler(t)
-	isolatedProject(t)
+	isolatedProject(t, h)
 	postAddExtraDir(t, h, `{"path":"/scratch"}`)
 	w := httptest.NewRecorder()
 	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra?path=/scratch/", nil))
@@ -1738,10 +1862,7 @@ func TestHandleRemoveExtraDirMatchesEquivalentSpelling(t *testing.T) {
 
 func TestHandleRemoveExtraDirMalformedProjectFileChangesNothing(t *testing.T) {
 	h := testConfigHandler(t)
-	project := isolatedProject(t)
-	if err := config.AddExtraAllowedPathGlobal("/glob", sameExtraRoot); err != nil {
-		t.Fatal(err)
-	}
+	project := isolatedProject(t, h)
 	settings := filepath.Join(project, ".ocode", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
 		t.Fatal(err)
@@ -1754,19 +1875,18 @@ func TestHandleRemoveExtraDirMalformedProjectFileChangesNothing(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", w.Code)
 	}
-	// Repair the project file; the global entry must still be there, because
-	// the failed removal must not have touched it.
-	if err := os.WriteFile(settings, []byte(`{}`), 0o644); err != nil {
+	raw, err := os.ReadFile(settings)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := effectiveExtraPaths(t); !slicesEqualSet(got, "/glob") {
-		t.Errorf("extra paths = %v, want /glob still listed", got)
+	if string(raw) != `{not json` {
+		t.Errorf("malformed project settings were modified: %q", raw)
 	}
 }
 
 func TestHandleRemoveExtraDirRequiresPath(t *testing.T) {
 	h := testConfigHandler(t)
-	isolatedProject(t)
+	isolatedProject(t, h)
 	w := httptest.NewRecorder()
 	h.HandleRemoveExtraDir(w, httptest.NewRequest("DELETE", "/api/config/ocode/paths/extra", nil))
 	if w.Code != http.StatusBadRequest {

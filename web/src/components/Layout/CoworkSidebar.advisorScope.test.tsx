@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import { useEffect } from "react";
 import { fireEvent, render, cleanup, screen, waitFor } from "@testing-library/react";
 import CoworkSidebar from "./CoworkSidebar";
-import { ChatProvider } from "../../stores/chatStore";
+import { ChatProvider, useChatDispatch } from "../../stores/chatStore";
 import { api } from "../../api/client";
 import { EMPTY_COMPACT_CONFIG } from "../../lib/compactConfig";
 import { DEFAULT_SPEECH_SUMMARY_CONFIG } from "../../lib/speechSummaryConfig";
@@ -108,5 +109,68 @@ describe("CoworkSidebar advisor-toggle scoping", () => {
     const toggle = await screen.findByLabelText("Advisor enabled");
     fireEvent.click(toggle);
     await waitFor(() => expect(api.setAdvisorEnabled).toHaveBeenCalledWith(true, undefined));
+  });
+});
+
+function SeedAdvisor({
+  sessionId,
+  advisorModel,
+  override,
+}: {
+  sessionId: string;
+  advisorModel?: string;
+  override?: string;
+}) {
+  const dispatch = useChatDispatch();
+  useEffect(() => {
+    if (override !== undefined) {
+      dispatch({ type: "SET_SESSION_ADVISOR_CONFIG", sessionId, model: override });
+    }
+    dispatch({
+      type: "SET_TUI_STATUS",
+      sessionId,
+      status: {
+        updated_at: "2026-12-25T14:00:00Z",
+        advisor_enabled: true,
+        ...(advisorModel !== undefined ? { advisor_model: advisorModel } : {}),
+      },
+    } as never);
+  }, [dispatch, sessionId, advisorModel, override]);
+  return null;
+}
+
+describe("CoworkSidebar advisor model display", () => {
+  it("prefers the session override over the status snapshot", async () => {
+    mockState.activeTabId = "session-1";
+    render(
+      <ChatProvider>
+        <SeedAdvisor
+          sessionId="session-1"
+          advisorModel="opencode/claude-opus-5-6"
+          override="openai/gpt-5.1"
+        />
+        <CoworkSidebar isOpen onClose={() => {}} activeAgent="build" />
+      </ChatProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTitle("Pick the advisor model").textContent).toContain(
+        "openai/gpt-5.1",
+      ),
+    );
+  });
+
+  it("shows (default) when the session is cleared and its snapshot omits advisor_model", async () => {
+    mockState.activeTabId = "session-1";
+    render(
+      <ChatProvider>
+        <SeedAdvisor sessionId="session-1" />
+        <CoworkSidebar isOpen onClose={() => {}} activeAgent="build" />
+      </ChatProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTitle("Pick the advisor model").textContent).toContain(
+        "(default)",
+      ),
+    );
   });
 });

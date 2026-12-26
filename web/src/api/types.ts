@@ -1328,6 +1328,31 @@ export interface LSPStatus {
   diagnostics_warnings?: number;
 }
 
+/** One row of GET /api/mcp-logs. Arguments and results are never returned. */
+export interface MCPLogEntry {
+  id: number;
+  ts: string;
+  direction: "inbound" | "outbound";
+  transport: string;
+  peer: string;
+  method: string;
+  tool: string;
+  session_id: string;
+  status: "ok" | "error" | "refused";
+  duration_ms: number;
+  scopes: string;
+  detail: string;
+  error: string;
+}
+
+/** Body of GET /api/mcp-logs, newest first. */
+export interface MCPLogsPage {
+  entries: MCPLogEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface MCPStatus {
   name: string;
   type: string;

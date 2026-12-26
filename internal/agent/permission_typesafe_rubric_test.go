@@ -130,11 +130,26 @@ func TestTypesafeJudgeInstructionsJudgeImportDestinationsNotNames(t *testing.T) 
 		"importing a module that provides subprocesses is not a subprocess",
 		"Judge where a CALL goes, never which library is loaded",
 		// The mechanism that keeps the project-local case safe: ship the source.
-		"that file's source is in executed_scripts",
+		"that file's source is in interpreter.imports",
 		"a project-local module that reads a credential or posts it off-host is still denied",
 	} {
 		if !strings.Contains(typesafeJudgeInstructions, frag) {
 			t.Errorf("rubric lost import-destination fragment %q:\n%s", frag, typesafeJudgeInstructions)
+		}
+	}
+}
+
+// Listing an installed app, or running its own binary with --version as the only
+// argument, is not outside_allowed_roots. The rule is a rubric statement only: a
+// static allow for running binaries does not exist, and ls has its own narrow rule.
+func TestTypesafeJudgeInstructionsInstalledAppListingRule(t *testing.T) {
+	for _, frag := range []string{
+		"Listing an installed app is not outside_allowed_roots",
+		"running an app's own binary there with --version as its only argument",
+		"Anything else there still is.",
+	} {
+		if !strings.Contains(typesafeJudgeInstructions, frag) {
+			t.Errorf("rubric lost installed-app fragment %q", frag)
 		}
 	}
 }

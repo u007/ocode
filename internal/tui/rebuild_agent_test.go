@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/tool"
 )
 
 // rebuildAgentClient replaces m.agent wholesale, so it must re-apply the same
@@ -48,6 +50,62 @@ func TestRebuildAgentClientRewiresCompactCallbacks(t *testing.T) {
 	if m.agent.OnUsage == nil {
 		t.Error("rebuilt agent has nil OnUsage")
 	}
+}
+
+func requireAgentExtraRoot(t *testing.T, ag *agent.Agent, want string) {
+	t.Helper()
+	norm, ok := tool.NormalizeRootPath(want)
+	if !ok {
+		t.Fatalf("normalize %q failed", want)
+	}
+	for _, r := range ag.ExtraAllowedPaths() {
+		if r == norm {
+			return
+		}
+	}
+	t.Fatalf("agent extra roots = %v, want %s", ag.ExtraAllowedPaths(), norm)
+}
+
+func TestRebuildAgentClientReloadsProjectExtraAllowedPaths(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+	workDir := t.TempDir()
+	extra := t.TempDir()
+	same := func(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+	if _, err := config.AddProjectExtraAllowedPath(workDir, extra, same); err != nil {
+		t.Fatalf("seed project extras: %v", err)
+	}
+	cfg := &config.Config{Model: "deepseek/deepseek-chat"}
+	prev := newTestAgent(fakeCompactSummaryClient{}, nil, cfg, nil)
+	m := model{
+		config:         cfg,
+		agent:          prev,
+		workDir:        workDir,
+		compactCh:      make(chan agent.CompactResult, 4),
+		compactStartCh: make(chan struct{}, 4),
+		recapCh:        make(chan recapFinishedMsg, 1),
+		usageCh:        make(chan usageEvent, 16),
+	}
+	m.rebuildAgentClient()
+	if m.agent == nil {
+		t.Fatal("rebuildAgentClient left m.agent nil")
+	}
+	requireAgentExtraRoot(t, m.agent, extra)
+}
+
+func TestInstallAgentReloadsProjectExtraAllowedPaths(t *testing.T) {
+	workDir := t.TempDir()
+	extra := t.TempDir()
+	same := func(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+	if _, err := config.AddProjectExtraAllowedPath(workDir, extra, same); err != nil {
+		t.Fatalf("seed project extras: %v", err)
+	}
+	m := chatFolderModel(t, workDir)
+	next := newTestAgent(nil, nil, &config.Config{}, nil)
+	m.installAgent(next)
+	if m.agent != next {
+		t.Fatal("installAgent did not install the replacement agent")
+	}
+	requireAgentExtraRoot(t, next, extra)
 }
 
 func TestRebuildAgentClientClearsStalePendingSubmit(t *testing.T) {

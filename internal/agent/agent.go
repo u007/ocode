@@ -587,8 +587,8 @@ type Agent struct {
 	// so the content guardrail never judges a result the host wrote in place
 	// of one (a policy denial, a permission ask). See guardExecutedToolResult.
 	guardExecuted sync.Map
-	// peerBrowserMu serialises peer browser actions on this agent (see
-	// PeerBrowserAction); a second one is refused, never queued.
+	// peerBrowserMu serialises peer browser and git actions on this agent (see
+	// runPeerTool); a second one is refused, never queued.
 	peerBrowserMu sync.Mutex
 	// disco holds discovery (skill/MCP retrieval) state when /discovery is on.
 	// nil means discovery is off → no gating, today's behavior.
@@ -3861,12 +3861,18 @@ func (a *Agent) runCompactWithCtx(ctx context.Context, messages []Message, rt co
 	a.lastInputTokens.Store(0)
 	// Record the estimate for the post-splice transcript so the gauge can show
 	// the reduced context immediately (see CompactedContextTokens). This is the
-	// same CurrentContextEstimate the TUI uses for its own sidebar; the summary
-	// marker makes it ignore pre-compaction Usage and fall back to the heuristic.
+	// same CurrentContextEstimate the TUI uses for its own sidebar; with Usage
+	// cleared on the spliced copies (below) it falls back to the heuristic.
 	spliced := make([]Message, 0, len(messages)-(tailStart-replaceFrom)+1)
 	spliced = append(spliced, messages[:replaceFrom]...)
 	spliced = append(spliced, summaryMsg)
 	spliced = append(spliced, messages[tailStart:]...)
+	// The retained tail is the same Message values, so it still carries the
+	// Usage it had before the splice (the old, larger prompt). Clear Usage on
+	// these copies only, so the estimate is the heuristic over the new shape.
+	for i := range spliced {
+		spliced[i].Usage = nil
+	}
 	if est, _ := CurrentContextEstimate(spliced, a.CharsPerToken()); est > 0 {
 		a.compactedContextTokens.Store(int64(est))
 	}
@@ -4311,6 +4317,23 @@ func (a *Agent) ClaudeCodeRewindPending() bool {
 	return false
 }
 
+// ExtraAllowedPaths returns this agent's effective extra allowed roots
+// (the project-scoped list configured on its PermissionManager).
+func (a *Agent) ExtraAllowedPaths() []string {
+	if a == nil || a.permissions == nil {
+		return nil
+	}
+	return a.permissions.ExtraAllowedPaths()
+}
+
+// SetExtraAllowedPaths replaces this agent's extra allowed roots.
+func (a *Agent) SetExtraAllowedPaths(paths []string) {
+	if a == nil || a.permissions == nil {
+		return
+	}
+	a.permissions.SetExtraAllowedPaths(paths)
+}
+
 // SetWorkDir sets the working directory override for the environment prompt.
 // When set, this directory is used instead of os.Getwd() in the <env> block.
 func (a *Agent) SetWorkDir(dir string) {
@@ -4343,6 +4366,7 @@ func (a *Agent) SetWorkDir(dir string) {
 	a.mdState = nil
 	if a.permissions != nil {
 		a.permissions.SetWorkDir(dir)
+		a.permissions.ReloadProjectExtraAllowedPaths(dir)
 	}
 	a.toolsMu.Lock()
 	if at, ok := a.tools["advisor"].(AdvisorTool); ok {
@@ -5605,6 +5629,9 @@ func (a *Agent) verifyAutoGrant(toolName string, args json.RawMessage, req *Perm
 		if reason := pm.envPathVetoReason(bashCommand(args)); reason != "" {
 			return false, reason
 		}
+		if reason := a.pathEntryVetoReason(bashCommand(args)); reason != "" {
+			return false, reason
+		}
 		if reason := pm.redirectionVetoReason(bashCommand(args)); reason != "" {
 			return false, reason
 		}
@@ -5648,6 +5675,13 @@ func (a *Agent) verifyAutoGrant(toolName string, args json.RawMessage, req *Perm
 					return false, fmt.Sprintf("custom script %s truncated at %d bytes — partial content cannot be auto-granted", filepath.Base(script), maxBytes)
 				}
 			}
+		}
+		// The same rule for imported modules of an interpreter source: the judge
+		// was shown their first bytes only, so an oversized one is refused here.
+		// Uses the whole command (bashCommand), not req.Command, to match the
+		// judge's view. See truncatedImportedModuleReason.
+		if reason := a.truncatedImportedModuleReason(bashCommand(args)); reason != "" {
+			return false, reason
 		}
 		return true, ""
 	}
@@ -6771,6 +6805,7 @@ func (a *Agent) executeToolCallWithContext(ctx context.Context, name string, arg
 	// never reach the changes tab. An empty workDir is harmless: confinedPath
 	// falls back to os.Getwd().
 	toolCtx = tool.WithWorkDir(toolCtx, a.WorkDir())
+	toolCtx = tool.WithExtraAllowedRoots(toolCtx, a.ExtraAllowedPaths())
 	toolCtx = tool.WithActiveCwd(toolCtx, a.rawActiveCwd())
 	// The model's call ID keys the per-call side channels of MCP tools (their
 	// image and MCP Apps result), so two calls of one tool never share state.

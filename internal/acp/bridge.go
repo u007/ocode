@@ -61,6 +61,10 @@ func newSessionBridge(cfg *config.Config, cwd string) (*sessionBridge, error) {
 	sessionCfg := *cfg
 	plugins.MergeMCPServers(&sessionCfg, cwd)
 	ag := agent.NewAgent(client, tools, &sessionCfg, lspMgr)
+	// Load the project's extra allowed dirs for this session's cwd.
+	if wd, err := os.Getwd(); err == nil && ag.Permissions() != nil {
+		ag.Permissions().ReloadProjectExtraAllowedPaths(wd)
+	}
 	// ACP's permission callback can only return allow/deny — it has no password
 	// channel — so a leading sudo/su is a headless elevation: refuse it with a
 	// clear error instead of parking an ask no client can satisfy.

@@ -2595,6 +2595,11 @@ func (h *Handler) HandleCompactSession(w http.ResponseWriter, r *http.Request, i
 	compacted = append(compacted, before...)
 	compacted = append(compacted, result.Summary)
 	compacted = append(compacted, after...)
+	// Same as spliceCompactResultLocked: the kept tail still carries its
+	// pre-compaction Usage, so clear it on these copies.
+	for i := result.ReplaceFrom + 1; i < len(compacted); i++ {
+		compacted[i].Usage = nil
+	}
 	orig := append([]agent.Message(nil), as.messages...)
 	as.messages = compacted
 

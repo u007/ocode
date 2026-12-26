@@ -14,8 +14,8 @@ import (
 // peerBrowserToolName is the browser tool's registered name.
 const peerBrowserToolName = "browser"
 
-// peerBrowserSeq numbers peer browser calls, so each one has its own tool-call
-// id for the executed-mark and the content guard.
+// peerBrowserSeq numbers peer tool calls (browser and git), so each one has its
+// own tool-call id for the executed-mark and the content guard.
 var peerBrowserSeq atomic.Uint64
 
 // CanPeerApprove reports whether this agent has a blocking permission asker, so
@@ -36,14 +36,27 @@ func (a *Agent) CanPeerApprove() bool {
 // is returned to the peer, not appended to this session's transcript (no
 // Message is built, so no row exists to orphan).
 func (a *Agent) PeerBrowserAction(ctx context.Context, peer, action, tab string, params map[string]any) (string, error) {
+	args := make(map[string]any, len(params)+2)
+	for k, v := range params {
+		args[k] = v
+	}
+	args["action"] = action
+	args["tab"] = tab
+	return a.runPeerTool(ctx, peer, peerBrowserToolName, "browser", args)
+}
+
+// runPeerTool is the shared body of the peer-driven tool calls (PeerBrowserAction,
+// PeerGitAction). toolName is the registered tool the call goes through; kind names
+// it in the messages a peer reads; args is the complete JSON argument object.
+func (a *Agent) runPeerTool(ctx context.Context, peer, toolName, kind string, args map[string]any) (string, error) {
 	if !a.CanPeerApprove() {
 		return "", errors.New("needs_approval: no interactive approver for this session")
 	}
 	a.toolsMu.RLock()
-	_, has := a.tools[peerBrowserToolName]
+	_, has := a.tools[toolName]
 	a.toolsMu.RUnlock()
 	if !has {
-		return "", errors.New("browser_unavailable: this session has no browser tool")
+		return "", fmt.Errorf("%s_unavailable: this session has no %s tool", toolName, toolName)
 	}
 	// A session stopped and left idle keeps its stop channel closed until the next
 	// turn re-arms it. A park on that channel denies at once, so the peer gets the
@@ -54,7 +67,7 @@ func (a *Agent) PeerBrowserAction(ctx context.Context, peer, action, tab string,
 	default:
 	}
 	if !a.peerBrowserMu.TryLock() {
-		return "", errors.New("busy: another peer browser action is running on this session")
+		return "", fmt.Errorf("busy: another peer %s action is running on this session", kind)
 	}
 	defer a.peerBrowserMu.Unlock()
 
@@ -78,18 +91,12 @@ func (a *Agent) PeerBrowserAction(ctx context.Context, peer, action, tab string,
 		}
 		return resp
 	})
-	args := make(map[string]any, len(params)+2)
-	for k, v := range params {
-		args[k] = v
-	}
-	args["action"] = action
-	args["tab"] = tab
 	raw, err := json.Marshal(args)
 	if err != nil {
-		return "", fmt.Errorf("encode browser call: %w", err)
+		return "", fmt.Errorf("encode %s call: %w", kind, err)
 	}
-	id := fmt.Sprintf("peer-browser-%d", peerBrowserSeq.Add(1))
-	text, err := a.handleToolCallWithContext(ctx, peerBrowserToolName, raw, nil, id)
+	id := fmt.Sprintf("peer-%s-%d", kind, peerBrowserSeq.Add(1))
+	text, err := a.handleToolCallWithContext(ctx, toolName, raw, nil, id)
 	if err != nil {
 		a.guardExecuted.Delete(id)
 		return "", err
@@ -97,13 +104,13 @@ func (a *Agent) PeerBrowserAction(ctx context.Context, peer, action, tab string,
 	if denied {
 		a.guardExecuted.Delete(id)
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("timed out waiting for the session's human to answer the browser action: %w", ctx.Err())
+			return "", fmt.Errorf("timed out waiting for the session's human to answer the %s action: %w", kind, ctx.Err())
 		}
-		return "", errors.New("denied: the session's human declined this browser action")
+		return "", fmt.Errorf("denied: the session's human declined this %s action", kind)
 	}
 	if strings.HasPrefix(text, tool.SentinelPermissionAsk) {
 		// No asker answered, so the call did not run.
-		return "", errors.New("needs_approval: the browser action was not answered")
+		return "", fmt.Errorf("needs_approval: the %s action was not answered", kind)
 	}
 	// A host-written denial (a permission rule, the LLM permission model, a locked
 	// session) returns as text with no asker involved. Each one starts "denied:", so it
@@ -114,13 +121,13 @@ func (a *Agent) PeerBrowserAction(ctx context.Context, peer, action, tab string,
 	}
 	// Secrets are redacted before anything leaves for a model, as on the Step path
 	// (scanToolResult runs before guardExecutedToolResult there too).
-	masked, rerr := a.scanToolResult(peerBrowserToolName, string(raw), text)
+	masked, rerr := a.scanToolResult(toolName, string(raw), text)
 	if rerr != nil {
 		return "", rerr
 	}
 	// The content guard vets what the browser returned, as it does for browser_run's
 	// sub-steps: this path is not the Step dispatch site that runs it otherwise.
-	return peerBrowserResult(a.guardExecutedToolResult(ctx, id, peerBrowserToolName, string(raw), masked))
+	return peerBrowserResult(a.guardExecutedToolResult(ctx, id, toolName, string(raw), masked))
 }
 
 // peerBrowserResult is the peer's view of a guarded browser text. The content guard

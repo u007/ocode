@@ -33,6 +33,7 @@ import type {
   MCPClientStatus,
   MCPClientConnectResult,
   MCPCloudStatus,
+  MCPLogsPage,
   ThemesListResponse,
   AppearanceThemesResponse,
   AppearanceSettings,
@@ -1456,6 +1457,22 @@ function upstashBoxPath(boxId: string, action: "pause" | "resume" | "", accountI
   return `${path}?${new URLSearchParams({ account: accountId }).toString()}`;
 }
 
+/** Query tail selecting the project a paths-config request addresses. */
+function ocodePathsQuery(project?: string, sessionId?: string): string {
+  const qs = new URLSearchParams();
+  if (project) qs.set("project", project);
+  if (sessionId) qs.set("session_id", sessionId);
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+function ocodePathsExtraQuery(path: string, project?: string, sessionId?: string): string {
+  const qs = new URLSearchParams({ path });
+  if (project) qs.set("project", project);
+  if (sessionId) qs.set("session_id", sessionId);
+  return qs.toString();
+}
+
 export const api = {
   listSessions: (opts?: { limit?: number; offset?: number }, host?: string) => {
     const params = new URLSearchParams();
@@ -2394,34 +2411,42 @@ export const api = {
       body: JSON.stringify(cfg),
     }),
 
-  getPathsConfig: (host?: string) =>
+  // Extra dirs are per project: pass the active project (or session id) so the
+  // server reads/writes that project's .ocode/settings.json.
+  getPathsConfig: (host?: string, project?: string, sessionId?: string) =>
     fetchJSON<{
       extra_allowed_paths: string[];
       upload_dir: string;
       platform?: string;
       /** Known Microsoft Office add-in folders for the SERVER's platform. */
       office_addin_paths?: OfficeAddinPath[];
-    }>("/api/config/ocode/paths", undefined, host),
-  setPathsConfig: (extra_allowed_paths: string[], upload_dir: string) =>
+    }>(`/api/config/ocode/paths${ocodePathsQuery(project, sessionId)}`, undefined, host),
+  setPathsConfig: (
+    extra_allowed_paths: string[],
+    upload_dir: string,
+    host?: string,
+    project?: string,
+  ) =>
     fetchJSON<{ extra_allowed_paths: string[]; upload_dir: string }>(
-      "/api/config/ocode/paths",
+      `/api/config/ocode/paths${ocodePathsQuery(project)}`,
       {
         method: "PUT",
         body: JSON.stringify({ extra_allowed_paths, upload_dir }),
       },
+      host,
     ),
   // Single-root add/remove for the sidebar's Extra Dirs section. Unlike the
   // PUT above these change one entry on the server, so they cannot erase a root
   // another writer saved in the meantime. Both return the effective list.
-  addExtraAllowedPath: (path: string, host?: string) =>
+  addExtraAllowedPath: (path: string, host?: string, project?: string, sessionId?: string) =>
     fetchJSON<{ extra_allowed_paths: string[] }>(
-      "/api/config/ocode/paths/extra",
+      `/api/config/ocode/paths/extra${ocodePathsQuery(project, sessionId)}`,
       { method: "POST", body: JSON.stringify({ path }) },
       host,
     ),
-  removeExtraAllowedPath: (path: string, host?: string) =>
+  removeExtraAllowedPath: (path: string, host?: string, project?: string, sessionId?: string) =>
     fetchJSON<{ extra_allowed_paths: string[] }>(
-      `/api/config/ocode/paths/extra?path=${encodeURIComponent(path)}`,
+      `/api/config/ocode/paths/extra?${ocodePathsExtraQuery(path, project, sessionId)}`,
       { method: "DELETE" },
       host,
     ),
@@ -2518,6 +2543,19 @@ export const api = {
     fetchJSON<MCPCloudStatus>("/api/config/ocode/mcp-cloud", {
       method: "PUT",
       body: JSON.stringify({ enabled }),
+    }),
+
+  // MCP traffic log (readable even while MCP access is off).
+  getMCPLogs: (q: string, limit: number, offset: number) =>
+    fetchJSON<MCPLogsPage>(
+      `/api/mcp-logs?${q ? `q=${encodeURIComponent(q)}&` : ""}limit=${limit}&offset=${offset}`,
+    ),
+  getMCPLogRetention: () =>
+    fetchJSON<{ days: number }>("/api/config/ocode/mcp-log-retention"),
+  setMCPLogRetention: (days: number) =>
+    fetchJSON<{ days: number }>("/api/config/ocode/mcp-log-retention", {
+      method: "PUT",
+      body: JSON.stringify({ days }),
     }),
 
   getFeaturesConfig: () =>
@@ -3387,7 +3425,7 @@ export const api = {
   // Short form of getAdvisorFull for the per-chat picker. Session-scoped for
   // the same reason as getAdvisorFull: a chat reads its OWN model.
   getAdvisor: (host?: string, sessionId?: string) =>
-    fetchJSON<{ model: string; checkpoints: string[] }>(
+    fetchJSON<{ model: string; provider?: string; checkpoints: string[] }>(
       sessionId
         ? `/api/config/advisor?session_id=${encodeURIComponent(sessionId)}`
         : "/api/config/advisor",

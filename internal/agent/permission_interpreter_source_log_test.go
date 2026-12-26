@@ -35,7 +35,7 @@ func TestAcquireInterpreterSourceLogsReadOutcome(t *testing.T) {
 	}
 
 	debuglog.Log.Clear()
-	if _, _, _, ok := a.acquireInterpreterSource(&InterpreterExec{Language: "python", SourceMode: "script_file", Entrypoint: script}); !ok {
+	if _, _, _, ok := a.acquireInterpreterSource(&InterpreterExec{Language: "python", SourceMode: "script_file", Entrypoint: script}, a.effectiveWorkDir()); !ok {
 		t.Fatal("expected in-root script to be read")
 	}
 	msg := findLog("tier=auto_interp_source_read")
@@ -44,7 +44,7 @@ func TestAcquireInterpreterSourceLogsReadOutcome(t *testing.T) {
 	}
 
 	debuglog.Log.Clear()
-	if _, _, _, ok := a.acquireInterpreterSource(&InterpreterExec{Language: "python", SourceMode: "script_file", Entrypoint: "/definitely/not/a/root/x.py"}); ok {
+	if _, _, _, ok := a.acquireInterpreterSource(&InterpreterExec{Language: "python", SourceMode: "script_file", Entrypoint: "/definitely/not/a/root/x.py"}, a.effectiveWorkDir()); ok {
 		t.Fatal("expected out-of-root script to be unavailable")
 	}
 	if msg := findLog("tier=auto_interp_source_unavailable"); !strings.Contains(msg, "reason=outside_allowed_roots") {
@@ -52,7 +52,7 @@ func TestAcquireInterpreterSourceLogsReadOutcome(t *testing.T) {
 	}
 
 	debuglog.Log.Clear()
-	if _, _, _, ok := a.acquireInterpreterSource(&InterpreterExec{Language: "python", SourceMode: "inline_eval", EmbeddedBody: "print(1)", Terminated: true}); !ok {
+	if _, _, _, ok := a.acquireInterpreterSource(&InterpreterExec{Language: "python", SourceMode: "inline_eval", EmbeddedBody: "print(1)", Terminated: true}, a.effectiveWorkDir()); !ok {
 		t.Fatal("expected inline source")
 	}
 	if msg := findLog("tier=auto_interp_source_read"); !strings.Contains(msg, "mode=inline_eval") {

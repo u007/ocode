@@ -70,6 +70,16 @@ export function encodeMediaPacket(opts: {
   return out;
 }
 
+/**
+ * True for a mobile audio frame. The server sets bit 63 of the 8-byte word
+ * (the scrcpy session bit) on audio frames only; a video media frame never
+ * sets it, so its first byte is below 0x80. Audio is raw PCM, never H.264.
+ */
+export function isMobileAudioFrame(input: ArrayBuffer | Uint8Array): boolean {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  return bytes.byteLength > 0 && (bytes[0] & 0x80) !== 0;
+}
+
 export function hasAnnexBStart(u8: Uint8Array): boolean {
   return (
     u8.length >= 3 &&

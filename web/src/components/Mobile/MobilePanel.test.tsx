@@ -361,3 +361,167 @@ describe("MobilePanel session + input dispatch", () => {
     expect(await screen.findByText(/session limit reached/)).toBeInTheDocument();
   });
 });
+
+describe("MobilePanel local zoom", () => {
+  it("ctrl+wheel zooms the view locally and sends no scroll message", async () => {
+    const { ws, canvas } = await startMirroring();
+    ws.sent = [];
+    // deltaY -50 -> zoom * exp(0.5) = ~1.65
+    const notCancelled = fireEvent.wheel(canvas, { ctrlKey: true, deltaY: -50 });
+    expect(notCancelled).toBe(false);
+    expect(await screen.findByRole("button", { name: "Reset zoom" })).toHaveTextContent("165%");
+    expect(canvas.style.width).toMatch(/^164\.87/);
+    expect(canvas.style.height).toMatch(/^164\.87/);
+    expect(ws.sent).toEqual([]);
+  });
+
+  it("plain wheel still sends scroll and does not zoom", async () => {
+    const { ws, canvas } = await startMirroring();
+    ws.sent = [];
+    const notCancelled = fireEvent.wheel(canvas, { deltaX: 0, deltaY: 120 });
+    expect(notCancelled).toBe(false);
+    expect(sentJSON(ws)).toEqual([expect.objectContaining({ type: "scroll" })]);
+    expect(screen.queryByRole("button", { name: "Reset zoom" })).toBeNull();
+    expect(canvas.style.width).toBe("100%");
+  });
+
+  it("Reset zoom button restores 100%", async () => {
+    const { canvas } = await startMirroring();
+    fireEvent.wheel(canvas, { ctrlKey: true, deltaY: -100 });
+    const reset = await screen.findByRole("button", { name: "Reset zoom" });
+    expect(reset).toHaveTextContent("272%");
+    expect(canvas.style.width).not.toBe("100%");
+
+    fireEvent.click(reset);
+    expect(screen.queryByRole("button", { name: "Reset zoom" })).toBeNull();
+    expect(canvas.style.width).toBe("100%");
+    expect(canvas.style.height).toBe("100%");
+  });
+
+  it("Safari gesture pinch scales from the zoom captured at gesturestart (non-touch only)", async () => {
+    Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 0 });
+    try {
+      const { canvas } = await startMirroring();
+      act(() => {
+        canvas.dispatchEvent(new Event("gesturestart", { cancelable: true }));
+      });
+      const change = Object.assign(new Event("gesturechange", { cancelable: true }), { scale: 2 });
+      act(() => {
+        canvas.dispatchEvent(change);
+      });
+      expect(await screen.findByRole("button", { name: "Reset zoom" })).toHaveTextContent("200%");
+      expect(change.defaultPrevented).toBe(true);
+    } finally {
+      Reflect.deleteProperty(navigator, "maxTouchPoints");
+    }
+  });
+});
+
+describe("MobilePanel mirror layout", () => {
+  it("takes the canvas out of flow and keeps the placeholder overlaid above it", async () => {
+    const { canvas } = await startMirroring();
+    const area = canvas.parentElement as HTMLElement;
+    expect(canvas.className).toMatch(/\babsolute\b/);
+    expect(canvas.className).toMatch(/\bleft-0\b/);
+    expect(canvas.className).toMatch(/\btop-0\b/);
+    expect(area.className).toMatch(/\brelative\b/);
+    expect(area.className).toMatch(/\boverflow-auto\b/);
+
+    const placeholder = screen.getByTestId("mobile-placeholder");
+    expect(placeholder.className).toMatch(/\babsolute\b/);
+    expect(placeholder.className).toMatch(/\binset-0\b/);
+    expect(placeholder.className).toMatch(/\bpointer-events-none\b/);
+    // Later in DOM order, so it paints above the canvas.
+    expect(canvas.compareDocumentPosition(placeholder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("gives the mirror area always-visible scrollbars, scoped to that class", async () => {
+    const { canvas } = await startMirroring();
+    expect((canvas.parentElement as HTMLElement).classList.contains("mobile-mirror-scroll")).toBe(true);
+    expect(canvas.classList.contains("mobile-mirror-scroll")).toBe(false);
+  });
+});
+
+describe("MobilePanel zoom anchoring", () => {
+  function mockAreaRect(area: HTMLElement) {
+    vi.spyOn(area, "getBoundingClientRect").mockReturnValue({
+      left: 10,
+      top: 20,
+      right: 410,
+      bottom: 820,
+      width: 400,
+      height: 800,
+      x: 10,
+      y: 20,
+      toJSON: () => ({}),
+    } as DOMRectReadOnly);
+  }
+
+  it("ctrl+wheel keeps the content under the pointer fixed while zooming", async () => {
+    const { canvas } = await startMirroring();
+    const area = canvas.parentElement as HTMLElement;
+    mockAreaRect(area);
+    area.scrollLeft = 100;
+    area.scrollTop = 40;
+
+    // Pointer at client (60, 50) is offset (50, 30) inside the area (rect origin 10,20).
+    // deltaY -50 -> factor exp(0.5).
+    fireEvent.wheel(canvas, { ctrlKey: true, clientX: 60, clientY: 50, deltaY: -50 });
+    const ratio = Math.exp(0.5);
+    expect(area.scrollLeft).toBeCloseTo((100 + 50) * ratio - 50, 6);
+    expect(area.scrollTop).toBeCloseTo((40 + 30) * ratio - 30, 6);
+  });
+
+  it("consecutive ctrl+wheel steps compose into one anchored zoom", async () => {
+    const { canvas } = await startMirroring();
+    const area = canvas.parentElement as HTMLElement;
+    mockAreaRect(area);
+    area.scrollLeft = 100;
+    area.scrollTop = 40;
+
+    fireEvent.wheel(canvas, { ctrlKey: true, clientX: 60, clientY: 50, deltaY: -50 });
+    fireEvent.wheel(canvas, { ctrlKey: true, clientX: 60, clientY: 50, deltaY: -50 });
+    const total = Math.exp(1);
+    expect(screen.getByRole("button", { name: "Reset zoom" })).toHaveTextContent("272%");
+    expect(area.scrollLeft).toBeCloseTo((100 + 50) * total - 50, 6);
+    expect(area.scrollTop).toBeCloseTo((40 + 30) * total - 30, 6);
+  });
+
+  it("Safari gesture pinch anchors at the last pointer seen over the mirror area", async () => {
+    Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 0 });
+    try {
+      const { canvas } = await startMirroring();
+      const area = canvas.parentElement as HTMLElement;
+      mockAreaRect(area);
+      area.scrollLeft = 80;
+      area.scrollTop = 10;
+      fireEvent.pointerMove(area, { clientX: 110, clientY: 70 });
+
+      act(() => {
+        canvas.dispatchEvent(new Event("gesturestart", { cancelable: true }));
+      });
+      const change = Object.assign(new Event("gesturechange", { cancelable: true }), { scale: 2 });
+      act(() => {
+        canvas.dispatchEvent(change);
+      });
+      // Pointer offset inside the area: (110-10, 70-20) = (100, 50).
+      expect(area.scrollLeft).toBeCloseTo((80 + 100) * 2 - 100, 6);
+      expect(area.scrollTop).toBeCloseTo((10 + 50) * 2 - 50, 6);
+    } finally {
+      Reflect.deleteProperty(navigator, "maxTouchPoints");
+    }
+  });
+
+  it("Reset zoom does not re-apply the last zoom's anchor", async () => {
+    const { canvas } = await startMirroring();
+    const area = canvas.parentElement as HTMLElement;
+    mockAreaRect(area);
+    area.scrollLeft = 100;
+    fireEvent.wheel(canvas, { ctrlKey: true, clientX: 60, clientY: 50, deltaY: -50 });
+    // The user pans away, then resets. A stale anchor (from 1 -> 1 with scroll 100)
+    // would pull the scroll back to 100; reset must leave it alone.
+    area.scrollLeft = 300;
+    fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
+    expect(area.scrollLeft).toBe(300);
+  });
+});

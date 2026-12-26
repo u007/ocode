@@ -228,6 +228,7 @@ func (a *Agent) newSideQueryAgent(opts AskLoopOptions) (*Agent, error) {
 	}
 
 	child := NewAgent(client, tools, a.config, a.lspMgr)
+	child.SetExtraAllowedPaths(a.ExtraAllowedPaths())
 	child.toolBatchDelay = 0
 	// An ask side-query is a helper: its answer is injected back into the
 	// parent's context, not shown to the user. A raw suggestions block would

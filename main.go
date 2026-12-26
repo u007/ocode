@@ -31,8 +31,8 @@ import (
 	"github.com/u007/ocode/internal/runcli"
 	"github.com/u007/ocode/internal/scheduler"
 	"github.com/u007/ocode/internal/secretcli"
-	"github.com/u007/ocode/internal/sessioncli"
 	"github.com/u007/ocode/internal/server"
+	"github.com/u007/ocode/internal/sessioncli"
 	"github.com/u007/ocode/internal/shell/sandbox"
 	"github.com/u007/ocode/internal/skill"
 	"github.com/u007/ocode/internal/tui"
@@ -103,7 +103,7 @@ func schedulerSetup() func(*server.Server) error {
 			log.Printf("serve: scheduler disabled (config load: %v)", err)
 			return nil
 		}
-		runner := &serverSchedulerRunner{cfg: cfg}
+		runner := &serverSchedulerRunner{cfg: cfg, projectRoot: wd}
 		svc, err := scheduler.StartForHost(cfg, wd, runner)
 		if err != nil {
 			log.Printf("serve: scheduler disabled (start: %v)", err)
@@ -139,13 +139,14 @@ func schedulerSetup() func(*server.Server) error {
 // internal/server/scheduler_runner.go; this thin shim lets main.go build a
 // host-injected runner without importing that file's internals.
 type serverSchedulerRunner struct {
-	cfg *config.Config
+	cfg         *config.Config
+	projectRoot string
 }
 
 func (r *serverSchedulerRunner) RunScheduledJob(ctx context.Context, j *scheduler.Job) (string, error) {
 	// Delegate to the server-package concrete runner so all the agent / tool /
 	// session / cfg plumbing stays in one place.
-	return server.RunScheduledJob(ctx, r.cfg, j)
+	return server.RunScheduledJob(ctx, r.cfg, r.projectRoot, j)
 }
 
 func main() {

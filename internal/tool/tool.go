@@ -196,11 +196,10 @@ func InitBuiltinToolsWithComputerDriver(lspMgr *lsp.Manager, cfg *config.Config,
 }
 
 func initBuiltinTools(lspMgr *lsp.Manager, cfg *config.Config, svc any, computerDriver ComputerDriver, computerDriverErr error) []Tool {
-	if cfg != nil {
-		setExtraAllowedPaths(cfg.Ocode.ExtraAllowedPaths)
-	} else {
-		setExtraAllowedPaths(nil)
-	}
+	// Extra allowed roots are per agent/project, carried in the tool context and
+	// PermissionManager. Never publish cfg's list to a process-global allowlist
+	// here: a multi-project server builds agents for different projects in one
+	// process and would leak one project's roots into every other project.
 	builtins := []Tool{
 		&ReadTool{},
 		&UndoTool{Config: cfg},

@@ -356,12 +356,9 @@ func TestSetModeSandboxTransitions(t *testing.T) {
 // extra_allowed_paths is classified writable in the capability model.
 func TestClassifiedRootsExtraPathsWritable(t *testing.T) {
 	scratch := t.TempDir()
-	if !tool.AddExtraAllowedPath(scratch) {
-		t.Fatalf("AddExtraAllowedPath(%q) returned false", scratch)
-	}
-	t.Cleanup(func() { tool.RemoveExtraAllowedPath(scratch) })
 	pm := NewPermissionManager()
 	pm.SetWorkDir(t.TempDir())
+	pm.SetExtraAllowedPaths([]string{scratch})
 	found := false
 	for _, spec := range pm.AllowedRootsClassified() {
 		if spec.Path == resolvedForScopeCheckPath(scratch) {
@@ -734,13 +731,9 @@ func TestPermissions_BashCdIntoExtraAllowedPath_AutoAllows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve extra: %v", err)
 	}
-	if !tool.AddExtraAllowedPath(resolvedExtra) {
-		t.Fatalf("AddExtraAllowedPath(%q) failed", resolvedExtra)
-	}
-	t.Cleanup(func() { tool.RemoveExtraAllowedPath(resolvedExtra) })
-
 	pm := NewPermissionManager()
 	pm.SetWorkDir(resolvedWorkDir)
+	pm.SetExtraAllowedPaths([]string{resolvedExtra})
 
 	cmd := "cd " + resolvedExtra + " && wc -l SKILL.md"
 	dec := pm.Decide("bash", json.RawMessage(`{"command":`+jsonStr(cmd)+`}`))

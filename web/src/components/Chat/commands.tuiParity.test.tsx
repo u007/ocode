@@ -191,6 +191,87 @@ describe("/small-model and /advisor reads route to the session host", () => {
     expect(result.messages?.[0]?.content).toContain("this session");
   });
 
+  it("/advisor <provider/model> pins THIS chat's advisor model", async () => {
+    const setAdvisorFull = vi.fn(async () => ({}));
+    const result = await dispatchCommand(
+      "/advisor openai/gpt-5.1",
+      { ...ctx({ setAdvisorFull }), getSessionId: () => "sess-1" },
+    );
+    expect(setAdvisorFull).toHaveBeenCalledWith(
+      { model: "gpt-5.1", provider: "openai", claude_code: false },
+      "devbox",
+      "sess-1",
+    );
+    expect(result.messages?.[0]?.content).toContain("this chat");
+    expect(result.messages?.[0]?.content).toContain("openai/gpt-5.1");
+    expect(result.advisorOverride).toEqual({ sessionId: "sess-1", model: "openai/gpt-5.1" });
+  });
+
+  it("/advisor supports the Claude Code backend, default reset, and local ids", async () => {
+    const setAdvisorFull = vi.fn(async () => ({}));
+    const withSession = { ...ctx({ setAdvisorFull }), getSessionId: () => "sess-1" };
+
+    const cli = await dispatchCommand("/advisor claude-code/claude-sonnet-5", withSession);
+    expect(setAdvisorFull).toHaveBeenLastCalledWith(
+      { model: "claude-sonnet-5", provider: "claude-code", claude_code: true },
+      "devbox",
+      "sess-1",
+    );
+    expect(cli.advisorOverride).toEqual({
+      sessionId: "sess-1",
+      model: "claude-code/claude-sonnet-5",
+    });
+
+    const reset = await dispatchCommand("/advisor default", withSession);
+    expect(setAdvisorFull).toHaveBeenLastCalledWith(
+      { model: "", provider: "", claude_code: false },
+      "devbox",
+      "sess-1",
+    );
+    expect(reset.advisorOverride).toEqual({ sessionId: "sess-1", model: "" });
+
+    // A draft / no session moves the new-chat default instead.
+    const globalResult = await dispatchCommand(
+      "/advisor local/qwen3-8b",
+      ctx({ setAdvisorFull }),
+    );
+    expect(setAdvisorFull).toHaveBeenLastCalledWith(
+      { model: "qwen3-8b", provider: "local", claude_code: false },
+      "devbox",
+      undefined,
+    );
+    expect(globalResult.messages?.[0]?.content).toContain("new chats");
+    expect(globalResult.advisorOverride).toBeUndefined();
+  });
+
+  it("/advisor rejects a model without a provider prefix", async () => {
+    const setAdvisorFull = vi.fn(async () => ({}));
+    const result = await dispatchCommand(
+      "/advisor gpt-5.1",
+      { ...ctx({ setAdvisorFull }), getSessionId: () => "sess-1" },
+    );
+    expect(setAdvisorFull).not.toHaveBeenCalled();
+    expect(result.messages?.[0]?.content).toContain("provider/model");
+  });
+
+  it("/advisor trims both halves and applies the server's normalized id", async () => {
+    const setAdvisorFull = vi.fn(async () => ({
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+    }));
+    const withSession = { ...ctx({ setAdvisorFull }), getSessionId: () => "sess-1" };
+    const result = await dispatchCommand("/advisor openai/ gpt-5.1", withSession);
+    expect(setAdvisorFull).toHaveBeenCalledWith(
+      { model: "gpt-5.1", provider: "openai", claude_code: false },
+      "devbox",
+      "sess-1",
+    );
+    expect(result.advisorOverride).toEqual({
+      sessionId: "sess-1",
+      model: "anthropic/claude-sonnet-4-6",
+    });
+  });
+
   it("routes the /localmodel registry read/write to the session's host", async () => {
     const getLocalModelsConfig = vi.fn(async () => ({
       "bonsai-8b": { enabled: false, max_parallel: 1 },

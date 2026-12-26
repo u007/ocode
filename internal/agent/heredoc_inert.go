@@ -159,99 +159,82 @@ func heredocRedirectTargets(line string) (targets []string, ok bool) {
 	return targets, true
 }
 
-// heredocInert reports whether the body of op on line is pure data: it is
-// never executed or sent anywhere. prior holds the output lines before line,
-// after the lines following the closing delimiter. Every condition fails
-// toward keeping the body visible.
-//
-// The write-then-execute case is why after exists: `cat > /tmp/x.sh <<'EOF'`
-// writes a file whose body is only data at that moment, but a later `bash
-// /tmp/x.sh` runs it. Stripping the body then hides a real command from the
-// egress and permission guards, so heredocWrittenFileNotExecuted keeps it.
-func heredocInert(prior []string, line string, op heredocOp, body, after []string) bool {
-	if !heredocWrittenFileNotExecuted(line, op, after) {
-		return false
-	}
-	if strings.ContainsAny(line, "|`") || strings.Contains(line, "<(") ||
-		strings.Contains(line, ">(") || strings.Contains(line, "$(") {
-		return false
-	}
-	// The heredoc belongs to the command the operator sits in. The check below
-	// reads the LAST command on the line, so nothing may start a new command
-	// after the operator: `bash <<'EOF'; cat` feeds the body to bash, not cat.
-	if strings.ContainsAny(line[op.end:], ";&") {
-		return false
-	}
+// heredocDataInterpreters are script interpreters whose heredoc body is source
+// in their own language, read as stdin, never shell text. Only envPathVetoReason
+// strips these bodies: the shell performs no env-var assignment inside them.
+// The network and loopback guards keep them visible (see
+// stripInterpreterHeredocBodies).
+var heredocDataInterpreters = map[string]bool{
+	"python": true, "python3": true, "node": true, "nodejs": true,
+	"ruby": true, "perl": true,
+}
+
+// heredocOperatorContext checks the context around op on line, the part shared
+// by every heredoc classifier. It returns the operator line with the operator
+// removed, which is the command the body is fed to. ok is false when the body's
+// start cannot be pinned down exactly: a backslash continuation joins the line
+// to a neighbour, a `#` may start a comment before the operator, a substitution
+// or process substitution appears on the line or in the output before it, or a
+// quote is open around the operator.
+func heredocOperatorContext(prior []string, line string, op heredocOp) (removed string, ok bool) {
 	// A backslash continuation can join this line to a neighbour, which moves
 	// the point where the body starts.
 	if strings.HasSuffix(line, `\`) || (op.start > 0 && line[op.start-1] == '\\') {
-		return false
+		return "", false
 	}
 	if n := len(prior); n > 0 && strings.HasSuffix(prior[n-1], `\`) {
-		return false
+		return "", false
 	}
 	before := line[:op.start]
 	// A `#` before the operator may start a comment, so the operator is not
 	// a heredoc at all and the following lines are real commands.
 	if strings.Contains(before, "#") {
-		return false
+		return "", false
+	}
+	output := strings.Join(prior, "\n")
+	if text := output + "\n" + line; strings.Contains(text, "$(") || strings.Contains(text, "`") ||
+		strings.Contains(text, "<(") || strings.Contains(text, ">(") {
+		return "", false
 	}
 	// The operator must sit outside quotes, both across the earlier output and
 	// on this line. The parser is lenient at end of input, so an open quote is
 	// checked explicitly.
-	head := strings.Join(prior, "\n") + "\n" + before
-	if strings.Contains(head, "$(") || strings.Contains(head, "`") ||
-		strings.Contains(head, "<(") || strings.Contains(head, ">(") {
-		return false
+	if !shellQuotesClosed(output + "\n" + before) {
+		return "", false
 	}
-	if !shellQuotesClosed(head) {
-		return false
-	}
-	removed := before + " " + line[op.end:]
+	removed = before + " " + line[op.end:]
 	if !shellQuotesClosed(removed) {
-		return false
+		return "", false
 	}
+	return removed, true
+}
+
+// heredocFeedingCommand returns the words of the command a heredoc body is fed
+// to: the last command on removed (the operator line without the operator),
+// which must resolve to exactly one command once wrappers are peeled. ok is
+// false otherwise.
+func heredocFeedingCommand(removed string) (words []string, ok bool) {
 	parsed, err := parseShellCommandLine(removed)
 	if err != nil || len(parsed) == 0 {
-		return false
+		return nil, false
 	}
 	eff := effectiveCommandWords(parsed[len(parsed)-1].cmdWords)
 	if len(eff) != 1 || len(eff[0]) == 0 {
-		return false
+		return nil, false
 	}
-	switch filepath.Base(eff[0][0]) {
-	case "cat", "tee":
-	default:
-		return false
-	}
-	// An unquoted delimiter expands $ and backticks in the body, and `$(...)`
-	// runs commands. A quoted delimiter expands nothing.
-	if !op.quoted {
-		for _, l := range body {
-			if strings.ContainsAny(l, "$`") {
-				return false
-			}
-		}
-	}
-	return true
+	return eff[0], true
 }
 
-// stripInertHeredocBodies returns command with the body and closing delimiter
-// line of every inert heredoc removed. An inert heredoc feeds a `cat` or `tee`
-// (see heredocInert), so its body is file content and not a command. Every
-// other byte is kept, including commands after the closing delimiter. A
-// command with no inert heredoc comes back unchanged.
-//
-// A body is kept visible when a later line runs or sources the file the
-// heredoc writes (`cat > /tmp/x.sh <<'EOF'` … `bash /tmp/x.sh`), or when a
-// later line holds an expansion. Removing a body hides it from the analysers
-// that parse the raw command, so that decision must fail toward visibility.
-//
-// The analysers that parse the raw command treat every body line as a shell
-// command, so `"net/http"` in a Go file written by `cat > f.go <<'EOF'` looks
-// like the HTTPie client. Removing the body keeps that data from being read as
-// a command.
-func stripInertHeredocBodies(command string) string {
+// heredocBodyStripper decides whether the body of the heredoc operators on line
+// is removed. prior holds the output kept so far, body the lines between the
+// operator line and its delimiter, and after the lines following the delimiter.
+type heredocBodyStripper func(prior []string, line string, ops []heredocOp, body, after []string) bool
+
+// stripHeredocBodies is the line loop shared by the heredoc strippers. A body is
+// removed, with its delimiter line, when strip accepts its operator line.
+// Otherwise the operator line and body are kept verbatim and skipped, so body
+// lines are never read as operators. Every other byte is kept.
+func stripHeredocBodies(command string, strip heredocBodyStripper) string {
 	if !strings.Contains(command, "<<") {
 		return command
 	}
@@ -286,7 +269,7 @@ func stripInertHeredocBodies(command string) string {
 			out = append(out, lines[i:]...)
 			break
 		}
-		if len(ops) == 1 && heredocInert(out, line, ops[0], lines[i+1:end], lines[end+1:]) {
+		if strip(out, line, ops, lines[i+1:end], lines[end+1:]) {
 			out = append(out, line)
 			stripped = true
 		} else {
@@ -300,4 +283,107 @@ func stripInertHeredocBodies(command string) string {
 		return command
 	}
 	return strings.Join(out, "\n")
+}
+
+// interpreterHeredocBodyStrippable reports whether the single heredoc on line
+// feeds a script interpreter (heredocDataInterpreters) through a quoted,
+// terminated delimiter, so its body is code in that language and not shell
+// text. A pipe or a new command after the operator keeps the body, because
+// something else on the line may still read it as shell. A pipe before the
+// operator (`grep … | head && python3 - <<'EOF'`) is fine.
+func interpreterHeredocBodyStrippable(prior []string, line string, ops []heredocOp, body, after []string) bool {
+	if len(ops) != 1 || !ops[0].quoted {
+		return false
+	}
+	op := ops[0]
+	if strings.ContainsAny(line[op.end:], "|;&") {
+		return false
+	}
+	removed, ok := heredocOperatorContext(prior, line, op)
+	if !ok {
+		return false
+	}
+	eff, ok := heredocFeedingCommand(removed)
+	return ok && heredocDataInterpreters[filepath.Base(eff[0])]
+}
+
+// heredocInert reports whether the body of op on line is pure data: it is
+// never executed or sent anywhere. prior holds the output lines before line,
+// after the lines following the closing delimiter. Every condition fails
+// toward keeping the body visible.
+//
+// The write-then-execute case is why after exists: `cat > /tmp/x.sh <<'EOF'`
+// writes a file whose body is only data at that moment, but a later `bash
+// /tmp/x.sh` runs it. Stripping the body then hides a real command from the
+// egress and permission guards, so heredocWrittenFileNotExecuted keeps it.
+func heredocInert(prior []string, line string, op heredocOp, body, after []string) bool {
+	if !heredocWrittenFileNotExecuted(line, op, after) {
+		return false
+	}
+	// A pipe on the line can hand the body to a later stage (`cat <<'EOF' | bash`),
+	// so the operator line is not inert.
+	if strings.Contains(line, "|") {
+		return false
+	}
+	// The heredoc belongs to the command the operator sits in. The check below
+	// reads the LAST command on the line, so nothing may start a new command
+	// after the operator: `bash <<'EOF'; cat` feeds the body to bash, not cat.
+	if strings.ContainsAny(line[op.end:], ";&") {
+		return false
+	}
+	removed, ok := heredocOperatorContext(prior, line, op)
+	if !ok {
+		return false
+	}
+	eff, ok := heredocFeedingCommand(removed)
+	if !ok {
+		return false
+	}
+	switch filepath.Base(eff[0]) {
+	case "cat", "tee":
+	default:
+		return false
+	}
+	// An unquoted delimiter expands $ and backticks in the body, and `$(...)`
+	// runs commands. A quoted delimiter expands nothing.
+	if !op.quoted {
+		for _, l := range body {
+			if strings.ContainsAny(l, "$`") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// stripInertHeredocBodies returns command with the body and closing delimiter
+// line of every inert heredoc removed. An inert heredoc feeds a `cat` or `tee`
+// (see heredocInert), so its body is file content and not a command. Every
+// other byte is kept, including commands after the closing delimiter. A
+// command with no inert heredoc comes back unchanged.
+//
+// A body is kept visible when a later line runs or sources the file the
+// heredoc writes (`cat > /tmp/x.sh <<'EOF'` … `bash /tmp/x.sh`), or when a
+// later line holds an expansion. Removing a body hides it from the analysers
+// that parse the raw command, so that decision must fail toward visibility.
+//
+// The analysers that parse the raw command treat every body line as a shell
+// command, so `"net/http"` in a Go file written by `cat > f.go <<'EOF'` looks
+// like the HTTPie client. Removing the body keeps that data from being read as
+// a command.
+func stripInertHeredocBodies(command string) string {
+	return stripHeredocBodies(command, func(prior []string, line string, ops []heredocOp, body, after []string) bool {
+		return len(ops) == 1 && heredocInert(prior, line, ops[0], body, after)
+	})
+}
+
+// stripInterpreterHeredocBodies returns command with the body and closing
+// delimiter line of every heredoc fed to a script interpreter removed (see
+// interpreterHeredocBodyStrippable). It exists only for envPathVetoReason, which
+// parses the raw command as shell and would read `old='''/** doc'''` in a Python
+// body as an env-var assignment. Do not reuse it for the egress, loopback or
+// permission guards: their bodies stay visible through stripInertHeredocBodies,
+// which keeps every non-cat body.
+func stripInterpreterHeredocBodies(command string) string {
+	return stripHeredocBodies(command, interpreterHeredocBodyStrippable)
 }

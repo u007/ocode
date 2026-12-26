@@ -21,6 +21,7 @@ var testJarBytes = []byte("fake-scrcpy-server-jar-v5.2")
 
 type fakeConns struct {
 	video   net.Conn // device-side video socket
+	audio   net.Conn // device-side audio socket (dialled between video and control)
 	control net.Conn // device-side control socket
 }
 
@@ -81,6 +82,10 @@ type fakeOps struct {
 	starts           []startCall
 	pendingPort      int
 	connsCh          chan *fakeConns
+	// audioMode selects what the fake device writes first on the audio socket:
+	// "" or "raw" (raw codec id), "disabled" (0), "error" (1), "opus" (an
+	// unsupported codec id), or "none" (nothing, socket left open).
+	audioMode string
 }
 
 func newFakeOps(serial string) *fakeOps {
@@ -225,12 +230,18 @@ func (f *fakeOps) StartServer(ctx context.Context, serial, deviceJar, scid strin
 				return
 			}
 			if exitBefore == "handshake" {
+				audio, dialErr := dialer.DialContext(ctx, "tcp", addr)
+				if dialErr != nil {
+					_ = video.Close()
+					return
+				}
 				control, dialErr := dialer.DialContext(ctx, "tcp", addr)
 				if dialErr != nil {
 					_ = video.Close()
 					return
 				}
 				time.Sleep(100 * time.Millisecond)
+				defer func() { _ = audio.Close() }()
 				close(exitDone)
 				<-ctx.Done()
 				_ = video.Close()
@@ -241,7 +252,19 @@ func (f *fakeOps) StartServer(ctx context.Context, serial, deviceJar, scid strin
 				_ = video.Close()
 				return
 			}
+			// Device order is video, audio, control (develop.md "Connection").
+			audio, err := dialer.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				_ = video.Close()
+				return
+			}
+			if err := writeAudioHandshake(audio, f.audioHandshakeMode()); err != nil {
+				_ = video.Close()
+				_ = audio.Close()
+				return
+			}
 			if exitBefore == "control" {
+				defer func() { _ = audio.Close() }()
 				close(exitDone)
 				<-ctx.Done()
 				_ = video.Close()
@@ -253,7 +276,7 @@ func (f *fakeOps) StartServer(ctx context.Context, serial, deviceJar, scid strin
 				return
 			}
 			select {
-			case f.connsCh <- &fakeConns{video: video, control: control}:
+			case f.connsCh <- &fakeConns{video: video, audio: audio, control: control}:
 			case <-ctx.Done():
 				_ = video.Close()
 				_ = control.Close()
@@ -261,6 +284,18 @@ func (f *fakeOps) StartServer(ctx context.Context, serial, deviceJar, scid strin
 		})
 	}
 	return proc, nil
+}
+
+func (f *fakeOps) audioHandshakeMode() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.audioMode
+}
+
+func (f *fakeOps) setAudioMode(mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audioMode = mode
 }
 
 func (f *fakeOps) setAutoDial(enabled bool) {
@@ -331,6 +366,28 @@ func writeHandshakeAndSession(w io.Writer) error {
 		return err
 	}
 	return writeSessionPacket(w, 1080, 2400)
+}
+
+// writeAudioHandshake writes the first u32 the device sends on the audio socket
+// for one of the fake modes documented on fakeOps.audioMode.
+func writeAudioHandshake(w io.Writer, mode string) error {
+	var field [4]byte
+	switch mode {
+	case "", "raw":
+		binary.BigEndian.PutUint32(field[:], CodecIDRaw)
+	case "disabled":
+		binary.BigEndian.PutUint32(field[:], AudioCodecDisabled)
+	case "error":
+		binary.BigEndian.PutUint32(field[:], AudioCodecConfigError)
+	case "opus":
+		binary.BigEndian.PutUint32(field[:], CodecIDOpus)
+	case "none":
+		return nil
+	default:
+		return fmt.Errorf("unknown fake audio mode %q", mode)
+	}
+	_, err := w.Write(field[:])
+	return err
 }
 
 func writeSessionPacket(w io.Writer, width, height uint32) error {
@@ -1048,6 +1105,9 @@ func TestManagerStartFailuresCleanupAndOwnScidOnly(t *testing.T) {
 		t.Cleanup(func() {
 			_ = s2.Stop()
 			_ = conns.video.Close()
+			if conns.audio != nil {
+				_ = conns.audio.Close()
+			}
 			_ = conns.control.Close()
 		})
 		if s2.State() != SessionStateStreaming {

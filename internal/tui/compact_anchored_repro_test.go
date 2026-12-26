@@ -10,6 +10,7 @@ import (
 
 	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/server"
 	"github.com/u007/ocode/internal/tui/fastviewport"
 )
 
@@ -214,6 +215,49 @@ func TestStreamDoneCompactionIsABarrier(t *testing.T) {
 	}
 	if resumed.pendingCompactResume {
 		t.Fatal("deferred resume was not consumed")
+	}
+}
+
+// TestCompactionRefreshesContextGauge pins the sidebar Context gauge after a
+// compaction. The agent clears its provider reading and records the spliced
+// transcript's estimate, so the gauge must report that estimate rather than the
+// stale pre-compaction m.lastInputTokens, and the compaction must push the
+// refreshed snapshot to the status store without waiting for the next message.
+func TestCompactionRefreshesContextGauge(t *testing.T) {
+	m := model{
+		viewport:        fastviewport.New(80, 20),
+		styles:          ApplyThemeColors("tokyonight"),
+		agent:           newTestAgent(fakeCompactSummaryClient{}, nil, compactCfg(), nil),
+		rcBridge:        &server.RCBridge{SessionID: "gauge-test"},
+		lastInputTokens: 987654,
+		messages: []message{
+			{role: roleUser, text: "one"}, {role: roleAssistant, text: "two"},
+			{role: roleUser, text: "three"}, {role: roleAssistant, text: "four"},
+		},
+	}
+
+	snapshot, uiIdx := m.buildAgentMessagesSnapshot()
+	result, enabled := m.agent.Compact(snapshot)
+	if !enabled || !result.OK {
+		t.Fatalf("expected a compactable result, enabled=%v result=%+v", enabled, result)
+	}
+	m.pendingCompactUIIdx = uiIdx
+	m.skipCompactPreflight = true
+	updated, _ := m.Update(compactFinishedMsg{result: result})
+	got := updated.(model)
+
+	want := int(got.agent.CompactedContextTokens())
+	if want <= 0 {
+		t.Fatalf("CompactedContextTokens = %d, want > 0 after compaction", want)
+	}
+	if want >= 987654 {
+		t.Fatalf("CompactedContextTokens = %d, want below the seeded pre-compaction reading 987654", want)
+	}
+	if snap := got.buildTUIStatusSnapshot(); snap.ContextCurrentTokens != want {
+		t.Fatalf("context gauge = %d, want post-compaction estimate %d (stale pre-compaction reading is 987654)", snap.ContextCurrentTokens, want)
+	}
+	if pushed := got.rcBridge.TUIStatus(); pushed.ContextCurrentTokens != want {
+		t.Fatalf("status store after compaction = %d, want %d: compaction must broadcast the refreshed snapshot", pushed.ContextCurrentTokens, want)
 	}
 }
 

@@ -107,7 +107,7 @@ describe("OpencodeMcpForm desktop AI app connectors", () => {
     expect(openExternalURL).toHaveBeenCalledWith("https://chatgpt.com/plugins");
     expect(
       await screen.findByText(
-        "MCP address copied. In ChatGPT Plugins, select the plus button, then Add custom MCP server. Name it ocode, paste the address as the public endpoint, select Create as a plugin, and sign in with your kakiit account.",
+        "MCP address copied. In ChatGPT Plugins, select the plus button, then Add custom MCP server. Name it ocode, paste the address as the Server URL, choose OAuth, accept the warning, select Create as a plugin, sign in with your kakiit account when asked, then install the plugin.",
       ),
     ).toBeTruthy();
     expect(connectMCPClient).not.toHaveBeenCalled();

@@ -12,6 +12,7 @@ import (
 
 	"github.com/u007/ocode/internal/agent"
 	"github.com/u007/ocode/internal/config"
+	"github.com/u007/ocode/internal/tool"
 )
 
 // testServer creates a server with in-memory pipes and returns a writer for
@@ -622,6 +623,47 @@ func TestBridgePermissionDeny(t *testing.T) {
 // TestSessionAgentLoadsPluginMCPFromMergedConfig pins that the agent of an ACP
 // session loads the MCP servers of its cwd's plugins: they must be in the config
 // the agent was built with, and the shared config must stay unmerged.
+func TestNewSessionBridgeLoadsProjectExtraPathsFromSubfolder(t *testing.T) {
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(project, "sub", "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extra := t.TempDir()
+	same := func(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+	if _, err := config.AddProjectExtraAllowedPath(project, extra, same); err != nil {
+		t.Fatalf("seed project extras: %v", err)
+	}
+	cfg := &config.Config{Model: "lmstudio/local"}
+	b, err := newSessionBridge(cfg, sub)
+	if err != nil {
+		t.Fatalf("newSessionBridge error: %v", err)
+	}
+	want, ok := tool.NormalizeRootPath(extra)
+	if !ok {
+		t.Fatalf("normalize %q failed", extra)
+	}
+	found := false
+	for _, r := range b.ag.ExtraAllowedPaths() {
+		if r == want {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("ACP agent extra roots = %v, want %s", b.ag.ExtraAllowedPaths(), want)
+	}
+}
+
 func TestSessionAgentLoadsPluginMCPFromMergedConfig(t *testing.T) {
 	root := t.TempDir()
 	cwd := filepath.Join(root, "workspace")

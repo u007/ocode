@@ -78,6 +78,18 @@ func (p peerHost) CallTool(ctx context.Context, from, tool string, args json.Raw
 	case peerToolReadLogs:
 		return peerReadLogs(args)
 	}
+	// The read-only project and session tools (peer_tools_read.go) check their
+	// own scope: a session_id or a registered project, never both or neither.
+	if _, ok := peerReadTools[tool]; ok {
+		return p.h.peerReadTool(tool, args)
+	}
+	// The write tools (peer_tools_write.go) check their own scope too. They are
+	// not in peerPulseToolNames: each takes a session_id or a project, and
+	// session_new takes neither, so the generic path below would refuse it.
+	if _, ok := peerWriteTools[tool]; ok {
+		log.Printf("serve: peer write %s from %s", tool, from)
+		return p.h.peerWriteTool(ctx, from, tool, args)
+	}
 	if !peerToolAllowed(tool) {
 		return "", fmt.Errorf("tool %q is not served on the peer socket", tool)
 	}
@@ -119,6 +131,12 @@ func (p peerHost) CallTool(ctx context.Context, from, tool string, args json.Raw
 // peerToolAllowed reports whether the socket serves tool.
 func peerToolAllowed(tool string) bool {
 	if tool == peerToolSessionSearch || tool == peerToolOpenTabs {
+		return true
+	}
+	if _, ok := peerReadTools[tool]; ok {
+		return true
+	}
+	if _, ok := peerWriteTools[tool]; ok {
 		return true
 	}
 	for _, name := range peerPulseToolNames {

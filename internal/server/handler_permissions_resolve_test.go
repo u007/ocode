@@ -1003,29 +1003,49 @@ func TestHandleResolvePermissionLegacyApprovedStillResolves(t *testing.T) {
 	}
 }
 
-// An always-allowed out-of-workspace path must survive the next session build:
-// buildAgentSession → tool.InitBuiltinTools resets the process-global allowlist
-// from h.cfg, so a grant that only reached disk + the global was silently
-// dropped and every later `cd <path>` re-asked.
-func TestPersistAlwaysAllow_OutOfScopePathKeptInHandlerConfig(t *testing.T) {
+// An always-allowed out-of-workspace path must persist to the session
+// PROJECT's .ocode/settings.json and reach both the live manager and a fresh
+// manager for that project, never a process-global list.
+func TestPersistAlwaysAllow_OutOfScopePathSavedToProject(t *testing.T) {
 	isolatedConfigHome(t)
-	config.SetWorkDir(t.TempDir())
-	t.Cleanup(func() { config.SetWorkDir("") })
-
-	root := t.TempDir()
-	t.Cleanup(func() { tool.RemoveExtraAllowedPath(root) })
+	project := t.TempDir()
 	h := &Handler{cfg: &config.Config{}}
+	h.workDir = project
+	root := t.TempDir()
 	req := agent.PermissionRequest{ToolName: "bash", Rule: "bash.path.out_of_scope", OutOfScopePath: root}
+	pm := agent.NewPermissionManager()
 
-	h.persistAlwaysAllow(PermDecisionAlwaysRule, "", req, agent.NewPermissionManager())
+	h.persistAlwaysAllow("", PermDecisionAlwaysRule, "", req, pm)
 
-	if got := h.cfg.Ocode.ExtraAllowedPaths; len(got) != 1 || got[0] != filepath.Clean(root) {
-		t.Fatalf("h.cfg extra_allowed_paths = %v, want [%s]", got, root)
+	list, err := config.LoadProjectExtraAllowedPaths(project)
+	if err != nil {
+		t.Fatalf("load project settings: %v", err)
 	}
-	// What a new session build does with that snapshot.
-	tool.InitBuiltinTools(nil, h.cfg, nil)
-	if !tool.HasExtraAllowedPath(root) {
-		t.Fatalf("grant for %s dropped by session build", root)
+	if len(list) != 1 || list[0] != filepath.Clean(root) {
+		t.Fatalf("project extra_allowed_paths = %v, want [%s]", list, filepath.Clean(root))
+	}
+	want, ok := tool.NormalizeRootPath(root)
+	if !ok {
+		t.Fatalf("normalize %q failed", root)
+	}
+	if got := pm.ExtraAllowedPaths(); len(got) != 1 || got[0] != want {
+		t.Fatalf("live manager extra roots = %v, want [%s]", got, want)
+	}
+	if h.cfg.Ocode.ExtraAllowedPaths != nil {
+		t.Fatalf("global h.cfg extras were written: %v", h.cfg.Ocode.ExtraAllowedPaths)
+	}
+	fresh := agent.NewPermissionManager()
+	fresh.SetWorkDir(project)
+	fresh.ReloadProjectExtraAllowedPaths(project)
+	found := false
+	for _, r := range fresh.AllowedRoots() {
+		if r == want {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("fresh manager for %s does not include %s in AllowedRoots: %v", project, want, fresh.AllowedRoots())
 	}
 }
 

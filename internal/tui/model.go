@@ -1366,6 +1366,11 @@ func (m *model) installAgent(next *agent.Agent) tea.Cmd {
 		next.SetRecapPromptEnabled(m.agent.RecapPromptEnabled())
 	}
 	m.agent = next
+	// A replacement agent (model switch, MCP/plugin rebuild) gets the project
+	// workdir back, which also reloads the project's extra allowed dirs.
+	if next != nil && m.workDir != "" {
+		next.SetWorkDir(m.workDir)
+	}
 	// The chat's working folder is per session, not per agent: a rebuilt or
 	// replacement agent must get it back, or the chat silently runs from the
 	// project root.
@@ -3095,6 +3100,9 @@ func newModel(opts ...RunOptions) model {
 	// propagates to permissions and advisor tools.
 	if m.agent != nil {
 		m.agent.SetWorkDir(m.workDir)
+		if m.config != nil {
+			m.config.Ocode.ExtraAllowedPaths = m.agent.ExtraAllowedPaths()
+		}
 	}
 	session.SetWorkDir(m.workDir)
 	m.wireCompactCallbacks()
@@ -6096,6 +6104,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// persist via the explicit replace path; an ordinary save
 				// would now conflict against the longer stored history.
 				m.replaceSession()
+				m.broadcastTUIStatus()
 			} else {
 				agent.DebugAppendf("COMPACT", "applyCompactionResult returned false (ui index mismatch); transcript unchanged — from=%d to=%d len(uiIdx)=%d len(messages)=%d manual=%v",
 					msg.result.ReplaceFrom, msg.result.ReplaceTo, len(m.pendingCompactUIIdx), len(m.messages), manual)
@@ -9727,10 +9736,9 @@ func (m *model) handleCommand(text string) (tea.Model, tea.Cmd) {
 		// appear to do nothing until the stream ended, so run them at once.
 		cmd == "/tools" || cmd == "/tool" || cmd == "/plugin" ||
 		// /add-dir and /add-dirs are synchronous local scope mutations:
-		// they validate the directory, update the runtime allowlist via
-		// tool.AddExtraAllowedPath (mutex-guarded, read live by
-		// confinedPath/AllowedRoots on every permission check), persist via
-		// config.SaveExtraAllowedPath, and never touch the in-flight turn's
+		// they validate the directory, persist it to the project's
+		// .ocode/settings.json (config.AddProjectExtraAllowedPath), update the
+		// live agent's per-project allowlist, and never touch the in-flight turn's
 		// callbacks. Queuing them mid-stream forces the user to wait for the
 		// turn to end before unblocking an out-of-scope path prompt, so run
 		// them at once like /tools.
@@ -12890,6 +12898,7 @@ func (m *model) handleNewCmd(args []string) tea.Cmd {
 			next.SetMode(agent.ModeBuild)
 			if next.Permissions() != nil {
 				next.Permissions().SetWorkDir(workDir)
+				next.Permissions().ReloadProjectExtraAllowedPaths(workDir)
 			}
 			next.LoadExternalTools(cfg)
 		} else {
@@ -12903,6 +12912,7 @@ func (m *model) handleNewCmd(args []string) tea.Cmd {
 			applyPermissionSnapshot(next, permCfg, hasPerm)
 			if next.Permissions() != nil {
 				next.Permissions().SetWorkDir(workDir)
+				next.Permissions().ReloadProjectExtraAllowedPaths(workDir)
 			}
 			if len(mcpNames) > 0 {
 				next.RestoreMCPToolNames(mcpNames)
@@ -13002,6 +13012,7 @@ func (m *model) resetSessionAgent() tea.Cmd {
 		next.SetMode(agent.ModeBuild)
 		if next.Permissions() != nil {
 			next.Permissions().SetWorkDir(m.workDir)
+			next.Permissions().ReloadProjectExtraAllowedPaths(m.workDir)
 		}
 		next.LoadExternalTools(m.config)
 	} else {
@@ -13035,6 +13046,7 @@ func (m *model) resetSessionAgent() tea.Cmd {
 		applyPermissionSnapshot(next, permCfg, hasPerm)
 		if next.Permissions() != nil {
 			next.Permissions().SetWorkDir(m.workDir)
+			next.Permissions().ReloadProjectExtraAllowedPaths(m.workDir)
 		}
 		if len(mcpNames) > 0 {
 			next.RestoreMCPToolNames(mcpNames)
@@ -16537,8 +16549,9 @@ func (m *model) answerPermAsk(choice string) (tea.Cmd, bool) {
 				return nil, false
 			}
 			if isOutOfScopePathRequest(req) {
-				// Persist only the out-of-workspace path (registered globally via
-				// tool.AddExtraAllowedPath, so the sub-agent sees it too) — never a
+				// Persist only the out-of-workspace path to the project's
+				// .ocode/settings.json (the shared PermissionManager carries it,
+				// so the sub-agent sees it too) — never a
 				// blanket bash/tool rule. PersistRule stays false.
 				resp = agent.PermissionResponse{Level: agent.PermissionAllow}
 				m.allowOutOfScopePath(req, true)
@@ -16941,6 +16954,31 @@ func (m *model) persistAutoGrant(grant config.AutoGrant) error {
 	return nil
 }
 
+// sameExtraAllowedRoot compares two extra_allowed_paths entries by normalized
+// path (tilde expansion and symlink resolution).
+func sameExtraAllowedRoot(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	na, okA := tool.NormalizeRootPath(a)
+	nb, okB := tool.NormalizeRootPath(b)
+	return okA && okB && na == nb
+}
+
+// applyProjectExtraAllowedPaths mirrors a project's saved list into the model
+// config and the live agent's permission/confinement scope.
+func (m *model) applyProjectExtraAllowedPaths(paths []string) {
+	if m.config != nil {
+		m.config.Ocode.ExtraAllowedPaths = paths
+	}
+	if m.agent != nil {
+		m.agent.SetExtraAllowedPaths(paths)
+	}
+}
+
 func (m *model) allowOutOfScopePath(req agent.PermissionRequest, persist bool) {
 	if !persist {
 		return
@@ -16949,27 +16987,20 @@ func (m *model) allowOutOfScopePath(req agent.PermissionRequest, persist bool) {
 	if path == "" {
 		return
 	}
-	// Normalize so the config entry is consistent with AddExtraAllowedPath
 	cleaned := filepath.Clean(path)
-	if !tool.AddExtraAllowedPath(cleaned) {
+	if m.workDir == "" {
+		m.messages = append(m.messages, message{role: roleAssistant, text: "Failed to save extra_allowed_paths: no project root"})
 		return
 	}
-	if m.config == nil {
-		return
-	}
-	// Compare against existing entries after normalization to avoid
-	// duplicates from equivalent path strings (e.g. /tmp/foo vs /tmp//foo)
-	for _, existing := range m.config.Ocode.ExtraAllowedPaths {
-		if filepath.Clean(existing) == cleaned {
-			return
-		}
-	}
-	m.config.Ocode.ExtraAllowedPaths = append(m.config.Ocode.ExtraAllowedPaths, cleaned)
-	// Targeted load-modify-write: append only this path so we don't write this
-	// session's stale snapshot over another session's permission changes.
-	if err := config.SaveExtraAllowedPath(cleaned); err != nil {
+	// Per-project, targeted load-modify-write: append only this path to the
+	// active project's .ocode/settings.json so it never leaks to another project
+	// and does not overwrite another writer's concurrent changes.
+	list, err := config.AddProjectExtraAllowedPath(m.workDir, cleaned, sameExtraAllowedRoot)
+	if err != nil {
 		m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Failed to save extra_allowed_paths: %v", err)})
+		return
 	}
+	m.applyProjectExtraAllowedPaths(list)
 }
 
 // isOutOfScopePathRequest reports whether req is an out-of-workspace path ask
@@ -17740,6 +17771,8 @@ func (m *model) buildTUIStatusSnapshot() server.TUIStatus {
 		}
 		if reported := m.agent.LastInputTokens(); reported > 0 {
 			snap.ContextCurrentTokens = int(reported)
+		} else if estimated := m.agent.CompactedContextTokens(); estimated > 0 {
+			snap.ContextCurrentTokens = int(estimated)
 		}
 	}
 	if snap.ContextCurrentTokens == 0 && m.lastInputTokens > 0 {
@@ -26298,27 +26331,17 @@ func (m *model) handleAddDirCmd(args []string) tea.Cmd {
 		return nil
 	}
 
-	if !tool.AddExtraAllowedPath(target) {
-		m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Failed to add %s to extra allowed paths", target)})
+	if m.workDir == "" {
+		m.messages = append(m.messages, message{role: roleAssistant, text: "Failed to add " + target + " to extra allowed paths: no project root"})
 		return nil
 	}
-
-	if m.config != nil {
-		found := false
-		for _, existing := range m.config.Ocode.ExtraAllowedPaths {
-			if filepath.Clean(existing) == target {
-				found = true
-				break
-			}
-		}
-		if !found {
-			m.config.Ocode.ExtraAllowedPaths = append(m.config.Ocode.ExtraAllowedPaths, target)
-		}
-		if err := config.SaveExtraAllowedPath(target); err != nil {
-			m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Failed to save extra_allowed_paths: %v", err)})
-			return nil
-		}
+	// Per-project: save to this project's .ocode/settings.json only.
+	list, saveErr := config.AddProjectExtraAllowedPath(m.workDir, target, sameExtraAllowedRoot)
+	if saveErr != nil {
+		m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Failed to save extra_allowed_paths: %v", saveErr)})
+		return nil
 	}
+	m.applyProjectExtraAllowedPaths(list)
 
 	m.messages = append(m.messages, message{role: roleAssistant, text: fmt.Sprintf("Added %s to extra allowed paths. The agent can now read and write files in this directory.", target)})
 	m.broadcastTUIStatus()

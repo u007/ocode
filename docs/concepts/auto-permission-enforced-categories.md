@@ -3,7 +3,7 @@ type: Concept
 title: Auto-Permission Enforced Categories
 description: 'Per-category enforcement toggles for the LLM auto-permission judge AND the interpreter-effect verifier: the negative relaxed_concerns config set, the GET /api/config/ocode/permissions-concerns catalog, the deterministic Go safety boundary, the opaque-floor override for truncated_or_unknown, the environment-enumeration and executed_scripts amendments, the SQL-through-client rule, and the 2026-11-25 HYBRID development-tool policy (known formatter/linter/type-checker static allows, ordinary test allowances with escape flags gated to Jev/human, and the category-based Jev rubric). Every cited Go anchor was re-derived by symbol.'
 resource: internal/agent/permission_typesafe.go
-timestamp: 2026-12-23T10:29:37Z
+timestamp: 2026-12-26T07:03:30Z
 tags:
   - permissions
   - auto-permission
@@ -398,6 +398,20 @@ toolchain load code or config from the path (`GOPATH`, `GOMODCACHE`,
 `GRADLE_USER_HOME`, `NUGET_PACKAGES`, `PYTHONPATH`, `NODE_PATH`, `GOROOT`,
 `JAVA_HOME`) and install or output targets (`GOBIN`, `CARGO_HOME`, `CARGO_TARGET_DIR`).
 
+**Heredoc bodies are not shell for the env veto.** `envPathVetoReason` parses the
+command after `stripInterpreterHeredocBodies` (`internal/agent/heredoc_inert.go`)
+removes the body and closing delimiter of a heredoc fed to `python`, `python3`,
+`node`, `nodejs`, `ruby` or `perl`. Before this, a Python body line such as
+`old='''/** doc'''` was read as a shell assignment to `old`, which overruled a Jev
+allow (outcome `refused_deterministic_guard`). The strip applies only to a single
+quoted, terminated heredoc with no `|`, `;` or `&` after its operator, where
+`heredocOperatorContext` can pin the operator's position (no backslash
+continuation, comment, substitution or open quote around it). Every other body
+stays in the parsed text. The network and loopback guards are unaffected: they use
+`stripInertHeredocBodies`, which keeps these bodies visible. `redirectionVetoReason`
+and `outOfScopeVetoReason` still parse the raw command, so a heredoc body is not
+stripped for those two checks. Tests: `internal/agent/heredoc_interpreter_test.go`.
+
 ## Amendment (2026-11-01): MCP tool description and risk reach the judge
 
 The judge saw an MCP call only as its tool name and arguments, so nothing said whether `excel_read_range` reads or writes. `buildTypesafePermissionState` now adds two state keys, and only for tools in the agent's MCP set:
@@ -412,3 +426,13 @@ These keys are judge context and decide nothing. The rubric does not name them; 
 **Budget.** `tool_description` is not in `bulkyStateKeys`, so it is never projected down to a preview. An unusually long description therefore counts in full against the shared state budget. If the state then does not fit, `prepareDecisionState` refuses and the human is asked. That is deliberate. A silently truncated description would give the judge a partial view of what the tool does.
 
 Covered by `TestJudgeStateCarriesMCPDescriptionAndRisk` in `internal/agent/browser_safety_test.go`, and by `TestListToolsCarriesRiskAndServerName` in `internal/mcp/client_test.go` for the risk field itself.
+
+## Installed app listing is not outside_allowed_roots (2026-12-26)
+
+A plain `ls` of an app folder under `/Applications` or `/System/Applications` is allowed statically, with no judge call (`installedAppsListingAllowed`, `internal/agent/permission_apps.go`). The command must be one segment with `ls` as its only command word, plain short flags, and at least one path operand. It may have no env assignment, redirection, substitution or loop variable. Every path operand must resolve, symlinks and `..` included, inside an app root. The `ls` prefix must be auto-allowed and not set to `never`. Explicit deny and ban rules still win.
+
+The app roots are not allowed roots. They do not enter the roots, the write scope or `extra_allowed_paths`, and writes there still ask. `outOfScopeVetoReason` skips its path veto for the same whole-command listing, so the static allow and the veto agree.
+
+The Jev rubric (`internal/agent/prompts/permission_judge.txt`) covers the judge path. Listing an app folder, or running an app's own binary there with `--version` as its only argument, is not `outside_allowed_roots`. Anything else there still is. Only the `ls` listing is static. The `--version` case is a judge decision.
+
+Tests: `internal/agent/permission_apps_test.go`.

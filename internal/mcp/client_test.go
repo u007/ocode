@@ -38,6 +38,21 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(dir)
 		os.Exit(1)
 	}
+	// Outbound MCP calls are logged to the MCP traffic log under
+	// paths.GlobalDataDir(), which on darwin ignores XDG and reads HOME. Point
+	// HOME at the same temp tree so no test writes the developer's real log.
+	for k, v := range map[string]string{
+		"HOME":            dir,
+		"USERPROFILE":     dir,
+		"XDG_CONFIG_HOME": filepath.Join(dir, ".config"),
+		"LOCALAPPDATA":    filepath.Join(dir, "AppData", "Local"),
+	} {
+		if err := os.Setenv(k, v); err != nil {
+			fmt.Fprintln(os.Stderr, "set MCP test home directory")
+			_ = os.RemoveAll(dir)
+			os.Exit(1)
+		}
+	}
 
 	code := m.Run()
 	_ = os.RemoveAll(dir)

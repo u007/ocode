@@ -23,6 +23,7 @@ const (
 	subscriberQueueSize = 16
 
 	defaultVideoAcceptTimeout   = 25 * time.Second
+	defaultAudioAcceptTimeout   = 10 * time.Second
 	defaultControlAcceptTimeout = 10 * time.Second
 	viewerAttachTimeout         = 15 * time.Second
 	handshakeTimeout            = 15 * time.Second
@@ -59,6 +60,45 @@ var (
 
 	ErrDeviceDisconnected = errors.New("mobile: device disconnected")
 )
+
+// audioSubscriberQueueSize bounds the viewer's raw audio queue. A raw packet is
+// about 21 ms of audio, so 32 entries is under a second. On overflow the oldest
+// chunk is dropped; audio never shares the video queue's keyframe logic.
+const audioSubscriberQueueSize = 32
+
+// AudioStatus is the device audio state a viewer is told about. Available is
+// true only for a raw PCM stream the device agreed to send; every other outcome
+// is Available=false with a Message the UI can show.
+type AudioStatus struct {
+	Available  bool
+	Codec      string
+	SampleRate int
+	Channels   int
+	Format     string
+	Message    string
+}
+
+// audioStatusForCodec maps the first u32 on the audio socket to an AudioStatus.
+// Sentinel 0 is "disabled" (pre-Android-11, or capture refused), sentinel 1 is a
+// configuration error, and any other value that is not raw is unsupported.
+func audioStatusForCodec(codec uint32) AudioStatus {
+	switch codec {
+	case CodecIDRaw:
+		return AudioStatus{
+			Available:  true,
+			Codec:      "raw",
+			SampleRate: AudioSampleRate,
+			Channels:   AudioChannels,
+			Format:     "pcm_s16le",
+		}
+	case AudioCodecDisabled:
+		return AudioStatus{Message: "audio is disabled on the device (scrcpy audio needs Android 11 or later)"}
+	case AudioCodecConfigError:
+		return AudioStatus{Message: "audio configuration error on the device"}
+	default:
+		return AudioStatus{Message: fmt.Sprintf("unsupported audio codec 0x%08x", codec)}
+	}
+}
 
 // StartOptions is reserved for future per-session tuning. v1 always uses the
 // fixed server arguments from BuildServerArgs.
@@ -256,6 +296,7 @@ type Session struct {
 	reverseSpec     string
 	listener        net.Listener
 	videoConn       net.Conn
+	audioConn       net.Conn
 	controlConn     net.Conn
 	videoReader     *bufio.Reader
 	serverProc      *ServerProcess
@@ -275,6 +316,8 @@ type Session struct {
 	subscriber      *Subscription
 	viewerTimer     *time.Timer
 	viewerTimeout   time.Duration
+	audioStatus     AudioStatus // guarded by mu; valid once audioKnown
+	audioKnown      bool
 
 	done     chan struct{}
 	stopOnce sync.Once
@@ -399,6 +442,17 @@ func (s *Session) start(ctx context.Context, jarBytes []byte) error {
 		return fmt.Errorf("%w: accept video socket: %w", ErrServerStart, err)
 	}
 	s.videoConn = videoConn
+	// The device connects its sockets in the order video, audio, control and
+	// writes its metadata only after all three are open (develop.md
+	// "Connection"; DesktopConnection.open). It connects the audio socket even
+	// when audio is disabled, so failing to accept it is a real startup failure.
+	// What the device writes on that socket is handled by readAudioLoop and
+	// never fails the session.
+	audioConn, err := acceptConnOrProcExit(ctx, listener, defaultAudioAcceptTimeout, proc)
+	if err != nil {
+		return fmt.Errorf("%w: accept audio socket: %w", ErrServerStart, err)
+	}
+	s.audioConn = audioConn
 	controlConn, err := acceptConnOrProcExit(ctx, listener, defaultControlAcceptTimeout, proc)
 	if err != nil {
 		return fmt.Errorf("%w: accept control socket: %w", ErrServerStart, err)
@@ -449,6 +503,7 @@ func (s *Session) start(ctx context.Context, jarBytes []byte) error {
 
 	crashguard.Go(s.readVideoLoop)
 	crashguard.Go(s.readControlLoop)
+	crashguard.Go(s.readAudioLoop)
 	crashguard.Go(s.watchProcess)
 	return nil
 }
@@ -572,6 +627,85 @@ func (s *Session) readControlLoop() {
 	}
 }
 
+// readAudioLoop owns the audio socket for the session's lifetime. It never calls
+// handleFailure: an audio problem only updates AudioStatus, so video and control
+// keep running. The socket is drained to the end even with no viewer, so the
+// device-side audio thread is never left blocked on a full socket buffer.
+func (s *Session) readAudioLoop() {
+	conn := s.audioConn
+	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	codec, err := ReadAudioCodec(conn)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		s.setAudioUnavailable("audio stream did not start: " + err.Error())
+		_, _ = io.Copy(io.Discard, conn)
+		return
+	}
+	status := audioStatusForCodec(codec)
+	s.setAudioStatus(status)
+	if !status.Available {
+		_, _ = io.Copy(io.Discard, conn)
+		return
+	}
+	for {
+		pkt, err := ReadAudioPacket(conn)
+		if err != nil {
+			s.setAudioUnavailable("audio stream ended: " + err.Error())
+			_, _ = io.Copy(io.Discard, conn)
+			return
+		}
+		s.dispatchAudio(pkt)
+	}
+}
+
+// setAudioUnavailable records a mid-session or startup audio failure. Once the
+// session is stopping, cleanup closes the socket on purpose, so that read error
+// is expected and must not be reported as an audio failure.
+func (s *Session) setAudioUnavailable(message string) {
+	if s.isStopping() {
+		return
+	}
+	s.setAudioStatus(AudioStatus{Message: message})
+}
+
+// setAudioStatus stores the audio state and signals the current viewer, if any.
+// Late viewers are signalled from Subscribe.
+func (s *Session) setAudioStatus(status AudioStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audioStatus = status
+	s.audioKnown = true
+	if sub := s.subscriber; sub != nil && !sub.closed {
+		notifyAudioStatus(sub)
+	}
+}
+
+// AudioStatus returns the device audio state. known is false until the first
+// value on the audio socket has been read.
+func (s *Session) AudioStatus() (status AudioStatus, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.audioStatus, s.audioKnown
+}
+
+// dispatchAudio hands one raw chunk to the viewer, or discards it when no viewer
+// is attached. It never blocks, so a slow viewer cannot back up the audio
+// socket or the video path.
+func (s *Session) dispatchAudio(pkt AudioPacket) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sub := s.subscriber; sub != nil && !sub.closed {
+		sub.enqueueAudio(pkt)
+	}
+}
+
+func notifyAudioStatus(sub *Subscription) {
+	select {
+	case sub.statusCh <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Session) watchProcess() {
 	proc := s.serverProc
 	if proc == nil {
@@ -673,6 +807,8 @@ func (s *Session) dispatchPacket(packet Packet) {
 type Subscription struct {
 	s            *Session
 	ch           chan Packet
+	audioCh      chan AudioPacket // never closed; the viewer loop ends via ch or Done
+	statusCh     chan struct{}    // capacity 1, latest-wins audio status signal
 	needKeyframe bool
 	needsConfig  bool
 	closed       bool
@@ -704,6 +840,35 @@ func (sub *Subscription) resetForResync() {
 		}
 	}
 }
+
+// enqueueAudio appends one raw chunk without blocking. When the queue is full it
+// drops the oldest chunk and retries; only the producer sends, so the loop ends.
+// It never touches needKeyframe or needsConfig, which are video-only state.
+// Callers hold Session.mu.
+func (sub *Subscription) enqueueAudio(pkt AudioPacket) {
+	if sub.audioCh == nil {
+		return
+	}
+	for {
+		select {
+		case sub.audioCh <- pkt:
+			return
+		default:
+		}
+		select {
+		case <-sub.audioCh:
+		default:
+		}
+	}
+}
+
+// AudioPackets returns the viewer's raw audio queue. It is not closed when the
+// viewer ends; the viewer loop exits through Packets or Done.
+func (sub *Subscription) AudioPackets() <-chan AudioPacket { return sub.audioCh }
+
+// AudioStatusChanged signals that AudioStatus changed since the last receive.
+// Signals coalesce, so a receiver must read AudioStatus for the current value.
+func (sub *Subscription) AudioStatusChanged() <-chan struct{} { return sub.statusCh }
 
 // Packets returns the viewer's packet channel. It is closed when the
 // subscription is replaced/closed or the session stops.
@@ -761,6 +926,8 @@ func (s *Session) Subscribe() (*Subscription, error) {
 	sub := &Subscription{
 		s:            s,
 		ch:           make(chan Packet, subscriberQueueSize),
+		audioCh:      make(chan AudioPacket, audioSubscriberQueueSize),
+		statusCh:     make(chan struct{}, 1),
 		needKeyframe: true,
 		needsConfig:  true,
 	}
@@ -771,6 +938,9 @@ func (s *Session) Subscribe() (*Subscription, error) {
 		}
 	}
 	s.subscriber = sub
+	if s.audioKnown {
+		notifyAudioStatus(sub)
+	}
 	s.mu.Unlock()
 
 	_ = s.writeControlMessage(EncodeResetVideo())
@@ -828,6 +998,9 @@ func (s *Session) cleanup() {
 	}
 	if s.videoConn != nil {
 		_ = s.videoConn.Close()
+	}
+	if s.audioConn != nil {
+		_ = s.audioConn.Close()
 	}
 	if s.controlConn != nil {
 		_ = s.controlConn.Close()

@@ -49,6 +49,30 @@ func workDirFromContext(ctx context.Context) string {
 	return wd
 }
 
+// extraAllowedRootsKey carries one agent's per-project extra allowed roots
+// through the tool-execution context. A multi-project server runs agents for
+// several projects in one process, so the roots cannot live in one global
+// allowlist.
+type extraAllowedRootsKey struct{}
+
+// WithExtraAllowedRoots returns a context carrying the agent's extra allowed
+// roots. A non-nil present list (even empty) replaces the global persistent
+// list for this call; temporary leases still apply.
+func WithExtraAllowedRoots(ctx context.Context, roots []string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, extraAllowedRootsKey{}, append([]string(nil), roots...))
+}
+
+func extraAllowedRootsFromContext(ctx context.Context) ([]string, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	roots, ok := ctx.Value(extraAllowedRootsKey{}).([]string)
+	return roots, ok
+}
+
 // execDirOrCwd returns the directory relative output paths land in: the active
 // cwd when set, else the project root, else os.Getwd(). Containment still uses
 // the project root (confinedPath).

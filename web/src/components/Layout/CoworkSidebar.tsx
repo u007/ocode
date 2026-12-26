@@ -184,6 +184,9 @@ export default function CoworkSidebar({
   const globalSmallModel = useChatSelector((s) => s.smallModel);
   const globalSmallModelEnabled = useChatSelector((s) => s.smallModelEnabled);
   const { activeTabId: sessionId } = projectState;
+  // Draft ("new-*") tabs have no server session yet; never send their id as a
+  // session_id to endpoints that resolve a real project root.
+  const realSessionId = sessionId && !sessionId.startsWith("new-") ? sessionId : undefined;
   const activeProject = projectState.state.activeProject ?? null;
   // SSH/WSL host for the active session (undefined for local). Session-scoped
   // API calls below must route through /api/remote/{host} for a remote
@@ -202,7 +205,16 @@ export default function CoworkSidebar({
   // work), so switching tabs shows each session's own model, not one global.
   const tuiStatus = useChatSelector((s) => getSessionSlice(s, sessionId).tuiStatus);
   const sessionModel = useChatSelector((s) => getSessionSlice(s, sessionId).model);
+  const sessionAdvisorModel = useChatSelector((s) => getSessionSlice(s, sessionId).advisorModel);
   const sessionAdvisorEnabled = useChatSelector((s) => getSessionSlice(s, sessionId).advisorEnabled);
+  // A loaded session's advisor_model is authoritative (empty = built-in
+  // default); only a draft/pre-session tab falls back to the new-chat default.
+  const advisorModelLabel =
+    sessionAdvisorModel !== undefined
+      ? sessionAdvisorModel || "(default)"
+      : tuiStatus
+        ? tuiStatus.advisor_model || "(default)"
+        : config.advisorModel || globalAdvisorModel || "(default)";
   const sessionAutoContinueEnabled = useChatSelector((s) => getSessionSlice(s, sessionId).autoContinueEnabled);
   // Draft ("new-*") tab's locally-picked permission mode. Hook lives here
   // (before the early return below) to respect the rules of hooks.
@@ -403,9 +415,9 @@ export default function CoworkSidebar({
       // sidebar row seeds itself from the persisted config endpoint (same one
       // the Settings → Discovery tab and /discover write).
       api.getDiscoveryConfig(sessionHost).catch(() => null),
-      // Extra allowed paths for the Extra Dirs section. Session-scoped on the
-      // wire: a remote project's extra roots live on the host that runs it.
-      api.getPathsConfig(sessionHost).catch(() => null),
+      // Extra allowed paths for the Extra Dirs section, scoped to the active
+      // project (and the host that runs it).
+      api.getPathsConfig(sessionHost, activeProject?.path, realSessionId).catch(() => null),
     ])
       .then(([modelRes, thinkingRes, permRes, yoloRes, permModeConfigRes, recapRes, advisorRes, advisorEnabledRes, smallRes, explorerRes, contextRes, autoContinueRes, speechRes, discoveryRes, pathsRes]) => {
         setConfig({
@@ -446,7 +458,7 @@ export default function CoworkSidebar({
     // session yet (host undefined), and the host resolves once a remote tab is
     // activated — without it in deps the sidebar would keep showing the local
     // server's defaults for a remote project.
-  }, [sessionHost]);
+  }, [sessionHost, realSessionId, activeProject?.path]);
 
   // Refetch the persisted default permission mode when Settings changes it, so a
   // newly created chat reflects the new default without a page reload/restart.
@@ -561,7 +573,7 @@ export default function CoworkSidebar({
     if (path === "") return;
     setAddingExtraDir(true);
     try {
-      const res = await api.addExtraAllowedPath(path, sessionHost);
+      const res = await api.addExtraAllowedPath(path, sessionHost, activeProject?.path, realSessionId);
       setNewExtraDir("");
       applyExtraDirs(res.extra_allowed_paths);
     } catch (e) {
@@ -575,7 +587,7 @@ export default function CoworkSidebar({
   // Rejects on failure: ConfirmDialog then keeps itself open and shows the error.
   const removeExtraDir = async () => {
     if (extraDirToRemove === null) return;
-    const res = await api.removeExtraAllowedPath(extraDirToRemove, sessionHost);
+    const res = await api.removeExtraAllowedPath(extraDirToRemove, sessionHost, activeProject?.path, realSessionId);
     setExtraDirToRemove(null);
     applyExtraDirs(res.extra_allowed_paths);
   };
@@ -1088,7 +1100,7 @@ export default function CoworkSidebar({
               </span>
             </div>
             <div className="text-foreground font-mono truncate">
-              {tuiStatus?.advisor_model || config.advisorModel || globalAdvisorModel || "(default)"}
+              {advisorModelLabel}
             </div>
           </button>
           <label className="flex items-center justify-between cursor-pointer rounded px-1 py-1 hover:bg-muted">

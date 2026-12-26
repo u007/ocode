@@ -4,6 +4,7 @@ import { useBrowserStore, useBrowserActions, isPrivateHost, type StateKey } from
 import { recordURLVisit, clearURLHistory, removeURLHistoryEntry, useURLHistory } from "../../lib/browserHistory";
 import { projectTerminalsKey } from "../Terminal/terminalPersistence";
 import { AddressBar } from "./AddressBar";
+import { RemoteVersionBanner } from "../Chat/RemoteVersionBanner";
 import { DevConsole } from "./DevConsole";
 import { REMOTE_STALL_AFTER_MS } from "../../hooks/useRemoteHostStatus";
 import { htrBadgeHost, matchHtrTab, useHtrConnection } from "../../hooks/useHtrConnection";
@@ -333,6 +334,7 @@ export function BrowserPanel({ stateKey, mode, active = true, host, projectPath 
         onRemoveHistory={(u) => removeURLHistoryEntry(projectKey, u)}
         onClearHistory={() => clearURLHistory(projectKey)}
       />
+      {active && host ? <RemoteVersionBanner host={host} /> : null}
       {isTLSBypassable && (
         <div className="px-3 py-2 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-800 text-sm flex items-center gap-3" role="alert" data-testid="tls-bypass-banner">
           <span className="flex-1">

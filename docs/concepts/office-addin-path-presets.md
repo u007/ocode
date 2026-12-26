@@ -68,11 +68,13 @@ The paths routes are registered behind `authMiddleware`
 
 | Route | Handler | Contract |
 |---|---|---|
-| `GET /api/config/ocode/paths` | `HandleGetPathsConfig` (`internal/server/handler_config.go:2036`) | `{extra_allowed_paths, upload_dir, office_addin_paths, platform}` (`:2071-2080`) |
-| `PUT /api/config/ocode/paths` | `HandleSetPathsConfig` (`:2084`) | Body `{extra_allowed_paths, upload_dir}`; saves, syncs the live allowlist, returns both (`:2093-2108`) |
-| `POST /api/config/ocode/paths/extra` | `HandleAddExtraDir` (`internal/server/handler_config.go:2115`) | Body `{path}`; adds one root and returns `{extra_allowed_paths}`. Used by the chat sidebar, not the Paths form. See [File editor grants](file-editor-grants.md) |
-| `DELETE /api/config/ocode/paths/extra?path=…` | `HandleRemoveExtraDir` (`internal/server/handler_config.go:2158`) | Removes one root from the global config and the project `.ocode/settings.json`; returns `{extra_allowed_paths}` |
+| `GET /api/config/ocode/paths` | `HandleGetPathsConfig` (`internal/server/handler_config.go`) | `{extra_allowed_paths, upload_dir, office_addin_paths, platform}` for the request's project (`?project=`/`?session_id=`) |
+| `PUT /api/config/ocode/paths` | `HandleSetPathsConfig` | Body `{extra_allowed_paths, upload_dir}`; writes the project's `.ocode/settings.json` and the global upload dir, refreshes that project's live agents |
+| `POST /api/config/ocode/paths/extra` | `HandleAddExtraDir` (`internal/server/handler_config.go`) | Body `{path}`; adds one root to the project's `.ocode/settings.json` and returns `{extra_allowed_paths}`. Used by the chat sidebar, not the Paths form. See [File editor grants](file-editor-grants.md) |
+| `DELETE /api/config/ocode/paths/extra?path=…` | `HandleRemoveExtraDir` (`internal/server/handler_config.go`) | Removes one root from the project's `.ocode/settings.json` only; returns `{extra_allowed_paths}` |
 | `POST /api/config/ocode/paths/request` | `HandleRequestOfficeAddinAccess` (`internal/server/handler_office_addin_access.go:99`) | Body `{apps:[...]}`; returns `{platform, supported, results:[...]}` |
+
+Extra dirs are per project: the paths routes take `?project=` or `?session_id=` (an unknown project/session is 400), write only the project's `.ocode/settings.json`, and apply only to that project's live agents. Global `ocodeconfig.json` `extra_allowed_paths` is legacy and ignored.
 
 `platform` is `runtime.GOOS` — the server's OS, not the browser's, which is what
 lets a remote project label the right file-manager action. `supported` is

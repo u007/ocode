@@ -66,10 +66,20 @@ export interface MobileClosedServerMessage {
   reason: string;
 }
 
+/** Phone audio availability. Audio frames are PCM s16le stereo at 48 kHz. */
+export interface MobileAudioStatusMessage {
+  type: "audio_status";
+  available: boolean;
+  sampleRate?: number;
+  channels?: number;
+  message?: string;
+}
+
 export type MobileServerTextMessage =
   | MobileVideoMetaMessage
   | MobileErrorServerMessage
-  | MobileClosedServerMessage;
+  | MobileClosedServerMessage
+  | MobileAudioStatusMessage;
 
 // scrcpy v5.2 touch actions: Android MotionEvent DOWN=0, UP=1, MOVE=2.
 // The server adds ACTION_POINTER_* itself for multi-touch.

@@ -258,6 +258,11 @@ func Run(args []string) error {
 	}
 	tools = tool.DropUITools(filtered)
 	ag := agent.NewAgent(client, tools, cfg, lspMgr)
+	// Load the project's extra allowed dirs for the effective working directory
+	// (NewAgent's cwd init does not publish config extras).
+	if wd, err := os.Getwd(); err == nil && ag.Permissions() != nil {
+		ag.Permissions().ReloadProjectExtraAllowedPaths(wd)
+	}
 	// Headless `run` has no UI to collect an elevation password; a leading
 	// sudo/su is refused with a clear error instead of parking an unanswerable ask.
 	ag.SetNoInteractivePasswordPrompt()

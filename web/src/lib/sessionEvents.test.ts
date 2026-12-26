@@ -694,6 +694,7 @@ describe("routeBusEnvelope", () => {
       router,
     );
     expect(getState().sessions["s1"]?.tuiStatus?.advisor_model).toBe("openai/gpt-5.1");
+    expect(getState().sessions["s1"]?.advisorModel).toBeUndefined();
     expect(getState().sessions["s1"]?.tuiStatus?.advisor_checkpoints).toEqual(["done"]);
     // The other chat is untouched, and the global new-chat default is not
     // overwritten by this chat's value.
@@ -708,6 +709,28 @@ describe("routeBusEnvelope", () => {
     expect(getState().advisorModel).toBe("deepseek/deepseek-v4-pro");
     // ...and still must not stamp either chat's slice.
     expect(getState().sessions["s1"]?.tuiStatus?.advisor_model).toBe("openai/gpt-5.1");
+  });
+
+  it("a tagged status without advisor_model clears the session's model without leaving an override", () => {
+    const { router, getState } = makeRouter(["s1"]);
+    routeBusEnvelope(
+      env("status", {
+        session_id: "s1",
+        data: { advisor_model: "openai/gpt-5.1", advisor_checkpoints: ["done"] },
+      }),
+      router,
+    );
+    expect(getState().sessions["s1"]?.tuiStatus?.advisor_model).toBe("openai/gpt-5.1");
+    // Remote clear: the server omits an empty advisor_model field.
+    routeBusEnvelope(
+      env("status", {
+        session_id: "s1",
+        data: { session_title: "S", updated_at: "2026-12-25T15:00:00Z" },
+      }),
+      router,
+    );
+    expect(getState().sessions["s1"]?.tuiStatus?.advisor_model).toBeUndefined();
+    expect(getState().sessions["s1"]?.advisorModel).toBeUndefined();
   });
 
   it("warns for a session-scoped event without any session id", () => {

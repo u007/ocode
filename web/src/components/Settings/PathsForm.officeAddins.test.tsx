@@ -65,7 +65,7 @@ describe("PathsForm Office add-in presets", () => {
 
   it("shows the platform presets and keeps Office paths out of the free-text field", async () => {
     mockConfig();
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     expect((await checkbox(/Grant Excel add-in folder access/)).checked).toBe(true);
     expect((await checkbox(/Grant Word add-in folder access/)).checked).toBe(false);
@@ -78,21 +78,21 @@ describe("PathsForm Office add-in presets", () => {
 
   it("grants a ticked preset and preserves the other extra paths", async () => {
     mockConfig();
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     const word = await checkbox(/Grant Word add-in folder access/);
     fireEvent.click(word);
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => {
-      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch", EXCEL, WORD], "/tmp/uploads");
+      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch", EXCEL, WORD], "/tmp/uploads", "devbox", "/repo");
     });
     expect(word.checked).toBe(true);
   });
 
   it("asks the OS for access to a newly granted preset only", async () => {
     mockConfig();
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     fireEvent.click(await checkbox(/Grant Word add-in folder access/));
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -111,7 +111,7 @@ describe("PathsForm Office add-in presets", () => {
       supported: true,
       results: [{ app: "word", path: WORD, status: "granted", message: "Access granted." }],
     });
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     fireEvent.click(await checkbox(/Grant Word add-in folder access/));
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -134,7 +134,7 @@ describe("PathsForm Office add-in presets", () => {
         },
       ],
     });
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     fireEvent.click(await checkbox(/Grant Word add-in folder access/));
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -151,7 +151,7 @@ describe("PathsForm Office add-in presets", () => {
       supported: true,
       results: [{ app: "word", path: WORD, status: "denied", message: "Denied." }],
     });
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     fireEvent.click(await checkbox(/Grant Word add-in folder access/));
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -173,7 +173,7 @@ describe("PathsForm Office add-in presets", () => {
   it("shows an access request error without undoing the save", async () => {
     mockConfig();
     requestOfficeAddinAccess.mockRejectedValue(new Error("probe failed"));
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     fireEvent.click(await checkbox(/Grant Word add-in folder access/));
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -184,7 +184,7 @@ describe("PathsForm Office add-in presets", () => {
 
   it("does not request access when no preset became newly granted", async () => {
     mockConfig();
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     await checkbox(/Grant Excel add-in folder access/);
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -196,7 +196,7 @@ describe("PathsForm Office add-in presets", () => {
 
   it("revokes a previously granted preset when unticked", async () => {
     mockConfig();
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     const excel = await checkbox(/Grant Excel add-in folder access/);
     fireEvent.click(excel);
@@ -204,7 +204,7 @@ describe("PathsForm Office add-in presets", () => {
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => {
-      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch", WORD], "/tmp/uploads");
+      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch", WORD], "/tmp/uploads", "devbox", "/repo");
     });
   });
 
@@ -215,7 +215,7 @@ describe("PathsForm Office add-in presets", () => {
         preset({ app: "outlook", label: "Outlook", path: OUTLOOK, exists: false, available: false }),
       ],
     });
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     const outlook = await checkbox(/Grant Outlook add-in folder access/);
     expect(outlook.disabled).toBe(true);
@@ -225,7 +225,7 @@ describe("PathsForm Office add-in presets", () => {
     fireEvent.click(outlook);
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
     await waitFor(() => {
-      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch"], "/tmp/uploads");
+      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch"], "/tmp/uploads", "devbox", "/repo");
     });
   });
 
@@ -239,7 +239,7 @@ describe("PathsForm Office add-in presets", () => {
         preset({ app: "outlook", label: "Outlook", path: OUTLOOK, exists: false, available: false, allowed: true }),
       ],
     });
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     const outlook = await checkbox(/Grant Outlook add-in folder access/);
     expect(outlook.disabled).toBe(false);
@@ -248,13 +248,13 @@ describe("PathsForm Office add-in presets", () => {
     fireEvent.click(outlook);
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
     await waitFor(() => {
-      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch"], "/tmp/uploads");
+      expect(setPathsConfig).toHaveBeenCalledWith(["/tmp/scratch"], "/tmp/uploads", "devbox", "/repo");
     });
   });
 
   it("points at manual entry when the platform has no preset", async () => {
     mockConfig({ platform: "linux", extra_allowed_paths: [], office_addin_paths: [] });
-    render(<PathsForm />);
+    render(<PathsForm project="/repo" host="devbox" />);
 
     expect(
       await screen.findByText(/No known Office add-in folder on this platform/),

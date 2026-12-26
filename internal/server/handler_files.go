@@ -944,12 +944,7 @@ func (h *Handler) fileTreeRootFor(root string) (string, bool) {
 	if worktree, savedRoot, ok := h.resolveWorkspaceRoot(root); ok && !samePath(worktree, savedRoot) {
 		return worktree, true
 	}
-	candidates := h.allowedProjectRoots()
-	h.mu.Lock()
-	if h.cfg != nil {
-		candidates = append(candidates, h.cfg.Ocode.ExtraAllowedPaths...)
-	}
-	h.mu.Unlock()
+	candidates := append(h.allowedProjectRoots(), h.allProjectExtraAllowedPaths()...)
 
 	// Pick the most specific (longest) containing root rather than the
 	// first match in list order: h.workDir is always listed first in
@@ -1161,12 +1156,7 @@ func (h *Handler) grantedRootFor(root string) (string, bool) {
 // directory to the editor does NOT let the agent read or write it without
 // asking.
 func (h *Handler) fileAccessRoots() []string {
-	roots := h.allowedProjectRoots()
-	h.mu.Lock()
-	if h.cfg != nil {
-		roots = append(roots, h.cfg.Ocode.ExtraAllowedPaths...)
-	}
-	h.mu.Unlock()
+	roots := append(h.allowedProjectRoots(), h.allProjectExtraAllowedPaths()...)
 	roots = append(roots, h.fileGrants().list()...)
 	return roots
 }
@@ -2071,12 +2061,7 @@ func (h *Handler) fileContentRootFor(root string) (string, bool) {
 		return "", false
 	}
 
-	allowed := h.allowedProjectRoots()
-	h.mu.Lock()
-	if h.cfg != nil {
-		allowed = append(allowed, h.cfg.Ocode.ExtraAllowedPaths...)
-	}
-	h.mu.Unlock()
+	allowed := append(h.allowedProjectRoots(), h.allProjectExtraAllowedPaths()...)
 	for _, candidate := range allowed {
 		if candidate == "" {
 			continue

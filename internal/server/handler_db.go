@@ -55,12 +55,7 @@ func (h *Handler) pathWithinAllowedRoots(path string) bool {
 
 // dbRoots lists the non-empty roots the DB endpoints may address.
 func (h *Handler) dbRoots() []string {
-	roots := h.allowedProjectRoots()
-	h.mu.Lock()
-	if h.cfg != nil {
-		roots = append(roots, h.cfg.Ocode.ExtraAllowedPaths...)
-	}
-	h.mu.Unlock()
+	roots := append(h.allowedProjectRoots(), h.allProjectExtraAllowedPaths()...)
 	out := roots[:0:0]
 	for _, root := range roots {
 		if root != "" {

@@ -16,6 +16,7 @@ import (
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/mcpcli"
+	"github.com/u007/ocode/internal/mcplog"
 	ocodesync "github.com/u007/ocode/internal/sync"
 )
 
@@ -183,10 +184,23 @@ func (r *Relay) Status() Status {
 	}
 }
 
+// setError records the relay's last error. A new error text is also logged to
+// the MCP traffic log. The loop retries a steady failure every few seconds, so
+// only a change writes a row, and the write happens after r.mu is released.
 func (r *Relay) setError(err string) {
 	r.mu.Lock()
+	changed := err != "" && err != r.lastError
 	r.lastError = err
 	r.mu.Unlock()
+	if changed {
+		mcplog.Record(mcplog.Entry{
+			Direction: mcplog.DirectionInbound,
+			Transport: mcplog.TransportCloud,
+			Method:    "relay",
+			Status:    mcplog.StatusError,
+			Error:     err,
+		})
+	}
 }
 
 func (r *Relay) loop(ctx context.Context, stop context.CancelFunc) {

@@ -349,6 +349,10 @@ export interface CommandResult {
    *  dispatches REKEY_SESSION + UPDATE_TAB_ID so the tab, draft and queue all
    *  follow the new id — the same machinery a `new-*` tab uses on first send. */
   rekeyTo?: { oldId: string; newId: string };
+  /** Optimistic per-session advisor model write from /advisor: App dispatches
+   *  SET_SESSION_ADVISOR_CONFIG so the sidebar and picker move before the
+   *  server's status snapshot confirms the value. */
+  advisorOverride?: { sessionId: string; model: string };
   /** Run an independent /btw side query. The panel renders its progress from
    *  the `btw` bus event; nothing is written to the transcript. */
   btw?: { sessionId: string; question: string; host?: string };
@@ -423,6 +427,13 @@ export interface CommandContext {
     /** Advisor model. With a sessionId it reports THAT chat's own model (the
      *  advisor is per chat); without one, the default new chats start with. */
     getAdvisor?: (host?: string, sessionId?: string) => Promise<{ model: string }>;
+    /** Pins the advisor model (/advisor <provider/model>). With a sessionId it
+     *  scopes the write to that chat; without one it moves the new-chat default. */
+    setAdvisorFull?: (
+      fields: { model: string; provider: string; claude_code: boolean },
+      host?: string,
+      sessionId?: string,
+    ) => Promise<{ model?: string; provider?: string; claude_code?: boolean; checkpoints?: string[] }>;
 
     // ── Slash-command parity additions ──
     getLimitsConfig?: () => Promise<{ max_steps: number; image_max_dim: number; max_concurrent_agents: number; undo_max_age_delta: number; loop_stuck_threshold_minutes: number }>;
@@ -749,7 +760,7 @@ export async function dispatchCommand(
       return handleSmallModel(ctx);
 
     case "/advisor":
-      return handleAdvisor(ctx);
+      return handleAdvisor(args, ctx);
 
     // ── Harness identity (TUI /fake-agent parity) ──
     case "/fake-agent":
@@ -3474,18 +3485,58 @@ async function handleSmallModel(ctx: CommandContext): Promise<CommandResult> {
   }
 }
 
-async function handleAdvisor(ctx: CommandContext): Promise<CommandResult> {
+async function handleAdvisor(args: string, ctx: CommandContext): Promise<CommandResult> {
+  const sessionId = activeSessionId(ctx);
+  const raw = args.trim();
+  if (raw && ctx.api.setAdvisorFull) {
+    try {
+      let fields: { model: string; provider: string; claude_code: boolean };
+      if (["default", "clear", "reset"].includes(raw.toLowerCase())) {
+        fields = { model: "", provider: "", claude_code: false };
+      } else {
+        // provider/model; the Claude Code backend is the "claude-code"
+        // sentinel provider, and local ids split on the leading "local/".
+        const slash = raw.indexOf("/");
+        const provider = slash > 0 ? raw.slice(0, slash).trim() : "";
+        const model = slash > 0 ? raw.slice(slash + 1).trim() : "";
+        if (!provider || !model) {
+          return ok("Advisor model must be in provider/model format (for example: `anthropic/claude-sonnet-4-6`). Use `/advisor default` to reset.");
+        }
+        fields = { model, provider, claude_code: provider === "claude-code" };
+      }
+      const saved = await ctx.api.setAdvisorFull(fields, ctx.host, sessionId);
+      const savedProvider = (saved?.provider ?? fields.provider).trim();
+      const savedModel = (saved?.model ?? fields.model).trim();
+      const qualified = savedProvider
+        ? `${savedProvider}/${savedModel}`
+        : "built-in default";
+      const cli = savedProvider === "claude-code" ? " (Claude Code CLI, read-only)" : "";
+      const result = ok(
+        sessionId
+          ? `**Advisor model:** this chat now uses \`${qualified}\`${cli}.`
+          : `**Advisor model:** new chats will start with \`${qualified}\`${cli}. Existing chats keep their own model.`,
+      );
+      if (sessionId) {
+        result.advisorOverride = {
+          sessionId,
+          model: savedProvider ? `${savedProvider}/${savedModel}` : "",
+        };
+      }
+      return result;
+    } catch (err) {
+      return fail("/advisor", err);
+    }
+  }
   try {
     // Report THIS chat's advisor model: the model is per session, so the
     // process-wide default would be the wrong answer inside a conversation.
-    const sessionId = activeSessionId(ctx);
     const cfg = await ctx.api.getAdvisor?.(ctx.host, sessionId);
     const where = sessionId ? "this session" : "new chats";
     return {
       handled: true,
       messages: [{
         role: "assistant",
-        content: `**Advisor model** (${where}): ${cfg?.model || "default"}\n\nSet it with \`/advisor <model>\` or from settings.`,
+        content: `**Advisor model** (${where}): ${cfg?.model || "default"}\n\nSet it with \`/advisor <provider/model>\` or from settings.`,
       }],
     };
   } catch {

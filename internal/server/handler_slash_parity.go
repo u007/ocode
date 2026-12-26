@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"sort"
@@ -13,7 +14,6 @@ import (
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/knowledge"
 	"github.com/u007/ocode/internal/memory"
-	"github.com/u007/ocode/internal/tool"
 )
 
 // ─── Slash-command parity endpoints ────────────────────────────────────────
@@ -34,12 +34,15 @@ func (h *Handler) HandleGetPathsInfo(w http.ResponseWriter, r *http.Request) {
 		workDir = h.workDir
 	}
 
+	extraPaths, err := h.projectExtraAllowedPaths(workDir)
+	if err != nil {
+		log.Printf("paths info: load project extra_allowed_paths for %q: %v", workDir, err)
+		extraPaths = nil
+	}
 	h.mu.Lock()
-	var extraPaths []string
 	uploadDir := ""
 	activeOpenCodePath := ""
 	if h.cfg != nil {
-		extraPaths = h.cfg.Ocode.ExtraAllowedPaths
 		uploadDir = h.cfg.Ocode.UploadDir
 		if p, err := h.cfg.ActiveConfigPath(); err == nil {
 			activeOpenCodePath = p
@@ -555,12 +558,4 @@ func (h *Handler) HandleDocsCleanup(w http.ResponseWriter, r *http.Request) {
 		resp["cleanup_prompt"] = cleanupPrompt
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// applyExtraAllowedPathsToRuntime syncs the tool package's runtime allowlist
-// after a paths-config write so web /add-dir takes effect immediately for
-// tools executed by the server process (the TUI calls tool.AddExtraAllowedPath
-// directly from handleAddDirCmd).
-func applyExtraAllowedPathsToRuntime(paths []string) {
-	tool.SetPersistentExtraAllowedPaths(paths)
 }

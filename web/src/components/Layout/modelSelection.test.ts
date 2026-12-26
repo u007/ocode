@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advisorSelectionPayload, capProviderGroups, claudeCodeAdvisorModelInfos, CLAUDE_CODE_ADVISOR_MODELS, CLAUDE_CODE_PROVIDER, LOCAL_MODELS_PROVIDER, LOCAL_MODELS_UNCAPPED, partitionModelSections } from "./modelSelection";
+import { advisorModelId, advisorSelectionPayload, capProviderGroups, claudeCodeAdvisorModelInfos, CLAUDE_CODE_ADVISOR_MODELS, CLAUDE_CODE_PROVIDER, LOCAL_MODELS_PROVIDER, LOCAL_MODELS_UNCAPPED, partitionModelSections } from "./modelSelection";
 import type { ModelInfo } from "../../api/types";
 
 const model = (
@@ -79,6 +79,30 @@ describe("advisorSelectionPayload", () => {
       provider: "anthropic",
       model: "claude-sonnet-4-6",
     });
+  });
+
+  it("sends local models with provider local and a bare id remainder", () => {
+    expect(
+      advisorSelectionPayload({
+        provider: LOCAL_MODELS_PROVIDER,
+        model: "local/qwen3-8b",
+      }),
+    ).toEqual({ provider: "local", model: "qwen3-8b" });
+  });
+});
+
+describe("advisorModelId", () => {
+  it("joins a split provider/model pair into the qualified session id", () => {
+    expect(advisorModelId("openai", "gpt-5.1")).toBe("openai/gpt-5.1");
+    expect(advisorModelId("openrouter", "nvidia/nemotron-3.5-super-vl:free")).toBe(
+      "openrouter/nvidia/nemotron-3.5-super-vl:free",
+    );
+    expect(advisorModelId("local", "qwen3-8b")).toBe("local/qwen3-8b");
+    expect(advisorModelId("", "local/qwen3-8b")).toBe("local/qwen3-8b");
+    expect(advisorModelId("anthropic", "anthropic/claude-sonnet-5")).toBe(
+      "anthropic/claude-sonnet-5",
+    );
+    expect(advisorModelId("openai", "")).toBe("");
   });
 });
 

@@ -50,6 +50,31 @@ const (
 	// (server Streamer.java:95-99, app/src/demuxer.c:124-135).
 	SessionFlag              uint32 = 0x80000000
 	SessionFlagClientResized uint32 = 0x00000001
+
+	// Audio socket (scrcpy v5.2). Before any packet the device writes one u32
+	// big-endian value: a codec id, or a sentinel. Sentinels are
+	// AudioEncoder.java writeDisableStream(false) (all zero bytes: disabled,
+	// used for pre-Android-11 and capture refusal) and writeDisableStream(true)
+	// (last byte 1: configuration error). Streamer.java:writeDisableStream.
+	AudioCodecDisabled    uint32 = 0
+	AudioCodecConfigError uint32 = 1
+
+	// Raw PCM format of the "raw" audio codec (AudioConfig.java: SAMPLE_RATE
+	// 48000, CHANNELS 2, ENCODING_PCM_16BIT; app/src/demuxer.c maps raw to
+	// AV_CODEC_ID_PCM_S16LE, so samples are signed 16-bit little-endian).
+	AudioSampleRate = 48000
+	AudioChannels   = 2
+
+	// MaxAudioPayloadSize bounds one raw audio packet. The server reads at most
+	// AudioConfig.MAX_READ_SIZE (4096) bytes per packet; this cap only guards
+	// against a corrupt size field.
+	MaxAudioPayloadSize = 64 * 1024
+
+	// AudioFrameFlag tags a WebSocket audio frame: bit 63 of the 8-byte word.
+	// Video media frames never set it (ParseMediaHeader rejects it and the
+	// server masks the PTS to 61 bits), so a first byte >= 0x80 can only be an
+	// audio frame.
+	AudioFrameFlag uint64 = 1 << 63
 )
 
 // ErrInvalidCodec reports a codec id that the scrcpy demuxer rejects: the
@@ -231,4 +256,45 @@ func ReadPacket(r io.Reader) (Packet, error) {
 		KeyFrame: header.KeyFrame,
 		Payload:  payload,
 	}}, nil
+}
+
+// AudioPacket is one raw PCM chunk read from the device audio socket. PTS is
+// the scrcpy timestamp (microseconds) with the flag bits masked off; it may be
+// zero for raw capture and must not be used for A/V sync.
+type AudioPacket struct {
+	PTS     int64
+	Payload []byte
+}
+
+// ReadAudioCodec reads the u32 big-endian value the device writes first on the
+// audio socket: a codec id or AudioCodecDisabled / AudioCodecConfigError. It
+// does not judge the value; the session maps it to an AudioStatus.
+func ReadAudioCodec(r io.Reader) (uint32, error) {
+	var field [4]byte
+	if _, err := io.ReadFull(r, field[:]); err != nil {
+		return 0, fmt.Errorf("mobile: read audio codec id: %w", err)
+	}
+	return binary.BigEndian.Uint32(field[:]), nil
+}
+
+// ReadAudioPacket reads one 12-byte media header and its raw PCM payload from
+// the audio socket. Audio has no session packets, so a session header, a zero
+// size, or a size above MaxAudioPayloadSize is an error.
+func ReadAudioPacket(r io.Reader) (AudioPacket, error) {
+	var hdr [PacketHeaderSize]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return AudioPacket{}, fmt.Errorf("mobile: read audio packet header: %w", err)
+	}
+	header, err := ParseMediaHeader(hdr[:])
+	if err != nil {
+		return AudioPacket{}, err
+	}
+	if header.Size > MaxAudioPayloadSize {
+		return AudioPacket{}, fmt.Errorf("mobile: audio packet length %d exceeds %d", header.Size, MaxAudioPayloadSize)
+	}
+	payload := make([]byte, header.Size)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return AudioPacket{}, fmt.Errorf("mobile: read audio payload (%d bytes): %w", header.Size, err)
+	}
+	return AudioPacket{PTS: header.PTS, Payload: payload}, nil
 }

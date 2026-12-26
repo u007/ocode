@@ -17,9 +17,16 @@ timestamp: 2026-10-28T00:00:00Z
 ---
 # Remote config sync clobbers `extra_allowed_paths` (gotcha)
 
+> **2026-12-25 update:** Extra dirs (`extra_allowed_paths`) are now per project in
+> `<project>/.ocode/settings.json`, not in `ocodeconfig.json`. Project settings
+> are not part of the remote config sync, so new grants are not affected by the
+> key stripping below. The `extra_allowed_paths` machinery in
+> `internal/remote/sync.go` remains for the legacy global key still present in
+> older `ocodeconfig.json` files.
+
 ## Symptom
 
-A remote session (SSH/WSL) whose user granted extra directories (`extra_allowed_paths` in `ocodeconfig.json`) starts asking for those paths after every reconnect/config sync. The host's `~/.config/opencode/ocodeconfig.json` loses the key; its mtime matches the config-sync event.
+Historically, a remote session (SSH/WSL) whose user granted extra directories (the legacy global `extra_allowed_paths` in `ocodeconfig.json`) starts asking for those paths after every reconnect/config sync. The host's `~/.config/opencode/ocodeconfig.json` loses the key; its mtime matches the config-sync event.
 
 Verified: the stripped key contained only macOS `/Users/...` entries; the Linux host's `/home/james/www/aimsai2` grant disappeared after the sync wrote the frame (full-file replacement) without it.
 

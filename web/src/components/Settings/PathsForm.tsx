@@ -37,7 +37,12 @@ const ACCESS_CLASS: Record<OfficeAddinAccessResult["status"], string> = {
   unknown: "text-muted-foreground",
 };
 
-export default function PathsForm() {
+interface PathsFormProps {
+  project?: string;
+  host?: string;
+}
+
+export default function PathsForm({ project, host }: PathsFormProps) {
   const [pathsText, setPathsText] = useState("");
   const [uploadDir, setUploadDir] = useState("");
   const [platform, setPlatform] = useState("");
@@ -54,7 +59,7 @@ export default function PathsForm() {
     setLoading(true);
     setError(null);
     try {
-      const cfg = await api.getPathsConfig();
+      const cfg = await api.getPathsConfig(host, project);
       const office = cfg.office_addin_paths ?? [];
       // Office presets get their own checkboxes, so keep them out of the
       // free-text field to avoid showing the same path twice.
@@ -84,7 +89,7 @@ export default function PathsForm() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [host, project]);
 
   useEffect(() => {
     load();
@@ -131,7 +136,7 @@ export default function PathsForm() {
       const newlyGranted = officePaths
         .filter((o) => selected[o.app] && !o.allowed)
         .map((o) => o.app);
-      await api.setPathsConfig(merged, uploadDir);
+      await api.setPathsConfig(merged, uploadDir, host, project);
       // The server normalizes roots; reflect the grant state we just sent.
       setOfficePaths((prev) => prev.map((o) => ({ ...o, allowed: !!selected[o.app] })));
       // Ask the OS for the folders that just became granted. The save already
@@ -163,7 +168,7 @@ export default function PathsForm() {
         <div className="text-xs font-medium text-foreground">Microsoft Office add-in folders</div>
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           Grant the agent read/write permission for the folders Office reads add-in manifests
-          from. These paths apply to the machine running ocode, not to remote SSH/WSL projects.
+          from. These paths apply to the active project only.
         </p>
         {platform === "darwin" && (
           <p className="text-[11px] leading-relaxed text-amber-500">

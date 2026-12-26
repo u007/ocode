@@ -298,8 +298,8 @@ disconnect)
 			cat <<'PS'
 PID ARGS
 1 init
-1234 app_process / com.genymobile.scrcpy.Server 5.2 scid=deadbeef log_level=info video=true audio=false control=true video_codec=h264
-5678 app_process / com.genymobile.scrcpy.Server 5.2 scid=0123abcd log_level=info video=true audio=false control=true video_codec=h264
+1234 app_process / com.genymobile.scrcpy.Server 5.2 scid=deadbeef log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264
+5678 app_process / com.genymobile.scrcpy.Server 5.2 scid=0123abcd log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264
 2345 sh -c ps -A -o PID,ARGS | grep com.genymobile.scrcpy.Server 5.2 scid=0123abcd
 3456 app_process / com.genymobile.scrcpy.Server 5.2 scid=0123abcdExtra
 9999 app_process / com.genymobile.scrcpy.Server 5.1 scid=0123abcd
@@ -449,7 +449,7 @@ esac`
 		"-s SER123 reverse --remove localabstract:scrcpy_0123abcd",
 		"-s SER123 push " + jarPath + " " + deviceJar,
 		"-s SER123 shell rm -f " + deviceJar,
-		"-s SER123 shell CLASSPATH=" + deviceJar + " app_process / com.genymobile.scrcpy.Server 5.2 scid=0123abcd log_level=info video=true audio=false control=true video_codec=h264",
+		"-s SER123 shell CLASSPATH=" + deviceJar + " app_process / com.genymobile.scrcpy.Server 5.2 scid=0123abcd log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264",
 	}
 	for _, want := range required {
 		found := false
@@ -476,14 +476,14 @@ func TestBuildServerArgsExactAndValidation(t *testing.T) {
 	want := []string{
 		"-s", serial, "shell",
 		"CLASSPATH=" + jar + " app_process / com.genymobile.scrcpy.Server 5.2 scid=" + scid +
-			" log_level=info video=true audio=false control=true video_codec=h264",
+			" log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264",
 	}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %#v\nwant %#v", args, want)
 	}
 	joined := strings.Join(args, " ")
 	wantLine := "-s " + serial + " shell CLASSPATH=" + jar + " app_process / com.genymobile.scrcpy.Server 5.2 scid=" + scid +
-		" log_level=info video=true audio=false control=true video_codec=h264"
+		" log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264"
 	if joined != wantLine {
 		t.Fatalf("joined args = %q, want %q", joined, wantLine)
 	}

@@ -328,6 +328,7 @@ func (h *Handler) HandleSessionStatus(w http.ResponseWriter, r *http.Request, id
 	h.applySessionContext(&snap, id)
 	h.applySessionUsage(&snap, id)
 	h.applyTurnTiming(&snap, id)
+	h.applySessionExtraAllowedPaths(&snap, id)
 	// Permission mode is per session: without this the snapshot would report
 	// the process-wide config default and a chat's yolo/sandbox toggle would
 	// look global in the sidebar again.
@@ -626,6 +627,7 @@ func (h *Handler) publishTurnStatusSnapshot(sessionID string) {
 			snap.SessionCreatedAt = s.CreatedAt.UTC().Format(time.RFC3339Nano)
 		}
 	}
+	h.applySessionExtraAllowedPaths(&snap, sessionID)
 	h.applyTurnTiming(&snap, sessionID)
 	// Why the last turn stopped ("" when unknown/ordinary): stamped from the
 	// registry entry so the sidebar can explain a stalled chat without a
@@ -796,6 +798,7 @@ func (h *Handler) pushSessionStatusSnapshot(id string) {
 	applySessionModelPrompt(&snap, baseModel, baseCWD)
 	h.applySessionContext(&snap, id)
 	h.applySessionUsage(&snap, id)
+	h.applySessionExtraAllowedPaths(&snap, id)
 	h.applyTurnTiming(&snap, id)
 	h.applySessionPermissionFields(&snap, id)
 	h.applySessionThinkingBudget(&snap, id)

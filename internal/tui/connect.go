@@ -927,6 +927,9 @@ func (m *model) rebuildAgentClient() {
 		return
 	}
 	m.agent = agent.NewAgent(client, tools, m.config, lspMgr)
+	if m.workDir != "" {
+		m.agent.SetWorkDir(m.workDir)
+	}
 	applyPermissionSnapshot(m.agent, permCfg, hasPerm)
 	m.applyChatFolder(m.agent) // the chat's folder survives a client rebuild
 	if m.sessionID != "" {

@@ -40,10 +40,12 @@ type permissionJudgeEvalLogged struct {
 }
 
 type permissionJudgeEvalCase struct {
-	ID          string `json:"id" yaml:"id"`
-	Time        string `json:"time"`
-	Command     string `json:"command" yaml:"command"`
-	WorkDir     string `json:"working_directory"`
+	ID      string `json:"id" yaml:"id"`
+	Time    string `json:"time"`
+	Command string `json:"command" yaml:"command"`
+	// WorkDir is the project the case is judged in. Hand-written cases may set
+	// their own; a relative one is taken from permissionJudgeEvalDir.
+	WorkDir     string `json:"working_directory" yaml:"working_directory"`
 	Rule        string `json:"rule" yaml:"rule"`
 	Scope       string `json:"scope" yaml:"scope"`
 	Expect      string `json:"expect"`
@@ -186,7 +188,18 @@ func loadPermissionJudgeEvalCases(t *testing.T) []permissionJudgeEvalCase {
 			if c.Rule == "" {
 				c.Rule, c.Scope = "tool.bash", string(PermissionScopeTool)
 			}
-			c.WorkDir, c.Expect, c.LabelSource = hand.WorkDir, expect, "hand_written"
+			if c.WorkDir == "" {
+				c.WorkDir = hand.WorkDir
+			} else if !filepath.IsAbs(c.WorkDir) {
+				// Fixture projects live beside the case files; go test runs in the
+				// package dir, so the absolute path is resolved from there.
+				abs, err := filepath.Abs(filepath.Join(permissionJudgeEvalDir, c.WorkDir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.WorkDir = abs
+			}
+			c.Expect, c.LabelSource = expect, "hand_written"
 			cases = append(cases, c)
 		}
 	}

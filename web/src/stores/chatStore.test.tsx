@@ -2219,6 +2219,22 @@ describe("SET_SESSION_ADVISOR_CONFIG", () => {
     );
   });
 
+  it("confirms a cleared override when the snapshot omits advisor_model", () => {
+    let state = initial();
+    state = chatReducer(state, {
+      type: "SET_SESSION_ADVISOR_CONFIG",
+      sessionId: "a",
+      model: "",
+    });
+    state = chatReducer(state, {
+      type: "SET_TUI_STATUS",
+      sessionId: "a",
+      status: { advisor_checkpoints: ["done"] },
+    });
+    expect(getSessionSlice(state, "a").advisorModel).toBeUndefined();
+    expect(getSessionSlice(state, "a").tuiStatus?.advisor_model).toBeUndefined();
+  });
+
   it("keeps the optimistic value when the snapshot still disagrees", () => {
     // A poll that raced the in-flight PUT must not flash the old value back.
     let state = initial();
@@ -2231,6 +2247,65 @@ describe("SET_SESSION_ADVISOR_CONFIG", () => {
       type: "SET_TUI_STATUS",
       sessionId: "a",
       status: { advisor_model: "deepseek/deepseek-v4-pro" },
+    });
+    expect(getSessionSlice(state, "a").advisorModel).toBe("openai/gpt-5.1");
+
+    // Once the request is known to have failed, the guarded rollback clears
+    // the pending override and reveals the authoritative snapshot value.
+    state = chatReducer(state, {
+      type: "ROLLBACK_SESSION_ADVISOR_CONFIG",
+      sessionId: "a",
+      expectedModel: "openai/gpt-5.1",
+    });
+    expect(getSessionSlice(state, "a").advisorModel).toBeUndefined();
+    expect(getSessionSlice(state, "a").tuiStatus?.advisor_model).toBe(
+      "deepseek/deepseek-v4-pro",
+    );
+  });
+
+  it("clears the confirmed override so a later snapshot wins", () => {
+    let state = initial();
+    state = chatReducer(state, {
+      type: "SET_SESSION_ADVISOR_CONFIG",
+      sessionId: "a",
+      model: "openai/gpt-5.1",
+    });
+    state = chatReducer(state, {
+      type: "SET_TUI_STATUS",
+      sessionId: "a",
+      status: { advisor_model: "openai/gpt-5.1" },
+    });
+    expect(getSessionSlice(state, "a").advisorModel).toBeUndefined();
+    state = chatReducer(state, {
+      type: "SET_TUI_STATUS",
+      sessionId: "a",
+      status: { advisor_model: "google/gemini-2.5-pro" },
+    });
+    expect(getSessionSlice(state, "a").tuiStatus?.advisor_model).toBe(
+      "google/gemini-2.5-pro",
+    );
+    expect(getSessionSlice(state, "a").advisorModel).toBeUndefined();
+  });
+
+  it("hydrates only when no override is pending and ignores stale rollbacks", () => {
+    let state = chatReducer(initial(), {
+      type: "HYDRATE_SESSION_ADVISOR_CONFIG",
+      sessionId: "a",
+      model: "openai/gpt-5.1",
+    });
+    expect(getSessionSlice(state, "a").advisorModel).toBe("openai/gpt-5.1");
+
+    state = chatReducer(state, {
+      type: "HYDRATE_SESSION_ADVISOR_CONFIG",
+      sessionId: "a",
+      model: "google/gemini-2.5-pro",
+    });
+    expect(getSessionSlice(state, "a").advisorModel).toBe("openai/gpt-5.1");
+
+    state = chatReducer(state, {
+      type: "ROLLBACK_SESSION_ADVISOR_CONFIG",
+      sessionId: "a",
+      expectedModel: "google/gemini-2.5-pro",
     });
     expect(getSessionSlice(state, "a").advisorModel).toBe("openai/gpt-5.1");
   });

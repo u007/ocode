@@ -133,7 +133,7 @@ func resolveSearchRoot(ctx context.Context, path string) (string, error) {
 	if pathWithinRoot(resolved, wdResolved) {
 		return resolved, nil
 	}
-	for _, extra := range getExtraAllowedRoots() {
+	for _, extra := range getExtraAllowedRootsForContext(ctx) {
 		if nr, ok := normalizeRootPath(extra); ok && pathWithinRoot(resolved, nr) {
 			return resolved, nil
 		}

@@ -30,12 +30,13 @@ import (
 //	              KindAt is the honest description of a one-shot firing.
 //	Payload      Message is the prompt, PermMode the permission bound, Owner
 //	              the workdir hint the Telegram resolver reads.
-func reminderAgentRunner(cfg *config.Config) *reminderRunnerShim {
-	return &reminderRunnerShim{cfg: cfg}
+func reminderAgentRunner(cfg *config.Config, projectRoot string) *reminderRunnerShim {
+	return &reminderRunnerShim{cfg: cfg, projectRoot: projectRoot}
 }
 
 type reminderRunnerShim struct {
-	cfg *config.Config
+	cfg         *config.Config
+	projectRoot string
 }
 
 // RunReminder satisfies reminders.AgentRunner.
@@ -43,7 +44,7 @@ func (r *reminderRunnerShim) RunReminder(ctx context.Context, it *reminders.Item
 	if r == nil || r.cfg == nil {
 		return "", fmt.Errorf("reminder runner: no config")
 	}
-	return RunScheduledJob(ctx, r.cfg, reminderItemAsCronJob(it))
+	return RunScheduledJob(ctx, r.cfg, r.projectRoot, reminderItemAsCronJob(it))
 }
 
 // reminderSessionPrefix namespaces a reminder transcript. Exported through the
@@ -56,16 +57,17 @@ const reminderSessionPrefix = "rt-"
 // the server-package equivalent the per-project registry needs, and it delegates to
 // the one exported entry point so there is still a single concrete implementation.
 type cronAgentRunnerShim struct {
-	cfg *config.Config
+	cfg         *config.Config
+	projectRoot string
 }
 
-func schedulerAgentRunner(cfg *config.Config) *cronAgentRunnerShim {
-	return &cronAgentRunnerShim{cfg: cfg}
+func schedulerAgentRunner(cfg *config.Config, projectRoot string) *cronAgentRunnerShim {
+	return &cronAgentRunnerShim{cfg: cfg, projectRoot: projectRoot}
 }
 
 // RunScheduledJob satisfies scheduler.AgentRunner.
 func (r *cronAgentRunnerShim) RunScheduledJob(ctx context.Context, j *scheduler.Job) (string, error) {
-	return RunScheduledJob(ctx, r.cfg, j)
+	return RunScheduledJob(ctx, r.cfg, r.projectRoot, j)
 }
 
 // reminderItemAsCronJob projects a reminder/task onto the scheduler.Job shape

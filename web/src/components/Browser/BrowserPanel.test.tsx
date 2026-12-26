@@ -1,11 +1,13 @@
 import { render, waitFor, act, fireEvent, screen, within } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { StateKey } from "../../lib/browserStore";
+import type { RemoteHostStatusState } from "../../hooks/useRemoteHostStatus";
 import { __resetHtrSharedForTests } from "../../hooks/useHtrConnection";
 import { normalizeBrowseURL as realNormalizeBrowseURL } from "../../lib/browseURL";
 
 const mockBypass = vi.hoisted(() => vi.fn(async () => {}));
 const mockHtrNotice = vi.hoisted(() => vi.fn(() => ""));
+const mockHostStatus = vi.hoisted(() => vi.fn());
 // The stall bound after which a still-connecting host shows its message. Tests lower
 // it to hit that path without waiting a real minute.
 const stall = vi.hoisted(() => ({ ms: 60_000 }));
@@ -54,6 +56,7 @@ vi.mock("../../hooks/useRemoteHostStatus", async (importOriginal) => {
     get REMOTE_STALL_AFTER_MS() {
       return stall.ms;
     },
+    useRemoteHostStatus: (...a: unknown[]) => mockHostStatus(...a),
   };
 });
 const mockIsRemoteSession = vi.hoisted(() => vi.fn(() => false));
@@ -127,6 +130,18 @@ function resetBrowserFixtures() {
   __resetHtrSharedForTests();
   vi.clearAllMocks();
   stall.ms = 60_000;
+  mockHostStatus.mockReturnValue({
+    status: null,
+    loading: false,
+    error: null,
+    busy: "idle",
+    stalled: false,
+    escalation: "none",
+    refresh: vi.fn(),
+    connect: vi.fn(),
+    reconnect: vi.fn(),
+    restart: vi.fn(),
+  } satisfies RemoteHostStatusState);
   mockVault.status.mockImplementation(async () => ({ exists: true, unlocked: true }));
   mockVault.match.mockImplementation(async () => ({ items: [] }));
   mockGetBrowseBase.mockImplementation(async () => "http://127.0.0.1:54321");
@@ -149,6 +164,28 @@ function resetBrowserFixtures() {
 }
 
 const TAB_KEY: StateKey = "tab:abc";
+
+function outdatedHostState(): RemoteHostStatusState {
+  return {
+    status: {
+      host: "user@box",
+      connected: true,
+      version: "0.9.65",
+      local_version: "0.9.66",
+      outdated: true,
+      pid: 1,
+    },
+    loading: false,
+    error: null,
+    busy: "idle",
+    stalled: false,
+    escalation: "none",
+    refresh: vi.fn(),
+    connect: vi.fn(),
+    reconnect: vi.fn(),
+    restart: vi.fn(),
+  };
+}
 
 describe("BrowserPanel", () => {
   beforeEach(() => {
@@ -173,6 +210,29 @@ describe("BrowserPanel", () => {
     const { container } = render(<BrowserPanel stateKey={"tab:abc" as any} mode="full" host="ssh:box" />);
     await waitFor(() => expect(container.querySelector("[data-testid='chrome-viewport']")).toBeTruthy());
     expect(container.querySelector("[data-testid='chrome-viewport']")?.getAttribute("data-host")).toBe("ssh:box");
+  });
+
+  it("shows the outdated remote server warning inside the browser panel", async () => {
+    mockHostStatus.mockReturnValue(outdatedHostState());
+    render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" />);
+    const banner = await screen.findByTestId("remote-version-banner");
+    expect(banner).toHaveTextContent("Remote server v0.9.65 is older than this app v0.9.66.");
+    expect(mockHostStatus).toHaveBeenCalledWith("user@box", true);
+  });
+
+  it("hides the outdated remote server warning on an inactive browser panel", async () => {
+    mockHostStatus.mockReturnValue(outdatedHostState());
+    render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="user@box" active={false} />);
+    await waitFor(() => expect(screen.getByTestId("chrome-viewport")).toBeTruthy());
+    expect(screen.queryByTestId("remote-version-banner")).toBeNull();
+    expect(mockHostStatus).not.toHaveBeenCalled();
+  });
+
+  it("does not show the remote server warning in a local project's browser panel", async () => {
+    render(<BrowserPanel stateKey={TAB_KEY} mode="full" host="" />);
+    await waitFor(() => expect(screen.getByTestId("chrome-viewport")).toBeTruthy());
+    expect(screen.queryByTestId("remote-version-banner")).toBeNull();
+    expect(mockHostStatus).not.toHaveBeenCalled();
   });
 
   it("blurs a backgrounded viewport so stale browser focus cannot capture input", async () => {

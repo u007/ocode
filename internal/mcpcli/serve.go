@@ -13,10 +13,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/u007/ocode/internal/config"
 	"github.com/u007/ocode/internal/crashguard"
 	"github.com/u007/ocode/internal/mcp"
+	"github.com/u007/ocode/internal/mcplog"
 	"github.com/u007/ocode/internal/peerctl"
 	"github.com/u007/ocode/internal/version"
 )
@@ -51,14 +53,15 @@ const (
 	rpcInvalidParams  = -32602
 )
 
-// toolSpec is one MCP tool. resolver marks the tools that resolve a session's
-// pending ask; they are hidden from an agent started by ocode (see
-// resolversHidden).
+// toolSpec is one MCP tool. agentHidden marks the tools an agent started by
+// ocode must not see: the ask resolvers (they would approve the agent's own
+// asks) and the write tools (they would change the user's settings or projects).
+// newMCPServer leaves them out when the server is guarded (see agentStarted).
 type toolSpec struct {
 	name        string
 	description string
 	schema      map[string]any
-	resolver    bool
+	agentHidden bool
 	run         func(s *mcpServer, ctx context.Context, args json.RawMessage) (string, error)
 }
 
@@ -69,6 +72,10 @@ type mcpServer struct {
 	guarded bool
 	tools   map[string]toolSpec
 	names   []string
+	// transport and scopes label the MCP traffic log rows (internal/mcplog).
+	// Both are set once by the constructor and read-only afterwards.
+	transport string
+	scopes    string
 
 	outMu sync.Mutex // serializes writes to out
 	mu    sync.Mutex // guards from
@@ -85,7 +92,8 @@ func runServe(args []string) error {
 
 // agentStarted reports whether this server was started by an ocode agent: the
 // session id or the MCP child marker is set in its environment. Such a server
-// does not list the resolver tools, so an agent cannot approve its own asks.
+// does not list the agent-hidden tools, so an agent cannot approve its own asks
+// or change the user's settings.
 func agentStarted() bool {
 	if _, ok := os.LookupEnv("OCODE_SESSION_ID"); ok {
 		return true
@@ -133,9 +141,9 @@ func serveMCP(ctx context.Context, in io.Reader, out io.Writer, guarded bool) er
 }
 
 func newMCPServer(out io.Writer, guarded bool) *mcpServer {
-	s := &mcpServer{out: out, guarded: guarded, from: "mcp", tools: map[string]toolSpec{}}
+	s := &mcpServer{out: out, guarded: guarded, from: "mcp", tools: map[string]toolSpec{}, transport: mcplog.TransportStdio}
 	for _, t := range mcpToolSpecs() {
-		if t.resolver && guarded {
+		if t.agentHidden && guarded {
 			continue
 		}
 		s.tools[t.name] = t
@@ -189,7 +197,10 @@ func (s *mcpServer) handleLine(ctx context.Context, line []byte) {
 		// A notification (notifications/initialized, cancelled, ...): no reply.
 		return
 	}
+	start := time.Now()
 	result, rerr := s.dispatch(ctx, req)
+	// Logged after the reply is written, so a slow log write never delays it.
+	defer s.logInbound(req, start, result, rerr)
 	if rerr != nil {
 		s.write(rpcReply{JSONRPC: "2.0", ID: req.ID, Error: rerr})
 		return
@@ -269,14 +280,26 @@ func (s *mcpServer) toolsList() map[string]any {
 	return map[string]any{"tools": tools}
 }
 
+// toolReply is a tools/call result. It marshals to the same JSON the protocol
+// always used. refused marks an access-off refusal, which the traffic log
+// records as "refused" rather than "error"; it never reaches the wire.
+type toolReply struct {
+	Content []map[string]any `json:"content"`
+	IsError bool             `json:"isError"`
+	refused bool
+}
+
+func textReply(text string, isError bool) toolReply {
+	return toolReply{Content: []map[string]any{{"type": "text", "text": text}}, IsError: isError}
+}
+
 func (s *mcpServer) toolsCall(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
 	// Every tools/call is refused while the Settings toggle is off, before any
 	// argument is read. initialize, ping and tools/list stay answerable.
 	if err := mcpAccessError(); err != nil {
-		return map[string]any{
-			"content": []map[string]any{{"type": "text", "text": err.Error()}},
-			"isError": true,
-		}, nil
+		r := textReply(err.Error(), true)
+		r.refused = true
+		return r, nil
 	}
 	var p struct {
 		Name      string          `json:"name"`
@@ -291,15 +314,73 @@ func (s *mcpServer) toolsCall(ctx context.Context, raw json.RawMessage) (any, *r
 	}
 	text, err := t.run(s, ctx, p.Arguments)
 	if err != nil {
-		return map[string]any{
-			"content": []map[string]any{{"type": "text", "text": err.Error()}},
-			"isError": true,
-		}, nil
+		return textReply(err.Error(), true), nil
 	}
-	return map[string]any{
-		"content": []map[string]any{{"type": "text", "text": text}},
-		"isError": false,
-	}, nil
+	return textReply(text, false), nil
+}
+
+// logInbound records one answered request in the MCP traffic log. ping and
+// notifications are never logged. Only metadata is stored: the tool name, the
+// session_id argument, the status and the error text. Arguments and results are
+// not. Status comes from the Go error and from the result's isError.
+func (s *mcpServer) logInbound(req rpcRequest, start time.Time, result any, rerr *rpcError) {
+	if req.Method == "ping" {
+		return
+	}
+	e := mcplog.Entry{
+		TS:         start,
+		Direction:  mcplog.DirectionInbound,
+		Transport:  s.transport,
+		Peer:       s.fromName(),
+		Method:     req.Method,
+		Status:     mcplog.StatusOK,
+		DurationMS: time.Since(start).Milliseconds(),
+		Scopes:     s.scopes,
+	}
+	if req.Method == "tools/call" {
+		e.Tool, e.SessionID = toolCallArgs(req.Params)
+	}
+	if req.Method == "tools/list" {
+		e.Detail = fmt.Sprintf("%d tools", len(s.names))
+	}
+	switch tr, isTool := result.(toolReply); {
+	case rerr != nil:
+		e.Status = mcplog.StatusError
+		e.Error = rerr.Message
+	case isTool && tr.IsError:
+		e.Status = mcplog.StatusError
+		if tr.refused {
+			e.Status = mcplog.StatusRefused
+		}
+		e.Error = toolReplyText(tr)
+	}
+	mcplog.Record(e)
+}
+
+// toolCallArgs reads the tool name and the session_id argument from a tools/call
+// params object. Anything malformed yields empty fields; the log never fails a call.
+func toolCallArgs(params json.RawMessage) (name, sessionID string) {
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return "", ""
+	}
+	var args struct {
+		SessionID string `json:"session_id"`
+	}
+	_ = json.Unmarshal(p.Arguments, &args)
+	return p.Name, args.SessionID
+}
+
+// toolReplyText returns the first text item of a tool reply.
+func toolReplyText(tr toolReply) string {
+	if len(tr.Content) == 0 {
+		return ""
+	}
+	text, _ := tr.Content[0]["text"].(string)
+	return text
 }
 
 // mcpAccessError is the `ocode mcp serve` side of the Settings toggle. It is
@@ -492,7 +573,7 @@ func jsonText(v any) (string, error) {
 }
 
 func mcpToolSpecs() []toolSpec {
-	return []toolSpec{
+	return append(append(sessionReadToolSpecs(), sessionWriteToolSpecs()...), []toolSpec{
 		{
 			name:        "list_sessions",
 			description: "List the live ocode sessions on this machine (the TUI, `ocode serve` and the desktop app), sorted by id. Each has id, title, cwd, project, kind, turn_active, paused and pending_ask. Paginated.",
@@ -616,8 +697,8 @@ func mcpToolSpecs() []toolSpec {
 				"request_id": stringSchema("The ask's request id"),
 				"decision":   map[string]any{"type": "string", "enum": []string{"allow", "deny"}, "description": "allow or deny"},
 			}, "session_id", "request_id", "decision"),
-			resolver: true,
-			run:      runResolvePermission,
+			agentHidden: true,
+			run:         runResolvePermission,
 		},
 		{
 			name:        "answer_question",
@@ -627,8 +708,8 @@ func mcpToolSpecs() []toolSpec {
 				"request_id": stringSchema("The question's request id"),
 				"answers":    map[string]any{"type": "array", "description": "Answer sets, one per question", "items": map[string]any{"type": "object"}},
 			}, "session_id", "request_id", "answers"),
-			resolver: true,
-			run:      runAnswerQuestion,
+			agentHidden: true,
+			run:         runAnswerQuestion,
 		},
 		{
 			name:        "dismiss_question",
@@ -637,10 +718,10 @@ func mcpToolSpecs() []toolSpec {
 				"session_id": stringSchema("Live session id"),
 				"request_id": stringSchema("The question's request id"),
 			}, "session_id", "request_id"),
-			resolver: true,
-			run:      runDismissQuestion,
+			agentHidden: true,
+			run:         runDismissQuestion,
 		},
-	}
+	}...)
 }
 
 func objectSchema(props map[string]any, required ...string) map[string]any {

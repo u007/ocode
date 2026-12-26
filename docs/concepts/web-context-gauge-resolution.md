@@ -8,7 +8,7 @@ tags:
   - gauge
   - web
   - tokens
-timestamp: 2026-11-30T13:00:00Z
+timestamp: 2026-12-25T16:15:07Z
 ---
 # Web/Desktop Context Gauge Resolution
 
@@ -24,7 +24,10 @@ to a provider reading.
   `ContextCurrentTokens`.
 - **Resolution chain (identical in both entry points):** live TUI value →
   `Agent.LastInputTokens()` → `Agent.CompactedContextTokens()` (a `/compact`
-  clears `LastInputTokens`, so the agent records a post-splice estimate) →
+  clears `LastInputTokens`, so the agent records a post-splice estimate over the
+  spliced transcript with the kept tail's `Usage` cleared, since that `Usage`
+  predates the compaction; every splice site clears it, see
+  `docs/gotchas/compaction-context-gauge-stale-after-splice.md`) →
   `estimateContextFromTranscript` / `estimateContextFromMessages` (chars/4 over
   the persisted transcript, for a restored / idle-evicted session with no live
   agent in this process).
@@ -33,7 +36,7 @@ to a provider reading.
   walk the SAME chain, and the report's `contextbudget.Input.ContextTokens`
   override is fed the same value so the report's Context row and the summary
   cannot disagree. Label the override's `ContextSource` by origin: a provider
-  reading (or its post-compaction tail estimate) is `"actual"`; the chars/4
+  reading is `"actual"`; the post-compaction estimate (`CompactedContextTokens`) and the chars/4
   transcript fallback is `"estimated"` — never present an estimate as "actual".
 - **Why the fallback exists:** the earlier rule forbade any estimate, so a
   session whose agent had been idle-evicted or restored-after-restart rendered
@@ -43,13 +46,13 @@ to a provider reading.
   web and TUI agree rather than diverging.
 - **Context window (`max_tokens`) is now resolved by one shared helper:**
   `Handler.contextWindowMaxTokens(id, model, maxTokens)` in
-  `internal/server/handler_session_state.go:349`. Precedence: (1) an
+  `internal/server/handler_session_state.go:413`. Precedence: (1) an
   already-resolved bridged-TUI value (`maxTokens > 0`); (2) the live agent's
   provider-reported window via `as.agent.ContextWindow()` (e.g. the Claude
   Code CLI's `result.modelUsage[model].contextWindow`); (3) the registry
   fallback `agent.ModelWindow(model)`. Both `Handler.applySessionContext`
-  (status gauge; call at `handler_session_state.go:392`) and
-  `Handler.HandleSessionContext` (`/context`; call at `handler.go:2726`) now
+  (status gauge; call at `handler_session_state.go:403`) and
+  `Handler.HandleSessionContext` (`/context`; call at `handler.go:2871`) now
   call this helper, so the gauge and `/context` cannot drift. Previously
   `/context` used only `agent.ModelWindow(model)` and reported 200000 for
   `claude-code/*` even when the CLI reported e.g. 1M — a violation of the

@@ -322,6 +322,16 @@ func PeersDir() (string, error) {
 	return dir, nil
 }
 
+// MCPLogDBPath is the SQLite file holding the MCP traffic log (internal/mcplog),
+// directly under the global data dir. Its directory is created on resolve.
+func MCPLogDBPath() (string, error) {
+	base, err := GlobalDataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "mcp-logs.db"), nil
+}
+
 // UsageDir returns the usage data directory under the global data dir.
 func UsageDir() (string, error) {
 	base, err := GlobalDataDir()

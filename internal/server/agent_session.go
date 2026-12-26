@@ -3181,6 +3181,14 @@ func (h *Handler) spliceCompactResultLocked(sessionID string, as *agentSession, 
 	compacted = append(compacted, as.messages[:r.ReplaceFrom]...)
 	compacted = append(compacted, r.Summary)
 	compacted = append(compacted, as.messages[r.ReplaceTo:]...)
+	// The kept tail is the same Message values, so it still carries the Usage
+	// it had before the splice (the old, larger prompt). Clear it on these
+	// copies so shouldCompact and the Context gauge do not read it as the
+	// post-compaction occupancy. Usage is in-memory only (json:"-") and the
+	// accounting already counted these messages when their Step finished.
+	for i := r.ReplaceFrom + 1; i < len(compacted); i++ {
+		compacted[i].Usage = nil
+	}
 	as.messages = compacted
 
 	if err := h.replaceSession(sessionID, "", as.messages, nil); err != nil {
@@ -3248,6 +3256,7 @@ func (h *Handler) compactBeforeResume(sessionID string, as *agentSession, headle
 	// against it. Rows before this point (including this turn's earlier rows)
 	// are summarised, so the reply text collected at turn end covers only what
 	// follows.
+	h.publishTurnStatusSnapshot(sessionID)
 	return append([]agent.Message(nil), as.messages...), len(as.messages)
 }
 

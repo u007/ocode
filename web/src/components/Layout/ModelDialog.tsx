@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useDeferred
 import { api } from "../../api/client";
 import { useChatDispatch, useChatSelector, getSessionSlice } from "../../stores/chatStore";
 import type { ModelInfo } from "../../api/types";
-import { advisorSelectionPayload, capProviderGroups, claudeCodeAdvisorModelInfos, CLAUDE_CODE_MAIN_SECTION_TITLE, CLAUDE_CODE_PROVIDER, CLAUDE_CODE_SECTION_TITLE, LOCAL_MODELS_PROVIDER, LOCAL_MODELS_UNCAPPED, partitionModelSections } from "./modelSelection";
+import { advisorModelId, advisorSelectionPayload, capProviderGroups, claudeCodeAdvisorModelInfos, CLAUDE_CODE_MAIN_SECTION_TITLE, CLAUDE_CODE_PROVIDER, CLAUDE_CODE_SECTION_TITLE, LOCAL_MODELS_PROVIDER, LOCAL_MODELS_UNCAPPED, partitionModelSections } from "./modelSelection";
 import { reportActionError } from "../../lib/actionErrors";
 import { finishUiTimingAfterPaint, markUiTiming } from "../../lib/debug/uiTiming";
 import { setCompactConfig, summaryModelPatch } from "../../lib/compactConfig";
@@ -115,7 +115,9 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
     const slice = getSessionSlice(s, realSessionId);
     return slice.advisorModel ?? slice.tuiStatus?.advisor_model ?? "";
   });
-  const effectiveAdvisorModel = sessionAdvisorModel || advisorModel || "";
+  const effectiveAdvisorModel = realSessionId
+    ? sessionAdvisorModel
+    : advisorModel || "";
   // Per-session main model used to highlight the active model in the picker
   // when a session is scoped. For a real session the status snapshot's
   // main_model (the server's effective model) wins; for a draft tab the
@@ -138,11 +140,36 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
   // failures route to the app-wide ActionErrorToast instead. Without this a
   // rejected write (404/500) was console.error-only, leaving the picker looking
   // like it accepted a model that never took effect.
-  const persist = (what: string, fn: () => Promise<unknown>) => {
+  const persist = (
+    what: string,
+    fn: () => Promise<unknown>,
+    onError?: () => void,
+  ) => {
     fn().catch((err) => {
       console.error(`${what} failed`, err);
+      onError?.();
       reportActionError(err, what);
     });
+  };
+
+  // A failed optimistic session write clears only while it is still the
+  // override, then reloads the authoritative value (skipping a newer pick).
+  const rollbackSessionAdvisor = (sessionId: string, attemptedModel: string) => {
+    dispatch({
+      type: "ROLLBACK_SESSION_ADVISOR_CONFIG",
+      sessionId,
+      expectedModel: attemptedModel,
+    });
+    api.getAdvisor(host, sessionId)
+      .then((res) => {
+        dispatch({
+          type: "HYDRATE_SESSION_ADVISOR_CONFIG",
+          sessionId,
+          model: advisorModelId(res.provider, res.model),
+          checkpoints: res.checkpoints,
+        });
+      })
+      .catch(console.error);
   };
 
   // Pass `host` only when present so a local call stays byte-identical — an
@@ -324,9 +351,9 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
     api.getAdvisor(host, realSessionId).then((res) => {
       if (realSessionId) {
         dispatch({
-          type: "SET_SESSION_ADVISOR_CONFIG",
+          type: "HYDRATE_SESSION_ADVISOR_CONFIG",
           sessionId: realSessionId,
-          model: res.model,
+          model: advisorModelId(res.provider, res.model),
           checkpoints: res.checkpoints,
         });
       } else {
@@ -549,17 +576,26 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
             // This chat's own advisor model. The server pins it to the session
             // and pushes a session-tagged status snapshot, so no other chat
             // moves — the same scoping the main-model pick uses.
+            const optimisticModel = advisorModelId(
+              selection.provider,
+              selection.model,
+            );
             dispatch({
               type: "SET_SESSION_ADVISOR_CONFIG",
               sessionId: realSessionId,
-              model: selection.model,
+              // Qualified id: the server's session snapshot carries
+              // "provider/model", and SET_TUI_STATUS confirms by equality.
+              model: optimisticModel,
             });
-            persist("Changing this session's advisor model", () =>
-              api.setAdvisorFull(
-                { ...selection, claude_code: claudeCode },
-                host,
-                realSessionId,
-              ),
+            persist(
+              "Changing this session's advisor model",
+              () =>
+                api.setAdvisorFull(
+                  { ...selection, claude_code: claudeCode },
+                  host,
+                  realSessionId,
+                ),
+              () => rollbackSessionAdvisor(realSessionId, optimisticModel),
             );
             break;
           }
@@ -753,15 +789,34 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
         dispatch({ type: "SET_SMALL_MODEL", model: "" });
         persist("Clearing the small model", () => api.setSmallModel("auto", ...hostArgs));
         break;
-      case "advisor":
-        dispatch({ type: "SET_ADVISOR_MODEL", model: "" });
+      case "advisor": {
         onPick?.(purpose, "");
         // Clearing provider too makes the server derive claude_code=false, so
         // "not set" really reverts to the built-in default advisor (deepseek)
         // rather than silently staying on the Claude Code CLI backend with its
         // own default model. Mirrors the TUI's `/advisor default` reset.
+        if (realSessionId) {
+          dispatch({
+            type: "SET_SESSION_ADVISOR_CONFIG",
+            sessionId: realSessionId,
+            model: "",
+          });
+          persist(
+            "Clearing this session's advisor model",
+            () =>
+              api.setAdvisorFull(
+                { model: "", provider: "", claude_code: false },
+                host,
+                realSessionId,
+              ),
+            () => rollbackSessionAdvisor(realSessionId, ""),
+          );
+          break;
+        }
+        dispatch({ type: "SET_ADVISOR_MODEL", model: "" });
         persist("Clearing the advisor model", () => api.setAdvisorFull({ model: "", provider: "" }, ...hostArgs));
         break;
+      }
       case "main":
         if (sessionId && sessionId.startsWith("new-")) {
           dispatch({ type: "SET_SESSION_MODEL", sessionId, model: undefined });
@@ -850,8 +905,21 @@ export default function ModelDialog({ open, onClose, purpose = "main", onPick, c
   const renderRow = (m: ModelInfo, section: string, opts?: { withProvider?: boolean }) => {
     const navIndex = modelNavIndex.get(`${section}:${m.name}`) ?? -1;
     const navProps = navIndex >= 0 ? modelNavigation.getItemProps(navIndex) : null;
+    // Advisor: a real session compares the qualified id derived exactly as
+    // the pick writes it; the process default / draft store keeps the bare
+    // model name (matches m.model).
+    const currentModel = getCurrentModel();
+    const rowSelection =
+      purpose === "advisor" ? advisorSelectionPayload(m) : null;
+    const advisorId = rowSelection
+      ? advisorModelId(rowSelection.provider, rowSelection.model)
+      : "";
     const selected =
-      getCurrentModel() === (purpose === "advisor" ? m.model : m.name) || m.active;
+      (purpose === "advisor"
+        ? realSessionId
+          ? currentModel === advisorId
+          : currentModel === m.model
+        : currentModel === m.name) || m.active;
     // Only canonical "provider/model" ids can enter the shared favorites
     // state (the server validates the same way); pseudo-rows like the
     // locally-added LM Studio entries never show a star.

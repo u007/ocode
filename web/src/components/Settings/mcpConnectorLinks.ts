@@ -21,13 +21,14 @@ export const CONNECTOR_APPS: readonly ConnectorApp[] = [
     name: "ChatGPT",
     detail: "Opens ChatGPT Plugins. The address is copied for you to paste.",
     steps:
-      "In ChatGPT Plugins, select the plus button, then Add custom MCP server. Name it ocode, paste the address as the public endpoint, select Create as a plugin, and sign in with your kakiit account.",
+      "In ChatGPT Plugins, select the plus button, then Add custom MCP server. Name it ocode, paste the address as the Server URL, choose OAuth, accept the warning, select Create as a plugin, sign in with your kakiit account when asked, then install the plugin.",
   },
   {
     id: "gemini",
     name: "Gemini",
-    detail: "Opens Gemini on the web. Add ocode there as a custom app.",
-    steps: "In Gemini on the web, add a custom app, paste the URL as the MCP server URL and sign in.",
+    detail: "Opens Gemini on the web. Add ocode under Connected Apps as a custom app.",
+    steps:
+      "In Gemini on the web, open Settings, then Connected Apps. Under Custom apps, add a custom app, paste the address as the MCP server URL, and sign in. History must be on.",
   },
 ];
 

@@ -16,12 +16,13 @@ import (
 // through the same exported entry point that cmd/ocode uses, so all the
 // agent/tool/session plumbing lives in one place.
 type serverSchedulerRunner struct {
-	cfg *config.Config
+	cfg         *config.Config
+	projectRoot string
 }
 
 // RunScheduledJob satisfies scheduler.AgentRunner.
 func (r *serverSchedulerRunner) RunScheduledJob(ctx context.Context, j *scheduler.Job) (string, error) {
-	return server.RunScheduledJob(ctx, r.cfg, j)
+	return server.RunScheduledJob(ctx, r.cfg, r.projectRoot, j)
 }
 
 // AttachScheduler wires a scheduler.Service into a desktop-hosted *server.Server
@@ -49,7 +50,7 @@ func AttachScheduler(srv *server.Server, workDir string) {
 		log.Printf("ocode-desktop: scheduler disabled (config load: %v)", err)
 		return
 	}
-	runner := &serverSchedulerRunner{cfg: cfg}
+	runner := &serverSchedulerRunner{cfg: cfg, projectRoot: wd}
 	svc, err := scheduler.StartForHost(cfg, wd, runner)
 	if err != nil {
 		log.Printf("ocode-desktop: scheduler disabled (start: %v)", err)

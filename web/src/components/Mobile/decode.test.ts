@@ -6,6 +6,7 @@ import {
   encodeMediaPacket,
   extractSpsPps,
   hasAnnexBStart,
+  isMobileAudioFrame,
   joinAnnexB,
   parseMediaPacket,
   pickFirstSupported,
@@ -18,6 +19,22 @@ const SPS = new Uint8Array([0x67, 0x64, 0x00, 0x0a, 0xac, 0xd9]);
 const PPS = new Uint8Array([0x68, 0xee, 0x3c, 0x80]);
 const IDR = new Uint8Array([0x65, 0x88, 0x84, 0x00]);
 const DELTA = new Uint8Array([0x41, 0x9a, 0x01]);
+
+describe("isMobileAudioFrame", () => {
+  it("flags bit-63 audio frames and never a video media header", () => {
+    // Audio: bit 63 set, PTS 42, 4-byte PCM payload (server encodeMobileAudioPacket).
+    const audio = new Uint8Array(12 + 4);
+    const view = new DataView(audio.buffer);
+    view.setBigUint64(0, (1n << 63n) | 42n);
+    view.setUint32(8, 4);
+    expect(isMobileAudioFrame(audio)).toBe(true);
+
+    // Video keyframe built by the existing helper: first byte stays below 0x80.
+    const video = encodeMediaPacket({ key: true, payload: IDR });
+    expect(isMobileAudioFrame(video)).toBe(false);
+    expect(isMobileAudioFrame(new Uint8Array(0))).toBe(false);
+  });
+});
 
 function annexB(...nals: Uint8Array[]): Uint8Array {
   const sc = [0, 0, 0, 1];

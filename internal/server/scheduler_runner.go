@@ -18,7 +18,8 @@ import (
 // cleanly), loads/seeds the persistent cron:<id> session, runs one Step, and
 // persists the transcript with a retention cap.
 type schedulerRunner struct {
-	cfg *config.Config
+	cfg         *config.Config
+	projectRoot string
 	// MaxContextTokens is the per-job session cap. The persisted transcript
 	// is trimmed so the seeded context + recent turns fit within this budget
 	// (heuristic: 1 token ≈ 4 chars, industry standard for English). Default
@@ -59,6 +60,9 @@ func (r *schedulerRunner) RunScheduledJob(ctx context.Context, job *scheduler.Jo
 	// that fires every 10s: one full leaked bundle per firing, unbounded.
 	defer lspMgr.Close()
 	ag := agent.NewAgent(client, tools, cfg, lspMgr)
+	if r.projectRoot != "" && ag.Permissions() != nil {
+		ag.Permissions().ReloadProjectExtraAllowedPaths(r.projectRoot)
+	}
 	defer ag.Shutdown()
 	ag.LoadExternalToolsWithMCP(cfg)
 	ag.SetAdvisorEnabled(false)
@@ -161,8 +165,8 @@ func lastCronAssistantContent(msgs []agent.Message) string {
 // serverSchedulerRunner shim. It builds a fresh schedulerRunner with cfg and
 // runs the job. Exposed so main.go (which depends on this package) does not
 // need to know about the unexported schedulerRunner struct.
-func RunScheduledJob(ctx context.Context, cfg *config.Config, job *scheduler.Job) (string, error) {
-	return (&schedulerRunner{cfg: cfg}).RunScheduledJob(ctx, job)
+func RunScheduledJob(ctx context.Context, cfg *config.Config, projectRoot string, job *scheduler.Job) (string, error) {
+	return (&schedulerRunner{cfg: cfg, projectRoot: projectRoot}).RunScheduledJob(ctx, job)
 }
 
 // resolveCronPermissionMode maps a job's perm_mode to the agent permission mode

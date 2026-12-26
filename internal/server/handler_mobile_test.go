@@ -41,12 +41,18 @@ type mobileCall struct {
 }
 
 type fakeMobileSubscription struct {
-	sess    *fakeMobileSession
-	packets chan mobile.Packet
-	closed  bool
+	sess     *fakeMobileSession
+	packets  chan mobile.Packet
+	audio    chan mobile.AudioPacket
+	statusCh chan struct{}
+	closed   bool
 }
 
 func (sub *fakeMobileSubscription) Packets() <-chan mobile.Packet { return sub.packets }
+
+func (sub *fakeMobileSubscription) AudioPackets() <-chan mobile.AudioPacket { return sub.audio }
+
+func (sub *fakeMobileSubscription) AudioStatusChanged() <-chan struct{} { return sub.statusCh }
 
 // Close mirrors the real Subscription.Close contract: closing the active
 // viewer tears the session down (releasing active pointers); closing a
@@ -90,6 +96,8 @@ type fakeMobileSession struct {
 
 	releaseAllCount int
 	subscribeCalls  int
+	audioStatus     mobile.AudioStatus
+	audioKnown      bool
 }
 
 func newFakeMobileSession(serial string) *fakeMobileSession {
@@ -135,6 +143,42 @@ func (s *fakeMobileSession) SessionInfo() (mobile.SessionInfo, bool) {
 	return s.info, s.haveInfo
 }
 
+func (s *fakeMobileSession) AudioStatus() (mobile.AudioStatus, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.audioStatus, s.audioKnown
+}
+
+// setAudioStatus stores the audio state and signals the current viewer, as the
+// real session does.
+func (s *fakeMobileSession) setAudioStatus(st mobile.AudioStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audioStatus = st
+	s.audioKnown = true
+	if sub := s.sub; sub != nil && !sub.closed {
+		select {
+		case sub.statusCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// pushAudio enqueues one raw audio chunk for the viewer; false when no viewer.
+func (s *fakeMobileSession) pushAudio(pkt mobile.AudioPacket) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sub == nil || s.sub.closed {
+		return false
+	}
+	select {
+	case s.sub.audio <- pkt:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *fakeMobileSession) Subscribe() (mobileSubscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,9 +192,20 @@ func (s *fakeMobileSession) Subscribe() (mobileSubscription, error) {
 		old.closed = true
 		close(old.packets)
 	}
-	sub := &fakeMobileSubscription{sess: s, packets: make(chan mobile.Packet, 16)}
+	sub := &fakeMobileSubscription{
+		sess:     s,
+		packets:  make(chan mobile.Packet, 16),
+		audio:    make(chan mobile.AudioPacket, 16),
+		statusCh: make(chan struct{}, 1),
+	}
 	s.sub = sub
 	s.subscribeCalls++
+	if s.audioKnown {
+		select {
+		case sub.statusCh <- struct{}{}:
+		default:
+		}
+	}
 	return sub, nil
 }
 

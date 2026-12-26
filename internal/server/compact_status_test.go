@@ -111,6 +111,75 @@ func TestManualCompactPublishesContextStatus(t *testing.T) {
 	}
 }
 
+// TestCompactBeforeResumePublishesContextStatus pins the mid-turn path: the
+// between-step compaction splices the transcript inside runTurn (under as.mu),
+// and the sidebar's Context gauge must drop with it before the turn ends rather
+// than keep the pre-compaction reading until the next turn.
+func TestCompactBeforeResumePublishesContextStatus(t *testing.T) {
+	h := NewHandler()
+	if h.cfg != nil {
+		h.cfg.Model = "gpt-4o-mini"
+	}
+	proj := t.TempDir()
+	id := session.NewSessionID()
+	saveSessionToDir(t, proj, id)
+	h.sessions.Register(id, proj)
+
+	// The last message survives the splice. Seed the pre-compaction prompt
+	// size on it, as a real Step would have recorded it, so the gauge must not
+	// report that stale 150000 after compaction.
+	const staleTotal = int64(150000)
+	staleTokens := staleTotal
+	seed := seedTranscript()
+	seed[len(seed)-1].Usage = &agent.TokenUsage{TotalTokens: &staleTokens}
+	as := &agentSession{
+		agent:    agent.NewAgent(compactSummaryClient{}, nil, autoCompactConfig(), nil),
+		model:    "fake-model",
+		messages: seed,
+	}
+	h.mu.Lock()
+	h.agents[id] = as
+	h.mu.Unlock()
+
+	sub := h.subscribeHeadless()
+	defer h.unsubscribeHeadless(sub)
+
+	before := len(as.messages)
+	as.mu.Lock()
+	h.compactBeforeResume(id, as, true, as.messages, 0)
+	as.mu.Unlock()
+	if len(as.messages) >= before {
+		t.Fatalf("between-step compaction did not splice: len %d -> %d", before, len(as.messages))
+	}
+	wantEstimate := as.agent.CompactedContextTokens()
+	if wantEstimate <= 0 || wantEstimate >= staleTotal {
+		t.Fatalf("CompactedContextTokens = %d, want a post-compaction estimate below the stale %d", wantEstimate, staleTotal)
+	}
+
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-sub:
+			if ev.Event != "status" {
+				continue
+			}
+			snap, ok := ev.Data.(TUIStatus)
+			if !ok {
+				t.Fatalf("status data type = %T, want TUIStatus", ev.Data)
+			}
+			if snap.SessionID != id {
+				continue
+			}
+			if int64(snap.ContextCurrentTokens) != wantEstimate {
+				t.Fatalf("context_current_tokens = %d, want %d (agent CompactedContextTokens, below stale %d)", snap.ContextCurrentTokens, wantEstimate, staleTotal)
+			}
+			return
+		case <-deadline:
+			t.Fatal("no status event broadcast after between-step compaction")
+		}
+	}
+}
+
 // TestManualCompactPublishesLifecycle pins the cross-client contract: while
 // the summarizer is blocked, /state is active and every subscriber receives a
 // start frame; after the transcript snapshot, the terminal frame clears the

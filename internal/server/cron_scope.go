@@ -289,11 +289,11 @@ func (s *Server) startProjectServices(root string, cfg *config.Config, notifier 
 	if err != nil {
 		return nil, err
 	}
-	cronSvc, err := scheduler.StartForHost(cfg, root, schedulerAgentRunner(cfg))
+	cronSvc, err := scheduler.StartForHost(cfg, root, schedulerAgentRunner(cfg, root))
 	if err != nil {
 		return nil, fmt.Errorf("start cron for %s: %w", root, err)
 	}
-	remSvc, err := reminders.StartForHost(root, reminderAgentRunner(cfg), notifier)
+	remSvc, err := reminders.StartForHost(root, reminderAgentRunner(cfg, root), notifier)
 	if err != nil {
 		// The cron engine is already running; do not leak it because the
 		// reminders half failed.

@@ -32,6 +32,7 @@ import AudioGenForm from "./AudioGenForm";
 import OcodePluginsForm from "./OcodePluginsForm";
 import ThemeForm from "./ThemeForm";
 import InterfaceForm from "./InterfaceForm";
+import McpLogsCard from "./McpLogsCard";
 import OpencodeMcpForm from "./OpencodeMcpForm";
 import OpencodeReadOnlyForm from "./OpencodeReadOnlyForm";
 import ProfilesManager from "./ProfilesManager";
@@ -279,7 +280,7 @@ function renderGroup(
     case "editor":
       return <EditorModeForm />;
     case "paths":
-      return <PathsForm />;
+      return <PathsForm project={cloudProject} host={cloudHost} />;
     case "velo":
       return <VeloForm project={cloudProject} host={cloudHost} />;
     case "features":
@@ -301,7 +302,16 @@ function renderGroup(
     case "theme":
       return <ThemeForm />;
     case "opencode-mcp":
-      return <OpencodeMcpForm />;
+      // The logs card sits beside the form, not inside it: the form swaps its
+      // whole tree for a spinner on every reload, which would reset the card.
+      return (
+        <div>
+          <OpencodeMcpForm />
+          <div className="px-6 pb-6 max-w-lg">
+            <McpLogsCard />
+          </div>
+        </div>
+      );
     case "opencode-plugins":
       return (
         <OpencodeReadOnlyForm

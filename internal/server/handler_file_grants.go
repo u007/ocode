@@ -18,12 +18,12 @@ import (
 //
 // Why this is a separate concept from `extra_allowed_paths`:
 //
-//   - `extra_allowed_paths` is GLOBAL, PERSISTENT, and SHARED WITH THE AGENT.
-//     `applyExtraAllowedPathsToRuntime` → `tool.SetPersistentExtraAllowedPaths`
-//     → `tool.PersistentExtraAllowedRoots()` → `PermissionManager.AllowedRoots()`. Adding
-//     a path there to let the editor open a file would ALSO stop the agent from
-//     asking permission for that path — a silent widening of the agent's
-//     read/write scope, which is exactly what this feature must not do.
+//   - `extra_allowed_paths` is PER PROJECT, PERSISTENT, and SHARED WITH THAT
+//     PROJECT'S AGENT (the project's .ocode/settings.json, loaded by the
+//     owning PermissionManager and carried into tool confinement via context).
+//     Adding a path there to let the editor open a file would ALSO stop the
+//     agent from asking permission for that path in its project — a silent
+//     widening of the agent's read/write scope, which this feature must not do.
 //   - `allowedProjectRoots()` is the PROJECT trust boundary: which directories
 //     this server will browse, mutate and open at all.
 //

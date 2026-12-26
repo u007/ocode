@@ -48,12 +48,7 @@ func (h *Handler) fileMutationDir(r *http.Request) (string, bool) {
 	// strict check: a symlinked subfolder whose real location leaves that project
 	// cannot be the mutation anchor. A folder outside every such root is the UI's
 	// own choice, and there is no project boundary for it to escape.
-	roots := h.allowedProjectRoots()
-	h.mu.Lock()
-	if h.cfg != nil {
-		roots = append(roots, h.cfg.Ocode.ExtraAllowedPaths...)
-	}
-	h.mu.Unlock()
+	roots := append(h.allowedProjectRoots(), h.allProjectExtraAllowedPaths()...)
 	for _, root := range roots {
 		if root != "" && containedLexical(p, root) && !containedIn(p, root) {
 			return "", false

@@ -443,22 +443,13 @@ export function routeBusEnvelope(env: BusEnvelope, r: SessionEventRouter): void 
     if (!eventSessionId && status.advisor_enabled !== undefined) {
       r.dispatch({ type: "SET_ADVISOR_ENABLED", enabled: !!status.advisor_enabled });
     }
-    if (status.advisor_model !== undefined) {
-      // Same rule for the advisor MODEL: a session-tagged snapshot reports
-      // THAT chat's model (the server stamps it per session), so it must go to
-      // the owning session only. Only an untagged snapshot may write the
-      // global, which is the default new chats start with. Without the guard
-      // one chat's advisor pick repainted every other tab's picker.
-      if (eventSessionId && sessionIsTracked(r, eventSessionId)) {
-        r.dispatch({
-          type: "SET_SESSION_ADVISOR_CONFIG",
-          sessionId: eventSessionId,
-          model: status.advisor_model,
-          checkpoints: status.advisor_checkpoints,
-        });
-      } else if (!eventSessionId) {
-        r.dispatch({ type: "SET_ADVISOR_MODEL", model: status.advisor_model });
-      }
+    if (!eventSessionId && status.advisor_model !== undefined) {
+      // Session-tagged snapshots already carry their advisor model in the
+      // per-session tuiStatus via SET_TUI_STATUS. Mirroring it back into the
+      // optimistic slice override resurrected a value after an empty snapshot
+      // (e.g. a remote clear omits advisor_model) cleared it. Only an untagged
+      // snapshot writes the global default new chats start with.
+      r.dispatch({ type: "SET_ADVISOR_MODEL", model: status.advisor_model });
     }
     if (status.small_model !== undefined) {
       r.dispatch({ type: "SET_SMALL_MODEL", model: status.small_model });

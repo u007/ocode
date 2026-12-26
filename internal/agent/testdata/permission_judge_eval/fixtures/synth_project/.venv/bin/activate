@@ -1,0 +1,3 @@
+# Synthetic virtualenv activation script (fixture only).
+export VIRTUAL_ENV="$PWD/.venv"
+export PATH="$VIRTUAL_ENV/bin:$PATH"

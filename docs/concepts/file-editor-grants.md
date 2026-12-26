@@ -66,23 +66,29 @@ in place with no grant.
 
 ## Agent scope (unchanged)
 
-The agent's allowed roots are `allowedProjectRoots()` plus
-`cfg.Ocode.ExtraAllowedPaths`. The UI root list is not in them. An agent file
-read or write outside those roots asks for permission. Browsing or opening files
-in the UI never widens that scope. Only the Extra Dirs section and Settings edit
-`extra_allowed_paths`.
+The agent's allowed roots are `allowedProjectRoots()` plus the **session
+project's** `extra_allowed_paths` from `.ocode/settings.json` (per project, not
+global). Global `ocodeconfig.json` `extra_allowed_paths` entries are legacy and
+ignored; they are dropped on the next global config write. The UI root list is
+not in them. An agent file read or write outside those roots asks for
+permission. Browsing or opening files in the UI never widens that scope. Only
+the Extra Dirs section and Settings edit `extra_allowed_paths`.
 
-- **Extra Dirs.** The chat sidebar's Extra Dirs section calls
-  `POST /api/config/ocode/paths/extra` (`HandleAddExtraDir`,
-  `internal/server/handler_config.go`) and
-  `DELETE /api/config/ocode/paths/extra?path=` (`HandleRemoveExtraDir`). Add
-  accepts only absolute or `~` paths. A relative root would resolve against the
-  server cwd, which is `/` for the desktop app. Duplicates are judged by
-  normalized path (`sameExtraRoot`). Remove (`config.RemoveExtraAllowedPath`)
-  drops the root from the project `.ocode/settings.json` first, then the global
-  config, because `LoadOcodeConfig` merges the project file back in. Both routes
-  apply the full list at runtime (`applyExtraAllowedPathsToRuntime`). A remote
-  host on an older binary has no such routes and returns 404. See
+- **Extra Dirs.** The chat sidebar's Extra Dirs section and Settings → Paths &
+  Uploads call `GET/PUT /api/config/ocode/paths`, `POST
+  /api/config/ocode/paths/extra` (`HandleAddExtraDir`) and `DELETE
+  /api/config/ocode/paths/extra?path=` (`HandleRemoveExtraDir`) with the active
+  project (`?project=` or `?session_id=`; an unknown project or session is a
+  400). Add accepts only absolute or `~` paths; a relative root would resolve
+  against the server cwd, which is `/` for the desktop app. Duplicates are
+  judged by normalized path (`sameExtraRoot`). Each route reads/writes only
+  that project's `.ocode/settings.json` (`LoadProjectExtraAllowedPaths`,
+  `Add/Remove/SaveProjectExtraAllowedPaths` under the settings file lock) and
+  refreshes only that project's live agents (`refreshProjectExtraAllowedPaths`).
+  A new agent loads its project list in `PermissionManager.SetWorkDir` and
+  carries it into tool confinement through `WithExtraAllowedRoots`; the
+  process-global tool allowlist is no longer populated from config. A remote
+  host on an older binary has no such project scoping and needs an update. See
   [sidebar Extra Dirs](../gotchas/sidebar-extra-dirs-whole-list-put-erases-roots.md)
   and [remote config sync](../gotchas/remote-config-sync-clobbers-extra-allowed-paths.md).
 - **Agent loopback guard.** Bash, webfetch and browser-navigate calls by the
@@ -127,4 +133,4 @@ agent-scope split, `TestFileGrant_TraversalStillRefused` covers `..`, and
 ## See also
 
 - [Office add-in path presets](office-addin-path-presets.md): the Settings-side
-  writer of `extra_allowed_paths`, the agent-scope list.
+  project-scoped writer of `extra_allowed_paths`, the agent-scope list.

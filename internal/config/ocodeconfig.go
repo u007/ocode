@@ -1212,6 +1212,10 @@ type OcodeConfig struct {
 	// relay (kakiit long-poll). Default OFF: an explicit opt-in, because tool
 	// calls then transit the hub. Enforced together with MCPAccessEnabled.
 	MCPCloudEnabled bool
+	// MCPLogRetentionDays is how many days the MCP traffic log
+	// (internal/mcplog) keeps rows. Default DefaultMCPLogRetentionDays; the
+	// stored value is never below 1 (see normalizeMCPLogRetentionDays).
+	MCPLogRetentionDays int
 	// ProfileDebug toggles verbose profile debugging to the log tab, emitting
 	// the active profile and its effective overrides (model, provider, creds,
 	// mcp, etc.) when a session is built or the profile switches. Default
@@ -1818,6 +1822,7 @@ type ocodeConfigFile struct {
 	AutoShareOnStart           *bool                       `json:"auto_share_on_start,omitempty"`
 	MCPAccessEnabled           *bool                       `json:"mcp_access_enabled,omitempty"`
 	MCPCloudEnabled            *bool                       `json:"mcp_cloud_enabled,omitempty"`
+	MCPLogRetentionDays        *int                        `json:"mcp_log_retention_days,omitempty"`
 	ProfileDebug               *bool                       `json:"profile_debug,omitempty"`
 	TerminalScrollbackLines    *int                        `json:"terminal_scrollback_lines,omitempty"`
 	TerminalFontFamily         string                      `json:"terminal_font_family,omitempty"`
@@ -1930,6 +1935,7 @@ func defaultOcodeConfig() OcodeConfig {
 		SuggestedResponsesEnabled: true,
 		CommunicationStyleEnabled: true,
 		MCPAccessEnabled:          true,
+		MCPLogRetentionDays:       DefaultMCPLogRetentionDays,
 		PreferenceMemoryEnabled:   false,
 		SmallModelEnabled:         true,
 		RecapModelEnabled:         false,
@@ -2068,16 +2074,16 @@ func LoadOcodeConfig(cfg *Config) error {
 		}
 	}
 
-	// Load project-level settings from .ocode/settings.json.
-	// These supplement (not replace) the global config; project settings are
-	// optional — the file may not exist, and that is not an error.
+	// Extra allowed paths are per project: only the project settings file
+	// contributes. The global ocodeconfig.json key is legacy and intentionally
+	// ignored so one project's grant never widens every other project.
 	if settingsPath := getProjectSettingsPath(); settingsPath != "" {
 		extraPaths, pErr := loadProjectSettings(settingsPath)
 		if pErr != nil {
 			return fmt.Errorf("load project settings: %w", pErr)
 		}
 		if len(extraPaths) > 0 {
-			ocode.ExtraAllowedPaths = append(ocode.ExtraAllowedPaths, extraPaths...)
+			ocode.ExtraAllowedPaths = extraPaths
 		}
 	}
 
@@ -2398,10 +2404,9 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 		cfg.QuickActions = SeedQuickActions()
 	}
 
-	if _, ok := raw["extra_allowed_paths"]; ok {
-		cfg.ExtraAllowedPaths = append([]string{}, file.ExtraAllowedPaths...)
-		delete(raw, "extra_allowed_paths")
-	}
+	// extra_allowed_paths is per project (.ocode/settings.json); the global key
+	// is legacy and ignored on load so it cannot apply to every project.
+	delete(raw, "extra_allowed_paths")
 
 	if _, ok := raw["editor"]; ok {
 		if file.Editor != "" {
@@ -2686,6 +2691,13 @@ func loadOcodeConfigFile(path string, cfg *OcodeConfig) error {
 			cfg.MCPCloudEnabled = *file.MCPCloudEnabled
 		}
 		delete(raw, "mcp_cloud_enabled")
+	}
+
+	if _, ok := raw["mcp_log_retention_days"]; ok {
+		if file.MCPLogRetentionDays != nil {
+			cfg.MCPLogRetentionDays = normalizeMCPLogRetentionDays(*file.MCPLogRetentionDays)
+		}
+		delete(raw, "mcp_log_retention_days")
 	}
 
 	if _, ok := raw["preference_memory_enabled"]; ok {
@@ -3647,6 +3659,7 @@ func writeOcodeConfigFileChanged(path string, cfg *OcodeConfig) (bool, error) {
 	payload["auto_share_on_start"] = cfg.AutoShareOnStart
 	payload["mcp_access_enabled"] = cfg.MCPAccessEnabled
 	payload["mcp_cloud_enabled"] = cfg.MCPCloudEnabled
+	payload["mcp_log_retention_days"] = normalizeMCPLogRetentionDays(cfg.MCPLogRetentionDays)
 	payload["profile_debug"] = cfg.ProfileDebug
 	payload["terminal_scrollback_lines"] = NormalizeTerminalScrollbackLines(cfg.TerminalScrollbackLines)
 	if cfg.TerminalFontFamily != "" {
@@ -3705,7 +3718,7 @@ func writeOcodeConfigFileChanged(path string, cfg *OcodeConfig) (bool, error) {
 		// Canonical keys are set either by the Extra loop (preserving raw
 		// on-disk values that failed normalization) or overridden afterward
 		// by the canonical setters below when a valid normalized value exists.
-		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" || k == "mcp_access_enabled" || k == "mcp_cloud_enabled" {
+		if k == "compact" || k == "advisor" || k == "permissions" || k == "plugins" || k == "external_plugins" || k == "local_models" || k == "local_api" || k == "db" || k == "extra_allowed_paths" || k == "max_steps" || k == "discovery" || k == "recap_model" || k == "recap_model_enabled" || k == "auto_continue_enabled" || k == "auto_continue_model" || k == "ocr" || k == "terminal_enabled" || k == "terminal_scrollback_lines" || k == "terminal_font_family" || k == "terminal_font_size" || k == "terminal_shell" || k == "terminal_appearance_source" || k == "terminal_cell_width_percent" || k == "terminal_cell_height_percent" || k == "terminal_theme" || k == "profiles" || k == "profile_debug" || k == "system_permissions" || k == "chat_verbosity" || k == "appearance" || k == "quick_actions" || k == "prompts" || k == "git" || k == "mcp_access_enabled" || k == "mcp_cloud_enabled" || k == "mcp_log_retention_days" {
 			continue
 		}
 		payload[k] = v
@@ -4031,42 +4044,89 @@ func SaveAutoPermissionEnabled(enabled bool) error {
 	})
 }
 
-// SaveExtraAllowedPath appends one cleaned path to extra_allowed_paths.
-// If in a project, persists to .ocode/settings.json; otherwise to global config.
-// Deduplicates before saving (skips if path already present).
-func SaveExtraAllowedPath(path string) error {
-	cleaned := filepath.Clean(path)
-
-	// Try to save to project settings first
-	projectSettingsPath := getProjectSettingsPath()
-	if projectSettingsPath != "" {
-		projectPaths, err := loadProjectSettings(projectSettingsPath)
-		if err != nil {
-			return fmt.Errorf("load project settings: %w", err)
-		}
-
-		// Deduplicate
-		for _, p := range projectPaths {
-			if p == cleaned {
-				return nil // Already present
-			}
-		}
-
-		// Append and save to project config
-		projectPaths = append(projectPaths, cleaned)
-		return saveProjectSettings(projectSettingsPath, projectPaths)
+// extraAllowedPathsRoot resolves the project root that owns
+// .ocode/settings.json for extra-path reads and writes. A subfolder walks up
+// to the enclosing project (git/opencode.json); with no project marker the
+// directory itself is used.
+func extraAllowedPathsRoot(root string) string {
+	root = expandHomeRoot(root)
+	if root == "" {
+		return ""
 	}
+	if found := FindProjectRootFrom(root); found != "" {
+		return found
+	}
+	return root
+}
 
-	// Fall back to global config
-	return withOcodeConfigLock(func(cfg *OcodeConfig) error {
-		// Deduplicate; re-saving unchanged content when already present is
-		// harmless (identical bytes on disk), so no special-case skip is needed.
-		for _, p := range cfg.ExtraAllowedPaths {
-			if filepath.Clean(p) == cleaned {
-				return nil
-			}
+// LoadProjectExtraAllowedPaths reads extra_allowed_paths from a project's
+// .ocode/settings.json. A missing project root or file returns nil, nil.
+func LoadProjectExtraAllowedPaths(root string) ([]string, error) {
+	path := ProjectSettingsPathForRoot(extraAllowedPathsRoot(root))
+	if path == "" {
+		return nil, nil
+	}
+	return loadProjectSettings(path)
+}
+
+// UpdateProjectExtraAllowedPaths performs a locked read-modify-write of one
+// project's extra_allowed_paths. The lock lives next to settings.json so two
+// projects never contend and two writers on one project serialize.
+func UpdateProjectExtraAllowedPaths(root string, fn func([]string) ([]string, error)) ([]string, error) {
+	path := ProjectSettingsPathForRoot(extraAllowedPathsRoot(root))
+	if path == "" {
+		return nil, fmt.Errorf("empty project root")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create .ocode directory: %w", err)
+	}
+	unlock, err := lockFilePath(path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	paths, err := loadProjectSettings(path)
+	if err != nil {
+		return nil, err
+	}
+	paths, err = fn(slices.Clone(paths))
+	if err != nil {
+		return nil, err
+	}
+	if err := saveProjectSettings(path, paths); err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
+// AddProjectExtraAllowedPath appends one root to a project's extra_allowed_paths.
+// same compares entries by normalized path; a root already present is a no-op.
+func AddProjectExtraAllowedPath(root, path string, same func(a, b string) bool) ([]string, error) {
+	return UpdateProjectExtraAllowedPaths(root, func(paths []string) ([]string, error) {
+		if !slices.ContainsFunc(paths, func(e string) bool { return same(e, path) }) {
+			paths = append(paths, path)
 		}
-		cfg.ExtraAllowedPaths = append(cfg.ExtraAllowedPaths, cleaned)
+		return paths, nil
+	})
+}
+
+// RemoveProjectExtraAllowedPath deletes every entry naming the same root as
+// path from a project's extra_allowed_paths.
+func RemoveProjectExtraAllowedPath(root, path string, same func(a, b string) bool) ([]string, error) {
+	return UpdateProjectExtraAllowedPaths(root, func(paths []string) ([]string, error) {
+		return slices.DeleteFunc(paths, func(e string) bool { return same(e, path) }), nil
+	})
+}
+
+// SaveProjectExtraAllowedPaths replaces one project's extra_allowed_paths.
+func SaveProjectExtraAllowedPaths(root string, paths []string) ([]string, error) {
+	return UpdateProjectExtraAllowedPaths(root, func([]string) ([]string, error) { return paths, nil })
+}
+
+// SaveOcodeUploadDir persists only the global upload directory.
+func SaveOcodeUploadDir(uploadDir string) error {
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.UploadDir = uploadDir
 		return nil
 	})
 }
@@ -5700,53 +5760,6 @@ func SaveOcodeEditorConfig(editor, editorMode, ideMode string) error {
 	})
 }
 
-// AddExtraAllowedPathGlobal appends one root to the global extra_allowed_paths
-// under the config lock, so it cannot erase a root another writer just saved.
-// same reports whether two entries name one root; the caller normalizes paths
-// because config cannot import tool. A root already present is a no-op.
-func AddExtraAllowedPathGlobal(path string, same func(a, b string) bool) error {
-	return withOcodeConfigLock(func(c *OcodeConfig) error {
-		if !slices.ContainsFunc(c.ExtraAllowedPaths, func(e string) bool { return same(e, path) }) {
-			c.ExtraAllowedPaths = append(c.ExtraAllowedPaths, path)
-		}
-		return nil
-	})
-}
-
-// RemoveExtraAllowedPath deletes every entry naming the same root as path from
-// the project .ocode/settings.json and then from the global list. The runtime
-// list merges both files (LoadOcodeConfig), so removing from only one would
-// bring the root back on the next load. The project file goes first: a
-// malformed file fails before anything changes, and a failure after it leaves
-// the root still listed, so a retry completes the removal.
-func RemoveExtraAllowedPath(path string, same func(a, b string) bool) error {
-	matches := func(e string) bool { return same(e, path) }
-	if projectPath := getProjectSettingsPath(); projectPath != "" {
-		projectPaths, err := loadProjectSettings(projectPath)
-		if err != nil {
-			return fmt.Errorf("load project settings: %w", err)
-		}
-		if slices.ContainsFunc(projectPaths, matches) {
-			if err := saveProjectSettings(projectPath, slices.DeleteFunc(slices.Clone(projectPaths), matches)); err != nil {
-				return err
-			}
-		}
-	}
-	return withOcodeConfigLock(func(c *OcodeConfig) error {
-		c.ExtraAllowedPaths = slices.DeleteFunc(slices.Clone(c.ExtraAllowedPaths), matches)
-		return nil
-	})
-}
-
-// SaveOcodePathsConfig persists the extra-allowed-paths and upload-directory settings.
-func SaveOcodePathsConfig(extraAllowedPaths []string, uploadDir string) error {
-	return withOcodeConfigLock(func(c *OcodeConfig) error {
-		c.ExtraAllowedPaths = extraAllowedPaths
-		c.UploadDir = uploadDir
-		return nil
-	})
-}
-
 // SaveOcodeLimits persists the execution limits in one atomic lock-held write.
 // It does not replace SaveMaxSteps/SaveMaxConcurrentAgents, which remain for
 // the TUI commands that use them.
@@ -5917,6 +5930,48 @@ func SaveMCPCloudEnabled(enabled bool) error {
 		c.MCPCloudEnabled = enabled
 		return nil
 	})
+}
+
+// DefaultMCPLogRetentionDays is how many days the MCP traffic log keeps rows
+// when mcp_log_retention_days is absent.
+const DefaultMCPLogRetentionDays = 5
+
+// normalizeMCPLogRetentionDays keeps the retention window at least one day. A
+// stored value below 1 (hand-edited file) reads as the default, so the config
+// never holds a window that would prune everything.
+func normalizeMCPLogRetentionDays(days int) int {
+	if days < 1 {
+		return DefaultMCPLogRetentionDays
+	}
+	return days
+}
+
+// SaveMCPLogRetentionDays persists the MCP log retention window. It rejects a
+// value below 1 rather than storing it. Targeted load-modify-write under the
+// config lock, so it never clobbers other keys.
+func SaveMCPLogRetentionDays(days int) error {
+	if days < 1 {
+		return fmt.Errorf("mcp_log_retention_days must be at least 1, got %d", days)
+	}
+	return withOcodeConfigLock(func(c *OcodeConfig) error {
+		c.MCPLogRetentionDays = days
+		return nil
+	})
+}
+
+// MCPLogRetentionDays reads the MCP log retention window fresh from
+// ocodeconfig.json. An absent key means DefaultMCPLogRetentionDays. An
+// unreadable config returns the error; callers decide the fallback.
+func MCPLogRetentionDays() (int, error) {
+	path, err := getGlobalOcodeConfigPath()
+	if err != nil {
+		return 0, err
+	}
+	cfg := defaultOcodeConfig()
+	if err := loadOcodeConfigFile(path, &cfg); err != nil {
+		return 0, err
+	}
+	return normalizeMCPLogRetentionDays(cfg.MCPLogRetentionDays), nil
 }
 
 // MCPCloudEnabled reports whether this machine opted into the cloud relay. It

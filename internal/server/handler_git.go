@@ -186,13 +186,9 @@ func (h *Handler) mutationProjectDir(r *http.Request) (string, bool) {
 		if root, savedRoot, ok := h.resolveWorkspaceRoot(p); ok && !samePath(root, savedRoot) {
 			return root, true
 		}
-		// Snapshot extra paths under lock to avoid races on h.cfg.
-		h.mu.Lock()
-		var extras []string
-		if h.cfg != nil {
-			extras = append([]string(nil), h.cfg.Ocode.ExtraAllowedPaths...)
-		}
-		h.mu.Unlock()
+		// UI-anchored paths accept any project's extra dirs; the agent scope
+		// still follows the session's own project.
+		extras := h.allProjectExtraAllowedPaths()
 		for _, extra := range extras {
 			if extra != "" && p == extra {
 				return p, true

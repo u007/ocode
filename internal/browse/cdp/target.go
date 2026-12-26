@@ -1285,7 +1285,6 @@ func (t *Target) handleAuthRequired(ch <-chan json.RawMessage) {
 			} `json:"authChallenge"`
 		}
 		_ = json.Unmarshal(raw, &ev)
-		_ = json.Unmarshal(raw, &ev)
 		if ev.AuthChallenge.Source == "Proxy" && t.proxyUser != "" {
 			_ = t.conn.Call(context.Background(), t.sessionID, "Fetch.continueWithAuth", map[string]any{
 				"requestId": ev.RequestID,

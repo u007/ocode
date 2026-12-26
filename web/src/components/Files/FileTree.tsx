@@ -1512,7 +1512,7 @@ function FileTreeView({
 
   useEffect(() => {
     api
-      .getPathsConfig()
+      .getPathsConfig(projectHost, projectPath)
       .then((cfg) => {
         setConfigExtraPaths(cfg.extra_allowed_paths || []);
         setServerPlatform(cfg.platform);
@@ -1524,7 +1524,7 @@ function FileTreeView({
         setRootsConfigLoaded(true);
       });
     refreshGrantedRoots();
-  }, [refreshGrantedRoots]);
+  }, [refreshGrantedRoots, projectHost, projectPath]);
 
   useEffect(() => {
     const handler = () => refreshGrantedRoots();

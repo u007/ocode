@@ -748,9 +748,7 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 			// ambiguous shape leaves the command untouched so the judge still sees
 			// the cd and the call defers to a human. See foldTopLevelCds.
 			judgeCmd, judgeCwd := p.Command, a.effectiveWorkDir()
-			if folded, newCwd, ok := foldTopLevelCds(p.Command, judgeCwd, func(path string) bool {
-				return a.permissions != nil && isWithinAllowedScope(a.permissions, path)
-			}); ok {
+			if folded, newCwd, ok := a.foldJudgeCwd(p.Command); ok {
 				origCwd := judgeCwd
 				judgeCmd, judgeCwd = folded, newCwd
 				state["working_directory"] = judgeCwd
@@ -788,18 +786,44 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 			// Already travelling in the interpreter block above; shipping it twice
 			// would spend the judge's context budget on the same bytes.
 			interpreterEntrypoint := ""
-			interpreterSource := ""
-			interpreterLanguage := ""
-			if ie, ok := classifyInterpreterExecution(judgeCmd, a.effectiveWorkDir()); ok && ie.SourceMode != "remote" {
+			// importedPaths are the local imports shipped under interpreter.imports; the
+			// executed-script list skips them, so no file is shipped twice.
+			importedPaths := map[string]bool{}
+			// Source and argv come from the command with its leading exports
+			// peeled (see interpreterClassifyCommand); the judge still gets judgeCmd.
+			classifyCmd := interpreterClassifyCommand(judgeCmd)
+			if ie, segment, ok := judgeInterpreterSegment(classifyCmd, judgeCwd); ok && ie.SourceMode != "remote" {
 				interp := map[string]any{
 					"language":    ie.Language,
 					"source_mode": ie.SourceMode,
 					"entrypoint":  ie.Entrypoint,
 				}
 				interpreterEntrypoint = ie.Entrypoint
-				interpreterLanguage = ie.Language
-				if source, sha, truncated, ok := a.acquireInterpreterSource(ie); ok {
-					interpreterSource = source
+				if source, sha, truncated, ok := a.acquireInterpreterSource(ie, judgeCwd); ok {
+					// A module the interpreter source IMPORTS runs its top-level code, so the
+					// imported file's calls decide the verdict, never the import statement.
+					// Shipped under interpreter.imports, not executed_scripts: an import is not
+					// a script, and it does not count against max_context_sources.
+					view := a.judgeImportView(ie, source, judgeCwd)
+					if len(view.shown) > 0 {
+						imports := make([]map[string]any, 0, len(view.shown))
+						for _, im := range view.shown {
+							importedPaths[im.Path] = true
+							imports = append(imports, map[string]any{
+								"path":        im.Path,
+								"imported_by": im.importedBy,
+								"truncated":   im.Truncated,
+								"text":        redactFileText(im.Text, maskReg),
+							})
+						}
+						interp["imports"] = imports
+					}
+					if len(view.notShown) > 0 {
+						state[importProjectionKey] = map[string]any{
+							"not_shown": view.notShown,
+							"note":      "these local imports exist but are not shown to you in full; treat the view as partial for them",
+						}
+					}
 					interp["source"] = map[string]any{"sha256": sha, "truncated": truncated, "text": redactFileText(source, maskReg)}
 					// The shell path resolves $NAME before the judge sees the command;
 					// python source had no equivalent, so os.environ['API_URL'] was
@@ -810,7 +834,7 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 					}
 					// argv is the same kind of fact: the literal words the script
 					// receives, so a host it reads from argv is judgeable.
-					if args := interpreterResolvedArgs(ie, judgeCmd); len(args) > 0 {
+					if args := interpreterResolvedArgs(ie, segment); len(args) > 0 {
 						shown := make([]string, len(args))
 						for i, w := range args {
 							shown[i] = redactFileText(w, maskReg)
@@ -829,16 +853,17 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 			// detectExecutedCustomScripts — the same detector the chat judge and
 			// verifyAutoGrant's truncation guard use — so the three paths cannot
 			// disagree about which files run. Additive: it decides nothing.
+			if judgeCwd == a.effectiveWorkDir() {
+				a.addRuleAllowedSegments(state, judgeCmd, maskReg)
+			}
 			scripts := a.executedScriptsForJudge(judgeCmd, a.executedScriptLineCap(), maxSources)
-			// A module the interpreter source IMPORTS runs its top-level code just
-			// like a script the command names, so it travels the same way: the
-			// imported file's calls decide the verdict, never the import statement.
-			// Without this the judge can only defer on `python3 -c "import helper"`.
-			scripts = append(scripts, a.importedModuleScriptsForJudge(interpreterLanguage, interpreterSource, judgeCwd, maxSources-len(scripts))...)
 			if len(scripts) > 0 {
 				entries := make([]map[string]any, 0, len(scripts))
 				shipped := make(map[string]bool, len(scripts))
 				for _, s := range scripts {
+					if importedPaths[s.Path] {
+						continue
+					}
 					if interpreterEntrypoint != "" && s.Path == interpreterEntrypoint {
 						continue
 					}
@@ -902,4 +927,130 @@ func (a *Agent) buildTypesafePermissionState(toolName string, args json.RawMessa
 		state["relaxed_concerns"] = keys
 	}
 	return state
+}
+
+// foldJudgeCwd is foldTopLevelCds bound to the agent's working directory and
+// allowed scope. buildTypesafePermissionState and verifyAutoGrant's import guard
+// both call it, so the judge's view and the guard's view fold a command the same way.
+func (a *Agent) foldJudgeCwd(command string) (string, string, bool) {
+	return foldTopLevelCds(command, a.effectiveWorkDir(), func(path string) bool {
+		return a.permissions != nil && isWithinAllowedScope(a.permissions, path)
+	})
+}
+
+// interpreterImportBase is the directory a shipped interpreter source's relative
+// imports resolve from. A script file runs from its own directory, and Node,
+// Bun and Python (sys.path[0]) all resolve its imports there. Inline and heredoc
+// bodies run in the command's working directory, and so does a stdin redirect,
+// which has no file directory behind it.
+func (a *Agent) interpreterImportBase(ie *InterpreterExec, judgeCwd string) string {
+	if entry := a.interpreterEntryPath(ie, judgeCwd); entry != "" {
+		return filepath.Dir(entry)
+	}
+	return judgeCwd
+}
+
+// interpreterEntryPath is the absolute, cleaned path of a script-file entrypoint,
+// or "" for an inline, heredoc or stdin source. The import walk skips it, since
+// the entry is already shipped as the interpreter source.
+func (a *Agent) interpreterEntryPath(ie *InterpreterExec, cwd string) string {
+	if ie.SourceMode != "script_file" || ie.Entrypoint == "" {
+		return ""
+	}
+	full := ie.Entrypoint
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(cwd, full)
+	}
+	return filepath.Clean(full)
+}
+
+// interpreterClassifyCommand returns the command the interpreter classifier and
+// its argv helper parse: command with its leading `export NAME=value` statements
+// removed. `export PATH="…:$PATH"; bun -e '…'` names bun only after the export,
+// so classifying the full text finds no interpreter at all.
+//
+// Only a clean prefix is peeled. Every leading statement must be export PATH=value
+// words ending in `;`, `&&` or a newline, with no `$(`, backtick or redirection. Any
+// other shape returns command unchanged. The judge still receives the full command;
+// this string only decides which source and argv travel with it.
+func interpreterClassifyCommand(command string) string {
+	r := []rune(command)
+	i, peeled := 0, false
+	for {
+		j := skipShellBlanks(r, i)
+		if !hasExportKeywordAt(r, j) {
+			break
+		}
+		end := scanShellStatement(r, j)
+		term := statementTerminator(r, end)
+		if (term != ";" && term != "&&" && term != "\n") || !isPeelableExport(string(r[j:end])) {
+			return command
+		}
+		i = end + len([]rune(term))
+		peeled = true
+	}
+	if !peeled {
+		return command
+	}
+	rest := strings.TrimLeft(string(r[i:]), " \t\r\n")
+	if rest == "" {
+		return command
+	}
+	return rest
+}
+
+// skipShellBlanks returns the index of the first non-blank rune at or after i.
+func skipShellBlanks(r []rune, i int) int {
+	for i < len(r) && (r[i] == ' ' || r[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// hasExportKeywordAt reports whether r has the word `export` at i, followed by a blank.
+func hasExportKeywordAt(r []rune, i int) bool {
+	const kw = "export"
+	if i+len(kw) >= len(r) {
+		return false
+	}
+	for k, c := range kw {
+		if r[i+k] != c {
+			return false
+		}
+	}
+	return r[i+len(kw)] == ' ' || r[i+len(kw)] == '\t'
+}
+
+// isPeelableExport reports whether stmt is `export` followed only by NAME=value
+// words, with no redirection, command substitution or backtick anywhere in it.
+func isPeelableExport(stmt string) bool {
+	if strings.ContainsAny(stmt, "`<>") || strings.Contains(stmt, "$(") {
+		return false
+	}
+	r := []rune(stmt)
+	i := len("export")
+	words := 0
+	for {
+		i = skipShellBlanks(r, i)
+		if i >= len(r) {
+			break
+		}
+		end := scanShellWord(r, i)
+		if end <= i {
+			return false
+		}
+		// Only PATH is peeled. NODE_OPTIONS, PYTHONPATH and DYLD_* change how the
+		// interpreter runs, so their exports must stay in the classified command.
+		name, _, ok := strings.Cut(string(r[i:end]), "=")
+		if !ok || name != "PATH" {
+			return false
+		}
+		words++
+		// One word only: `export PATH=… NODE_OPTIONS=…` sets more than PATH.
+		if words > 1 {
+			return false
+		}
+		i = end
+	}
+	return words == 1
 }

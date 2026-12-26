@@ -128,10 +128,15 @@ func CheckBrowserTarget(s SessionInfo, tab string) error {
 // CapBrowserResult cuts text to MaxBrowserResultBytes on a rune boundary and says
 // so, so a peer never mistakes a cut result for the whole page.
 func CapBrowserResult(text string) string {
-	if len(text) <= MaxBrowserResultBytes {
+	return capResult(text, MaxBrowserResultBytes)
+}
+
+// capResult cuts text to max bytes on a rune boundary, with the visible marker.
+func capResult(text string, max int) string {
+	if len(text) <= max {
 		return text
 	}
-	cut := MaxBrowserResultBytes
+	cut := max
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}

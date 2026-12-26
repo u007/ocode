@@ -1064,6 +1064,10 @@ func CurrentContextEstimate(msgs []Message, cpt float64) (tokens int, source str
 			// Usage prior to the most recent compaction summary reflects the old
 			// pre-compaction transcript shape. Ignore it and fall back to the
 			// heuristic estimate so we don't show stale large-context usage.
+			// Usage on messages AFTER the summary can also predate the compaction:
+			// a splice keeps the retained tail's in-memory Usage (the same
+			// Message values). Splice sites therefore clear Usage on the kept
+			// tail (runCompact, spliceCompactResultLocked), so it is not trusted here.
 			if summaryIdx >= 0 && i <= summaryIdx {
 				break
 			}

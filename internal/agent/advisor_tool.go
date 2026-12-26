@@ -376,6 +376,7 @@ func (t AdvisorTool) ExecuteCtx(ctx context.Context, args json.RawMessage) (stri
 	}
 
 	advisorAgent := NewAgent(client, advisorTools, t.cfg, t.mainAgent.lspMgr)
+	advisorAgent.SetExtraAllowedPaths(t.mainAgent.ExtraAllowedPaths())
 	advisorAgent.toolBatchDelay = 0
 	advisorAgent.noInteractivePasswordPrompt = t.mainAgent.noInteractivePasswordPrompt
 	// The advisor is a helper: its advice is injected into the PARENT's context

@@ -155,7 +155,7 @@ describe("CoworkSidebar Extra Dirs section", () => {
   it("reads the paths config for the active session's host", async () => {
     mockState.host = "devbox";
     renderSidebar({});
-    await waitFor(() => expect(api.getPathsConfig).toHaveBeenCalledWith("devbox"));
+    await waitFor(() => expect(api.getPathsConfig).toHaveBeenCalledWith("devbox", undefined, "session-1"));
   });
 
   it("adds a dir through the session host and shows the server's list", async () => {
@@ -170,7 +170,7 @@ describe("CoworkSidebar Extra Dirs section", () => {
     fireEvent.change(screen.getByLabelText("Extra dir path"), { target: { value: "  /opt/new  " } });
     fireEvent.click(add);
     expect(await screen.findByText("/opt/new")).toBeTruthy();
-    expect(api.addExtraAllowedPath).toHaveBeenCalledWith("/opt/new", "devbox");
+    expect(api.addExtraAllowedPath).toHaveBeenCalledWith("/opt/new", "devbox", undefined, "session-1");
   });
 
   it("asks for confirmation before removing, and cancel makes no call", async () => {
@@ -192,7 +192,7 @@ describe("CoworkSidebar Extra Dirs section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove /srv/data" }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
     expect(await screen.findByText("No extra dirs")).toBeTruthy();
-    expect(api.removeExtraAllowedPath).toHaveBeenCalledWith("/srv/data", "devbox");
+    expect(api.removeExtraAllowedPath).toHaveBeenCalledWith("/srv/data", "devbox", undefined, "session-1");
   });
 
   it("keeps the confirm open with the error when the remove is rejected", async () => {

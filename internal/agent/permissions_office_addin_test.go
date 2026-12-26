@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/u007/ocode/internal/tool"
 )
 
 // A write into an Office add-in folder granted by Settings (which appends the
@@ -33,10 +31,7 @@ func TestPermissions_OfficeAddinGrantedPathWriteAutoAllows(t *testing.T) {
 	if dec := pm.Decide("write", args); dec.Level != PermissionAsk {
 		t.Fatalf("without the grant: level = %s, want ask", dec.Level)
 	}
-	if !tool.AddExtraAllowedPath(wef) {
-		t.Fatalf("AddExtraAllowedPath(%q) failed", wef)
-	}
-	t.Cleanup(func() { tool.RemoveExtraAllowedPath(wef) })
+	pm.SetExtraAllowedPaths([]string{wef})
 
 	if dec := pm.Decide("write", args); dec.Level != PermissionAllow {
 		t.Fatalf("with the grant: level = %s, want allow", dec.Level)

@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/u007/ocode/internal/agent"
@@ -364,7 +363,7 @@ func (h *Handler) HandleResolvePermission(w http.ResponseWriter, r *http.Request
 			}
 			chosenPrefix = resolved
 		}
-		h.persistAlwaysAllow(decision, chosenPrefix, permReq, as.agent.Permissions())
+		h.persistAlwaysAllow(sessID, decision, chosenPrefix, permReq, as.agent.Permissions())
 	}
 
 	// The ask is answered: its explanation (in flight or cached) is stale now.
@@ -694,7 +693,7 @@ func (h *Handler) handleChildPermResolve(w http.ResponseWriter, sessionID, reque
 		log.Printf("serve: content allowlist added for %s (sub-agent ask, session=%s)", host, sessID)
 	}
 	if decision == PermDecisionAlwaysRule || decision == PermDecisionAlwaysTool {
-		h.persistAlwaysAllow(decision, chosenPrefix, ask.req, as.agent.Permissions())
+		h.persistAlwaysAllow(sessID, decision, chosenPrefix, ask.req, as.agent.Permissions())
 	}
 
 	// Dismiss every watcher's dialog NOW, before the child's tool call runs —
@@ -763,7 +762,7 @@ func (h *Handler) sessionIDForChildPerm(requestID string) string {
 //
 // Config write failures are logged and do not fail the resolution: the
 // in-memory rule already governs this session, matching TUI behaviour.
-func (h *Handler) persistAlwaysAllow(decision, chosenPrefix string, permReq agent.PermissionRequest, pm *agent.PermissionManager) {
+func (h *Handler) persistAlwaysAllow(sessionID, decision, chosenPrefix string, permReq agent.PermissionRequest, pm *agent.PermissionManager) {
 	if pm == nil {
 		return
 	}
@@ -774,25 +773,20 @@ func (h *Handler) persistAlwaysAllow(decision, chosenPrefix string, permReq agen
 			return
 		}
 		cleaned := filepath.Clean(root)
-		if !tool.AddExtraAllowedPath(cleaned) {
-			return // already registered
+		projectRoot := h.projectRootForSession(sessionID)
+		if projectRoot == "" {
+			log.Printf("serve: always-allow path %q has no project (session=%s)", cleaned, sessionID)
+			return
 		}
-		if err := config.SaveExtraAllowedPath(cleaned); err != nil {
-			log.Printf("serve: failed to save extra_allowed_paths %q: %v", cleaned, err)
+		list, err := config.AddProjectExtraAllowedPath(projectRoot, cleaned, sameExtraRoot)
+		if err != nil {
+			log.Printf("serve: failed to save extra_allowed_paths %q for project %q: %v", cleaned, projectRoot, err)
+			return
 		}
-		// initBuiltinTools resets the process-global allowlist from the config
-		// snapshot on every session build, so the grant must live in h.cfg too or
-		// the next new session/sub-agent silently drops it and re-asks.
-		//
-		// NOTE: h.cfg.Ocode.ExtraAllowedPaths is the agent's extra-root list. The
-		// SQLite viewer no longer reads it (it opens any absolute path, like the
-		// file browser; see resolveDBPath in handler_db.go), so this grant does
-		// not widen /api/db/*. It still widens the agent's own file boundary.
-		h.mu.Lock()
-		if h.cfg != nil && !slices.ContainsFunc(h.cfg.Ocode.ExtraAllowedPaths, func(p string) bool { return filepath.Clean(p) == cleaned }) {
-			h.cfg.Ocode.ExtraAllowedPaths = append(h.cfg.Ocode.ExtraAllowedPaths, cleaned)
-		}
-		h.mu.Unlock()
+		h.refreshProjectExtraAllowedPaths(projectRoot, list)
+		// The live manager must see the grant even if its agent is not in h.agents
+		// (a bridged or transient agent).
+		pm.SetExtraAllowedPaths(list)
 		return
 	}
 

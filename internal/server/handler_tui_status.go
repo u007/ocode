@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -66,7 +67,6 @@ func (h *Handler) buildStatusSnapshot() TUIStatus {
 		snap.PermissionMode = string(defaultMode)
 		snap.PermissionSandboxSupported = agent.SandboxSupported()
 		snap.PermissionEffectiveBehavior = effectivePermissionBehavior(defaultMode)
-		snap.ExtraAllowedPaths = h.cfg.Ocode.ExtraAllowedPaths
 		snap.OcrBackend = h.cfg.Ocode.Ocr.Backend
 		if snap.OcrBackend == "" {
 			snap.OcrBackend = "openai-compat"
@@ -89,6 +89,11 @@ func (h *Handler) buildStatusSnapshot() TUIStatus {
 		}
 	}
 	snap.CWD = cwd
+	if paths, err := h.projectExtraAllowedPaths(cwd); err != nil {
+		log.Printf("status: load project extra_allowed_paths for %q: %v", cwd, err)
+	} else {
+		snap.ExtraAllowedPaths = paths
+	}
 	// Model-prompt indicator (custom .OCODE.md + force-injected Kaizen
 	// directives) for the model actually in force. Anchored at the server's
 	// workdir — NOT the process cwd, which can be "/" for a Finder-launched
@@ -96,6 +101,25 @@ func (h *Handler) buildStatusSnapshot() TUIStatus {
 	snap.ModelPrompt = buildModelPromptInfo(cwd, snap.MainModel)
 	snap.LSPServers = h.collectLSPStatuses()
 	return snap
+}
+
+// applySessionExtraAllowedPaths replaces a session snapshot's extra dirs with
+// its own project's .ocode/settings.json list. A bridged TUI owns its snapshot,
+// so its live list wins when present.
+func (h *Handler) applySessionExtraAllowedPaths(snap *TUIStatus, id string) {
+	if rc := h.RCBridge(); rc != nil && rc.SessionID == id {
+		if live := rc.TUIStatus(); live.ExtraAllowedPaths != nil {
+			snap.ExtraAllowedPaths = live.ExtraAllowedPaths
+			return
+		}
+	}
+	root := h.projectRootForSession(id)
+	paths, err := h.projectExtraAllowedPaths(root)
+	if err != nil {
+		log.Printf("status: load project extra_allowed_paths for %q: %v", root, err)
+		paths = nil
+	}
+	snap.ExtraAllowedPaths = paths
 }
 
 // pushStatusSnapshot broadcasts a fresh status snapshot to connected web

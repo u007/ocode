@@ -140,7 +140,9 @@ func sanitizeSource(s string) (string, bool) {
 // script outside allowed roots / unreadable, stdin redirection without a local
 // source file, remote, or bare REPL). ok=false means the flow must fall back to
 // human Ask.
-func (a *Agent) acquireInterpreterSource(ie *InterpreterExec) (source, sha string, truncated, ok bool) {
+// cwd is the directory a relative script entrypoint is resolved from: the judge's
+// folded directory when a leading cd moved it, else the session's.
+func (a *Agent) acquireInterpreterSource(ie *InterpreterExec, cwd string) (source, sha string, truncated, ok bool) {
 	// Surface the outcome on the Log tab so a human-ask on an interpreter call
 	// shows whether the judge saw the script, and which bytes.
 	unavailable := func(reason string) (string, string, bool, bool) {
@@ -172,12 +174,12 @@ func (a *Agent) acquireInterpreterSource(ie *InterpreterExec) (source, sha strin
 		if ie.Entrypoint == "" {
 			return unavailable("no_entrypoint")
 		}
-		if !a.permissions.IsPathWithinAllowedRoots(ie.Entrypoint) {
-			return unavailable("outside_allowed_roots")
-		}
 		full := ie.Entrypoint
 		if !filepath.IsAbs(full) {
-			full = filepath.Join(a.effectiveWorkDir(), full)
+			full = filepath.Join(cwd, full)
+		}
+		if !a.permissions.IsPathWithinAllowedRoots(full) {
+			return unavailable("outside_allowed_roots")
 		}
 		data, err := os.ReadFile(full)
 		if err != nil {
@@ -320,7 +322,7 @@ func (a *Agent) askPermissionModelInterpreter(command string, ie *InterpreterExe
 		return false, "no permission model configured", "", false
 	}
 
-	source, sha, truncated, ok := a.acquireInterpreterSource(ie)
+	source, sha, truncated, ok := a.acquireInterpreterSource(ie, a.effectiveWorkDir())
 	if !ok {
 		return false, fmt.Sprintf("interpreter execution (%s %s): source unavailable for analysis", ie.Language, ie.SourceMode), "", false
 	}

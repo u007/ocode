@@ -379,11 +379,23 @@ func (c *MCPClient) readStdout(stdout io.Reader) {
 	close(c.readerDone)
 }
 
+// request is the one dispatch point for every JSON-RPC request ocode sends to
+// this server (local and remote, streamable included), so the MCP traffic log
+// hooks here. The streamable initialize handshake bypasses it on purpose: it is
+// not a request.
 func (c *MCPClient) request(method string, params any) (json.RawMessage, error) {
+	start := time.Now()
+	var raw json.RawMessage
+	var err error
 	if c.isLocal {
-		return c.requestLocal(method, params)
+		raw, err = c.requestLocal(method, params)
+	} else {
+		raw, err = c.requestRemote(method, params)
 	}
-	return c.requestRemote(method, params)
+	if method != "ping" {
+		c.logOutbound(method, params, start, raw, err)
+	}
+	return raw, err
 }
 
 func (c *MCPClient) needsOAuth() bool {

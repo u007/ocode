@@ -126,6 +126,9 @@ func Run(args []string) error {
 	// Headless: no form renderer, so the ui tools are left out.
 	tools, lspMgr := tool.LoadBuiltins(cfg, nil)
 	parent := agent.NewAgent(client, tool.DropUITools(tools), cfg, lspMgr)
+	if wd, err := os.Getwd(); err == nil && parent.Permissions() != nil {
+		parent.Permissions().ReloadProjectExtraAllowedPaths(wd)
+	}
 	// The orchestrator is headless: no UI can collect an elevation password.
 	parent.SetNoInteractivePasswordPrompt()
 	parent.LoadExternalToolsWithMCP(cfg)

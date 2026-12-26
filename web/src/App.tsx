@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import pkg from "../package.json";
 import { Routes, Route } from "react-router-dom";
-import { Maximize2, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Plus, X } from "lucide-react";
+import { Maximize2, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Plus, Smartphone, X } from "lucide-react";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useEditorTabsSync } from "./hooks/useEditorTabsSync";
 import { useOfflineStatus } from "./hooks/useOfflineStatus";
@@ -61,6 +61,7 @@ import TopTabs from "./components/Layout/TopTabs";
 import { ProfileSwitcher } from "./components/ProfileSwitcher";
 import SettingsPanel from "./components/Settings/SettingsPanel";
 import MobilePanel from "./components/Mobile/MobilePanel";
+import MobileSidePane from "./components/Mobile/MobileSidePane";
 import { OPEN_PULSE_ASSISTANT_SETTINGS_EVENT } from "./lib/pulseAssistant";
 import EditorTabBar from "./components/Layout/EditorTabBar";
 import ProjectSidebar from "./components/Layout/ProjectSidebar";
@@ -261,6 +262,8 @@ function HomeApp() {
   const [coworkOpen, setCoworkOpen] = useState(() =>
     typeof window === "undefined" ? true : window.innerWidth >= 768,
   );
+  // Desktop phone preview docked beside the chat (MobileSidePane). Off by default.
+  const [mobilePaneOpen, setMobilePaneOpen] = useState(false);
   // The model dialog owns its open state (ModelDialogHost): keeping it here
   // re-rendered the whole app on every open and close.
   const modelDialogRef = useRef<ModelDialogHostHandle>(null);
@@ -1544,6 +1547,7 @@ function HomeApp() {
         deleteCronJob: (id) => api.deleteCronJob(id),
         getSmallModelWithEnabled: (host?) => api.getSmallModelWithEnabled(host),
         getAdvisor: (host?, sessionId?) => api.getAdvisor(host, sessionId),
+        setAdvisorFull: (fields, host?, sessionId?) => api.setAdvisorFull(fields, host, sessionId),
         getLimitsConfig: () => api.getLimitsConfig(),
         setLimitsConfig: (fields) => api.setLimitsConfig(fields),
         getThinkingBudget: (host?) => api.getThinkingBudget(host),
@@ -1557,8 +1561,8 @@ function HomeApp() {
         getFeaturesConfig: () => api.getFeaturesConfig(),
         setFeaturesConfig: (memoryEnabled, docPromptEnabled, suggestedResponsesEnabled, communicationStyleEnabled, preferenceMemoryEnabled) => api.setFeaturesConfig(memoryEnabled, docPromptEnabled, suggestedResponsesEnabled, communicationStyleEnabled, preferenceMemoryEnabled),
         getPathsInfo: () => api.getPathsInfo(),
-        getPathsConfig: () => api.getPathsConfig(),
-        setPathsConfig: (paths, uploadDir) => api.setPathsConfig(paths, uploadDir),
+        getPathsConfig: () => api.getPathsConfig(targetHost, targetProjectPath),
+        setPathsConfig: (paths, uploadDir) => api.setPathsConfig(paths, uploadDir, targetHost, targetProjectPath),
         getMemoryStatus: () => api.getMemoryStatus(),
         setBashRule: (prefix, level, host?) => api.setBashRule(prefix, level, host),
         setBashRules: (delta, host?) => api.setBashRules(delta, host),
@@ -1647,6 +1651,13 @@ function HomeApp() {
     }
 
     // Apply result effects
+    if (result.advisorOverride) {
+      dispatch({
+        type: "SET_SESSION_ADVISOR_CONFIG",
+        sessionId: result.advisorOverride.sessionId,
+        model: result.advisorOverride.model,
+      });
+    }
     if (result.messages) {
       for (const msg of result.messages) {
         if (targetSessionId) {
@@ -2029,23 +2040,35 @@ function HomeApp() {
                     // wrapped rows.
                     trailingAction={
                       !isMobile ? (
-                        <button
-                          type="button"
-                          aria-label="Toggle browser panel"
-                          disabled={focusedKind === "browser" || !sideStateKey || !sidePaneVisible}
-                          title={sidePaneVisible ? "Toggle browser panel" : "Browser panel is available on the chat sub-tab"}
-                          onClick={() => {
-                            if (!sideStateKey || activeBrowseHost === null) return;
-                            if (browserOpen) {
-                              browserActions.close(sideStateKey, activeBrowseHost);
-                            } else {
-                              browserActions.open(sideStateKey);
-                            }
-                          }}
-                          className="mx-1 flex shrink-0 items-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors border border-border disabled:opacity-40"
-                        >
-                          🌐
-                        </button>
+                        <div className="flex shrink-0 items-center">
+                          <button
+                            type="button"
+                            aria-label="Toggle browser panel"
+                            disabled={focusedKind === "browser" || !sideStateKey || !sidePaneVisible}
+                            title={sidePaneVisible ? "Toggle browser panel" : "Browser panel is available on the chat sub-tab"}
+                            onClick={() => {
+                              if (!sideStateKey || activeBrowseHost === null) return;
+                              if (browserOpen) {
+                                browserActions.close(sideStateKey, activeBrowseHost);
+                              } else {
+                                browserActions.open(sideStateKey);
+                              }
+                            }}
+                            className="mx-1 flex shrink-0 items-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors border border-border disabled:opacity-40"
+                          >
+                            🌐
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Toggle phone preview"
+                            aria-pressed={mobilePaneOpen}
+                            title="Toggle phone preview"
+                            onClick={() => setMobilePaneOpen((open) => !open)}
+                            className="mx-1 flex shrink-0 items-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors border border-border"
+                          >
+                            <Smartphone className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       ) : undefined
                     }
                   />
@@ -2869,6 +2892,11 @@ function HomeApp() {
                 </>
               )}
             </>
+          )}
+          {/* Phone preview beside the chat. Never mounted with the full Mobile
+              view (activeView === "mobile"): one viewer per device. */}
+          {!isMobile && mobilePaneOpen && activeView === "sessions" && (
+            <MobileSidePane onClose={() => setMobilePaneOpen(false)} />
           )}
             </div>
           </Tabs>

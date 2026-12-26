@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
-description: How `ocode mcp serve` lets an outside AI tool list, read, message, wait for, stop and (for a non-agent caller) answer the asks of live ocode sessions through the existing peer control Unix socket; the 17 tools (including the three remote-host tools), the Settings access toggle (`mcp_access_enabled`) and its fail-closed read, the read_logs tool (browser console, debug log and log files, secrets redacted), the agent-started guard, the peer-socket tools it reuses, the editor-tabs push behind open_tabs, the bash ask, the accepted approval risk, and what is verified; plus the Settings → MCP "Connect a desktop AI app" section (Claude Desktop, ChatGPT Desktop, Gemini Desktop), its routes, toggle/remote-mode guards, per-client behavior and limits, and ocode binary resolution; plus the Settings → MCP "Cloud connector" section (`mcp-cloud`): a public HTTPS MCP endpoint for cloud OAuth connectors (ChatGPT, Gemini) via a kakiit outbound relay, OAuth 2.1 `mcp:connect`, device-scoped URL, explicit opt-in toggle, tools gated by the token's `ocode:read` / `ocode:control` / `ocode:approve` scopes (approve includes the ask resolvers), and its limits.
+description: 'ocode mcp serve: 34 MCP tools over the peer control socket (session read and write, project read, logs), the agentHidden guard, access toggle, desktop and cloud connectors, and limits.'
 resource: internal/mcpcli/serve.go
 tags:
   - mcp
@@ -11,7 +11,7 @@ tags:
   - editor-tabs
   - desktop
   - cloud-connectors
-timestamp: 2026-12-24T12:55:15Z
+timestamp: 2026-12-26T05:33:48Z
 status: active
 ---
 # ocode mcp serve — stdio MCP server that drives the running ocode app over the peer control socket
@@ -21,7 +21,12 @@ status: active
 `ocode mcp serve` is a stdio MCP server (newline-delimited JSON-RPC 2.0, default protocol
 version `2025-06-18`). An outside AI tool that speaks MCP can start it as a child process
 and then drive the live ocode sessions on this machine: list them, read them, send a
-message, wait for one to finish, stop a turn, and resolve its pending asks.
+message, wait for one to finish, stop a turn, and resolve its pending asks. It also reads a
+session's todo plan, changed files and sidebar settings, the language servers, a registered
+project's files and git history. It can start a session, change session or global settings, edit
+a project's extra allowed directories, enable a project skill, and run a git command at a
+session's project root through that session's own bash tool. The read and write groups are
+below.
 
 It has **no HTTP route**. Every call goes through the per-process peer control Unix socket
 described in [inter-session-communication.md](inter-session-communication.md) ("Peer control
@@ -32,8 +37,13 @@ stdout is the protocol. Nothing on that path may print to stdout; diagnostics go
 
 ## Tools
 
-The server lists 17 tools, sorted by name. The MCP names below are the ones an outside client
-sees. The socket-side names used by the server-owned tools are in the next section.
+The server defines 34 tools: the 17 in the table below, 11 project read tools and 6 write tools
+(both tables follow it). The count comes from the spec lists in `internal/mcpcli`: the
+`mcpToolSpecs` literal (16 tools) plus `readLogsToolSpec` (1), `sessionReadToolSpecs` (11) and
+`sessionWriteToolSpecs` (6). An agent-started server lists 25 of them, because the 9
+`agentHidden` tools are left out: the 3 resolvers and the 6 write tools. That hiding is best
+effort (see "The agent-started guard"). The MCP names below are the ones an outside client sees.
+The socket-side names used by the server-owned tools are in the next section.
 
 | Group | MCP tool | What it does |
 |---|---|---|
@@ -55,9 +65,78 @@ sees. The socket-side names used by the server-owned tools are in the next secti
 | Resolve | `answer_question` | Answers a question ask. `answers` is the same payload as `POST /api/questions`. |
 | Resolve | `dismiss_question` | Dismisses (cancels) a question ask without answering it. |
 
-The three **Resolve** tools are the resolvers. They are hidden from an agent-started server
-(see "The agent-started guard"). The server marks them with `resolver: true` in `mcpToolSpecs`
-(`internal/mcpcli/serve.go`).
+### Project read tools
+
+These are read-only and forwarded to the app through the socket's `OpTool` path (see "Socket
+tools the app serves"). They are not `agentHidden`, so an agent started by ocode sees them.
+None is in `cloudRelayScopes`. Each takes a `session_id` or a `project`, never both and never
+neither, and each refuses a `host` argument.
+
+| MCP tool | What it does |
+|---|---|
+| `session_todo` | The full persistent todo plan of a session: every item with id, text, state, deps, blocked flag and run link, plus the done and total counts. |
+| `session_changes` | The files a session added or edited, sorted by path (paginated). With `path`, the unified diff of that one file against the session's first backup. |
+| `lsp_status` | The language servers of a registered project (or of every one): command, language, root, state, diagnostic counts. Never starts a server. |
+| `lsp_diagnostics` | The diagnostics of one file, with the state of the project's servers. An empty list is not proof of no problems. |
+| `list_files` | The entries of one directory, sorted by name (paginated). Symlinks are listed, not followed. |
+| `read_file` | A line-numbered window of one text file, capped at 256 KB, with `offset` and `limit` in lines. Refuses binary, non-regular and over-8 MiB files. |
+| `git_status` | Branch, staged and changed files of a registered project. A project that is not a repository is an error. |
+| `git_diff` | The index diff when `staged` is true, otherwise the working tree with untracked files. Capped at 256 KB. |
+| `git_log` | Commit history, newest first (paginated). With `path`, only commits that touch it. |
+| `git_show` | The diff of one commit. The argument must be a single revision (hash, branch or tag); ranges and options are refused. |
+| `session_state` | The sidebar's settings, read-only, for a `session_id` or a `project`, not both. A session adds its main model, thinking level, permission mode, advisor (model, enabled, checkpoints) and auto-continue flag. Either form adds the project's extra allowed paths and its skills with their enabled state. Every call also returns the global settings: small, explorer and context models with their enabled flags, auto-permission and its model, speech-summary model and gate, discovery gate and auto-continue judge model. Fields are copied by name, never the whole config, which holds API keys. |
+
+Path rules, shared by the read tools (`peerReadRoots`, `peerResolvePath` and `peerHiddenName`
+in `internal/server/peer_tools_read.go`):
+
+- **Scope.** Only the project root and its extra allowed directories
+  (`projectExtraAllowedPaths`) are readable. Symlinks are resolved with `EvalSymlinks`, and a
+  path that resolves outside those roots is refused.
+- **Hidden.** `.git` and `.velo` are refused, matched case-insensitively (`peerHiddenDirs`).
+- **Redaction.** File text (`read_file`, `git_diff`, `git_show`, `session_changes` diffs) passes
+  `redactPeerFileText`, a secrets-only pass with no PII categories. A detector failure withholds
+  the content; it never returns it raw.
+- **Git.** Only argv, through `gitRunInDir`, which sets `gitexec.Env`. No shell.
+- **Language servers.** `peerLSPManager` only looks up a running manager and never creates one,
+  so `lsp_status` and `lsp_diagnostics` never start a language server.
+
+### Write tools
+
+These change something the web sidebar also changes. Each one except `run_git` runs the sidebar's
+own handler in process (through `pulseCall`), so no setter logic is copied; `run_git` runs the
+session's own bash tool instead. They are served by the socket
+through `peerWriteTools` in `internal/server/peer_tools_write.go`, and every one is
+`agentHidden`, so an agent started by ocode does not list them. None is in `cloudRelayScopes`.
+
+| MCP tool | What it does |
+|---|---|
+| `new_session` | Starts a chat session in a registered `project` with its first `content` and returns its id. Uses the same chat endpoint as the Pulse `session_new` tool, asynchronously. |
+| `session_setting` | Changes one of the 19 settings in the closed enum (`setting`, `value`). Session settings need a live `session_id`: `main_model` (`null` clears the session's override), `thinking_level`, `permission_mode` (`normal`, `yolo`, `locked`, `sandbox`) and `agent` (swaps the live session's agent in memory). `advisor_model`, `advisor_enabled` and `auto_continue_enabled` take an optional `session_id`; without one the change is process-wide or global. Global settings refuse a `session_id`: `small_model`, `small_enabled`, `auto_continue_model`, `auto_permission_enabled`, `permission_model`, `explorer_model`, `explorer_enabled`, `context_model`, `context_enabled`, `speech_summary_model`, `speech_summary_enabled` and `discovery_enabled`. `discovery_enabled` reads the whole discovery block, flips the flag and writes the block back. |
+| `extra_dir_add` | Adds one directory to a project's extra allowed paths, through the single-root endpoint. Existing entries are kept. The path must be absolute or start with `~`. It is normalised first (tilde, clean, symlinks) and the normalised path is what gets stored. It is refused when it is the filesystem root (`/` or a Windows volume root), the home directory or any ancestor of it, inside a credential directory under home (`.ssh`, `.aws`, `.gnupg`, `.config`), inside ocode's own data or config directory (it holds `auth.json`), or inside a system directory (`/etc`, `/private/etc`, `/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/boot`, `/dev`, `/proc`, `/sys`). Projects elsewhere under home (for example `~/projects/app`) are still accepted. A missing last component is kept when its parent exists. The web sidebar's Extra Dirs add is unchanged and still accepts these paths. |
+| `extra_dir_remove` | Removes one directory from a project's extra allowed paths. Other entries are kept. The whole-list write is never used. |
+| `skill_set_enabled` | Enables or disables one skill for a project. Only the project layer is written; the scope is never global. Skill files are never deleted. |
+| `run_git` | Runs one git command at a live session's project root, through that session's own bash tool. `args` is the git argv without the word `git`; `args[0]` is the subcommand. An option before it is refused, as are a NUL byte and an empty list. Every element is single-quoted and the command runs as `GIT_OPTIONAL_LOCKS=0 git ...`. Refused: a `host` argument, a session whose working directory or chat folder is not the project root, a project served by a remote host, a session with no interactive approver (it returns `needs_approval:` and runs nothing), a pending ask, and a running turn. Because it goes through the bash tool, the bans, static asks, the auto-permission judge and the content guard all apply. Output is capped by the bash tool's 30,000 characters, then by the 256 KB socket cap. |
+
+The enum is `sessionSettingNames` in `serve_session_write.go`; the app's table of the same names
+is `sessionSettings` in `peer_tools_write.go`, and `TestPeerWriteSettingsTable` checks that the two
+agree. `permission_mode` accepts
+`normal`, `yolo`, `locked` and `sandbox`.
+
+The write tools fall under the same access toggle as every socket tool. The socket serves them
+without an agent-side check, so a local client that can reach the socket can run them too.
+**Known widening, accepted by the user on 2026-12-26, not a security boundary:** the write tools
+can set a session's `permission_mode` to `yolo`, and `auto_permission_enabled` and
+`permission_model` change approvals in every session. An agent could switch its own session to
+`yolo` through the socket, because hiding the tools from its list is best effort. See "Known
+limits".
+
+### The three resolvers
+
+The three **Resolve** tools are the resolvers. The server marks them `agentHidden: true` in the
+`mcpToolSpecs` literal (`internal/mcpcli/serve.go`). It marks the six write tools in
+`sessionWriteToolSpecs` (`internal/mcpcli/serve_session_write.go`). Nine tools in all are
+`agentHidden`. The marks only filter the list an agent-started server sends (`newMCPServer`). The
+hiding is best effort, as described in "The agent-started guard".
 
 ## Socket tools the app serves
 
@@ -86,11 +165,23 @@ socket's other operations, not `OpTool`. The remote tools (`list_remote_sessions
 (`OpRemoteList`, `OpRemoteQueue`), and `remote_stop`, `remote_pause` and `remote_resume`
 (`OpRemoteStop`, `OpRemotePause`, `OpRemoteResume`), all in `internal/peerctl/protocol.go`.
 
-Every socket call that names a session goes through `sessionCommTargetAllowed("", id)`: a
-`pulse_` id, an id whose project is not a registered root, or an unknown id is refused. A
-`host` argument is refused outright, because the socket acts only on this server's own
-sessions. The resolver tools also need a live session in this process, because only a live
-session has a pending ask.
+The eleven project read tools and six write tools are served by `peerHost.CallTool` through two
+dispatch tables, `peerReadTools` (`internal/server/peer_tools_read.go`) and `peerWriteTools`
+(`internal/server/peer_tools_write.go`). Both are checked before the Pulse allowlist, and both
+run after `peerMCPAccessError`. Neither table is in `peerPulseToolNames`. `session_new` is not
+added to that allowlist: the socket reaches it only through `new_session`, which wraps the Pulse
+tool (`pulseSessionNewTool`), so `session_new` stays Pulse-only for agents.
+
+The Pulse tools above, and the other session-naming socket calls, go through
+`sessionCommTargetAllowed("", id)`. The project-scoped tools reach the same check through
+`peerReadRoot` (`internal/server/peer_tools_read.go`): the read tools, `session_state`, the
+`extra_dir_*` and `skill_set_enabled` writes, and `run_git`. `session_setting` calls it directly.
+`peerReadRoot` takes `session_id` or `project`, not both, and refuses a session with no project
+root instead of falling back to the server's default project. A `pulse_` id, an id whose project
+is not a registered root, or an unknown id is refused. A `host` argument is refused outright,
+because the decoder rejects unknown fields and the socket acts only on this server's own sessions.
+`session_setting` does not read a project root; it checks that its session is live. The resolver
+tools also need a live session in this process, because only a live session has a pending ask.
 
 The socket runs the Pulse tool's `Execute` directly. It does not go through the target
 session's permission prompt. That is why approvals made over the socket need no second prompt
@@ -121,7 +212,9 @@ Only already-connected remote workspaces are used, and the host must be a saved 
 ## The agent-started guard
 
 `agentStarted()` is true when `OCODE_SESSION_ID` or `OCODE_MCP_CHILD` is set in the server's
-environment. In that case `newMCPServer` does not list the three resolver tools.
+environment. In that case `newMCPServer` (`internal/mcpcli/serve.go`) does not list the nine
+`agentHidden` tools: the three resolvers and the six write tools. The eleven project read tools
+stay listed, as do all the others.
 
 - `OCODE_SESSION_ID` is set on every bash call an ocode session runs (`withSessionEnv`).
 - `OCODE_MCP_CHILD=1` is set in the environment of every local MCP server ocode starts
@@ -129,7 +222,8 @@ environment. In that case `newMCPServer` does not list the three resolver tools.
   configured variable of the same name.
 
 This is **best effort only**. An agent that talks to the socket directly, without going
-through the MCP server, is not stopped by the hidden list.
+through the MCP server, is not stopped by the hidden list. That covers the write tools too: the
+socket serves them to any caller that passes the access toggle.
 
 ### Bash ask
 
@@ -312,6 +406,9 @@ listed nor callable, and a token with no scopes gets no tools at all:
 - `ocode:control`: `send_message`, `stop_session`.
 - `ocode:approve`: `resolve_permission`, `answer_question`, `dismiss_question`.
 
+None of the seventeen tools added with the project read and write groups (`session_todo` through
+`session_state`, and `new_session` through `run_git`) is in the map, so no cloud token gets
+them whatever its scopes (`TestMCPSessionReadNotCloudScoped`, `TestMCPSessionWriteNotCloudScoped`).
 The remote-session tools (`list_remote_sessions`, `send_remote_message`, `control_remote_session`) are local-only: they are not
 in the map, so the relay never serves them (`TestCloudRelayExcludesRemoteSessionTools`). The
 server-side refusals still apply to what is served: elevation, box start, the browser escape hatch
@@ -345,8 +442,8 @@ through `mcp_cloud_enabled` / `GET/PUT /api/config/ocode/mcp-cloud` instead.
 ## Logs (`read_logs`)
 
 `read_logs` lets an outside agent read the app's recent logs. It is read-only and sits in the
-**Logs** group. It is not a resolver, so it stays listed when the agent-started guard hides the
-resolver tools. It reads three sources. The app does the reading and the redaction; `mcp serve`
+**Logs** group. It is not `agentHidden`, so it stays listed when the agent-started guard hides the
+resolver and write tools. It reads three sources. The app does the reading and the redaction; `mcp serve`
 checks the arguments and forwards them through `OpTool` (`internal/mcpcli/serve_logs.go`).
 
 - **`source=frontend`: the browser console.** `web/src/lib/clientLogCapture.ts` wraps
@@ -400,7 +497,7 @@ Common to all three:
 
 Approval tools need no second prompt. An ocode agent that talks to the peer socket directly can
 approve its own or a sibling's permission request, because the socket runs the resolver without
-the target's permission prompt. Hiding the resolver tools in `mcp serve` and the bash ask are
+the target's permission prompt. Hiding the `agentHidden` tools in `mcp serve` and the bash ask are
 best-effort only. The refused classes above (elevation, box start, escape hatch, login-state)
 are still refused.
 
@@ -423,6 +520,21 @@ Rejected alternatives:
   socket client.
 - The guards are best effort: a direct socket client bypasses the hidden tool list, and the bash
   ask is a static text check.
+- **Known widening, accepted by the user on 2026-12-26: the write tools change live settings.**
+  With `mcp_access_enabled` on, any local MCP client can set a session's `permission_mode` to
+  `yolo`. `auto_permission_enabled` and `permission_model` change approvals in every session. The
+  global model, the other global settings, a project's extra allowed directories and a project
+  skill can also be changed. An agent could switch its own session to `yolo` through the socket:
+  the agent-started guard keeps these tools off an ocode agent's own list, but a direct socket
+  client is not stopped. This is a known widening, not a boundary.
+- **`run_git` takes any git subcommand.** `GitCommandFor` refuses an option before the subcommand
+  (so `-c` and `--git-dir` cannot be passed), but options after the subcommand are passed through
+  as the user wrote them. Whether the command runs is decided by the target session's bash
+  permission path (bans, static asks, the auto-permission judge), not by an argument allowlist.
+  The four `git_*` read tools are separate and do not run through the bash tool.
+- **The new tools have no live end-to-end run.** They are covered by fakes and unit tests only.
+  `new_session` success is untested because it starts a real turn, and `skill_set_enabled`
+  success needs a skill fixture (`TODO.md`).
 - **Remote listing is partial.** `list_remote_sessions` reads at most 3 pages of 100 per host. A host
   with more rows shows a partial list, and `notes` carries a `partial: true` entry for it
   (`listing truncated: ...`). Idle rows older than 7 days are not listed. `send_remote_message` and
@@ -472,10 +584,30 @@ Not live-tested: `send_message`, the remote tools (including `control_remote_ses
 `dismiss_question`). Their behaviour above comes from the code and the unit tests only. The access
 toggle's Settings switch and a `read_logs` call against a live browser window are not live-tested.
 
+The project read and write groups have unit tests on both sides of the socket:
+`internal/mcpcli/serve_session_read_test.go` and `serve_session_write_test.go` cover the tool
+lists, the agent-started hiding (`TestMCPSessionWriteHiddenWhenAgentStarted`), the cloud exclusion
+and the argument checks. `internal/server/peer_tools_read_test.go` covers the path escapes, the
+redaction, the git argv, and that the language-server read never starts a server
+(`TestPeerReadPathEscapesRefused`, `TestPeerReadFileWindowAndRedaction`,
+`TestPeerReadLSPNeverStartsAServer`). `internal/server/peer_tools_write_test.go` covers the
+settings table, the enum, the single-root extra-directory writes and the access toggle
+(`TestPeerWriteSettingsTable`, `TestPeerWriteExtraDirKeepsOtherRoots`,
+`TestPeerWriteMCPAccessOffRefusesEveryWriteTool`). `run_git` has unit tests on each side of its
+path: `internal/peerctl/git_action_test.go` (argv checks, quoting, the check order),
+`internal/agent/peer_git_test.go` (approver, project-root and chat-folder refusals) and
+`internal/server/peer_run_git_test.go` (session and host refusals, busy turn, needs-approval, and an
+approved run at the project root). `session_state` is covered by `TestPeerSessionState*` in
+`internal/server/peer_tools_read_test.go`. These are unit tests and fakes; see "Known limits" for
+what was not run against a live app.
+
 ## References
 
 - `internal/mcpcli/serve.go` (`mcpToolSpecs`, `newMCPServer`, `agentStarted`, `callTool`, `liveSession`, `toolsCall`, `mcpAccessError`)
 - `internal/mcpcli/serve_logs.go` (`readLogsToolSpec`, `runReadLogs`)
+- `internal/mcpcli/serve_session_read.go` (`sessionReadToolSpecs`, `runSessionRead`, `session_state`), `internal/mcpcli/serve_session_write.go` (`sessionWriteToolSpecs`, `sessionSettingNames`, `runSessionWrite`, `run_git`)
+- `internal/peerctl/git_action.go` (`GitCommandFor`, `CheckGitTarget`, `CapGitResult`), `internal/agent/peer_git.go` (`PeerGitAction`, `checkPeerGitRoot`)
+- `internal/server/peer_tools_read.go` (`peerReadTools`, `peerReadRoot`, `peerReadRoots`, `peerResolvePath`, `peerHiddenName`, `redactPeerFileText`, `peerLSPManager`, `peerSessionState`), `internal/server/peer_tools_write.go` (`peerWriteTools`, `sessionSettings`, `peerWriteTool`, `peerRunGit`, `extraDirRootOf`)
 - `internal/mcpcli/serve.go` (`runListRemoteSessions`, `runSendRemoteMessage`, `runControlRemoteSession`), `internal/peerctl/client.go` (`ListRemote`, `RemoteListing.SocketFor`, `SendRemote`, `ControlRemote`), `internal/peerctl/protocol.go` (`OpRemoteList`, `OpRemoteQueue`, `OpRemoteStop`, `OpRemotePause`, `OpRemoteResume`, `RemoteControlOp`)
 - `internal/server/peer_remote.go` (`RemoteSessions`, `RemoteQueue`, `pulseRemoteHostRows`, `pulseRemoteSessionSend`)
 - `internal/server/peer_remote_control.go` (`RemoteStop`, `RemotePause`, `RemoteResume`), `internal/server/peer_host.go` (`HandlePeerPause`), route in `internal/server/server.go`

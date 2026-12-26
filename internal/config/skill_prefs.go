@@ -38,8 +38,21 @@ const projectSettingsSkillsKey = "skills"
 // project root. Unlike getProjectSettingsPath it never consults the process cwd:
 // a web/desktop server hosts many projects (and boots with cwd "/"), so the
 // caller's session root is the only correct anchor.
-func ProjectSettingsPathForRoot(root string) string {
+func expandHomeRoot(root string) string {
 	root = strings.TrimSpace(root)
+	if root == "" {
+		return ""
+	}
+	if root == "~" || strings.HasPrefix(root, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			root = home + root[1:]
+		}
+	}
+	return root
+}
+
+func ProjectSettingsPathForRoot(root string) string {
+	root = expandHomeRoot(root)
 	if root == "" {
 		return ""
 	}

@@ -1,3 +1,16 @@
+## Open: `ocode mcp serve` session tools: run_git and live checks (2026-12-26)
+
+- **TODO: `run_git` runs only where the session's bash tool can start in the project root.** It refuses when the chat folder is a subfolder, because the bash tool takes its cwd from the chat folder, not from the request. Its output is capped at the bash tool's 30,000 characters, so the 256 KB cap is never reached.
+- **TODO: `run_git` has no live permission-dialog test.** Covered by a real `git init` in a temp root with a blocking asker, and by the `needs_approval` path. Not checked: a human answering the prompt, the auto-permission judge on a git command, and sandbox mode.
+- **TODO: `session_setting` `agent` is refused without a session.** Decide later whether a global default agent should be settable too.
+- **TODO: `TestPeerWriteGlobalSettingRefusesSessionID` failed once with `TempDir RemoveAll: directory not empty`.** Repeated 8 times with no failure. Likely a background session write racing teardown. Find it if it recurs.
+- **TODO: `skill_set_enabled` success path and `new_session` success path have no tests.** Needs a skill fixture; `new_session` starts a real turn.
+- **TODO: `sessionCommTargetAllowed` (Pulse code) falls back to `h.workDir` when a session has no project root.** The MCP read and write tools no longer do this. The Pulse tools still do. Fix it in the Pulse path too.
+- **TODO: the web sidebar's extra-dir add still accepts the filesystem root, home and credential dirs.** The MCP `extra_dir_add` refuses them (`extraDirRootOf`, `peerProtectedDirs`). The sidebar path is unchanged by decision; decide whether it should match.
+- **TODO: live end-to-end check of the new MCP tools against a running `ocode serve`.** Covered by fakes and unit tests only. `new_session` success is untested because it starts a real turn. `skill_set_enabled` success needs a skill fixture.
+- **TODO: `TestMCPAuth*` in `internal/server` failed in three consecutive grouped `-run TestMCP` runs, then passed.** Repeated 10 times with `-run TestMCPAuth -count=10` with no failure. The failure output was not captured, so the cause is unknown. Capture the full output the next time it fails.
+- **TODO: the cloud connector cannot reach the new tools.** Deliberate: they are not in `cloudRelayScopes`. Decide later whether any of them should get a scope, one tool at a time.
+
 ## Open: @path image references are not in the request image cap (2026-12-24)
 
 - **TODO: count `@path` image references in the request image budget if they ever hit the limit.** `capRequestImages` (`internal/agent/image_budget.go`) caps only the images already attached to a message. Images that `@path` references expand into user text at build time are not counted, so a turn that expands many of them could still pass the provider's 64 MiB request limit.
@@ -113,7 +126,7 @@
 ## Open: desktop AI app Connect now opens the app's own connector page (2026-12-20)
 
 - **TODO: decide the fate of the unused local-config path.** Settings → MCP "Connect a desktop AI app" now opens each app's add-connector page for the cloud connector URL (`web/src/components/Settings/mcpConnectorLinks.ts`), so `GET/POST /api/config/ocode/mcp-clients*` (`internal/server/handler_mcp_clients.go`), `internal/mcpconnect` `List`/`Connect` and `api.getMCPClients`/`api.connectMCPClient` have no caller in the web UI. Remove them or offer them as a local (no sign-in) alternative.
-- **TODO: live-test the sign-in.** Not run against real Claude, ChatGPT or Gemini accounts. The ChatGPT page link (`https://chatgpt.com/#settings/Connectors`) is not documented by OpenAI; only the Claude prefill link is.
+- **TODO: live-test the sign-in.** Not run against real Claude, ChatGPT or Gemini accounts. The ChatGPT link now opens `https://chatgpt.com/plugins` and the steps follow OpenAI's "Add custom MCP server" guide (`developers.openai.com/api/docs/guides/custom-mcp-server`). OpenAI documents no prefill link, so ChatGPT still needs a paste.
 - **TODO: bundle docs.** `docs/concepts/mcp-serve-peer-control.md` still describes the config-file Connect buttons; update through the context writer.
 
 ## Open: MCP self-connect docs (blocked)

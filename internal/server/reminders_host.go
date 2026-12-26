@@ -81,7 +81,7 @@ func (s *Server) AttachReminders(workDir string, cfg *config.Config, notifier re
 	if err != nil {
 		return err
 	}
-	runner := reminderAgentRunner(cfg)
+	runner := reminderAgentRunner(cfg, workDir)
 	svc, err := reminders.StartForHost(workDir, runner, notifier)
 	if err != nil {
 		return err

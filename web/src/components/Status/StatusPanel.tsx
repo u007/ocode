@@ -20,7 +20,9 @@ export default function StatusPanel({ onClose }: Props) {
   // shows the local machine's LSP/modified/spend data.
   const sessionHost = useSessionHost(activeTabId ?? undefined);
   const spendingUSD = useChatSelector((s) => s.spendingUSD);
-  const { tuiStatus } = useChatSelector((s) => getSessionSlice(s, activeTabId));
+  const { tuiStatus, advisorModel: advisorOverride } = useChatSelector((s) =>
+    getSessionSlice(s, activeTabId),
+  );
   const [files, setFiles] = useState<FileStatus[]>([]);
   const [lsps, setLsps] = useState<LSPStatus[]>([]);
   const [spending, setSpending] = useState<{ spending_usd: number; records: number } | null>(null);
@@ -92,7 +94,7 @@ export default function StatusPanel({ onClose }: Props) {
   const mainModel = snap?.main_model || "";
   const smallModel = snap?.small_model || "";
   const smallOn = snap?.small_model_enabled ?? false;
-  const advisorModel = snap?.advisor_model || "";
+  const advisorModel = advisorOverride ?? snap?.advisor_model ?? "";
   const advisorOn = snap?.advisor_enabled ?? false;
   const ideStatus = snap?.ide_status || "(unknown)";
   const cwd = snap?.cwd || "";

@@ -519,7 +519,15 @@ func validateScid(scid string) error {
 // BuildServerArgs builds the exact adb argv that starts the scrcpy v5.2 server
 // on the device:
 //
-//	-s <serial> shell CLASSPATH=<deviceJar> app_process / com.genymobile.scrcpy.Server 5.2 scid=<scid> log_level=info video=true audio=false control=true video_codec=h264
+//	-s <serial> shell CLASSPATH=<deviceJar> app_process / com.genymobile.scrcpy.Server 5.2 scid=<scid> log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264
+//
+// Audio is requested as raw PCM. With the reverse tunnel the device connects its
+// sockets in the order video, audio, control (develop.md, "Connection") and the
+// host accepts them in that order. Audio being disabled is reported on the audio
+// socket through the sentinels in protocol.go. For the opus/aac/flac encoder
+// path, upstream sends sentinel 1 with the comment "to make scrcpy exit"; the
+// raw recorder path was not verified, so a device-side audio error may still
+// end the server. The session then treats that as an ordinary server exit.
 func BuildServerArgs(serial, deviceJar, scidHex string) ([]string, error) {
 	if err := validateSerial(serial); err != nil {
 		return nil, fmt.Errorf("mobile: server args: %w", err)
@@ -531,7 +539,7 @@ func BuildServerArgs(serial, deviceJar, scidHex string) ([]string, error) {
 		return nil, fmt.Errorf("mobile: server args: %w", err)
 	}
 	command := fmt.Sprintf(
-		"CLASSPATH=%s app_process / com.genymobile.scrcpy.Server %s scid=%s log_level=info video=true audio=false control=true video_codec=h264",
+		"CLASSPATH=%s app_process / com.genymobile.scrcpy.Server %s scid=%s log_level=info video=true audio=true audio_codec=raw control=true video_codec=h264",
 		deviceJar, ServerVersion, scidHex,
 	)
 	return []string{"-s", serial, "shell", command}, nil

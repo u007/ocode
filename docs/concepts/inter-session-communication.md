@@ -8,7 +8,7 @@ tags:
   - server
   - api
   - permissions
-timestamp: 2026-12-24T12:55:15Z
+timestamp: 2026-12-26T12:00:00Z
 ---
 # Inter-session communication — shared tools and HTTP surface for agents to inspect and drive other sessions
 
@@ -145,8 +145,14 @@ process, owned by the same user. It has no HTTP route.
   box start, browser escape hatch and login-state asks are still refused. The full rule set is
   in [mcp-serve-peer-control.md](mcp-serve-peer-control.md), "Accepted risk".
 - **`ocode mcp serve` drives this socket for outside MCP clients.** It is a stdio MCP server
-  over the same socket, with no HTTP route, and it hides the resolver tools from an agent
-  started by ocode (best effort). See [mcp-serve-peer-control.md](mcp-serve-peer-control.md).
+  over the same socket, with no HTTP route, and it hides its `agentHidden` tools (the three
+  resolver tools and the six write tools `new_session`, `session_setting`, `extra_dir_add`,
+  `extra_dir_remove`, `skill_set_enabled`, `run_git`) from an agent started by ocode (best effort).
+  Its project read tools (`session_todo`, `session_changes`, `lsp_status`, `lsp_diagnostics`,
+  `list_files`, `read_file`, `git_status`, `git_diff`, `git_log`, `git_show`, `session_state`)
+  stay visible. The
+  socket serves them through `peerReadTools` and `peerWriteTools` in `internal/server/`. See
+  [mcp-serve-peer-control.md](mcp-serve-peer-control.md).
 - **Remote sessions: list, queue, stop, pause and resume.** Five socket operations in
   `internal/peerctl/protocol.go` act on the sessions of connected SSH/WSL hosts: `remote_list`
   (`OpRemoteList`) lists them, `remote_queue` (`OpRemoteQueue`) queues a message on one, and

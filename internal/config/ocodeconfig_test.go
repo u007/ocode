@@ -666,7 +666,7 @@ func TestSaveAndGetLastThinkingBudget(t *testing.T) {
 	}
 }
 
-func TestExtraAllowedPathsLoadAndSave(t *testing.T) {
+func TestExtraAllowedPathsArePerProject(t *testing.T) {
 	chdirTempForConfigTest(t)
 
 	tmp := t.TempDir()
@@ -675,7 +675,7 @@ func TestExtraAllowedPathsLoadAndSave(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-
+	// Legacy global entries must never apply to a project session.
 	initial := `{"extra_allowed_paths":["/tmp/a","/tmp/b"]}`
 	if err := os.WriteFile(filepath.Join(configDir, "ocodeconfig.json"), []byte(initial), 0o644); err != nil {
 		t.Fatal(err)
@@ -685,26 +685,42 @@ func TestExtraAllowedPathsLoadAndSave(t *testing.T) {
 	if err := LoadOcodeConfig(&cfg); err != nil {
 		t.Fatalf("LoadOcodeConfig failed: %v", err)
 	}
-	if len(cfg.Ocode.ExtraAllowedPaths) != 2 {
-		t.Fatalf("want 2 extra paths, got %d", len(cfg.Ocode.ExtraAllowedPaths))
+	if len(cfg.Ocode.ExtraAllowedPaths) != 0 {
+		t.Fatalf("global extra_allowed_paths must not load, got %v", cfg.Ocode.ExtraAllowedPaths)
 	}
 
-	cfg.Ocode.ExtraAllowedPaths = []string{"/tmp/c"}
-	if err := SaveOcodeConfig(&cfg.Ocode); err != nil {
-		t.Fatalf("SaveOcodeConfig failed: %v", err)
+	projectA, projectB := t.TempDir(), t.TempDir()
+	same := func(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+	if got, err := AddProjectExtraAllowedPath(projectA, "/a/one", same); err != nil || len(got) != 1 || got[0] != "/a/one" {
+		t.Fatalf("add project A: got %v, err %v", got, err)
 	}
-
+	if got, err := AddProjectExtraAllowedPath(projectA, "/a/one/", same); err != nil || len(got) != 1 {
+		t.Fatalf("duplicate add project A must be a no-op: got %v, err %v", got, err)
+	}
+	if got, err := AddProjectExtraAllowedPath(projectB, "/b/one", same); err != nil || len(got) != 1 || got[0] != "/b/one" {
+		t.Fatalf("add project B: got %v, err %v", got, err)
+	}
+	listA, err := LoadProjectExtraAllowedPaths(projectA)
+	if err != nil || len(listA) != 1 || listA[0] != "/a/one" {
+		t.Fatalf("project A list = %v, %v; want [/a/one]", listA, err)
+	}
+	listB, err := LoadProjectExtraAllowedPaths(projectB)
+	if err != nil || len(listB) != 1 || listB[0] != "/b/one" {
+		t.Fatalf("project B list = %v, %v; want [/b/one]", listB, err)
+	}
+	if got, err := RemoveProjectExtraAllowedPath(projectA, "/a/one", same); err != nil || len(got) != 0 {
+		t.Fatalf("remove project A: got %v, err %v", got, err)
+	}
+	if got, err := SaveProjectExtraAllowedPaths(projectB, []string{"/b/two"}); err != nil || len(got) != 1 || got[0] != "/b/two" {
+		t.Fatalf("save project B: got %v, err %v", got, err)
+	}
+	// The legacy global file was not modified by project helpers.
 	data, err := os.ReadFile(filepath.Join(configDir, "ocodeconfig.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		t.Fatal(err)
-	}
-	raw, ok := parsed["extra_allowed_paths"].([]any)
-	if !ok || len(raw) != 1 || raw[0] != "/tmp/c" {
-		t.Fatalf("unexpected extra_allowed_paths: %v", parsed["extra_allowed_paths"])
+	if !strings.Contains(string(data), `"/tmp/a"`) {
+		t.Fatalf("project helpers modified global config: %s", data)
 	}
 }
 
@@ -1345,118 +1361,53 @@ func TestSaveProjectSettings_KeyPreservation(t *testing.T) {
 	}
 }
 
-// Test SaveExtraAllowedPath writes to project config when in a project.
-func TestSaveExtraAllowedPath_SavesToProjectConfig(t *testing.T) {
-	projectDir := t.TempDir()
-
-	// Create .git to make it a project
-	gitDir := filepath.Join(projectDir, ".git")
-	if err := os.Mkdir(gitDir, 0755); err != nil {
-		t.Fatalf("create .git: %v", err)
-	}
-
-	// Create .ocode directory
-	ocodeDir := filepath.Join(projectDir, ".ocode")
-	if err := os.Mkdir(ocodeDir, 0755); err != nil {
-		t.Fatalf("create .ocode: %v", err)
-	}
-	settingsPath := filepath.Join(ocodeDir, "settings.json")
-
-	// Save working directory and chdir into project so FindProjectRoot picks it up
-	origWd, err := os.Getwd()
-	if err != nil {
+func TestProjectExtraAllowedPathsResolveFromSubfolder(t *testing.T) {
+	setHomeTree(t, t.TempDir())
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if err := os.Chdir(origWd); err != nil {
-			t.Fatalf("restore wd: %v", err)
-		}
-	}()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatalf("chdir: %v", err)
+	sub := filepath.Join(project, "sub", "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	// Isolate HOME so we don't load real global config
-	homeDir := t.TempDir()
-	setHomeTree(t, homeDir)
-	globalConfigDir := filepath.Join(homeDir, ".config", "opencode")
-	if err := os.MkdirAll(globalConfigDir, 0755); err != nil {
-		t.Fatalf("create global config dir: %v", err)
+	same := func(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+	if _, err := AddProjectExtraAllowedPath(sub, "/from-sub", same); err != nil {
+		t.Fatalf("add from subfolder: %v", err)
 	}
-	// Empty global config
-	if err := os.WriteFile(filepath.Join(globalConfigDir, "ocodeconfig.json"), []byte(`{}`), 0644); err != nil {
-		t.Fatalf("write global config: %v", err)
+	got, err := LoadProjectExtraAllowedPaths(sub)
+	if err != nil || len(got) != 1 || got[0] != "/from-sub" {
+		t.Fatalf("load from subfolder = %v, %v; want [/from-sub]", got, err)
 	}
-
-	// Save a path — should go to .ocode/settings.json
-	if err := SaveExtraAllowedPath("/project/path1"); err != nil {
-		t.Fatalf("SaveExtraAllowedPath: %v", err)
+	if _, err := os.Stat(filepath.Join(project, ".ocode", "settings.json")); err != nil {
+		t.Fatalf("project root settings missing: %v", err)
 	}
-	paths, err := loadProjectSettings(settingsPath)
-	if err != nil {
-		t.Fatalf("load project settings: %v", err)
+	if _, err := os.Stat(filepath.Join(sub, ".ocode", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("subfolder settings should not exist, err=%v", err)
 	}
-	if len(paths) != 1 || paths[0] != "/project/path1" {
-		t.Errorf("expected [/project/path1], got %v", paths)
+	t.Chdir(sub)
+	var cfg Config
+	if err := LoadOcodeConfig(&cfg); err != nil {
+		t.Fatalf("LoadOcodeConfig from subfolder: %v", err)
 	}
-
-	// Attempt duplicate — should be no-op
-	if err := SaveExtraAllowedPath("/project/path1"); err != nil {
-		t.Fatalf("save duplicate: %v", err)
-	}
-	paths, _ = loadProjectSettings(settingsPath)
-	if len(paths) != 1 {
-		t.Errorf("expected 1 path after dedup, got %d: %v", len(paths), paths)
+	if len(cfg.Ocode.ExtraAllowedPaths) != 1 || cfg.Ocode.ExtraAllowedPaths[0] != "/from-sub" {
+		t.Fatalf("LoadOcodeConfig from subfolder extras = %v, want [/from-sub]", cfg.Ocode.ExtraAllowedPaths)
 	}
 }
 
-// Test SaveExtraAllowedPath falls back to global config when not in a project.
-func TestSaveExtraAllowedPath_FallsBackToGlobal(t *testing.T) {
-	// Isolate in a temp dir with HOME isolated so no project is found
-	homeDir := t.TempDir()
-	setHomeTree(t, homeDir)
-	globalConfigDir := filepath.Join(homeDir, ".config", "opencode")
-	if err := os.MkdirAll(globalConfigDir, 0755); err != nil {
-		t.Fatalf("create global config dir: %v", err)
+func TestProjectExtraAllowedPathHelpersRefuseEmptyRoot(t *testing.T) {
+	same := func(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+	if _, err := AddProjectExtraAllowedPath("", "/x", same); err == nil {
+		t.Fatal("AddProjectExtraAllowedPath with empty root must fail")
 	}
-	// Empty global config
-	if err := os.WriteFile(filepath.Join(globalConfigDir, "ocodeconfig.json"), []byte(`{}`), 0644); err != nil {
-		t.Fatalf("write global config: %v", err)
+	if _, err := RemoveProjectExtraAllowedPath("", "/x", same); err == nil {
+		t.Fatal("RemoveProjectExtraAllowedPath with empty root must fail")
 	}
-
-	isolatedDir := t.TempDir()
-	origWd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := SaveProjectExtraAllowedPaths("", []string{"/x"}); err == nil {
+		t.Fatal("SaveProjectExtraAllowedPaths with empty root must fail")
 	}
-	defer func() {
-		if err := os.Chdir(origWd); err != nil {
-			t.Fatalf("restore wd: %v", err)
-		}
-	}()
-	if err := os.Chdir(isolatedDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-
-	// Save a path — should fall back to global config
-	if err := SaveExtraAllowedPath("/global/path"); err != nil {
-		t.Fatalf("SaveExtraAllowedPath: %v", err)
-	}
-
-	// Verify it was saved to global config
-	cfg, err := loadFullOcodeConfig()
-	if err != nil {
-		t.Fatalf("loadFullOcodeConfig: %v", err)
-	}
-	var found bool
-	for _, p := range cfg.ExtraAllowedPaths {
-		if p == "/global/path" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected /global/path in global config, got %v", cfg.ExtraAllowedPaths)
+	if got, err := LoadProjectExtraAllowedPaths(""); err != nil || got != nil {
+		t.Fatalf("LoadProjectExtraAllowedPaths(\"\") = %v, %v; want nil, nil", got, err)
 	}
 }
 

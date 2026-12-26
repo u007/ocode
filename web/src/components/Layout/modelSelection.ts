@@ -12,10 +12,33 @@ export const LOCAL_MODELS_PROVIDER = "Local Models";
 export const LOCAL_MODELS_UNCAPPED: ReadonlySet<string> = new Set([LOCAL_MODELS_PROVIDER]);
 
 
+/** Qualified "provider/model" id for the session's canonical advisor value.
+ *  The server returns a split provider/model pair; the session status snapshot
+ *  and the picker highlight compare one qualified string. */
+export function advisorModelId(
+  provider: string | undefined,
+  model: string | undefined,
+): string {
+  const m = (model ?? "").trim();
+  if (!m) return "";
+  const p = (provider ?? "").trim();
+  if (!p || m.startsWith(`${p}/`)) return m;
+  return `${p}/${m}`;
+}
+
 /** Build the advisor config payload from the canonical model registry fields. */
 export function advisorSelectionPayload(
   model: Pick<ModelInfo, "model" | "provider">,
 ): { model: string; provider: string } {
+  // Local models are stored as "local/<id>" with provider "local" (the
+  // server's QualifiedModel joins provider and model). The picker's display
+  // provider is only a section label, so drop it and split the id.
+  if (model.provider === LOCAL_MODELS_PROVIDER) {
+    const rest = model.model.startsWith("local/")
+      ? model.model.slice("local/".length)
+      : model.model;
+    return { model: rest, provider: "local" };
+  }
   return {
     model: model.model,
     provider: model.provider,

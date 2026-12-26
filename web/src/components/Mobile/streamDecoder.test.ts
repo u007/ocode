@@ -136,6 +136,21 @@ describe("StreamDecoder", () => {
     expect(Array.from(fake.chunks[0].data)).toEqual(Array.from(delta));
   });
 
+  it("never feeds bit-63 audio frames to the video decoder", async () => {
+    const { decoder, decoders, errors, resetVideo } = makeDecoder();
+    decoder.setVideoMeta({ codec: "h264", width: 1080, height: 2400 });
+    decoder.handleBinary(encodeMediaPacket({ isConfig: true, payload: annexB(SPS, PPS) }));
+    await flushAsync();
+    const fake = decoders[0];
+    // Same 12-byte shape as a delta frame; bit 63 marks it as raw PCM audio.
+    const audio = encodeMediaPacket({ pts: 9, payload: new Uint8Array([0x01, 0x00, 0xff, 0x7f]) });
+    audio[0] |= 0x80;
+    decoder.handleBinary(audio);
+    expect(fake.chunks).toHaveLength(0);
+    expect(errors).toEqual([]);
+    expect(resetVideo).not.toHaveBeenCalled();
+  });
+
   it("delivers decoded output frames to onFrame", async () => {
     const { decoder, decoders, frames } = makeDecoder();
     decoder.setVideoMeta({ codec: "h264", width: 1080, height: 2400 });

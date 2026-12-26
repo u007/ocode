@@ -11,7 +11,6 @@ import (
 	"github.com/u007/ocode/internal/redact"
 	"github.com/u007/ocode/internal/session"
 	"github.com/u007/ocode/internal/skill"
-	"github.com/u007/ocode/internal/tool"
 	"github.com/u007/ocode/internal/tui/fastviewport"
 
 	"charm.land/bubbles/v2/textarea"
@@ -1594,12 +1593,11 @@ func TestAddDirBypassesBusyQueue(t *testing.T) {
 	for _, cmd := range []string{"/add-dir", "/add-dirs"} {
 		extra := t.TempDir()
 		workDir := t.TempDir()
-		// Isolate HOME so SaveExtraAllowedPath does not touch real config.
+		// Isolate HOME so upload/config writes do not touch real config.
 		t.Setenv("HOME", t.TempDir())
 		config.SetWorkDir(workDir)
 		t.Cleanup(func() {
 			config.SetWorkDir("")
-			tool.RemoveExtraAllowedPath(extra)
 		})
 
 		m := model{
@@ -1616,8 +1614,19 @@ func TestAddDirBypassesBusyQueue(t *testing.T) {
 		if len(got.queuedItems) != 0 {
 			t.Fatalf("expected %s to run immediately while streaming, got queued %#v", cmd, got.queuedItems)
 		}
-		if !tool.HasExtraAllowedPath(extra) {
-			t.Fatalf("expected runtime allowlist to contain %q after %s", extra, cmd)
+		saved, err := config.LoadProjectExtraAllowedPaths(workDir)
+		if err != nil {
+			t.Fatalf("load project extra paths: %v", err)
+		}
+		hasExtra := false
+		for _, p := range saved {
+			if p == extra {
+				hasExtra = true
+				break
+			}
+		}
+		if !hasExtra {
+			t.Fatalf("expected project settings to contain %q after %s, got %v", extra, cmd, saved)
 		}
 		if len(got.messages) == 0 || got.messages[0].role != roleUser {
 			t.Fatalf("expected %s to be recorded immediately, got %#v", cmd, got.messages)
@@ -1654,7 +1663,6 @@ func TestAddDirBypassesCompactingQueue(t *testing.T) {
 	config.SetWorkDir(workDir)
 	t.Cleanup(func() {
 		config.SetWorkDir("")
-		tool.RemoveExtraAllowedPath(extra)
 	})
 
 	m := model{

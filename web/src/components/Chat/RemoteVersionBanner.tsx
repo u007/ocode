@@ -26,8 +26,8 @@ export function __resetRemoteVersionBannerForTests() {
 
 /**
  * RemoteVersionBanner — a slim, collapsible warning above the chat transcript
- * when the active chat tab's remote (SSH/WSL) server runs an older version than
- * this app.
+ * and inside a remote project's browser panel when that remote (SSH/WSL)
+ * server runs an older version than this app.
  *
  * The fix is a server restart at this app's version, so the banner performs the
  * same `restart()` the sidebar exposes — but behind a confirm, because a

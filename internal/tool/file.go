@@ -174,6 +174,44 @@ func getExtraAllowedRoots() []string {
 	return out
 }
 
+// getExtraAllowedRootsForContext returns the extra roots for this tool call.
+// An explicit per-agent list in ctx replaces the global persistent list (so a
+// multi-project server never leaks another project's roots); temporary leases
+// are always included.
+func getExtraAllowedRootsForContext(ctx context.Context) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	add := func(root string) {
+		if root == "" {
+			return
+		}
+		if _, ok := seen[root]; ok {
+			return
+		}
+		seen[root] = struct{}{}
+		out = append(out, root)
+	}
+	if explicit, ok := extraAllowedRootsFromContext(ctx); ok {
+		for _, root := range explicit {
+			if nr, ok := normalizeRootPath(root); ok {
+				add(nr)
+			}
+		}
+	} else {
+		extraAllowedRootsMu.RLock()
+		for root := range persistentAllowedRoots {
+			add(root)
+		}
+		extraAllowedRootsMu.RUnlock()
+	}
+	extraAllowedRootsMu.RLock()
+	for root := range tempAllowedRootRefs {
+		add(root)
+	}
+	extraAllowedRootsMu.RUnlock()
+	return out
+}
+
 func normalizeRootPath(p string) (string, bool) {
 	abs, err := filepath.Abs(expandTilde(p))
 	if err != nil {
@@ -376,7 +414,7 @@ func confinedPath(ctx context.Context, p string) (string, error) {
 	if pathWithinRoot(resolved, wdResolved) {
 		return resolved, nil
 	}
-	for _, root := range getExtraAllowedRoots() {
+	for _, root := range getExtraAllowedRootsForContext(ctx) {
 		if pathWithinRoot(resolved, root) {
 			return resolved, nil
 		}
@@ -1623,6 +1661,19 @@ func PersistentExtraAllowedRoots() []string {
 	defer extraAllowedRootsMu.RUnlock()
 	out := make([]string, 0, len(persistentAllowedRoots))
 	for root := range persistentAllowedRoots {
+		out = append(out, root)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TemporaryExtraAllowedRoots returns only the in-flight temporary leases,
+// sorted. Used by AllowedRootsClassified beside a manager's per-project roots.
+func TemporaryExtraAllowedRoots() []string {
+	extraAllowedRootsMu.RLock()
+	defer extraAllowedRootsMu.RUnlock()
+	out := make([]string, 0, len(tempAllowedRootRefs))
+	for root := range tempAllowedRootRefs {
 		out = append(out, root)
 	}
 	sort.Strings(out)

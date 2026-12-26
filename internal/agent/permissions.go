@@ -294,6 +294,14 @@ type PermissionManager struct {
 	fileRulesGlobalGen   uint64
 	fileRulesProjectGen  uint64
 	fileRulesProjectPath string
+
+	// Per-project extra allowed roots (extra_allowed_paths from the project's
+	// .ocode/settings.json). Set by the owning agent's SetWorkDir or directly.
+	// extraAllowedRootsSet distinguishes an explicit empty list (no extras)
+	// from an unconfigured manager (legacy global fallback).
+	extraRootsMu         sync.RWMutex
+	extraAllowedRoots    []string
+	extraAllowedRootsSet bool
 }
 
 // temporaryAllow is the saved pre-allow state for one tool plus the number of
@@ -2259,6 +2267,13 @@ func (pm *PermissionManager) LoadFromOcode(cfg config.PermissionConfig) {
 }
 
 func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) PermissionDecision {
+	return pm.decide(toolName, args, true)
+}
+
+// decide is Decide. With persist false it writes no rule: it skips the file-rule
+// refresh and the in-root allow write. A judge's read of the rules uses it. The
+// ask that led to that read already ran the refresh.
+func (pm *PermissionManager) decide(toolName string, args json.RawMessage, persist bool) PermissionDecision {
 	// A browser URL that may never be opened is refused before any mode
 	// shortcut, so YOLO, sandbox and locked all see the same refusal.
 	if toolName == "browser" {
@@ -2272,7 +2287,9 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		pm.emitDebug("perm", fmt.Sprintf("Decide ASK (local API self-escalation): tool=%s", toolName))
 		return dec
 	}
-	pm.refreshFileRules()
+	if persist {
+		pm.refreshFileRules()
+	}
 	pm.emitDebug("perm", fmt.Sprintf("Decide: tool=%s mode=%s", toolName, pm.mode))
 	if toolName == "read" {
 		path := extractPathFromArgs(toolName, args)
@@ -2541,7 +2558,7 @@ func (pm *PermissionManager) Decide(toolName string, args json.RawMessage) Permi
 		// Evaluate each constituent command, environment variable, and redirection
 		var finalDecision *PermissionDecision
 		for _, cmd := range parsedCmds {
-			dec := pm.decideSingleCommand(args, cmd, lineNumericVars)
+			dec := pm.decideSingleCommand(args, cmd, lineNumericVars, persist)
 			if dec.Level == PermissionDeny {
 				return dec
 			}
@@ -3101,8 +3118,14 @@ func (pm *PermissionManager) AllowedRoots() []string {
 	// Persistent extra roots only. Temporary path-confinement leases are NOT
 	// permission scope: a lease held by another in-flight call would otherwise
 	// make every Decide treat that folder as allowed. See tool.PersistentExtraAllowedRoots.
-	for _, r := range tool.PersistentExtraAllowedRoots() {
-		add(r)
+	if roots, ok := pm.configuredExtraRoots(); ok {
+		for _, r := range roots {
+			add(r)
+		}
+	} else {
+		for _, r := range tool.PersistentExtraAllowedRoots() {
+			add(r)
+		}
 	}
 	// Managed cache dirs (truncated tool-results, cloned-repo cache). These are
 	// allowed by the read tool's confinedPath; include them here so bash reads of
@@ -3228,8 +3251,17 @@ func (pm *PermissionManager) AllowedRootsClassified() []sandbox.RootSpec {
 	// sandbox's writable roots at execution time (agent.go SandboxState), never
 	// a permission decision, and a human "allow once" for an out-of-scope bash
 	// write relies on its lease being writable while the approved command runs.
-	for _, r := range tool.ExtraAllowedRoots() {
-		add(r, true)
+	if roots, ok := pm.configuredExtraRoots(); ok {
+		for _, r := range roots {
+			add(r, true)
+		}
+		for _, r := range tool.TemporaryExtraAllowedRoots() {
+			add(r, true)
+		}
+	} else {
+		for _, r := range tool.ExtraAllowedRoots() {
+			add(r, true)
+		}
 	}
 	// Managed cache dirs. The truncated tool-results cache is WRITABLE: a
 	// nested ocode run (or go test of the truncation path) inside sandboxed
@@ -7779,6 +7811,78 @@ func (pm *PermissionManager) SetWorkDir(path string) {
 	pm.LoadClaudePermissions(pm.workDir)
 }
 
+// ReloadProjectExtraAllowedPaths loads the per-project extra allowed dirs for
+// root (walking up from a subfolder to its project settings file) and replaces
+// this manager's list. A read error fails toward fewer grants (ask), never
+// toward a stale project's roots; the error is logged because it is otherwise
+// silent. Kept separate from SetWorkDir so NewAgent's initial cwd setup cannot
+// pull a process-cwd project's extras into an agent whose real workdir differs.
+func (pm *PermissionManager) ReloadProjectExtraAllowedPaths(root string) {
+	if pm == nil {
+		return
+	}
+	extraPaths, err := config.LoadProjectExtraAllowedPaths(root)
+	if err != nil {
+		log.Printf("permission: load project extra_allowed_paths for %q: %v", root, err)
+		pm.SetExtraAllowedPaths(nil)
+		return
+	}
+	pm.SetExtraAllowedPaths(extraPaths)
+}
+
+// SetExtraAllowedPaths replaces this manager's per-project extra allowed roots.
+// The runtime tool-confinement layer receives the same list through the tool
+// context (Agent.handleToolCallWithContext).
+func (pm *PermissionManager) SetExtraAllowedPaths(paths []string) {
+	if pm == nil {
+		return
+	}
+	pm.extraRootsMu.Lock()
+	normalized := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		root := p
+		if nr, ok := tool.NormalizeRootPath(p); ok {
+			root = nr
+		}
+		if root == "" {
+			continue
+		}
+		if _, dup := seen[root]; dup {
+			continue
+		}
+		seen[root] = struct{}{}
+		normalized = append(normalized, root)
+	}
+	pm.extraAllowedRoots = normalized
+	pm.extraAllowedRootsSet = true
+	pm.extraRootsMu.Unlock()
+}
+
+// configuredExtraRoots returns the explicit per-project extra roots and whether
+// they were configured. An unconfigured manager keeps the legacy global fallback
+// for tests and non-agent helpers.
+func (pm *PermissionManager) configuredExtraRoots() ([]string, bool) {
+	if pm == nil {
+		return nil, false
+	}
+	pm.extraRootsMu.RLock()
+	defer pm.extraRootsMu.RUnlock()
+	if !pm.extraAllowedRootsSet {
+		return nil, false
+	}
+	return append([]string(nil), pm.extraAllowedRoots...), true
+}
+
+// ExtraAllowedPaths returns the effective extra allowed roots for this manager:
+// its per-project list when configured, else the legacy process-global list.
+func (pm *PermissionManager) ExtraAllowedPaths() []string {
+	if roots, ok := pm.configuredExtraRoots(); ok {
+		return roots
+	}
+	return tool.PersistentExtraAllowedRoots()
+}
+
 // SetActiveCwd records the chat's working directory, a subfolder of workDir.
 // Relative paths and bash commands in tool calls resolve from it (see relBase);
 // containment, trust, snapshots and rule keys stay on workDir. Empty clears it.
@@ -8146,6 +8250,10 @@ func (pm *PermissionManager) Clone() *PermissionManager {
 		activeCwd:       pm.activeCwdValue(),
 		claudeBashAllow: append([]string(nil), pm.claudeBashAllow...),
 		claudeBashAsk:   append([]string(nil), pm.claudeBashAsk...),
+	}
+	if roots, ok := pm.configuredExtraRoots(); ok {
+		clone.extraAllowedRoots = roots
+		clone.extraAllowedRootsSet = true
 	}
 	clone.autoPermissionEnabled.Store(pm.autoPermissionEnabled.Load())
 	clone.autoConfig.Store(pm.autoConfig.Load())
@@ -8842,7 +8950,7 @@ func bashInRootKey(prefix, workDir string) string {
 	return bashInRootPersistPrefix + prefix + ":" + cleanWorkDir
 }
 
-func canAutoAllowWithMode(pm *PermissionManager, command, prefix string) bool {
+func canAutoAllowWithMode(pm *PermissionManager, command, prefix string, persist bool) bool {
 	if !canAutoAllowInRoot(pm, command, prefix) {
 		return false
 	}
@@ -8856,9 +8964,11 @@ func canAutoAllowWithMode(pm *PermissionManager, command, prefix string) bool {
 		// Persist the in-root allow through the copy-on-write writer: this runs
 		// from inside Decide (a turn goroutine) while a settings save or a /ban
 		// may be swapping the same map on another goroutine.
-		pm.mutateBashPrefixes(func(rules map[string]PermissionLevel) {
-			rules[bashInRootKey(prefix, pm.workDir)] = PermissionAllow
-		})
+		if persist {
+			pm.mutateBashPrefixes(func(rules map[string]PermissionLevel) {
+				rules[bashInRootKey(prefix, pm.workDir)] = PermissionAllow
+			})
+		}
 		return true
 	}
 }
@@ -10786,7 +10896,7 @@ func resolvePath(path string, workDir string) string {
 // command line being judged (see the caller). It is threaded in because a
 // loopback URL's "$p" port depends on an assignment the parser put in a
 // different fragment — or in a `for` header it discarded.
-func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parsedShellCommand, lineNumericVars map[string]bool) PermissionDecision {
+func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parsedShellCommand, lineNumericVars map[string]bool, persist bool) PermissionDecision {
 	// Check env variables for path values. Every assignment is examined: a
 	// sensitive path returns at once, otherwise a non-exempt out-of-scope path
 	// outranks an exempt (judge-eligible) one.
@@ -10998,8 +11108,12 @@ func (pm *PermissionManager) decideSingleCommand(args json.RawMessage, cmd parse
 
 	// 4. Path-scoped auto-allow
 	if bashAutoAllowPrefixes[prefix] {
-		if canAutoAllowWithMode(pm, command, prefix) {
+		if canAutoAllowWithMode(pm, command, prefix, persist) {
 			pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ALLOW (auto-allow): prefix=%s", prefix))
+			return PermissionDecision{Level: PermissionAllow}
+		}
+		if pm.installedAppsListingAllowed(cmd, prefix) {
+			pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ALLOW (read-only installed-app listing): prefix=%s", prefix))
 			return PermissionDecision{Level: PermissionAllow}
 		}
 		pm.emitDebug("perm", fmt.Sprintf("decideSingleCommand ASK (auto-allow, not in root): prefix=%s", prefix))
@@ -11215,6 +11329,11 @@ func (pm *PermissionManager) redirectionVetoReason(command string) string {
 // first Ask, so a later segment's out-of-scope argument or redirection target
 // would otherwise reach the judge unchecked.
 func (pm *PermissionManager) outOfScopeVetoReason(command string) string {
+	// The one read-only installed-app listing is allowed outside the roots (see
+	// installedAppsListing), so it is not vetoed here either.
+	if pm.installedAppsListing(command) {
+		return ""
+	}
 	parsed, err := parseShellCommandLine(command)
 	if err != nil {
 		return "command could not be parsed, so its paths cannot be checked: " + err.Error()
@@ -11243,7 +11362,7 @@ func (pm *PermissionManager) outOfScopeVetoReason(command string) string {
 // keeps only the first Ask: an exempt ask in one segment must not hide a
 // flagged assignment in a later one.
 func (pm *PermissionManager) envPathVetoReason(command string) string {
-	parsed, err := parseShellCommandLine(command)
+	parsed, err := parseShellCommandLine(stripInterpreterHeredocBodies(command))
 	if err != nil {
 		return "command could not be parsed, so its env-var paths cannot be checked: " + err.Error()
 	}
